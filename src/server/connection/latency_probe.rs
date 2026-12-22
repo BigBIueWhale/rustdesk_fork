@@ -58,10 +58,26 @@ impl LatencyProbe {
         self.pending.map(|(_, started)| now.saturating_duration_since(started))
     }
 
+    /// Whether nothing has come from the peer for one to two seconds. A key that somebody holds down
+    /// there comes many times in this time.
+    pub(super) fn peer_stalls(&self) -> bool {
+        self.unheard_periods == 2
+    }
+
     /// Whether the peer has been silent and not yet answered a probe from after that. What comes
     /// before this answer was sent before the silence or into it, however late it arrives.
     pub(super) fn peer_is_silent(&self) -> bool {
         self.silent
+    }
+
+    /// The session goes on with another connection. What the peer sends first there may be from before
+    /// the silence, so it is silent until it has answered the next probe, which is due now.
+    pub(super) fn begin_anew(&mut self, now: Instant) {
+        self.next_due = now;
+        self.pending = None;
+        self.recovery_probes = 0;
+        self.unheard_periods = 0;
+        self.silent = true;
     }
 
     /// Any message shows that the peer is there.

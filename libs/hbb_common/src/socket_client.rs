@@ -31,18 +31,31 @@ async fn connect(
     ms_timeout: u64,
     ask_system: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
 ) -> ResultType<Stream> {
-    let address = DirectAddress::parse(&target).ok_or_else(|| anyhow!("{target} is no address"))?;
-    let port = address.port.unwrap_or(DIRECT_PORT as u16);
     let connected = crate::timeout(ms_timeout, async {
-        let found = look_up(address.host, port, ask_system)
-            .await
-            .with_context(|| format!("{target} was not found"))?;
-        connect_to_any(taking_turns(found), local, ms_timeout).await
+        let found = addresses(&target, ask_system).await?;
+        connect_to_any(found, local, ms_timeout).await
     })
     .await
     .unwrap_or_else(|elapsed| Err(elapsed.into()))
     .with_context(|| format!("Failed to connect to {target}"))?;
     Ok(Stream::Tcp(connected))
+}
+
+/// Where to try the computer with an address as people write it, in this order.
+pub async fn addresses_of(target: &str) -> ResultType<Vec<SocketAddr>> {
+    addresses(target, |host, port| Ok((host, port).to_socket_addrs()?.collect())).await
+}
+
+async fn addresses(
+    target: &str,
+    ask_system: impl FnOnce(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> ResultType<Vec<SocketAddr>> {
+    let address = DirectAddress::parse(target).ok_or_else(|| anyhow!("{target} is no address"))?;
+    let port = address.port.unwrap_or(DIRECT_PORT as u16);
+    let found = look_up(address.host, port, ask_system)
+        .await
+        .with_context(|| format!("{target} was not found"))?;
+    Ok(taking_turns(found))
 }
 
 /// All addresses of `host`, the best one first.
@@ -172,6 +185,8 @@ mod tests {
         assert_eq!(tried.iter().filter(|address| address.is_ipv4()).count(), MOST_ADDRESSES / 2);
     }
 
+    // The queue of a listener does not fill up like this on Windows.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn an_address_that_does_not_answer_costs_a_moment() {
         let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();

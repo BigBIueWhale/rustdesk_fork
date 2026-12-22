@@ -12,14 +12,15 @@ import 'package:flutter_hbb/common/widgets/setting_checkbox.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_status.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_setting.dart';
+import 'package:flutter_hbb/desktop/widgets/public_port.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+import 'package:flutter_hbb/desktop/widgets/share_rdp_switch.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/mobile/widgets/dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/server_model.dart';
-import 'package:flutter_hbb/models/share_rdp_change_lifecycle.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -736,7 +737,6 @@ class _Safety extends StatefulWidget {
 }
 
 class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
-  final _shareRdpChange = ShareRdpChangeLifecycle();
 
   @override
   bool get wantKeepAlive => true;
@@ -759,6 +759,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           children: [
             permissions(context),
             password(context),
+            if (!isWeb && !bind.isOutgoingOnly()) publicPort(),
             // R-X7 / §18: the '2FA' settings card (2FA + Telegram bot + trusted devices)
             // is removed — 2FA is excised (pinned-off-dead); the box authenticates by the
             // CPace permanent password (R-S6). The `tfa()` builder is deleted with it.
@@ -831,6 +832,10 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         })));
   }
 
+  Widget publicPort() => _Card(title: 'Port', children: [
+        const PublicPortOfThisComputer().marginOnly(left: _kContentHMargin),
+      ]);
+
   Widget more(BuildContext context) {
     // T2: the dead lock is gone (see build). These NON-pinned Security prefs —
     // allow-auto-disconnect (+ timeout), keep-awake-during-incoming-sessions — are legitimate,
@@ -841,7 +846,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
     // the removed elevation lock (R-G1: no dead/inert control survives; excise-don't-disable). The
     // whole local settings-PIN subsystem (Dart widget/dialogs, FFI, IPC, Config field, CLI) is gone.
     return _Card(title: 'Security', children: [
-      shareRdp(context),
+      const ShareRdpSwitch().marginOnly(left: _kCheckBoxLeftMargin),
       ...autoDisconnect(context),
       _OptionCheckBox(context, 'keep-awake-during-incoming-sessions-label',
           kOptionKeepAwakeDuringIncomingSessions,
@@ -850,45 +855,6 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
         _PinnedPolicyToggle(context, 'allow-only-conn-window-open-tip',
             'allow-only-conn-window-open'),
     ]);
-  }
-
-  shareRdp(BuildContext context) {
-    onChanged(bool b) async {
-      await _shareRdpChange.request(
-        enabled: b,
-        apply: (enabled) => bind.mainSetShareRdp(enable: enabled),
-        isMounted: () => mounted,
-        notifyChanged: () => setState(() {}),
-        onError: (error, stackTrace) =>
-            showToast("${translate('Failed')}: $error"),
-      );
-    }
-
-    if (!(isWindows && bind.mainIsInstalled())) {
-      return const Offstage();
-    }
-    bool value = bind.mainIsShareRdp();
-    return FutureBuilder<bool>(
-      future: bind.mainCanRequestShareRdpChange(),
-      builder: (_, data) {
-        final enabled = data.data == true && !_shareRdpChange.pending;
-        return GestureDetector(
-          child: Row(
-            children: [
-              Checkbox(
-                      value: value,
-                      onChanged: enabled ? (_) => onChanged(!value) : null)
-                  .marginOnly(right: 5),
-              Expanded(
-                child: Text(translate('Enable RDP session sharing'),
-                    style:
-                        TextStyle(color: disabledTextColor(context, enabled))),
-              )
-            ],
-          ).marginOnly(left: _kCheckBoxLeftMargin),
-          onTap: enabled ? () => onChanged(!value) : null);
-      },
-    );
   }
 
   List<Widget> autoDisconnect(BuildContext context) {
@@ -1199,7 +1165,25 @@ class _AboutState extends State<_About> {
                     ),
                   ],
                 )),
-              ).marginSymmetric(vertical: 4.0)
+              ).marginSymmetric(vertical: 4.0),
+              // In a dialog, so that the bar of the window, which has its buttons, stays in sight.
+              TextButton(
+                onPressed: () => showDialog(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    contentPadding: EdgeInsets.zero,
+                    clipBehavior: Clip.antiAlias,
+                    content: SizedBox(
+                      width: 900,
+                      child: LicensePage(
+                          applicationName: 'RustDesk Hardened Fork',
+                          applicationVersion: version),
+                    ),
+                  ),
+                ),
+                child: Text(
+                    MaterialLocalizations.of(context).viewLicensesButtonLabel),
+              ),
             ],
           ).marginOnly(left: _kContentHMargin)
         ]),

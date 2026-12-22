@@ -45,8 +45,8 @@ pub(crate) fn list(
 struct Listing<'a> {
     add: &'a mut dyn FnMut(&Path, &Path, &Metadata) -> io::Result<()>,
     around: PathBuf,
-    /// Of the items themselves.
-    names: HashSet<PathBuf>,
+    /// Of the items themselves, and all others that can meet.
+    names: HashSet<String>,
     links: Links,
     left_out: LeftOut,
     first_error: Option<(PathBuf, io::Error)>,
@@ -71,9 +71,10 @@ impl Listing<'_> {
             std::fs::metadata(path)?
         };
         if path.file_name().is_none() { return Err(refused("a whole file system has no name")); }
-        let name = path.strip_prefix(&self.around).unwrap_or(path);
-        if name.to_string_lossy().encode_utf16().count() > MAX_PATH_UNITS { return Err(refused(PATH_TOO_LONG)); }
-        if is_chosen && !self.names.insert(name.to_owned()) {
+        let name = path.strip_prefix(&self.around).unwrap_or(path).to_string_lossy();
+        if name.encode_utf16().count() > MAX_PATH_UNITS { return Err(refused(PATH_TOO_LONG)); }
+        // What is no Unicode is replaced, and then two names can be the same.
+        if (is_chosen || name.contains('\u{fffd}')) && !self.names.insert(name.into_owned()) {
             return Err(refused("another copied file has the same name"));
         }
         // Reading a pipe would wait for somebody who writes to it.

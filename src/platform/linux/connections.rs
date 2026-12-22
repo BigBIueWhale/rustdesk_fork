@@ -5,9 +5,9 @@
 //! accepts each connection, reads nothing from it, and passes it on. A child gets nothing but the
 //! connections that are meant for it.
 
-use super::descriptors::{receive, send, wait, Question};
+use super::descriptors::{interrupt_waits, receive, send, wait, Question};
 use super::service_child::locked;
-use crate::direct_service::{door::DoorState, get_direct_port, pause_after_accept_error};
+use crate::direct_service::{door::DoorState, pause_after_accept_error};
 use hbb_common::{
     anyhow::anyhow,
     libc::{self, POLLIN, POLLOUT},
@@ -24,13 +24,12 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{
         fd::{AsFd as _, BorrowedFd},
-        unix::{net::UnixStream, thread::JoinHandleExt as _},
+        unix::net::UnixStream,
     },
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc, Mutex, OnceLock,
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -85,7 +84,8 @@ impl Channel {
 
 #[derive(Clone, Default)]
 struct Desk {
-    listener: Option<Arc<TcpListener>>,
+    /// One for each public port.
+    listeners: Vec<Arc<TcpListener>>,
     child: Option<Arc<Channel>>,
 }
 
@@ -93,27 +93,6 @@ struct Desk {
 pub(super) struct Reception {
     desk: Arc<Mutex<Desk>>,
     wake: UnixStream,
-    thread: JoinHandle<()>,
-}
-
-/// Nobody else uses this signal here, and where nothing handles it, it does nothing.
-const INTERRUPTION: libc::c_int = libc::SIGURG;
-
-extern "C" fn only_interrupt(_: libc::c_int) {}
-
-fn allow_interruptions() -> io::Result<()> {
-    let handler: extern "C" fn(libc::c_int) = only_interrupt;
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = handler as libc::sighandler_t;
-    match unsafe { libc::sigaction(INTERRUPTION, &action, std::ptr::null_mut()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-fn interrupt(thread: &JoinHandle<()>) {
-    // As long as nobody has joined the thread, its number belongs to it.
-    unsafe { libc::pthread_kill(thread.as_pthread_t(), INTERRUPTION) };
 }
 
 impl Reception {
@@ -122,29 +101,21 @@ impl Reception {
         let (wake, woken) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         woken.set_nonblocking(true)?;
-        allow_interruptions()?;
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("rustdesk-reception".to_owned())
             .spawn({
                 let desk = Arc::clone(&desk);
                 move || receive_visitors(&desk, &woken)
             })?;
-        Ok(Self { desk, wake, thread })
+        Ok(Self { desk, wake })
     }
 
-    /// In every round of the service. When root closes its copy of a connection, the one of the child
-    /// may be closed already. Then the kernel lets root wait for as long as the child has chosen
-    /// (SO_LINGER), also when the next child is there. Only a signal ends that.
-    pub(super) fn go_on(&self) {
-        interrupt(&self.thread);
-    }
-
-    /// Accept from this port from now on, or from none.
-    pub(super) fn open(&self, listener: Option<&Arc<TcpListener>>) -> io::Result<()> {
-        if let Some(listener) = listener {
+    /// Accept from these ports from now on. There are two at most.
+    pub(super) fn open(&self, listeners: Vec<Arc<TcpListener>>) -> io::Result<()> {
+        for listener in &listeners {
             listener.set_nonblocking(true)?;
         }
-        self.change(|desk| desk.listener = listener.cloned());
+        self.change(|desk| desk.listeners = listeners);
         Ok(())
     }
 
@@ -163,32 +134,33 @@ impl Reception {
 fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
     let mut held = None;
     let mut failures = 0;
+    let mut turn = 0;
     loop {
-        let current = locked(desk).clone();
-        let (listener, child) = match (current.listener, current.child) {
-            (Some(listener), Some(child)) => (listener, child),
-            (listener, _) => {
-                if listener.is_none() {
-                    held = None;
-                }
-                drop(listener);
-                wait([(woken.as_fd(), POLLIN)], None);
-                if !goes_on(woken) {
-                    return;
-                }
-                continue;
+        let Desk { listeners, child } = locked(desk).clone();
+        let (Some(first), Some(child)) = (listeners.first(), child) else {
+            if listeners.is_empty() {
+                held = None;
             }
+            drop(listeners);
+            wait([(woken.as_fd(), POLLIN)], None);
+            if !goes_on(woken) {
+                return;
+            }
+            continue;
         };
-        let (socket, events) = match &held {
-            None => match listener.accept() {
-                Ok((connection, _)) => {
+        let second = listeners.last().unwrap_or(first);
+        let sockets = match &held {
+            None => match accept_in_turn([first, second], &mut turn) {
+                Ok(connection) => {
                     failures = 0;
                     held = Some(connection);
                     continue;
                 }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => (listener.as_fd(), POLLIN),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    [first, second].map(|listener| (listener.as_fd(), POLLIN))
+                }
                 Err(err) => {
-                    crate::server::note_accept_error(get_direct_port(), &err);
+                    crate::server::note_accept_error(&err);
                     if let Some(pause) = pause_after_accept_error(&err, &mut failures) {
                         std::thread::sleep(pause);
                     }
@@ -197,10 +169,15 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
             },
             Some(connection) => match child.pass(connection) {
                 Ok(()) => {
+                    // The child may have closed its copy already, so this can be the last one.
+                    interrupt_waits(true);
                     held = None;
+                    interrupt_waits(false);
                     continue;
                 }
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => (child.0.as_fd(), POLLOUT),
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    [(child.0.as_fd(), POLLOUT); 2]
+                }
                 Err(err) if has_ended(&err) => {
                     forget(desk, &child);
                     continue;
@@ -212,14 +189,10 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
                 }
             },
         };
-        let [_, _, of_the_child] = wait(
-            [
-                (woken.as_fd(), POLLIN),
-                (socket, events),
-                (child.0.as_fd(), 0),
-            ],
-            None,
-        );
+        let [one, other] = sockets;
+        let of_the_child = (child.0.as_fd(), 0);
+        let [_, _, _, of_the_child] =
+            wait([(woken.as_fd(), POLLIN), one, other, of_the_child], None);
         if of_the_child != 0 {
             forget(desk, &child);
         }
@@ -227,6 +200,16 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
             return;
         }
     }
+}
+
+/// Whoever floods one port does not keep the others waiting at the other one.
+fn accept_in_turn(listeners: [&Arc<TcpListener>; 2], turn: &mut usize) -> io::Result<TcpStream> {
+    *turn ^= 1;
+    match listeners[*turn].accept() {
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => listeners[*turn ^ 1].accept(),
+        accepted => accepted,
+    }
+    .map(|(connection, _)| connection)
 }
 
 fn goes_on(woken: &UnixStream) -> bool {
@@ -359,7 +342,7 @@ pub(crate) mod tests {
     pub(crate) fn serve(listener: TcpListener) -> (Service, Passed) {
         let reception = Reception::new().unwrap();
         let (channel, passed) = child();
-        reception.open(Some(&Arc::new(listener))).unwrap();
+        reception.open(vec![Arc::new(listener)]).unwrap();
         reception.serve_with(&channel);
         let service = Service {
             _reception: reception,
@@ -384,7 +367,7 @@ pub(crate) mod tests {
     async fn whoever_comes_between_two_children_is_served_by_the_next() {
         let reception = Reception::new().unwrap();
         let (listener, address) = open_port();
-        reception.open(Some(&listener)).unwrap();
+        reception.open(vec![Arc::clone(&listener)]).unwrap();
         let mut visitors = vec![visitor(address, 1).await];
 
         let (channel, first) = child();
@@ -418,33 +401,73 @@ pub(crate) mod tests {
         assert_eq!(next_name(&third).await, Some(6));
 
         // Without a password the port is closed, and then open again.
-        reception.open(None).unwrap();
+        reception.open(vec![]).unwrap();
         drop(listener);
         tokio::time::sleep(MOMENT).await;
         assert!(TcpStream::connect(address).await.is_err());
         let (listener, address) = open_port();
-        reception.open(Some(&listener)).unwrap();
+        reception.open(vec![Arc::clone(&listener)]).unwrap();
         visitors.push(visitor(address, 5).await);
         assert_eq!(next_name(&third).await, Some(5));
     }
 
-    #[test]
-    fn a_child_cannot_let_root_wait_for_a_connection() {
-        allow_interruptions().unwrap();
+    #[tokio::test]
+    async fn two_ports_are_served_in_turn() {
+        let reception = Reception::new().unwrap();
+        let (new, new_address) = open_port();
+        let (former, former_address) = open_port();
+        // They wait before anybody accepts them, most of them at one port.
+        let mut visitors = Vec::new();
+        for name in 0..20 {
+            visitors.push(visitor(former_address, name).await);
+        }
+        visitors.push(visitor(new_address, 100).await);
+        visitors.push(visitor(new_address, 101).await);
+        reception.open(vec![new, former]).unwrap();
+        let (channel, passed) = child();
+        reception.serve_with(&channel);
+        let mut names = Vec::new();
+        while let Some(name) = next_name(&passed).await {
+            names.push(name);
+        }
+        assert_eq!(names.len(), 22);
+        assert!(names[..4].contains(&100) && names[..4].contains(&101), "{names:?}");
+        // It sleeps now, and both ports wake it.
+        for (address, name) in [(new_address, 200), (former_address, 201)] {
+            visitors.push(visitor(address, name).await);
+            assert_eq!(next_name(&passed).await, Some(name));
+        }
+    }
+
+    /// A connection whose last close waits for an hour, because the visitor reads nothing.
+    pub(crate) fn lingering() -> (std::net::TcpStream, std::net::TcpStream) {
         let (listener, address) = open_port();
-        let _visitor = std::net::TcpStream::connect(address).unwrap();
+        let visitor = std::net::TcpStream::connect(address).unwrap();
         let (mut connection, _) = listener.accept().unwrap();
-        // What the child can do before root closes its copy. The visitor reads nothing.
         connection.set_nonblocking(true).unwrap();
         while connection.write(&[0; 65536]).is_ok() {}
         let an_hour = Some(Duration::from_secs(3600));
         socket2::SockRef::from(&connection).set_linger(an_hour).unwrap();
-        let root = std::thread::spawn(move || drop(connection));
-        std::thread::sleep(MOMENT);
-        assert!(!root.is_finished(), "this kernel lets nobody wait");
-        interrupt(&root);
-        std::thread::sleep(MOMENT);
-        assert!(root.is_finished());
+        (visitor, connection)
+    }
+
+    #[test]
+    fn a_child_cannot_let_root_wait_for_a_connection() {
+        let closes = |interrupts| {
+            // What the child can do before root closes its copy.
+            let (visitor, connection) = lingering();
+            let root = std::thread::spawn(move || {
+                interrupt_waits(interrupts);
+                drop(connection);
+            });
+            std::thread::sleep(MOMENT);
+            let is_closed = root.is_finished();
+            drop(visitor);
+            root.join().unwrap();
+            is_closed
+        };
+        assert!(!closes(false), "this kernel lets nobody wait");
+        assert!(closes(true));
     }
 
     #[tokio::test]

@@ -1,13 +1,16 @@
 #!/usr/bin/python3 -I
 """Compile and test a worktree in seconds, in a sandbox on this machine instead of a VM.
 
-    scripts/fast [-C WORKTREE] PACKAGE TARGETS FEATURES [FILTER...]
-        unit tests, for example: fast hbb_common lib - fs::   or: fast rustdesk lib linux-pkg-config terminal_service::
-        TARGETS is a comma list of lib, test:NAME, bin:NAME, example:NAME; FEATURES is a comma list or -
-    scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [macos] [android] [dart]    check the types; default all
+    scripts/fast [-C WORKTREE] test                                           all tests of all packages and of Flutter
+    scripts/fast [-C WORKTREE] PACKAGE TARGETS [FEATURES] [FILTER...]
+        some tests, for example: fast rustdesk lib   or: fast hbb_common lib fs::
+        TARGETS is a comma list of lib, test:NAME, bin:NAME, example:NAME. FEATURES is a comma list or - for none;
+        without it the package is tested as it is in the finished program for Linux.
+    scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [macos] [ios] [android] [dart]    check the types; default all
     scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
     scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test; without a file also the
         part of the window plugin that is in C++
+    scripts/fast [-C WORKTREE] kotlin                                         the parts of the Android app that need no phone
 
 It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
 network and no privileges, sees only the worktree and the pinned inputs, both read-only, and writes only to the build
@@ -20,6 +23,7 @@ server, a sound server, logind - are marked #[ignore] and run in the VM: smoke-v
 
 import fcntl
 import hashlib
+import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
@@ -94,14 +98,32 @@ for file in src/bridge_generated.rs src/bridge_generated.io.rs flutter/lib/gener
     cmp -s "$file" "/bridge/$file" || install -D -m 644 "$file" "/bridge/$file"
 done
 """
+PROGRAM = "flutter,unix-file-copy-paste"  # The features of the finished program for Linux; scripts/build uses them too.
+# What a package has in it. linux-pkg-config: the sandbox has Debian's libvpx, libyuv and opus instead of ours.
+FEATURES = {"rustdesk": PROGRAM + ",linux-pkg-config", "clipboard": "unix-file-copy-paste", "scrap": "linux-pkg-config"}
+CARGO_TEST = 'cargo test --offline --locked --color never --no-fail-fast "$@"'
+ONE_AT_A_TIME = ["--", "--test-threads=1"]  # Like in the VM: some tests count what the whole process has open.
+PRIVACY_COVER = ["--manifest-path", "libs/privacy_cover/Cargo.toml"]  # A workspace of its own.
+TESTS = {
+    "the program": ["--package", "rustdesk", "--lib", "--features", FEATURES["rustdesk"]],
+    "the other packages": ["--workspace", "--exclude", "rustdesk", "--lib", "--bins", "--tests", "--features",
+                           ",".join(f"{name}/{FEATURES[name]}" for name in ("clipboard", "scrap"))],
+    "the privacy cover": PRIVACY_COVER,
+}
+# Those of our own programs in Python that need no VM.
+SCRIPT_TESTS = """for name in package-identity release vm-artifact-cache; do
+    python3 -B -I -S scripts/test-$name.py 2>/tmp/log || { cat /tmp/log; exit 1; }
+    tail -1 /tmp/log
+done"""
 CHECK = "check --offline --locked --color never --lib --features"
 CHECKS = {
     # The examples are the programs of the native tests, which otherwise only the VM compiles.
     "linux": f"cargo {CHECK} linux-pkg-config && cargo check --offline --locked --color never"
              " --package enigo --package libxdo-sys --examples",
-    "flutter": f"cargo {CHECK} flutter,linux-pkg-config",
+    "flutter": f"cargo {CHECK} {FEATURES['rustdesk']}",
     "windows": "exec python3 -I -S scripts/windows-check.py",
-    "macos": "exec scripts/macos-check.sh",
+    "macos": "exec scripts/apple-check.sh macos",
+    "ios": "exec scripts/apple-check.sh ios",
     # Nothing is linked, so this machine's libsodium does for its build script.
     "android": f"""export VCPKG_ROOT=/online/vcpkg PKG_CONFIG_ALLOW_CROSS=1 PATH=/online/cargo-ndk-tool/bin:$PATH
 sysroot=/online/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot
@@ -296,6 +318,22 @@ def inside(image, pub):
             "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
 
 
+# The compiler and the libraries are those of the app. What imports nothing of Android runs here too, and the storage key with
+# stand-ins for the few things that it needs of Android.
+KOTLIN = r"""jar() { echo "/maven/org/jetbrains/$1/$2/${1##*/}-$2.jar"; }
+library=$(jar kotlin/kotlin-stdlib "$1"):$(jar annotations "$4")
+compiler=$library:$(jar kotlin/kotlin-reflect "$2"):$(jar kotlinx/kotlinx-coroutines-core-jvm "$3")
+for part in compiler-embeddable script-runtime daemon-embeddable; do compiler+=:$(jar "kotlin/kotlin-$part" "$1"); done
+cd /src/flutter/android/app/src; mkdir /tmp/classes
+mapfile -t sources < <(grep -rLE '^import (android|io\.flutter|com\.hjq|ffi)' main/kotlin test/kotlin)
+sources+=({main,test}/kotlin/com/carriez/flutter_hbb/*StorageKey*.kt test/android/*.kt)
+java -Xmx512m -cp "$compiler" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -Werror -jvm-target 1.8 \
+    -Xjdk-release=8 -classpath "$library" -d /tmp/classes "${sources[@]}"
+for test in $(cd test/kotlin; find . -name '*Test.kt' -printf '%P\n' | sort); do
+    test=${test%.kt}Kt; echo "kotlin: ${test##*/}"; java -ea -cp "/tmp/classes:$library" "${test//\//.}"
+done
+"""
+
 # Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
 WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
 engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
@@ -372,14 +410,37 @@ def prepare_image(pins, tree):
     return image, pub
 
 
+def test_kotlin(tree, show):
+    loader = importlib.machinery.SourceFileLoader("build", str(SCRIPTS / "build"))
+    build = importlib.util.module_from_spec(importlib.util.spec_from_loader("build", loader))
+    loader.exec_module(build)
+    image = build.prepare_image("apk", build.checked_inputs())
+    versions = [build.PINS[f"ANDROID_KOTLIN_{name}"] for name in (
+        "VERSION", "COMPILER_REFLECT_VERSION", "COMPILER_COROUTINES_VERSION", "COMPILER_ANNOTATIONS_VERSION")]
+    for name, (_, digest) in build.fetch.wanted(build.PINS).items():
+        if name.startswith("maven/org/jetbrains/") and not build.fetch.matches(build.DOWNLOADS / name, digest):
+            sys.exit(f"fast: {name} is missing or damaged; run scripts/fetch-android-inputs")
+    return sandbox("", [*build.inside(image), "--ro-bind", build.DOWNLOADS / "maven", "/maven", "--ro-bind", tree, "/src"],
+                   KOTLIN, *versions, show=show)
+
+
+def features_of(tree):
+    """The names of all features in the worktree, to tell them from the name of a test."""
+    text = "".join(path.read_text() for path in (tree / "Cargo.toml", *tree.glob("libs/*/Cargo.toml")))
+    return re.findall(r"^([a-z_-]+) = \[", "".join(re.findall(r"^\[features\]\n(.*?)(?=^\[|\Z)", text, re.M | re.S)), re.M)
+
+
 def main():
     arguments, tree = sys.argv[1:], SCRIPTS.parent
     if arguments[:1] == ["-C"]:
         tree, arguments = Path(arguments[1]).resolve(), arguments[2:]
     kind, rest = (arguments or ["-"])[0], arguments[1:]
     checks = (rest or list(CHECKS)) if kind == "check" else []
-    testing = kind not in ("check", "bridge", "flutter")
-    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and len(rest) < 2 \
+    testing = kind not in ("check", "bridge", "flutter", "test", "kotlin")
+    if testing and rest and not (rest[1:] and re.fullmatch(r"-|[a-z_-]+(,[a-z_-]+)*", rest[1])
+                                 and set(rest[1].split(",")) <= {"-", *features_of(tree)}):
+        rest.insert(1, FEATURES.get(kind, "-"))
+    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind in ("test", "kotlin") and rest \
             or not re.fullmatch(r"[\w./-]+", str(tree)):
         sys.exit(__doc__)
     os.umask(0o022)
@@ -416,7 +477,7 @@ def main():
             hiding = not re.match(r"warning: `[^`]+` \(.*\) generated ", line)
         elif not re.match(r"\s+[^A-Z\s]|\d+ +[|+~-]|\.\.\.|help: |note: |$", line):
             hiding = False
-        if not hiding:
+        if not hiding and not (kind == "test" and re.match(r"test \S+ .*\.\.\. (ok|ignored)|running \d+ tests?$|$", line)):
             print(line, flush=True)
         hiding = hiding and line != ""
         if match := re.match(r"test (\S+) \.\.\. ", line):
@@ -428,7 +489,7 @@ def main():
         if status := sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=need):
             sys.exit(f"fast: failed with status {status}")
 
-    if kind in ("bridge", "flutter") or set(checks) - {"linux"} or testing and "flutter" in rest[1].split(","):
+    if kind in ("bridge", "flutter", "test") or set(checks) - {"linux"} or testing and "flutter" in rest[1].split(","):
         digest = hashlib.sha256(image.name.encode())
         for name in ("src/flutter_ffi.rs", "flutter/pubspec.lock"):
             digest.update((tree / name).read_bytes())
@@ -439,9 +500,21 @@ def main():
     failed = []
     for name in checks:
         print(f"fast: check {name}", flush=True)
-        more = prepare_apple(pins) if name == "macos" else []
+        more = prepare_apple(pins) if name in ("macos", "ios") else []
         if sandbox(setup, [*mounts, *more], "cd /source; " + CHECKS[name], show=show, need=3 * GIB):
             failed.append(name)
+    everything = {name: (CARGO_TEST, *words, *ONE_AT_A_TIME) for name, words in TESTS.items()}
+    everything["the scripts"] = SCRIPT_TESTS,
+    everything["Flutter"] = PROJECT + "flutter test --no-pub --reporter failures-only",
+    everything["the window channel"] = WINDOW_CHANNEL,
+    for name, (script, *words) in everything.items() if kind == "test" else ():
+        print(f"fast: test {name}", flush=True)
+        if sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=NEED):
+            failed.append(name)
+    if kind in ("test", "kotlin"):
+        print("fast: test the app in Kotlin", flush=True)
+        if test_kotlin(tree, show):
+            failed.append("the app in Kotlin")
     if failed:
         sys.exit(f"fast: failed: {', '.join(failed)}")
     if kind == "flutter":
@@ -450,13 +523,12 @@ def main():
             run(WINDOW_CHANNEL)
     if testing:
         targets, features, *filters = rest
+        print(f"fast: {kind} with the features {features}", flush=True)
         words = ["--lib" if target == "lib" else "--{}={}".format(*target.split(":")) for target in targets.split(",")]
         words += [] if features == "-" else ["--features", features]
         if kind == "rustdesk-privacy-cover":
-            words += ["--manifest-path", "libs/privacy_cover/Cargo.toml"]  # A workspace of its own.
-        # One at a time, like in the VM: some tests count what the whole process has open.
-        run('cargo test --offline --locked --color never --package "$@"', kind, *words, "--", "--test-threads=1",
-            *filters)
+            words += PRIVACY_COVER
+        run(CARGO_TEST, "--package", kind, *words, *ONE_AT_A_TIME, *filters)
         names = [name for name in filters if not name.startswith("-")]
         if missed := [name for name in names or [""] if not any(name in test for test in tests)]:
             sys.exit(f"fast: no test matches {missed}")

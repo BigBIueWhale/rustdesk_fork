@@ -15,21 +15,21 @@ becomes a sentence under "works" or disappears.
 
 ## Current verdict
 
-No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
-yet, and nobody has tried a current one on macOS or iOS.
+`1.4.7-hardened.7` is being prepared for Linux, Windows and Android. On all three, the program installs and works in both roles, on virtual
+computers and in an emulator. Nobody has used it on real devices yet. macOS and iOS are no part of this release.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
+| Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
 | Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
-**first** below; the lost functions that have been decided; then everything else.
+The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Linux and Windows with the password kept; the
+finished packages of one commit once more on every system; real devices; the open points marked **first** below; the lost functions that
+have been decided; then everything else.
 
 ## What has been used
 
@@ -60,12 +60,34 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
+- connecting by an IPv4 address, an IPv6 address with and without a port, and a name with addresses of both kinds, also with a viewer
+  without IPv6 and with a remote computer whose system has none; two tabs, one of each kind, and files over IPv6
+- 20 connections a second to the public port during an update from this version on, a killed service, a killed server process and a
+  restart of the service: none was refused
+- the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
+
+A Windows 11 and a Debian 12 computer, each controlling the other:
+
+- picture, pointer and typing in both directions; the terminal, with an ordinary PowerShell of the user
+- copy and paste in both directions: 5,000 small files with a large one, names that Windows does not allow, pictures of 60 and 96 MB,
+  formatted text, 1.5 million lines, files from a search, and what was copied before the connection
+- a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
+  administrator rights, answered from the other computer
+- a server process that was killed while new connections came every 50 ms: none was refused
+- setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
+  user who enters the name of an administrator
+- a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
+  the password, to take the port and to pretend to be the service: all refused
+- the setup program by double click and without questions, updates from one build of this version to the next, also in the RustDesk
+  terminal, and removing it. During an update the computer cannot be reached for 5 to 25 seconds.
 
 What was found there and is still wrong:
 
 - While a text console is in front on the remote computer, its picture is black, without a word.
+- On a computer with 1 GB of memory and no swap, the system ended the viewer twice in ordinary use, at 510 and 570 MB.
 
-Corrected since, and not used again yet: the list of suggestions covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button; a window ended for good when the remote
+computer came back with fewer monitors; after a restart from the viewer one had to connect again by hand.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -73,12 +95,10 @@ An earlier build of this year ran longer in test computers, with Linux on both s
   picture was never older than 0.35 seconds while the network was healthy.
 - The visible answer to a key took at most 0.2 seconds, and at most 1 second right after random loss, bursts of loss, jitter or
   32 kbit/s. No input was lost or came in another order.
-- **After 18 seconds without any network the picture needed 9 to 10 seconds to be fresh again.** The limit is 2.5
-  seconds. See "Picture".
 
 ## Getting in
 
-**Works.** One TCP port, 21118, on all IPv4 and IPv6 addresses. No server of anybody else is involved. The only way in is the
+**Works.** One TCP port, on all IPv4 and IPv6 addresses: 21118, or the one that an administrator has chosen. No server of anybody else is involved. The only way in is the
 password, proved with CPace before anything else is read; everything after it is encrypted and authenticated in both
 directions.
 
@@ -101,12 +121,30 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
+  opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
+  nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
+  published `hardened.5`; GDM only read)
+- The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
+  same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
+  then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
+  Debian 12 with `apt`; the line in the viewer only tested)
+- An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
+  and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
+  no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
+  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
+  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
+  21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
+  new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
+  a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
-- A false computer learns little from a forgotten window: after five proofs of the password in a row that led to nothing, the
-  window proves it once in five minutes only. Whoever sits there can enter the password or open a new window. (tested)
+- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day. A window has
+  a store of 20 proofs of the password that may lead to nothing, and gets one more every 30 seconds. On a train, where the
+  network often goes away in the middle of the exchange, it does not stand still. (tested)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -124,8 +162,13 @@ directions.
 - The counts of wrong passwords (`GUESSES`) end with the server process, and each address gets its five free ones again. On
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
-- A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The system's resolver may use UDP to look up a host name.
+- An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
+  on the new one, a session of the old address does not come back after its next outage.
+- Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
+  keeps only the chosen one open meanwhile, so another program could take the former one.
+- On Linux, a window that was open during an update cannot change the port any more and does not name it. It says so.
+- On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
 
@@ -136,21 +179,58 @@ session of one type cannot use the functions of another. Clipboard, input, priva
 control only. (tested on Linux; read elsewhere)
 
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
-- A viewer that lost its network gets its place back at once: its silent former session ends when it logs in again.
+- A session outlives its connection. After an outage the viewer opens a new one, and everything goes on where it was: files,
+  the clipboard, a terminal, a tunnel, a call, privacy mode. The host waits 30 seconds for remote control and cameras, and 5
+  minutes for the others. After that the viewer logs in again by itself for remote control, cameras and terminals. A window
+  with files says that the connection is lost and continues its transfers after the next login. The connections in a tunnel
+  end. (tested: the state of both sides in every order of a few messages, losses, delays, repetitions and takeovers; the
+  transport over real sockets; 57 MB through a tunnel over two outages of 10 seconds; a terminal over 280 seconds. Not yet
+  tried between two computers, and an older viewer or host was only read.)
+- Until the first picture and the first answered key after an outage, in 20 runs each with real code on both sides but a
+  modelled network and without a screen:
+
+  | Round trip | Median, picture / key | Longest, picture / key |
+  | --- | --- | --- |
+  | 20 ms | 0.4 / 0.5 s | 0.6 / 0.6 s |
+  | 100 ms | 0.7 / 0.8 s | 0.9 / 1.0 s |
+  | 300 ms | 1.5 / 1.8 s | 1.7 / 2.1 s |
+  | 600 ms | 2.7 / 3.4 s | 2.9 / 3.5 s |
+
+  This is for outages of 5 to 60 seconds. After 300 seconds at 100 ms it was up to 1.8 seconds.
+- What a healthy tunnel pays for this at 100 MB per second: one byte per frame, a report of some 80 bytes for each 64 KB, and
+  2 to 11 percent more processor time than the encryption already needs (three comparisons on a busy computer).
+- For the case that the network goes, all sessions of a program together keep up to 125 MB, on a phone 25 MB, and as much again
+  while it is being sent. At that bound files and tunnels wait. Answers cannot wait: a session may exceed it by two of them, of
+  32 MB each at most. What arrives in a tunnel and is not taken there is as much as the other side keeps. Somebody with the
+  password and a program of his own can make it 10 MB for each of 256 tunnels.
 - When nothing has come from the host for 3 seconds, the window says since when, and that keys and clicks are not sent. The
   host lets go of a silent viewer's keys after 3 to 4 seconds and carries out nothing that was typed before or during the
-  silence. (tested on Linux with the parts, not in the finished program)
+  silence. A key that repeats is let go after 1 to 2 seconds already, and the viewer's next repetition presses it again. Only
+  the key that was pressed last repeats: an older one, such as W while Space is held too, stays up until it is pressed again.
+  (tested on Linux with the parts, not in the finished program)
 - When the sound server hangs, a session has no sound but begins, ends and reconnects as usual. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
   or a call brings it to the front.
+- While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
+  every 15 seconds after half an hour. (read) All connections of a tunnel together make one mistake if the password was
+  changed, or two or three if a round trip takes longer than half a second. (one: tested)
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**
 
-- A viewer that was restarted does not take over its dead sessions. They stay until 30 seconds have passed.
+- A viewer that was restarted does not take over its dead sessions. They stay for 30 seconds, or 5 minutes for files and
+  terminals. The one that has been silent for the longest time ends sooner if a new session needs its place.
+- With a round trip of 600 ms the limit of 2.5 seconds after an outage is not kept. The first picture needs four round trips
+  (one to connect, two for the password, one for the question whether the session goes on), the first answered key five, and
+  up to half a second passes before the next attempt. So the limit holds up to 500 ms for the picture and 400 ms for the keys
+  (calculated; it fits all measured times). The question could travel with the proof of the password, but then it would have
+  to be asked before the host has proved anything, and several attempts at once would each ask.
+- A tunnel whose viewer is gone for good keeps its place for up to 20 minutes, and gives way to another one only after its
+  connection has broken.
+- What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
 
 ## Picture
@@ -174,12 +254,13 @@ while input still worked is corrected: it needed a slow viewer without texture r
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
+- With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
+  waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
+  Everything that protects a viewer from a hostile host stays the same. (tested for the messages of both sides; not yet between the
+  finished programs)
 
 **Open.**
 
-- **First: recovery after a long loss of the network.** TCP waits longer after each failed attempt, so after 18 seconds
-  without a network it notices the return only after 9 to 10 seconds. The viewer or the host has to notice that the network
-  is back and use a new connection, or make the old one try again.
 - **First: a phone that stays with an old picture.** An owner's report, and one failed run of an old build, are not
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
   that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
@@ -235,6 +316,11 @@ sessions take no keys.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
   and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
   Windows has the same code, but has not been run there)
+- Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
+  folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
+  (tested on Linux; the notice has not been seen on Windows)
+- On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
+  their list. (tested with an emulated X server, not with the file managers themselves)
 
 **Open.**
 
@@ -313,8 +399,7 @@ sessions take no keys.
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
-  resolution, restarting the computer. All of them ran in component tests or older builds on Linux; none has been used in the
-  current program.
+  resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
   waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
   less, git, htop, tmux and others)
@@ -367,11 +452,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   server process before, and he cannot make the service wait either. (used on Debian 12 with LightDM: login, logout, killed
   processes, `pkill`, a restart of the service and of the computer, with another account that tried to take the port all the
   time; the flood and the waiting are tested without an installed service)
-- A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
-  network folder, stays behind, and the next one starts beside it. (used) If another program had the port before, the
+- A server process that has taken no connection for a minute is replaced. (used) One that is stuck in the kernel, for example
+  by a network folder, stays behind, and the next one starts beside it (used), up to twenty for each account. If another program had the port before, the
   service tries again every five seconds (used), and the main window says so. (read)
 - Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
-  30 seconds. The terminal is one of root then (used), and files can be reached too. (type check only)
+  30 seconds, with a terminal and the files of root. Only a desktop ends that, and not somebody who logs in at the text prompt.
+  (used)
 - A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
@@ -385,14 +471,20 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
   lets its owner in. (tested with an installed service)
-- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root (used), and when its loop has not
-  turned for five minutes. (read) Only `systemctl stop` ends it for longer.
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root and when its loop has not turned for
+  five minutes. Only `systemctl stop` ends it for longer. (used)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
+  The local sockets lie where only root can create something, and not in `/tmp`, where another account could take the name first
+  and keep the server from starting. (used: with a program of another account that takes these names all the time, also at the
+  start of the computer) Those of the service belong to the user of the desktop, so no other account can connect to
+  them. While sixteen of his
+  own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
+  Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
@@ -400,6 +492,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
   GNOME 48 on Debian 13 in a virtual machine)
+- Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
+  resolution, files and folders by copy and paste in both directions. (used in the same way)
+- "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
+  computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
+- Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
+- Whoever has taken over the server process can restart the computer in this way, as the owner can.
+- `sudo /usr/share/rustdesk/rustdesk-screen test` tells an owner in a few seconds whether a Wayland desktop can be shown and controlled with
+  his graphics card. (used in a virtual machine)
 - The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
@@ -410,15 +510,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
-  through the clipboard, GNOME 46 and 50, KDE.
-- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.
 - At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Without the service, the sockets lie in `/tmp/RustDesk-UID`. Another account that creates this folder first keeps the windows of
+  a viewer from working together. (read)
+- Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
+  sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
+  refuse such a message. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
@@ -429,36 +533,38 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 ## Windows
 
-**Works by reading and type check only.** Nothing of this has run.
+**Works.** What has been used on Windows 11 is listed under "What has been used". Unit tests ran there too, 580 of them, and pass, except two
+about the network that were corrected and have not run again. The rest of this list is read and compiled only.
 
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
   silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
 - The service holds the public port open for as long as it runs and gives every server process the same socket. A
   connection that comes while one is being replaced waits for the next, and no other program can take the port in
-  between. The socket itself is tested on Linux.
+  between. (used)
 - While the service does not run, a persistent reservation of Windows keeps the port for administrators, so no program
   takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
-- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. This needs a
+- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
+- The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
 
-**Open: all of it on a real Windows.** In this order:
+**Open.** In this order:
 
-1. Compile, link and install. Connect in both directions with Linux: picture, input, sound, clipboard with text, pictures and
-   files, file manager, terminal.
-2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
-3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
-4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
-   beside the setup, a change of the password, the token of the reserved port.
+1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
+2. Not tried yet: sound, the file manager, tunnels, camera, recording, several monitors and unplugging the last one, two Windows
+   computers with each other, Windows 10, and a real graphics card.
+3. Two builds from the same source, to compare them.
+4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+   setup.
 5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
    rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
    Magnifier and full-screen programs do to it.
@@ -469,7 +575,7 @@ Known limits:
   ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
 - If the service was killed and not stopped before somebody goes back to an older version, the reservation of the port
   stays and keeps that version out. An administrator removes it with
-  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`.
+  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`, with its own number for a chosen port.
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
@@ -491,8 +597,7 @@ Everything here is read only. A legitimate Apple computer is needed.
 - Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
   `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
   slow keeps the owner out like that. The check has to be given up instead. (read)
-- `scripts/fast check macos` checks the types of the whole program for macOS on Linux. Nothing is linked or run.
-- The iOS app does not compile: it is a viewer only, but the code takes the connection manager of a host along.
+- `scripts/fast check macos ios` checks the types of the whole program for both systems on Linux. Nothing is linked or run.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.
 - On iOS the stored settings are encrypted with a key from the Keychain and excluded from backups.
 
@@ -514,6 +619,11 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   from Linux: restart, update, a locked phone with a PIN, Stop over an update and a restart, the dimming, and a consent that was
   used after 8 minutes, although Android lets an unused one expire after five; changes were visible after 0.2 to 0.8 seconds.
   The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
+- *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
+  Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. A
+  file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again by itself,
+  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop
+  and in the middle of a change of the password: the former password was never valid again, and a stopped phone stayed stopped)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -532,21 +642,21 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
-- **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
-  to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
 - From version 36.1 on, the second release of Android 16, only a person at the phone can allow the fast capture: Android
   ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
   release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
   Without a screen lock it does not end. (read)
 - The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
-  without seeing them, which works. (used on 16) Whether typed digits reach it is not known. The viewer could draw the field.
+  without seeing them, which works. (used on 16) Typed digits do not reach it, because Android gives an accessibility service no
+  way to a window without a text field. (read) Its arrow keys do: the focus starts in the field and moves over the keys, the same
+  on 14 and 16. (tried by hand) So Input Control could enter typed digits that way and show how many there were.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
   Some makers end apps in ways of their own. (read)
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
-- Not tried yet: a consent that is used only hours later, and a restart, crashes and Stop on another version than Android 14.
+- Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
@@ -562,6 +672,9 @@ only by the service. (read, tested on Linux)
 - If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
   name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
+- On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
+  favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
+  everything in it goes with it.
 - A record in the log is one line of at most 16 KiB, and a value from the other computer takes at most 256 bytes of it. The
   logs of one program stay below about 130 MiB. (tested)
 - Other accounts cannot enter the directory of the logs on Linux and macOS, nor that of the settings on Linux. (the
@@ -571,6 +684,10 @@ only by the service. (read, tested on Linux)
 
 **Accepted.** Whoever reads that value can log in to this computer and to every other one with the same password. A symmetric
 password proof needs that. Use a different password for each computer.
+
+A phone keeps a second copy of that value where its PIN does not protect it, wrapped with a key of the Android key store, so that
+it can be reached before anybody has unlocked it. It goes with Stop and before a new password is stored, and is in no backup. Whoever can run programs of his
+own with the rights of the app or of the system on a stolen phone gets it without the PIN. The page asks for a password of its own.
 
 **Open.**
 
@@ -586,13 +703,13 @@ This is where a mistake is most likely. In order of who can reach them:
 | Who | Library | In front of it | State |
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
-| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
+| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested with random messages |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). The C code of VP8 has been read without finding one, except for threads and the assembler code. See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Windows programs | our `libs/clipboard/src/dropped_files.rs` (copied files) | the size of the clipboard's block | tested on Linux; its caller in C is only read |
-| Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
+| Programs, any side, and a peer | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux, the pictures also with damaged data; macOS read |
 | A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
 | A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
@@ -600,12 +717,14 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
-- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
-- The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git
-  dependencies or at our own copies (`arboard`, `enigo`, `libsodium-sys`, `nokhwa-bindings-linux`, `portable_pty`, `protobuf`,
-  `xterm`). Their upstreams have to be watched by hand. The reasons for each accepted advisory are in `deny.toml`.
+- `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
+  it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
+  what changed there. It does not look at the Java libraries of the Android app.
+- Rust 1.75 is three years old. The newest version of 81 of the 288 linked packages from crates.io needs a newer one, among
+  them `curve25519-dalek`, `rpassword`, `fuser`, `image` and the GTK bindings, so a hole that is found there could not be closed
+  quickly. The next step is Rust 1.99.1, which opens all of them; `scripts/online-fetch.sh --next-rust` stores it. Packages are
+  renewed only after it, one by one.
 
 **Accepted.** The decoders for video, sound and compression run inside of the viewer's process. A hole in one of them would give a
 hostile host the rights of the viewer. A process of its own for them existed and was removed because of its cost and complexity.
@@ -624,30 +743,37 @@ measured.
 **Works.**
 
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows, macOS
-  and Android, the bridge to Dart, and all Flutter tests. What needs a display, a second account or a sound server runs in a VM with
-  `--native-tests`, and so does what installs or starts the program ([`scripts/README.md`](scripts/README.md)).
+  and Android, the bridge to Dart, and all Flutter tests. `scripts/fast test` runs every test that needs no VM. What needs a display,
+  a second account or a sound server runs in a VM with `--native-tests`, and so does what installs or starts the program
+  ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
+- The Debian package names every library that its files load. The names exist in Ubuntu 22.04, 24.04 and 26.04 and in Debian 12
+  and 13 (compared with their package lists), and the build refuses a package that lacks one. The program needs glibc 2.27.
+- The Windows program needs nothing that Windows 10 and 11 do not have: the Visual C++ runtime is linked in (read from the files of
+  a build). The build refuses files that need it. The editions "N" have no camera until Media Foundation is installed.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
+- Each package has the licences of everything in it, in Rust, Dart, C, C++, Java and Kotlin, in one compressed file, and the About page
+  shows them. The build collects them from the sources that it compiles, and stops when a library has none.
 - Package versions grow with each release, so updates install and older ones are refused.
+- `scripts/release` makes a draft on GitHub from the finished packages, with their checksums and an honest text. It refuses a package that
+  was not built from a commit on master, or not twice where that is promised. (tested with a stand-in for GitHub, never used)
 
 **Open.**
 
-- **First.** The Windows build has not been started.
-- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
-  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
+- The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
+- No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
+  That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place
-  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
+  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`), and because the images with the compilers are not published. Others can make
+  images of their own, but nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
-- The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
-  places.
-- Some old tests (`scripts/run-*-tests.py`) cut functions out of the source and compile them against stand-ins, and nothing runs
-  them any more. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
-- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
-  packages that exist, with their checksums.
+- The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two
+  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)). `scripts/release` leaves out an app that is signed with the test key.
+- The VM launcher is still larger than what it does.
 
 ## Functions that are missing
 
@@ -657,7 +783,6 @@ if it does not make the program much larger or easier to attack.
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
-| A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
@@ -673,7 +798,7 @@ automatic updates, host-key fingerprints and one-time passwords.
 
 ## Accepted risks
 
-- Whoever has the password has the computer, as with SSH.
+- Whoever has the password has the computer, as with SSH. On Linux he is root while there is neither a desktop nor a login screen.
 - Whoever controls a computer can read its stored value for the password and what is typed on it, and a compromised remote computer
   sees what is on the clipboard of a viewer that is connected with the clipboard on.
 - A flood from the owner's own address, or more new addresses than the listener can answer, can delay a login.

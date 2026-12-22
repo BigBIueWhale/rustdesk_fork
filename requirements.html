@@ -120,13 +120,14 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <p class="t"><a class="id" href="#R-F5">R-F5</a> A picture that is never behind</p>
 <p>The picture and the reaction to input stay fresh for as long as the session lasts, on every combination of systems.</p>
 <ul>
-<li>After a slowdown, loss, jitter or a complete loss of the network, picture and reaction are as fresh as before within <strong>2.5 seconds</strong> after the network is as before. If the connection survived, it goes on; if it is gone, the viewer connects again by itself. Nobody has to reconnect, restart or refresh.</li>
+<li>After a slowdown, loss, jitter or a complete loss of the network, picture and reaction are as fresh as before within <strong>2.5 seconds</strong> after the network is as before. If the connection survived, it goes on; if not, the session goes on with another one (R-W2). Nobody has to reconnect, restart or refresh.</li>
 <li>Hours of use must not add delay. Over a session of many hours, the 95th and the 99th percentile of the age of the picture and of the reaction to input rise by at most 0.25 seconds while the network is healthy.</li>
 <li>Input that works while the picture stays behind is a fault, not a success.</li>
 <li>When nothing at all has come from the host for 3 seconds, the window says so, and that keys and clicks are not sent meanwhile. The host lets go of what a silent viewer holds down. Keys and clicks from before or during the silence must not be carried out later, because they were meant for something else.</li>
 <li>What is old is dropped, never queued: at each stage between the capture and the screen at most the newest picture waits. No periodic restart may hide a growing delay.</li>
 <li>A slow or silent viewer must not slow down the others.</li>
-<li>A viewer that lost its network gets its place back at once, also in privacy mode, in a terminal, and when all places are taken. The host recognises it by a random number that only this viewer knows, and only after its own observation that the old session is silent. So nobody can end the session of another one.</li>
+<li>If a session could not go on, because the host waited in vain or has started anew, the viewer logs in again by itself and gets its place at once, also in privacy mode, in a terminal, and when all places are taken. The host recognises it by a random number that only this viewer knows, and only after its own observation that the old session is silent. So nobody can end the session of another one.</li>
+<li>If all places are taken and a new session needs one, the session that has been silent for the longest time ends.</li>
 <li>When a display disappears, the session goes on with the others. When the capture stops, no picture from before is sent any more.</li>
 </ul>
 <p>This is measured from the capture to what the screen shows. Received packets, decoded frames or a frame rate prove nothing.</p>
@@ -295,10 +296,34 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <li>From then on both sides send what the type allows. In a tunnel, each frame after <code>PeerInfo</code> contains plain bytes of the forwarded TCP connection instead of a message, in both directions. Each forwarded TCP connection has a connection of its own.</li>
 <li>Video frames carry a number (<code>generation</code>). The viewer answers each one with a <code>VideoFrameReceipt</code> as soon as it has arrived, before it is decoded. The host sends no further video frame before that. Both sides must support version 1 of this rule for sessions with video.</li>
 <li>A side that announces <code>clipboard_parts_version</code> accepts large clips as a sequence of <code>ClipboardPart</code>. To others, a clip goes in one message or not at all.</li>
-<li>The host sends a <code>TestDelay</code> every second, and the viewer returns it. A viewer from which nothing has come for three such periods is silent (R-F5), until it has returned a <code>TestDelay</code> from after that. A session from which nothing has come for 30 seconds ends.</li>
+<li>The host sends a <code>TestDelay</code> every second, and the viewer returns it. A viewer from which nothing has come for three such periods is silent (R-F5), until it has returned a <code>TestDelay</code> from after that. A session from which nothing has come for 30 seconds ends, or for 5 minutes if it has files or a terminal and can go on (R-W2).</li>
 <li>Whoever ends a session says why with <code>CloseReason</code>.</li>
 </ol>
 <p>Fields that a side does not know are skipped. A peer of another version of this fork is served as far as both know the same parts, and gets an error in words where that is not possible.</p>
+</section>
+<section class="req" id="R-W2">
+<p class="t"><a class="id" href="#R-W2">R-W2</a> A session that outlives its connection</p>
+<p>TCP notices late that the network is back, and never if an address has changed. So a session must be able to go on with another connection. Privacy mode, calls, recordings, files, the clipboard, terminals and tunnels notice nothing of it.</p>
+<ul>
+<li><strong>Agreement.</strong> The viewer offers it with <code>can_move</code> in its <code>LoginRequest</code>, and the host accepts with <code>can_move</code> in the <code>LoginResponse</code>. After that answer, every frame of the host begins with one byte for its form. So do those of the viewer after a frame with the single byte 6. The forms, with numbers in big-endian order:
+<table>
+<tr><th>Form</th><th>Then</th><th>Meaning</th></tr>
+<tr><td>0</td><td>message</td><td>A message with a number. Each side counts those that it sends, from 1.</td></tr>
+<tr><td>1</td><td>message</td><td>A message without a number: pictures, sound, their receipts and requests, <code>TestDelay</code>, the pointer.</td></tr>
+<tr><td>2</td><td>count (8)</td><td>So many messages with a number have been received.</td></tr>
+<tr><td>3</td><td>id (16), generation (4), count (8), proof (32)</td><td>The viewer asks to continue a session here.</td></tr>
+<tr><td>4</td><td>count (8), proof (32)</td><td>The host agrees.</td></tr>
+<tr><td>5</td><td>0 or 1</td><td>It refuses. 1: somebody has ended the session there on purpose.</td></tr>
+<tr><td>6</td><td></td><td>See above.</td></tr>
+</table></li>
+<li><strong>Keeping.</strong> Each side keeps the messages with a number until the other one has reported them, and reports at least every 100 milliseconds or 64 KB. All sessions of a program together keep a bounded amount. A file or a tunnel waits at the bound; nothing is dropped, and the ability to go on is not lost. Only sound is dropped when the network is slower than it.</li>
+<li><strong>Tunnels.</strong> A message in a tunnel has at most 1 MB, and a side has at most 8 MB and one message unconfirmed there. The other side always reads that much, even if its program takes nothing. Otherwise it would not see what is confirmed behind it, and two programs that both write first would wait for each other.</li>
+<li><strong>Looking.</strong> When nothing has arrived for 3 seconds, in a tunnel for 8, the viewer opens a new connection every half second and does the exchange of section 10 on it. If the old connection speaks first, nothing has happened. No session moves while the network is healthy. The longer the computer is away, the less often it tries. All sessions with the same password to the same computer prove it one after the other until the first answer, so a changed password costs them one mistake.</li>
+<li><strong>Asking.</strong> On the new connection the viewer sends form 3 instead of a <code>LoginRequest</code>, and from that moment it takes nothing more from the old one. When the host agrees, it closes the old connection first. Then both send again what the other one has not received, in the same order. So everything arrives once. The host begins its pictures anew. A host that cannot say at once whether it goes on closes the connection without an answer, and the viewer asks again.</li>
+<li><strong>Who may.</strong> Both sides derive a secret from the keys of the first connection, and never send it. With <code>H(k, m)</code> = HMAC-SHA-256 and the two keys of a connection, the smaller one first: <code>K</code> = <code>H(32 zero bytes, both keys)</code>, <code>secret</code> = <code>H(K, "rustdesk moving session")</code> from the first connection, <code>channel</code> = <code>H(K, "rustdesk channel")</code> from the new one. The id is the first 16 bytes of <code>H(secret, "id")</code>. The proof is <code>H(secret, role ‖ channel ‖ generation ‖ type ‖ count)</code>, with <code>v</code> or <code>h</code> as the role, and the type as one byte: 0 control, 1 camera, 2 files, 3 terminal, 4 tunnel. So neither a recording nor another computer with the same password can continue a session or get what was meant for it.</li>
+<li><strong>What a peer can name.</strong> A count must not be below the last one reported, nor above what was sent. The generation must be higher than every one before. Anything else ends the attempt and leaves the session as it is. A count selects whole messages only, never a place in the memory.</li>
+<li><strong>When not.</strong> After a change of the password, after the session was ended at the host, and after a restart of the host, nothing goes on. The host checks the password and agrees under one lock. It waits 30 seconds for a viewer that controls it or sees a camera, and 5 minutes for files, terminals and tunnels.</li>
+</ul>
 </section>
 <section class="req" id="R-S7a">
 <p class="t"><a class="id" href="#R-S7a">R-S7a</a> Limits after the login</p>
@@ -446,6 +471,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <p class="t"><a class="id" href="#R-D7a">R-D7a</a> <a class="id" href="#R-S11hq" id="R-S11hq">R-S11hq</a> A phone as host</p>
 <ul>
 <li>A service in the foreground keeps the phone reachable. It is independent of the windows of the app, and swiping them away does not end it. It comes back after a restart, a crash and an update as far as Android allows, and tries that without an end.</li>
+<li>After a restart, the phone can be controlled before anybody has entered its PIN, so that the owner can enter it from afar. Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. For that, one value lies where the PIN does not protect it: the one with which the phone checks its password, wrapped with a key of the Android key store. It goes before a new password is stored and with Stop, so that no loss of power brings a former password or a stopped phone back. The settings, the passwords for other computers and everything else stay closed. The app says that such a phone should have a password of its own.</li>
 <li>The app shows whether the phone can really be reached and, if not, why. Stop ends everything and is always offered while something runs. It holds until a person starts the service again, also over a restart and an update.</li>
 <li>The screen is shown through the screen capture of Android and controlled through its accessibility service. A person at the phone allows both. While Android gives no capture, the accessibility service also shows the screen, with fewer pictures and without sound, so that a restart, a crash or a locked screen does not keep the owner out. A consent is kept for as long as Android lets it.</li>
 <li>The owner who is logged in may answer every question that Android lets him answer. What Android keeps for a person at the phone, the program does not get around, and the app says so.</li>

@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "रिमोट डिवाइस रीस्टार्ट करें"),
         ("Are you sure you want to restart", "क्या आप वाकई रीस्टार्ट करना चाहते हैं?"),
         ("Restarting remote device", "रिमोट डिवाइस रीस्टार्ट हो रहा है"),
-        ("remote_restarting_tip", "रिमोट डिवाइस रीस्टार्ट हो रहा है, कृपया प्रतीक्षा करें..."),
         ("Copied", "कॉपी किया गया"),
         ("Exit Fullscreen", "फुलस्क्रीन से बाहर निकलें"),
         ("Fullscreen", "फुलस्क्रीन"),

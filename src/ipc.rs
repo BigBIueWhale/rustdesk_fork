@@ -1,5 +1,8 @@
 #[path = "ipc/auth.rs"]
 mod ipc_auth;
+#[cfg(all(target_os = "linux", test))]
+#[path = "ipc/windows_service_protocol_tests.rs"]
+mod windows_service_protocol_tests;
 #[path = "ipc/framed.rs"]
 mod framed;
 #[cfg(any(windows, test))]
@@ -33,6 +36,9 @@ pub use main_config::MainConfigKey;
 #[cfg(target_os = "linux")]
 #[path = "ipc/recording_policy.rs"]
 pub(crate) mod recording_policy;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[path = "ipc/public_port.rs"]
+pub(crate) mod public_port;
 
 use crate::common::is_service_owned_server_process;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -102,7 +108,7 @@ use ipc_auth::{
 };
 #[cfg(windows)]
 pub(crate) use ipc_auth::{
-    authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
+    current_process_is_administrator, authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
     authorize_windows_service_control_requester, authorize_windows_service_credential_requester,
     ensure_windows_ipc_server_matches_current, ensure_windows_service_main_server_pid,
     preauthorize_windows_sensitive_pipe_client, windows_ipc_admits_logged_on_user,
@@ -154,6 +160,8 @@ type ServiceIpcRequesterAuthorization = ipc_auth::ServiceScopedIpcAuthorization;
 type ServiceIpcRequesterAuthorization = ();
 #[cfg(target_os = "linux")]
 use ipc_fs::{prepare_ipc_listener_bind, probe_existing_listener};
+#[cfg(target_os = "linux")]
+pub(crate) use ipc_fs::{let_user_connect_to_service, make_folder_for_server};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ipc_fs::ensure_secure_ipc_parent_dir;
 #[cfg(target_os = "macos")]
@@ -161,7 +169,11 @@ use ipc_fs::{
     check_existing_listener, scrub_secure_ipc_parent_dir,
     should_scrub_parent_entries_after_listener_check,
 };
-use parity_tokio_ipc::{Connection as Conn, ConnectionClient as ConnClient};
+use parity_tokio_ipc::ConnectionClient as ConnClient;
+#[cfg(not(target_os = "linux"))]
+use parity_tokio_ipc::Connection as Conn;
+#[cfg(target_os = "linux")]
+use tokio::net::UnixStream as Conn;
 #[cfg(not(windows))]
 use parity_tokio_ipc::{Endpoint, Incoming, SecurityAttributes};
 use serde_derive::{Deserialize, Serialize};
@@ -271,6 +283,8 @@ static SERVICE_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLo
 /// password that nobody answers, and an intruder must not keep the owner from changing his.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static ROOT_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static ROOT_SERVICE_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 const SERVICE_CREDENTIAL_IPC_TRANSACTION_BUDGET: usize = 2;
 #[cfg(target_os = "macos")]
@@ -743,8 +757,12 @@ where
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn try_acquire_service_ipc_transaction_slot() -> Option<OwnedSemaphorePermit> {
-    let semaphore = SERVICE_IPC_TRANSACTION_SLOTS
+fn try_acquire_service_ipc_transaction_slot(peer_uid: Option<u32>) -> Option<OwnedSemaphorePermit> {
+    let slots = match peer_uid {
+        Some(0) => &ROOT_SERVICE_IPC_TRANSACTION_SLOTS,
+        _ => &SERVICE_IPC_TRANSACTION_SLOTS,
+    };
+    let semaphore = slots
         .get_or_init(|| Arc::new(Semaphore::new(SERVICE_IPC_TRANSACTION_BUDGET)))
         .clone();
     match semaphore.try_acquire_owned() {
@@ -1970,6 +1988,10 @@ impl CmAuthConnType {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum ServiceIpcRequest {
     LivenessProbe {},
+    PublicPort {},
+    SetPublicPort { port: u16 },
+    #[cfg(not(target_os = "windows"))]
+    LoginOnPublicPort { port: u16 },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting {},
     #[cfg(target_os = "linux")]
@@ -1987,6 +2009,8 @@ pub(crate) enum ServiceIpcRequest {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum ServiceIpcResponse {
     Liveness {},
+    PublicPort(public_port::Report),
+    PublicPortSet { outcome: crate::public_port_change::PublicPortChange },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting(crate::incoming_recording_status::IncomingRecordingSetting),
     #[cfg(target_os = "linux")]
@@ -2037,7 +2061,7 @@ impl DesktopUrlIpcRequest {
     }
 }
 
-fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
+pub(crate) fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
     if url.is_empty() || url.len() > DESKTOP_URL_IPC_MAX_LINK_BYTES {
         bail!("desktop URL IPC link is empty or oversized");
     }
@@ -2644,6 +2668,9 @@ pub enum MainIpcRequest {
         operation_id: String,
     },
     SetOption(MainStatusOption),
+    SetPublicPort {
+        port: u16,
+    },
     ValidateCmConnection {
         id: i32,
         conn_type: CmAuthConnType,
@@ -2674,6 +2701,9 @@ pub enum MainIpcResponse {
     OptionSet {
         result: IpcMutationResult,
         effective: Option<MainStatusOption>,
+    },
+    PublicPortSet {
+        outcome: crate::public_port_change::PublicPortChange,
     },
     RequestFailed(IpcMutationResult),
     CmConnectionValidation(CmConnectionAuthority),
@@ -2764,8 +2794,16 @@ fn windows_ipc_owner(postfix: &str, main_is_service_owned: bool) -> WindowsIpcOw
 /// Windows lets only administrators and LocalSystem create pipe names below this prefix. Who may
 /// connect is still decided by each pipe's own ACL.
 #[cfg(any(target_os = "windows", test))]
+const WINDOWS_ADMINISTRATORS_PIPES: &str = r"\\.\pipe\ProtectedPrefix\Administrators\";
+
+#[cfg(any(target_os = "windows", test))]
 fn windows_service_pipe_path(app_name: &str, postfix: &str) -> String {
-    format!(r"\\.\pipe\ProtectedPrefix\Administrators\{app_name}\query{postfix}")
+    format!(r"{WINDOWS_ADMINISTRATORS_PIPES}{app_name}\query{postfix}")
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_service_pipe(path: &str) -> bool {
+    path.starts_with(WINDOWS_ADMINISTRATORS_PIPES)
 }
 
 #[cfg(target_os = "windows")]
@@ -2934,8 +2972,14 @@ async fn run_desktop_ipc(
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::main(flavor = "current_thread")]
-pub(crate) async fn start_linux_service_ipc_with_readiness(
+pub(crate) fn start_linux_service_ipc_with_readiness(
+    startup: std::sync::mpsc::SyncSender<Result<(), String>>,
+) -> ResultType<()> {
+    crate::platform::linux::block_on_without_waits(serve_linux_service_ipc(startup))?
+}
+
+#[cfg(target_os = "linux")]
+async fn serve_linux_service_ipc(
     startup: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> ResultType<()> {
     let listeners = match prepare_service_ipc(crate::POSTFIX_SERVICE).await {
@@ -3326,20 +3370,24 @@ async fn check_linux_service_peer<S: Send + 'static, T: Send + 'static>(
         + Send
         + 'static,
 ) -> Option<(S, T)> {
-    let checked = tokio::task::spawn_blocking(move || -> ResultType<(S, T)> {
+    let checked = tokio::task::spawn_blocking(move || {
         let shutdown = crate::server::shutdown_token();
         let cancelled = || shutdown.is_cancelled();
         let mut lookup =
             hbb_common::platform::linux::LoginctlLookup::new(deadline, &cancelled);
-        lookup.check_pending()?;
-        let peer = check(&stream, &mut lookup)?;
-        lookup.check_pending()?;
-        Ok((stream, peer))
+        let peer = (|| -> ResultType<T> {
+            lookup.check_pending()?;
+            let peer = check(&stream, &mut lookup)?;
+            lookup.check_pending()?;
+            Ok(peer)
+        })();
+        // It is closed on the other thread, which nobody can let wait.
+        (stream, peer)
     })
     .await;
     match checked {
-        Ok(Ok(checked)) => Some(checked),
-        Ok(Err(err)) => {
+        Ok((stream, Ok(peer))) => Some((stream, peer)),
+        Ok((_stream, Err(err))) => {
             log::warn!("Rejected Linux service IPC peer: {err}");
             None
         }
@@ -3608,7 +3656,7 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                         continue;
                     }
                     let stream = Connection::new_protected_service(stream);
-                    let Some(permit) = try_acquire_service_ipc_transaction_slot() else {
+                    let Some(permit) = try_acquire_service_ipc_transaction_slot(stream.peer_uid()) else {
                         continue;
                     };
                     #[cfg(target_os = "linux")]
@@ -3987,6 +4035,10 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::DirectListenerBound {} => {
                     Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
+                // The server of a service does not know the port.
+                MainConfigKey::PublicPort {} => (MainIpcAuthority::for_current_process()
+                    == MainIpcAuthority::UserOwned)
+                    .then(public_port::state_of_this_server),
             };
             if value
                 .as_ref()
@@ -4026,6 +4078,16 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 PasswordMutationKind::UserOwned
             };
             MainIpcResponse::PasswordMutation(password_mutations().status(&operation_id, kind))
+        }
+        MainIpcRequest::SetPublicPort { port } => {
+            // The port of a service is for an administrator to choose (`public_port`).
+            let is_own = MainIpcAuthority::for_current_process() == MainIpcAuthority::UserOwned;
+            let outcome = if is_own && port != 0 {
+                crate::direct_service::door::ask_for(port).await
+            } else {
+                crate::public_port_change::PublicPortChange::Denied
+            };
+            MainIpcResponse::PublicPortSet { outcome }
         }
         MainIpcRequest::SetOption(value) => {
             if !MainIpcAuthority::for_current_process().allows_main_channel_option_write(value.key)
@@ -4485,7 +4547,9 @@ async fn handle_windows_service_control_transaction(
 pub struct IpcListener {
     #[cfg(windows)]
     incoming: crate::platform::windows::WindowsIpcListener,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    incoming: tokio::net::UnixListener,
+    #[cfg(not(any(windows, target_os = "linux")))]
     incoming: Incoming,
     retry_after: Option<tokio::time::Instant>,
 }
@@ -4497,7 +4561,9 @@ impl IpcListener {
         }
         #[cfg(windows)]
         let result = Some(self.incoming.next().await);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let result = Some(self.incoming.accept().await.map(|(stream, _)| stream));
+        #[cfg(not(any(windows, target_os = "linux")))]
         let result = self.incoming.next().await;
         // Preserve the deadline across select cancellation. Persistent accept
         // errors must not spin, and another listener must remain independently ready.
@@ -4558,18 +4624,24 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
         scrub_secure_ipc_parent_dir(&path, postfix)?;
     }
     #[cfg(target_os = "linux")]
-    let mut endpoint = Endpoint::new(bind.path().to_owned());
+    let bound = tokio::net::UnixListener::bind(bind.path());
     #[cfg(not(target_os = "linux"))]
-    let mut endpoint = Endpoint::new(path.clone());
-    let attr = SecurityAttributes::allow_everyone_create().map_err(|err| {
-        log::error!("Failed to set ipc{} security: {}", postfix, err);
-        hbb_common::anyhow::Error::from(err)
-    })?;
-    endpoint.set_security_attributes(attr);
-    match endpoint.incoming() {
+    let bound = {
+        let mut endpoint = Endpoint::new(path.clone());
+        let attr = SecurityAttributes::allow_everyone_create().map_err(|err| {
+            log::error!("Failed to set ipc{} security: {}", postfix, err);
+            hbb_common::anyhow::Error::from(err)
+        })?;
+        endpoint.set_security_attributes(attr);
+        endpoint.incoming()
+    };
+    match bound {
         Ok(incoming) => {
             #[cfg(target_os = "linux")]
-            bind.finish()?;
+            {
+                crate::platform::linux::refuse_descriptors(std::os::fd::AsFd::as_fd(&incoming));
+                bind.finish()?;
+            }
             #[cfg(target_os = "macos")]
             {
                 // Some IPC sockets are intentionally world-connectable
@@ -4757,6 +4829,7 @@ pub(crate) async fn connect_authenticated_windows_cm(
 enum LinuxServiceAction {
     SetUnattendedPassword,
     SetIncomingRecording,
+    SetPublicPort { port: u16 },
 }
 
 #[cfg(target_os = "linux")]
@@ -4765,6 +4838,7 @@ impl LinuxServiceAction {
         match self {
             Self::SetUnattendedPassword => "com.carriez.RustDesk.set-unattended-password",
             Self::SetIncomingRecording => "com.carriez.RustDesk.set-incoming-recording",
+            Self::SetPublicPort { .. } => "com.carriez.RustDesk.set-public-port",
         }
     }
 }
@@ -4845,7 +4919,12 @@ fn linux_pkcheck_authorizes_service_action(
         .arg(action.polkit_id())
         .arg("--process")
         .arg(&subject)
-        .arg("--allow-user-interaction")
+        .arg("--allow-user-interaction");
+    if let LinuxServiceAction::SetPublicPort { port } = action {
+        // The question names it.
+        command.args(["--detail", "port", &port.to_string()]);
+    }
+    command
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -4990,21 +5069,28 @@ async fn update_linux_service_child() -> ResultType<()> {
 /// out, and without a password that can be read, nobody gets in.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_linux_service_child_state(
+    was_of_root: bool,
 ) -> ResultType<crate::platform::linux::ServiceChildState> {
     let record_incoming = Config::read_incoming_recording_enabled().unwrap_or_else(|err| {
         log::error!("The recording setting cannot be read, so nothing is recorded: {err}");
         false
     });
-    let prs = service_owned_runtime_prs_replica("Linux").map_or_else(
-        |err| {
-            log::error!("The stored password cannot be read, set it again: {err}");
-            SensitivePassword::new(String::new())
-        },
-        |replica| replica.value,
-    );
+    let is_former = Config::has_former_passwords();
+    let prs = if is_former && !was_of_root {
+        SensitivePassword::new(String::new())
+    } else {
+        service_owned_runtime_prs_replica("Linux").map_or_else(
+            |err| {
+                log::error!("The stored password cannot be read, set it again: {err}");
+                SensitivePassword::new(String::new())
+            },
+            |replica| replica.value,
+        )
+    };
     Ok(crate::platform::linux::ServiceChildState {
         prs,
         record_incoming,
+        is_former,
     })
 }
 
@@ -5014,7 +5100,10 @@ pub(crate) fn follow_linux_service() -> ResultType<()> {
     crate::platform::linux::follow_supervisor(|state| {
         // The setting goes first: a session with the new password already finds it.
         recording_policy::install_for_server(state.record_incoming);
-        ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        crate::direct_service::note_former_password(state.is_former);
+        if !state.is_former || !state.prs.as_str().is_empty() {
+            ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        }
         Ok(())
     })
 }
@@ -5925,7 +6014,17 @@ async fn handle_service_request(
     stream: &mut Connection,
     _authorization: ServiceIpcRequesterAuthorization,
 ) {
+    if let Some(answer) = public_port::answer(stream, &request).await {
+        let sent = stream.send_service_response_timeout(&answer, SERVICE_IPC_REQUEST_TIMEOUT_MS);
+        if let Err(err) = sent.await {
+            log::debug!("Failed to answer a request about the public port: {err}");
+        }
+        return;
+    }
     match request {
+        ServiceIpcRequest::PublicPort {}
+        | ServiceIpcRequest::SetPublicPort { .. }
+        | ServiceIpcRequest::LoginOnPublicPort { .. } => {}
         #[cfg(target_os = "linux")]
         ServiceIpcRequest::IncomingRecordingSetting {} => {
             let response = recording_policy::read_service_setting().await;
@@ -6030,7 +6129,7 @@ async fn connect_with_path(
     #[cfg(windows)]
     {
         let client = timeout(ms_timeout, connect_windows_named_pipe(path)).await??;
-        ensure_windows_ipc_server_matches_current(&client, postfix)?;
+        ensure_windows_ipc_server_matches_current(&client, path, postfix)?;
         let mut connection = if config::is_service_ipc_postfix(postfix)
             || postfix == WINDOWS_SERVICE_CREDENTIAL_IPC_POSTFIX
             || postfix == WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX
@@ -6796,7 +6895,7 @@ where
     ) -> ResultType<Option<WindowsServiceSasIpcResponse>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_credential_request_timeout(
         &mut self,
         request: &WindowsServiceCredentialRequest,
@@ -6804,14 +6903,14 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(request, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_credential_request_timeout(
         &mut self,
         ms_timeout: u64,
     ) -> ResultType<Option<WindowsServiceCredentialRequest>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_credential_response_timeout(
         &mut self,
         response: &WindowsServiceCredentialResponse,
@@ -6819,14 +6918,14 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(response, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_credential_response_timeout(
         &mut self,
         ms_timeout: u64,
     ) -> ResultType<Option<WindowsServiceCredentialResponse>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_control_request_timeout(
         &mut self,
         request: &WindowsServiceControlRequest,
@@ -6834,14 +6933,14 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(request, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_control_request_timeout(
         &mut self,
         ms_timeout: u64,
     ) -> ResultType<Option<WindowsServiceControlRequest>> {
         Ok(timeout(ms_timeout, self.next_json()).await??)
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn send_windows_service_control_response_timeout(
         &mut self,
         response: &WindowsServiceControlResponse,
@@ -6849,7 +6948,7 @@ where
     ) -> ResultType<()> {
         self.send_json_timeout(response, ms_timeout).await
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", all(target_os = "linux", test)))]
     async fn next_windows_service_control_response_timeout(
         &mut self,
         ms_timeout: u64,
@@ -6997,6 +7096,9 @@ async fn get_config_async(name: &str, ms_timeout: u64) -> ResultType<Option<Stri
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+const PUBLIC_PORT_CONFIG_NAME: &str = "public-port";
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn main_config_key(name: &str) -> Option<MainConfigKey> {
     match name {
         "permanent-password-set" => Some(MainConfigKey::PermanentPasswordSet {}),
@@ -7007,6 +7109,7 @@ fn main_config_key(name: &str) -> Option<MainConfigKey> {
         "hide_cm" => Some(MainConfigKey::HideConnectionManager {}),
         "voice-call-input" => Some(MainConfigKey::VoiceCallInput {}),
         "direct-listener-bound" => Some(MainConfigKey::DirectListenerBound {}),
+        PUBLIC_PORT_CONFIG_NAME => Some(MainConfigKey::PublicPort {}),
         _ => None,
     }
 }
@@ -7283,6 +7386,7 @@ pub fn get_direct_listener_state() -> &'static str {
     match get_config("direct-listener-bound") {
         Ok(Some(state)) if state == "true" => "true",
         Ok(Some(state)) if state == "port-in-use" => "port-in-use",
+        Ok(Some(state)) if state == "former-password" => "former-password",
         _ => "false",
     }
 }
@@ -7393,6 +7497,16 @@ fn set_service_owned_unattended_password_sensitive(
     set_service_owned_unattended_password_with_ack(v)
 }
 
+/// Says at once what the service would refuse.
+#[cfg(target_os = "windows")]
+pub(crate) fn ensure_windows_service_password_rights() -> ResultType<()> {
+    crate::platform::windows::require_current_exe_is_fixed_service_runtime()?;
+    if !current_process_is_administrator()? {
+        bail!("Only an administrator may change this password. Start the program as administrator.");
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 fn set_windows_service_owned_unattended_password(
     v: SensitivePassword,
@@ -7403,7 +7517,7 @@ fn set_windows_service_owned_unattended_password(
     // otherwise a server-side pre-admission disconnect can become an
     // indeterminate buffered-pipe write and enter the admitted-operation
     // recovery loop even though this image can never be authorized.
-    crate::platform::windows::require_current_exe_is_fixed_service_runtime()?;
+    ensure_windows_service_password_rights()?;
     set_windows_service_owned_unattended_password_with_ack(v)
 }
 
@@ -10131,6 +10245,9 @@ mod test {
         let original = std::fs::read(&file).unwrap();
         let parent = file.parent().unwrap();
         let socket_path = root.join("request.sock").to_str().unwrap().to_owned();
+        #[cfg(target_os = "linux")]
+        let mut incoming = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        #[cfg(not(target_os = "linux"))]
         let mut incoming = Endpoint::new(socket_path.clone()).incoming().unwrap();
 
         fn frame(payload: Vec<u8>) -> Bytes {
@@ -10142,15 +10259,19 @@ mod test {
         }
 
         async fn transact(
-            incoming: &mut Incoming,
+            #[cfg(target_os = "linux")] incoming: &mut tokio::net::UnixListener,
+            #[cfg(not(target_os = "linux"))] incoming: &mut Incoming,
             socket_path: &str,
             frame: Bytes,
         ) -> Option<MainIpcResponse> {
             use hbb_common::tokio::io::AsyncWriteExt;
             timeout(5_000, async {
-                let (accepted, client) = tokio::join!(
-                    incoming.next(), Endpoint::connect(socket_path.to_owned()),
-                );
+                #[cfg(target_os = "linux")]
+                let accept = async { Some(incoming.accept().await.map(|(stream, _)| stream)) };
+                #[cfg(not(target_os = "linux"))]
+                let accept = incoming.next();
+                let (accepted, client) =
+                    tokio::join!(accept, Endpoint::connect(socket_path.to_owned()));
                 let stream = Connection::new_main(accepted.unwrap().unwrap());
                 assert_eq!(stream.peer_uid(), Some(unsafe { libc::geteuid() }));
                 let permit = try_acquire_main_ipc_transaction_slot(&stream).unwrap();

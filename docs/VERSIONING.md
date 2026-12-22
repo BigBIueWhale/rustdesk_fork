@@ -9,7 +9,7 @@ There are two version numbers.
 
 The first part of `FORK_VERSION` is always the version in `Cargo.toml`. The number behind `hardened` grows by one with each release and
 starts at 1 again when the fork moves to a newer version of the original. `CHANGELOG.md` has a heading for each release, the newest first;
-the build refuses a gap, a wrong date or another order.
+`scripts/release` refuses a gap or a wrong date.
 
 ## Package versions
 
@@ -20,7 +20,7 @@ A package manager decides by a version of its own whether a package is an update
 | --- | --- | --- |
 | Debian | the release itself, `1.4.7-hardened.7` | A version with a revision [sorts after](https://manpages.debian.org/bookworm/dpkg-dev/deb-version.7.en.html) the same one without. |
 | MSI, `ProductVersion` | `<major>.<minor>.<patch × 1000 + N>`, `1.4.7007` | Windows Installer [compares only three fields](https://learn.microsoft.com/en-us/windows/win32/msi/productversion), up to 255, 255 and 65535. |
-| MSI, `ProductCode` | a UUID made of the name and `ProductVersion` | An update [needs a new one](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). |
+| MSI, `ProductCode` | a UUID made of the name, `ProductVersion` and the files of the program | An update [needs a new one](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). |
 | Android, `versionCode` | the digits `M mm pp A NNN`, `104072007` | [At most 2100000000](https://developer.android.com/studio/publish/versioning). `A` is 2 for arm64 and 4 for x86_64. |
 
 This works up to major 20, minor 99, patch 64 and N 999; the scripts refuse more. The number after `+` in `flutter/pubspec.yaml` is a part of
@@ -50,6 +50,9 @@ original, because Windows Installer finds another product only by that, and has 
 
 To go back on purpose, uninstall first. On Debian and Windows the password stays, on Android everything is deleted.
 
+Releases before `hardened.7` know no [port of your own](DEPLOYMENT.md#another-port). They listen on 21118 again, so let that in at the
+firewall before you go back from afar.
+
 Two builds with the same `FORK_VERSION` are the same release for every package manager. On Windows the second one fails with error 1638, so
 uninstall the first when you try builds.
 
@@ -57,10 +60,13 @@ uninstall the first when you try builds.
 
 1. Finish the source. [HARDENING_STATUS.md](../HARDENING_STATUS.md) must be true, and nothing marked **first** may be open for a system
    that gets a package.
-2. Look up known holes in the libraries: `scripts/audit.sh`, `scripts/dart-audit.sh` and [NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md).
+2. Look up known holes in the libraries: `scripts/known-holes`, the Java libraries of the Android app by hand, and
+   [NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md).
 3. Raise `FORK_VERSION` and add the heading with today's date to `CHANGELOG.md`.
 4. Run `scripts/fast check` and the tests, commit, and push.
-5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk` for Android.
+5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk --final-key` for Android.
 6. Install the finished packages in test computers and use them.
-7. Give the checksums to the people who will install them, on another way than the packages
+7. `scripts/release` checks the packages and shows the text of the release and the checksums. `scripts/release --draft` puts the same on
+   GitHub as a draft, which only the owner sees. Read it there. The button *Publish release* publishes it and makes the tag.
+8. Give the checksums to the people who will install them, on another way than the packages
    ([RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md)).

@@ -1,13 +1,11 @@
-# R-R3 / R-A7: the Rust advisory policy. scripts/audit.sh runs cargo-audit and cargo-deny offline against
-# the RustSec snapshot pinned in scripts/pins.env and derives both ignore lists from this file.
+# The known holes in Rust packages that we accept. scripts/known-holes compares this file with those that are known today.
 #
 # Fix an advisory by updating or removing the crate where Rust 1.75 (R-B5a) allows it. Otherwise accept it
 # here, with a reason that says who uses the crate and why the defect does not reach us. Delete an entry when
 # its advisory is withdrawn or its crate leaves Cargo.lock.
 #
-# cargo-audit and cargo-deny know only RustSec, so an advisory that only GitHub has stands in a comment.
-# scripts/known-holes compares this file with the holes that are known today. For Git dependencies and our own copies it
-# says how far their origin has moved on. docs/NATIVE-CODEC-WATCH.md covers the libraries in C.
+# cargo-deny reads this file too. It knows only RustSec, so an advisory that only GitHub has stands in a comment.
+# docs/NATIVE-CODEC-WATCH.md covers the libraries in C.
 
 [advisories]
 db-urls = ["https://github.com/RustSec/advisory-db"]
@@ -36,7 +34,7 @@ ignore = [
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: the names of zbus 3; see zvariant, RUSTSEC-2026-0370." },
   { id = "RUSTSEC-2026-0221", reason = "event-listener lets a tag cross threads through its StackSlot. Only zbus 3 brings it, which we do not compile; see RUSTSEC-2026-0370." },
   { id = "RUSTSEC-2024-0384", reason = "instant is std::time::Instant on every target that we build. tao uses it; fastrand 1 (under zbus 3) does so only on wasm32." },
-  { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the whiteboard and for window titles on Wayland. No font comes from a peer." },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the names on the whiteboard. No font comes from a peer." },
   { id = "RUSTSEC-2025-0075", reason = "unic-char-range: Unicode tables for piet, which only the macOS whiteboard uses." },
   { id = "RUSTSEC-2025-0080", reason = "unic-common: Unicode tables for piet, which only the macOS whiteboard uses." },
   { id = "RUSTSEC-2025-0081", reason = "unic-char-property: Unicode tables for piet, which only the macOS whiteboard uses." },

@@ -8,7 +8,7 @@
 use crate::{
     admit_peer_message, copied_files, dropped_files,
     exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
-    paste_names::adapt_descriptor_names,
+    paste_names::{adapt_descriptor_names, ToldNames},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE,
@@ -545,6 +545,10 @@ pub struct _cliprdr_client_context {
 extern "C" {
     pub(crate) fn init_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn uninit_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
+    pub(crate) fn announce_cliprdr_files(
+        context: *mut CliprdrClientContext,
+        connID: UINT32,
+    ) -> BOOL;
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
     pub(crate) fn release_cliprdr_files(context: *mut CliprdrClientContext, connID: UINT32);
 }
@@ -630,6 +634,13 @@ impl CliprdrServiceContext for CliprdrClientContext {
         Ok(empty_clipboard(self, conn_id))
     }
 
+    fn announce_files(&mut self, conn_id: i32) -> Result<(), CliprdrError> {
+        match unsafe { announce_cliprdr_files(self, conn_id as u32) } {
+            FALSE => Err(CliprdrError::ClipboardInternalError),
+            _ => Ok(()),
+        }
+    }
+
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError> {
         let ret = server_clip_file(self, conn_id, msg);
         ret_to_result(ret)
@@ -639,6 +650,7 @@ impl CliprdrServiceContext for CliprdrClientContext {
 
     fn release_files(&mut self, conn_id: i32) {
         LEFT_OUT.lock().unwrap().remove(&conn_id);
+        TOLD_NAMES.lock().unwrap().forget(conn_id);
         unsafe { release_cliprdr_files(self, conn_id as u32) }
     }
 }
@@ -647,6 +659,7 @@ lazy_static::lazy_static! {
     /// What is not in the list that a connection was sent, and whether that list has a file, until its user has
     /// been told.
     static ref LEFT_OUT: Mutex<HashMap<i32, (LeftOut, bool)>> = Default::default();
+    static ref TOLD_NAMES: Mutex<ToldNames> = Default::default();
 }
 
 /// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
@@ -814,6 +827,7 @@ pub fn server_clip_file(
                     name == FILE_GROUP_DESCRIPTOR_FORMAT || name == FILE_CONTENTS_FORMAT
                 })
                 .collect();
+            TOLD_NAMES.lock().unwrap().forget(conn_id);
             send_data_exclude(conn_id as _, ClipboardFile::TryEmpty);
             ret = server_format_list(context, conn_id, format_list);
             log::debug!(
@@ -853,12 +867,16 @@ pub fn server_clip_file(
         } => {
             log::debug!("server_format_data_response called");
             let adapted = if msg_flags == RESPONSE_FAIL {
-                Ok(())
+                Ok(None)
             } else {
                 adapt_descriptor_names(&mut format_data)
             };
             let (msg_flags, format_data) = match adapted {
-                Ok(()) => (msg_flags, format_data),
+                Ok(changed) => {
+                    let notice = changed.and_then(|changed| TOLD_NAMES.lock().unwrap().notice(conn_id, &changed));
+                    if let Some(notice) = notice { allow_err!(send_data(conn_id, notice)); }
+                    (msg_flags, format_data)
+                }
                 Err(reason) => {
                     log::warn!("refused a clipboard file list from conn {conn_id}: {reason}");
                     allow_err!(send_data(

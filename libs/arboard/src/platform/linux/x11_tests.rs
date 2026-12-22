@@ -300,9 +300,10 @@ fn with_clipboard<T>(
 	static READS: AtomicU32 = AtomicU32::new(0);
 	let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
-	// The library tries this abstract socket of a display before the one in the file system.
+	// The library tries this abstract socket of a display before the one in the file system. It adds 6000 to
+	// the number for a port, so that a number above 59535 would not fit.
 	let display =
-		50_000 + std::process::id() % 1_000 * 10 + READS.fetch_add(1, Ordering::Relaxed);
+		40_000 + std::process::id() % 1_000 * 10 + READS.fetch_add(1, Ordering::Relaxed);
 	let address = SocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{display}")).unwrap();
 	let listener = UnixListener::bind_addr(&address).unwrap();
 	let requests = Arc::new(Mutex::new(Vec::new()));
@@ -412,6 +413,99 @@ fn a_hostile_owner_spoils_only_its_own_items() {
 		["TARGETS", "UTF8_STRING", "text/html", "text/rtf", "image/svg+xml", "image/png"]
 	);
 	assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+}
+
+/// Files with difficult names, as this program and others put them on the clipboard.
+#[test]
+fn copied_files_are_found_under_any_name() {
+	static LIST: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+	let as_urls: Owner = |target| match target {
+		"TARGETS" => Answer::List("ATOM", &["TARGETS", "text/uri-list"]),
+		"text/uri-list" => Answer::Whole(LIST.lock().unwrap().clone()),
+		_ => Answer::Refuse,
+	};
+	let as_gnome: Owner = |target| match target {
+		"TARGETS" => Answer::List("ATOM", &["TARGETS", "x-special/gnome-copied-files"]),
+		"x-special/gnome-copied-files" => Answer::Whole(LIST.lock().unwrap().clone()),
+		_ => Answer::Refuse,
+	};
+	// Everything but letters and digits is encoded, unless it is in `plain`.
+	fn encode(path: &str, plain: &str, lower: bool) -> String {
+		let encode = |byte: u8| match char::from(byte) {
+			c if c.is_ascii_alphanumeric() || plain.contains(c) => c.to_string(),
+			_ if lower => format!("%{byte:02x}"),
+			_ => format!("%{byte:02X}"),
+		};
+		path.bytes().map(encode).collect()
+	}
+	let read_list = |owner: Owner, list: String| {
+		*LIST.lock().unwrap() = list.into_bytes();
+		let (items, _, _) = read(owner, Room::new(), &[ClipboardFormat::FileUrl]);
+		match items.unwrap().unwrap().pop() {
+			Some(ClipboardData::FileUrl(paths)) => paths,
+			_ => panic!("no files were read"),
+		}
+	};
+
+	let root = std::env::temp_dir().join(format!("copied-names-{}", std::process::id()));
+	std::fs::create_dir(&root).unwrap();
+	let names = [
+		"100%", "%41", "%2541", "%zz", "a%2Fb", "a#b", "a?b", "a\\b", "a b", "a+b", "a&b;c=d", "a\nb", "a\"b'c", "ü名🖼️", "[~]{^}`",
+		"file:",
+	];
+	let paths: Vec<_> = names.iter().map(|name| format!("{}/{name}", root.display())).collect();
+	for path in &paths {
+		std::fs::write(path, path).unwrap();
+	}
+	let ours: Vec<_> = paths.iter().map(|path| super::url::encode_path_to_uri(path)).collect();
+	// The path that a program finds in it which goes by the rules.
+	for (uri, path) in ours.iter().zip(&paths) {
+		let end = uri.find(['#', '?']).unwrap_or(uri.len());
+		let read = uri[..end].strip_prefix("file://").unwrap().replace('\\', "/");
+		let mut bytes = Vec::new();
+		let mut rest = read.as_bytes();
+		while let [first, after @ ..] = rest {
+			let code = after.get(..2).and_then(|code| std::str::from_utf8(code).ok());
+			match (*first, code.and_then(|code| u8::from_str_radix(code, 16).ok())) {
+				(b'%', Some(byte)) => {
+					bytes.push(byte);
+					rest = &after[2..];
+				}
+				_ => {
+					bytes.push(*first);
+					rest = after;
+				}
+			}
+		}
+		assert_eq!(std::fs::read(String::from_utf8(bytes).unwrap()).unwrap(), path.as_bytes(), "{uri}");
+	}
+
+	let other = |plain: &str, lower| -> Vec<_> {
+		paths.iter().map(|path| format!("file://{}", encode(path, plain, lower))).collect()
+	};
+	for urls in [
+		ours,
+		// Programs with GLib keep the characters that a path may have, and Qt keeps most of the others, too.
+		other("/-._~!$&'()*+,;=:@", false),
+		other("/-._~!$&'()*+,;=:@[]\"{}^`|<>", false),
+		other("/", true),
+		other("/-._~", false).iter().map(|url| url.replace("file://", "file:")).collect(),
+		other("/-._~", false).iter().map(|url| url.replace("file://", "file://localhost")).collect(),
+	] {
+		let found = |read: Vec<String>| {
+			assert_eq!(read, paths, "{urls:?}");
+			for path in read {
+				assert_eq!(std::fs::read(&path).unwrap(), path.as_bytes());
+			}
+		};
+		found(read_list(as_urls, urls.join("\n")));
+		found(read_list(as_urls, format!("{}\r\n", urls.join("\r\n"))));
+		found(read_list(as_gnome, format!("copy\n{}", urls.join("\n"))));
+	}
+	// One name that is no Unicode does not take the others with it.
+	let read = read_list(as_urls, format!("file:///x%FF\r\nfile://{}\r\n", encode(&paths[1], "/", false)));
+	assert_eq!(read[1..], paths[1..2]);
+	std::fs::remove_dir_all(&root).unwrap();
 }
 
 fn text() -> Answer {

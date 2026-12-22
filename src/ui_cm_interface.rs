@@ -1432,6 +1432,19 @@ where
         .map_err(|_| hbb_common::anyhow::anyhow!("connection-manager response send timed out"))?
     }
 
+    /// Tells the viewer about files that were copied before it could paste them.
+    #[cfg(target_os = "windows")]
+    fn announce_copied_files(&self) {
+        let takes_files = self.file_transfer_enabled && self.file_transfer_enabled_peer;
+        if !takes_files || !self.client_owner.as_ref().map_or(false, |o| o.cliprdr_route.is_some()) {
+            return;
+        }
+        let conn_id = self.conn_id;
+        if let Err(error) = ContextSend::proc(|context| Ok(context.announce_files(conn_id)?)) {
+            log::error!("failed to announce the copied files to {conn_id}: {error}");
+        }
+    }
+
     async fn run(&mut self) {
         self.run_with_authority_validator(
             |id, conn_type, cm_auth_token| async move {
@@ -1612,6 +1625,8 @@ where
                                     self.client_owner = Some(client_owner);
                                     self.file_authority = file_authority;
                                     self.cm_auth_token = cm_auth_token;
+                                    #[cfg(target_os = "windows")]
+                                    self.announce_copied_files();
                                     continue;
                                 }
                                 Data::Close => {
@@ -1804,7 +1819,11 @@ where
                                 Data::ClipboardFileEnabled(_enabled) => {
                                     #[cfg(target_os = "windows")]
                                     {
+                                        let switched_on = _enabled && !self.file_transfer_enabled_peer;
                                         self.file_transfer_enabled_peer = _enabled;
+                                        if switched_on {
+                                            self.announce_copied_files();
+                                        }
                                     }
                                 }
                                 Data::VoiceCallEvent(event) => {
@@ -6065,6 +6084,42 @@ mod tests {
             *lock_cm_egress_test(&successor_ui.removed),
             vec![(id, successor_generation, true)]
         );
+    }
+
+    #[test]
+    fn a_folder_of_the_host_reaches_the_server_process_with_all_that_it_says() {
+        let kinds = [
+            (FileType::Dir, ipc::CmFileEntryType::Directory),
+            (FileType::DirLink, ipc::CmFileEntryType::DirectoryLink),
+            (FileType::DirDrive, ipc::CmFileEntryType::DirectoryDrive),
+            (FileType::File, ipc::CmFileEntryType::File),
+            (FileType::FileLink, ipc::CmFileEntryType::FileLink),
+        ];
+        let mut folder = FileDirectory { id: 41, path: "/home/Ünï".to_owned(), ..Default::default() };
+        for (index, (kind, _)) in kinds.iter().enumerate() {
+            folder.entries.push(FileEntry {
+                entry_type: (*kind).into(),
+                name: format!("entry {index}"),
+                is_hidden: index % 2 == 1,
+                size: u64::MAX - index as u64,
+                modified_time: 7 + index as u64,
+                ..Default::default()
+            });
+        }
+        let sent = cm_file_directories(vec![folder.clone(), FileDirectory::default()]).unwrap();
+        assert_eq!((sent.len(), sent[0].id, sent[0].path.as_str()), (2, 41, "/home/Ünï"));
+        assert!(sent[1].entries.is_empty() && sent[1].piece.is_none());
+        let expected: Vec<_> = kinds.iter().enumerate().map(|(index, (_, kind))| ipc::CmFileEntry {
+            entry_type: kind.clone(),
+            name: format!("entry {index}"),
+            is_hidden: index % 2 == 1,
+            size: u64::MAX - index as u64,
+            modified_time: 7 + index as u64,
+        }).collect();
+        assert_eq!(sent[0].entries, expected);
+
+        folder.entries[2].entry_type = hbb_common::protobuf::EnumOrUnknown::from_i32(99);
+        assert!(cm_file_directories(vec![folder]).is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]

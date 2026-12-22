@@ -75,7 +75,7 @@ message LoginRequest {
   // it empty and the responder's non-empty branch was dead code; tag 2 is reserved (not reused), with
   // os_login's 12 and hwid's 14 — so neither side can speak a second credential (R-A6 greps it absent).
   // Tag 17 was the sender's picture; the receiver's image decoders are no place for a peer's bytes.
-  reserved 2, 9, 12, 14, 17;
+  reserved 2, 12, 14, 17;
   string my_id = 4;
   string my_name = 5;
   OptionMessage option = 6;
@@ -86,6 +86,8 @@ message LoginRequest {
     Terminal terminal = 16;
     WakeComputer wake_computer = 20;
   }
+  // Only a host up to 1.4.7-hardened.6 reads this. It then waits for `video_received` after each picture.
+  bool video_ack_required = 9;
   uint64 session_id = 10;
   string version = 11;
   // R-S18 / Appendix C: the peer-supplied OS-login credential (OSLogin os_login = 12) is DELETED.
@@ -96,11 +98,13 @@ message LoginRequest {
   // R-S18 / Appendix C #22: the stable device-fingerprint `hwid` (field 14) is deleted — the viewer
   // no longer auto-sends it (a credential-harvest vector for a malicious/substituted peer) and
   // nothing reads it. Field number 14 is left retired (not reused) to avoid wire-tag confusion.
-  // Version 1 acknowledges an exact {display, generation} after keyed parse and before decode.
-  // The retired displayless acknowledgement tag 9 remains reserved above.
+  // Version 1 acknowledges an exact {display, generation} after keyed parse and before decode. Zero is a
+  // viewer up to 1.4.7-hardened.6.
   uint32 video_frame_receipt_version = 18;
   // Not zero if the sender takes ClipboardPart, and makes what its programs need from a PNG.
   uint32 clipboard_parts_version = 19;
+  // The session can go on with another connection (moving_session.rs), if the host agrees below.
+  bool can_move = 20;
 }
 
 // Instead of a session: the host wakes another computer in its own networks, and the connection ends.
@@ -153,7 +157,8 @@ message PeerInfo {
   // NOTE: Only support one-level dictionaries (for peer to update), and the key is of type string.
   string platform_additions = 12;
   WindowsSessions windows_sessions = 13;
-  // The controlled side echoes the exact receipt contract selected for this video session.
+  // The controlled side echoes the exact receipt contract selected for this video session. Zero is a
+  // host up to 1.4.7-hardened.6.
   uint32 video_frame_receipt_version = 14;
   // As in LoginRequest.
   uint32 clipboard_parts_version = 15;
@@ -183,6 +188,8 @@ message LoginResponse {
   // wired-but-never-triggered handler. The `enable_trusted_devices` field (3) is DELETED and its tag
   // reserved (not reused) so no future field silently re-reads a stale trusted-devices bit.
   reserved 3;
+  // From the next message on, those of the host have the form of a session that can move.
+  bool can_move = 4;
 }
 
 message TouchScaleUpdate {
@@ -951,7 +958,6 @@ message MessageQuery {
 }
 
 message Misc {
-  reserved 12; // retired displayless acknowledgement; versioned top-level exact receipts own peer progress
   oneof union {
     ChatMessage chat_message = 4;
     SwitchDisplay switch_display = 5;
@@ -960,6 +966,7 @@ message Misc {
     AudioFormat audio_format = 8;
     string close_reason = 9;
     bool refresh_video = 10;
+    bool video_received = 12; // To a host up to 1.4.7-hardened.6, see video_ack_required.
     BackNotification back_notification = 13;
     bool restart_remote_device = 14;
     bool uac = 15;

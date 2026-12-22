@@ -7,6 +7,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
+import 'package:flutter_hbb/desktop/pages/administrator_window.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
@@ -101,6 +102,10 @@ Future<void> main(List<String> args) async {
     desktopType = DesktopType.cm;
     await windowManager.ensureInitialized();
     runConnectionManagerScreen();
+  } else if (args.isNotEmpty && args.first == '--administrator-window') {
+    desktopType = DesktopType.main;
+    await windowManager.ensureInitialized();
+    await runAdministratorWindow();
   } else {
     desktopType = DesktopType.main;
     await windowManager.ensureInitialized();
@@ -293,6 +298,17 @@ void runMultiWindow(
   }
   // show window from hidden status
   WindowController.fromWindowId(kWindowId!).show();
+}
+
+Future<void> runAdministratorWindow() async {
+  await initEnv(kAppTypeMain);
+  _runApp('', AdministratorWindow(), MyTheme.getThemeModePreference());
+  const options = WindowOptions(size: Size(640, 600), center: true);
+  await windowManager.waitUntilReadyToShow(options, () async {
+    await windowManager.show();
+    await windowManager.focus();
+    await windowManager.setOpacity(1);
+  });
 }
 
 void runConnectionManagerScreen() async {

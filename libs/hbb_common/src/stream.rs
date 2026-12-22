@@ -119,6 +119,32 @@ impl Stream {
         }
     }
 
+    /// For a session that moves (`tcp::moving`).
+    pub fn tcp(&mut self) -> &mut tcp::FramedStream {
+        match self {
+            Self::Tcp(tcp) => tcp,
+        }
+    }
+
+    /// See `FramedStream::is_lost`.
+    pub fn is_lost(&self) -> bool {
+        match self {
+            Self::Tcp(tcp) => tcp.is_lost(),
+        }
+    }
+
+    pub fn can_move(&self) -> bool {
+        match self {
+            Self::Tcp(tcp) => tcp.can_move(),
+        }
+    }
+
+    pub fn signals(&self) -> tcp::moving::Signals {
+        match self {
+            Self::Tcp(tcp) => tcp.signals(),
+        }
+    }
+
     pub fn is_broken(&self) -> bool {
         match self {
             Self::Tcp(tcp) => tcp.is_broken(),

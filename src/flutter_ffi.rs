@@ -30,6 +30,7 @@ use std::{
 // dart-sys's canonical opaque handle instead of declaring a second, incompatible C pointer type.
 pub use dart_sys::Dart_Handle;
 pub use crate::password_mutation::PasswordMutationOutcome;
+pub use crate::public_port_change::PublicPortChange;
 pub use crate::incoming_recording_status::{RecordingSettingChange, RecordingSettingOutcome};
 
 pub type SessionID = uuid::Uuid;
@@ -1761,11 +1762,19 @@ pub fn cm_handle_incoming_voice_call(
     call_id: i64,
     accept: bool,
 ) -> bool {
-    crate::ui_cm_interface::handle_incoming_voice_call(id, registry_generation, call_id, accept)
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::handle_incoming_voice_call(id, registry_generation, call_id, accept);
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return false;
 }
 
 pub fn cm_close_voice_call(id: i32, registry_generation: i64, call_id: i64) -> bool {
-    crate::ui_cm_interface::close_voice_call(id, registry_generation, call_id)
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::close_voice_call(id, registry_generation, call_id);
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return false;
 }
 
 pub fn set_voice_call_input_device(_is_cm: bool, _device: String) -> Result<()> {
@@ -1823,6 +1832,18 @@ pub fn main_password_weakness(password: String) -> SyncReturn<String> {
     SyncReturn(weakness(&password, &names()).unwrap_or_default().to_owned())
 }
 
+pub fn main_set_public_port(port: i32) -> PublicPortChange {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if let Some(port) = u16::try_from(port).ok().filter(|port| *port != 0) {
+        return crate::ipc::public_port::change(port).unwrap_or_else(|err| {
+            log::warn!("The public port was not changed: {err}");
+            PublicPortChange::Failed
+        });
+    }
+    let _ = port;
+    PublicPortChange::Denied
+}
+
 /// The id of the computer at an address that somebody has typed or that comes from a link.
 pub fn main_peer_id_of(address: String) -> SyncReturn<String> {
     SyncReturn(PeerConfig::id_of(&address))
@@ -1833,11 +1854,19 @@ pub fn main_suggest_password() -> SyncReturn<String> {
 }
 
 pub fn cm_get_clients_state() -> String {
-    crate::ui_cm_interface::get_clients_state()
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::get_clients_state();
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return "[]".to_owned();
 }
 
 pub fn cm_get_clients_length() -> usize {
-    crate::ui_cm_interface::get_clients_length()
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::get_clients_length();
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return 0;
 }
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
@@ -2230,6 +2259,30 @@ pub fn main_is_share_rdp() -> SyncReturn<bool> {
     SyncReturn(is_share_rdp())
 }
 
+/// Whether the password of the service has to be changed in the window for administrators. Only on Windows.
+pub fn main_needs_administrator_window() -> bool {
+    #[cfg(windows)]
+    return is_installed() && !crate::ipc::current_process_is_administrator().unwrap_or(false);
+    #[cfg(not(windows))]
+    false
+}
+
+/// Copies a password without leaving it in a clipboard history.
+pub fn main_copy_secret(text: String) -> Result<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return Ok(crate::clipboard::copy_secret(text)?);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    Err(hbb_common::anyhow::anyhow!("the application copies this itself: {} characters", text.len()))
+}
+
+/// Opens it after Windows has asked. Returns false if the person at the screen does not agree.
+pub fn main_open_administrator_window() -> Result<bool> {
+    #[cfg(windows)]
+    return Ok(crate::platform::windows::open_administrator_window()?);
+    #[cfg(not(windows))]
+    Ok(false)
+}
+
 pub fn main_can_request_share_rdp_change() -> bool {
     can_request_share_rdp_change()
 }
@@ -2445,6 +2498,18 @@ pub fn main_get_common(key: String) -> String {
         return crate::ipc::get_direct_listener_state().to_owned();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return false.to_string();
+    } else if key == "public-port" {
+        // Empty if nobody says it.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::public_port::current().map_or_else(
+            |err| {
+                log::trace!("The public port is not known: {err}");
+                String::new()
+            },
+            |report| serde_json::to_string(&report).unwrap_or_default(),
+        );
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return String::new();
     } else if key == "direct-listener-state" {
         // R-D7a / R-G1: Android runs the listener in this process, so this is the state of the
         // socket itself and, while the port is closed, the reason.

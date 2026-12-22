@@ -1,7 +1,7 @@
 //! Whether the remote computer still answers, and what the viewer does with input while it does not.
 
 use hbb_common::message_proto::{message::Union, terminal_action, touch_event, Message, TouchEvent};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// The remote computer asks for an answer every second, so something always arrives.
 pub(super) const PERIOD: Duration = Duration::from_millis(250);
@@ -9,9 +9,13 @@ const PERIODS_PER_SECOND: u32 = 4;
 /// After so many without a single byte it does not answer. A long picture on a slow network still
 /// brings bytes.
 const SILENT_PERIODS: u32 = 3 * PERIODS_PER_SECOND;
+/// If so much more time has passed on the clock between two periods, this computer has slept. Then the
+/// connection may be long gone, and one second is enough to find out.
+const SLEPT: Duration = Duration::from_secs(2);
 
-#[derive(Default)]
 pub(super) struct Silence {
+    limit: u32,
+    clock: SystemTime,
     reads: u64,
     /// Counted and not measured, so that a viewer which was busy itself does not blame the network:
     /// between two periods it has looked for messages.
@@ -20,11 +24,38 @@ pub(super) struct Silence {
     away: Option<u32>,
 }
 
+impl Default for Silence {
+    fn default() -> Self {
+        Self::after(PERIOD * SILENT_PERIODS)
+    }
+}
+
 impl Silence {
+    pub(super) fn after(limit: Duration) -> Self {
+        Self {
+            limit: (limit.as_millis() / PERIOD.as_millis()) as u32,
+            clock: SystemTime::now(),
+            reads: 0,
+            unheard: 0,
+            away: None,
+        }
+    }
+
+    /// Whether nothing at all has arrived for so long, also if the computer was away before.
+    pub(super) fn hears_nothing(&self) -> bool {
+        self.unheard >= self.limit
+    }
+
     /// Once in each period. `reads` changes with everything that arrives (`Stream::reads`), and is
     /// `None` while the viewer does not read. Returns the seconds that the window shows, if they
     /// have changed.
     pub(super) fn tick(&mut self, reads: Option<u64>) -> Option<u32> {
+        let clock = SystemTime::now();
+        let passed = clock.duration_since(self.clock).unwrap_or_default();
+        self.clock = clock;
+        if passed > SLEPT {
+            self.unheard = self.unheard.max(self.limit.saturating_sub(PERIODS_PER_SECOND));
+        }
         match reads {
             Some(reads) if reads == self.reads => self.unheard += 1,
             reads => {
@@ -34,7 +65,7 @@ impl Silence {
         }
         let away = match self.away {
             Some(periods) => periods + 1,
-            None if self.unheard >= SILENT_PERIODS => self.unheard,
+            None if self.hears_nothing() => self.unheard,
             None => return None,
         };
         self.away = Some(away);
@@ -71,6 +102,15 @@ pub(crate) fn is_new_input(message: &Message) -> bool {
         }
         _ => false,
     }
+}
+
+/// Keys, the pointer, and what is typed into a terminal.
+pub(crate) fn is_input(message: &Message) -> bool {
+    let is_key_or_pointer = matches!(
+        &message.union,
+        Some(Union::KeyEvent(_) | Union::MouseEvent(_) | Union::PointerDeviceEvent(_))
+    );
+    is_key_or_pointer || is_new_input(message)
 }
 
 #[cfg(test)]

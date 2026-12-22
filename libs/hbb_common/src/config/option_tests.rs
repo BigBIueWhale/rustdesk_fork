@@ -1474,9 +1474,9 @@ fn core_load_regular_data_and_read_failures_keep_status() {
         let expected = Config {
             id: "legacy-id".into(), enc_id: "stored-id".into(),
             password: "storage".into(), password_prs: "prs".into(),
-            salt: "sält".into(), key_pair: (vec![1, 2], vec![3, 4]),
+            salt: "sält".into(), public_ports: vec![443, 21118], key_pair: (vec![1, 2], vec![3, 4]),
         };
-        let literal = "id = \"legacy\\u002did\"\r\nenc_id = 'stored-id'\r\npassword = 'storage'\r\npassword_prs = 'prs'\r\nsalt = 'sält'\r\nkey_pair = [[1, 2], [3, 4]]\r\nfuture = 'ignored'\r\n";
+        let literal = "id = \"legacy\\u002did\"\r\nenc_id = 'stored-id'\r\npassword = 'storage'\r\npassword_prs = 'prs'\r\nsalt = 'sält'\r\npublic_ports = [443, 21118]\r\nkey_pair = [[1, 2], [3, 4]]\r\nfuture = 'ignored'\r\n";
         for source in [toml::to_string_pretty(&expected).unwrap().into_bytes(), literal.as_bytes().to_vec()] {
             fs::write(&path, &source).unwrap();
             let before = fs::metadata(&path).unwrap();
@@ -1542,6 +1542,7 @@ fn config_initial_load_keeps_credentials_out_of_trace_logs() {
             password: "fixture-load-password".into(),
             password_prs: "fixture-load-prs".into(),
             salt: "fixture-load-salt".into(),
+            public_ports: vec![],
             key_pair: (vec![11, 12, 13], vec![21, 22, 23]),
         };
         store_path(path.clone(), &original).unwrap();

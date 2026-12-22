@@ -25,6 +25,124 @@ fn password_cli_input(args: &[String]) -> Result<PasswordCliInput, &'static str>
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// `--port` alone shows the public port, and with a number it changes it.
+fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
+    const USAGE: &str = "usage: rustdesk --port [NUMBER], with a number from 1 to 65535";
+    match args {
+        [_] => Ok(None),
+        [_, port] => hbb_common::direct_address::parse_port(port)
+            .map(Some)
+            .ok_or(USAGE),
+        _ => Err(USAGE),
+    }
+}
+
+/// Why the service or the server gave no answer.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn port_problem(err: &hbb_common::anyhow::Error) -> String {
+    match err.downcast_ref::<std::io::Error>() {
+        Some(err) if err.kind() == std::io::ErrorKind::PermissionDenied && cfg!(unix) => {
+            "only the user of the desktop and root can ask for it. Use sudo.".to_owned()
+        }
+        _ => err.to_string(),
+    }
+}
+
+/// What the owner should know about the ports, one thing in each line.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn describe_ports(report: &crate::ipc::public_port::Report) -> String {
+    let Some((chosen, others)) = report.ports.split_first() else {
+        return String::new();
+    };
+    let is_open = |port| report.open.as_ref().map(|open| open.contains(port));
+    let mut lines = vec![match is_open(chosen) {
+        Some(true) => format!("Port {chosen} is open."),
+        Some(false) => format!(
+            "Port {chosen} is not open: there is no password, or another program has the port."
+        ),
+        None => format!("The port is {chosen}."),
+    }];
+    for former in others {
+        lines.push(format!(
+            "Port {former} stays open too until somebody has logged in on port {chosen} from another \
+             computer, because a firewall or a router may block that."
+        ));
+        let administrator = if cfg!(windows) { "" } else { "sudo " };
+        lines.push(format!(
+            "To close port {former} now: {administrator}rustdesk --port {chosen}"
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Returns the exit code: 0 if the port was shown, or if it was changed and nothing stands in its way.
+fn run_port_cli(args: &[String]) -> i32 {
+    use crate::{ipc::public_port, public_port_change::PublicPortChange};
+
+    let port = match port_cli_input(args) {
+        Ok(port) => port,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return 2;
+        }
+    };
+    let Some(port) = port else {
+        return match public_port::current() {
+            Ok(report) => {
+                println!("{}", describe_ports(&report));
+                0
+            }
+            Err(err) => {
+                eprintln!("The port is not known: {}", port_problem(&err));
+                1
+            }
+        };
+    };
+    if is_cli_setting_change_disabled() {
+        eprintln!("Settings are disabled!");
+        return 1;
+    }
+    let show = || match public_port::current() {
+        Ok(report) => println!("{}", describe_ports(&report)),
+        Err(err) => eprintln!("How it stands now is not known: {}", port_problem(&err)),
+    };
+    let refused = match public_port::change(port) {
+        Ok(PublicPortChange::Open) => {
+            show();
+            if i32::from(port) != config::DIRECT_PORT {
+                println!("Viewers need port {port} in the address now, as in 203.0.113.7:{port}");
+            }
+            return 0;
+        }
+        Ok(PublicPortChange::Saved) => {
+            println!("Saved. It opens within a few seconds.");
+            show();
+            return 0;
+        }
+        Ok(PublicPortChange::NoPassword) => {
+            println!("Saved. Port {port} opens as soon as a password is set.");
+            return 0;
+        }
+        Ok(PublicPortChange::Taken) => format!("another program uses port {port}."),
+        Ok(PublicPortChange::Refused) => {
+            format!("the system does not open port {port}. The log says why.")
+        }
+        Ok(PublicPortChange::Denied) if cfg!(windows) => {
+            "only an administrator can do this. Open the terminal as an administrator.".to_owned()
+        }
+        Ok(PublicPortChange::Denied) => "only an administrator can do this. Use sudo.".to_owned(),
+        Ok(PublicPortChange::Failed) => "it could not be stored. The log says why.".to_owned(),
+        Err(err) => {
+            eprintln!("No answer came: {}", port_problem(&err));
+            return 1;
+        }
+    };
+    eprintln!("Not changed: {refused}");
+    1
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn validate_unattended_password(password: &str) -> Result<(), String> {
     if password.len() > crate::ipc::UNATTENDED_PASSWORD_MAX_BYTES {
         return Err(format!(
@@ -197,7 +315,7 @@ pub fn core_main() -> Option<Vec<String>> {
     }
     #[cfg(target_os = "linux")]
     if linux_service_owned_config_role {
-        let mut kept = crate::platform::linux::inherited_screen_links();
+        let mut kept = crate::platform::linux::inherited_links();
         if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
             kept.extend(crate::platform::linux::stored_port());
         }
@@ -218,8 +336,8 @@ pub fn core_main() -> Option<Vec<String>> {
             eprintln!("The server child cannot take over the link to its service: {err}");
             std::process::exit(1);
         }
-        if let Err(err) = crate::platform::linux::take_screen_links() {
-            eprintln!("The server child cannot take over the links to its screen: {err}");
+        if let Err(err) = crate::platform::linux::take_links() {
+            eprintln!("The server child cannot take over its links: {err}");
             std::process::exit(1);
         }
     }
@@ -311,6 +429,12 @@ pub fn core_main() -> Option<Vec<String>> {
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args());
     }
+    #[cfg(windows)]
+    if args.first().is_some_and(|argument| argument == crate::platform::windows::ADMINISTRATOR_WINDOW)
+        && !crate::ipc::current_process_is_administrator().unwrap_or(false)
+    {
+        return None;
+    }
     if args.len() > 0 {
         if args[0] == "--version" {
             // Upstream/machine contract: print ONLY the app/wire/package version (numeric), verbatim.
@@ -382,7 +506,7 @@ pub fn core_main() -> Option<Vec<String>> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         // Root CLI management commands that remain user-owned talk to the user `--server` main IPC.
         // Example: `sudo rustdesk --option custom-rendezvous-server` should query the
-        // user's IPC instead of root's `/tmp/<app>-0/ipc`; `connect()` still limits this
+        // user's IPC instead of root's own; `connect()` still limits this
         // routing to empty-postfix main IPC only.
         let _user_main_ipc_scope = if crate::platform::is_installed()
             && is_root()
@@ -513,6 +637,13 @@ pub fn core_main() -> Option<Vec<String>> {
                 eprintln!("Changing permanent password is disabled!");
                 std::process::exit(1);
             }
+            #[cfg(windows)]
+            if crate::ipc::can_request_service_owned_unattended_password_change() {
+                if let Err(err) = crate::ipc::ensure_windows_service_password_rights() {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
             let password = match input {
                 PasswordCliInput::Terminal => prompt_unattended_password(),
                 PasswordCliInput::Stdin => read_unattended_password_from_stdin(),
@@ -533,6 +664,11 @@ pub fn core_main() -> Option<Vec<String>> {
         // R-X4: the `--set-id` (rendezvous-ID change), `--config` (trust-anchor +
         // server adoption), `--assign`, and `--deploy` account/control-plane CLI
         // paths are excised from this serverless direct-IP fork.
+        } else if args[0] == "--port" {
+            match run_port_cli(&args) {
+                0 => return None,
+                code => std::process::exit(code),
+            }
         } else if args[0] == "--option" {
             if args.len() != 2 && args.len() != 3 {
                 eprintln!("usage: rustdesk --option <name> [<value>]");
@@ -628,7 +764,37 @@ pub fn core_main() -> Option<Vec<String>> {
 /// If it returns [`None`], then the process will terminate, and flutter gui will not be started.
 /// If it returns [`Some`], then the process will continue, and flutter gui will be started.
 #[cfg(feature = "flutter")]
-fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<String>> {
+fn core_main_invoke_new_connection(args: std::env::Args) -> Option<Vec<String>> {
+    let uni_links = connection_link(args)?;
+
+    // R-X6: D-Bus deep-link transport excised — self-handle the uni-link in this instance (no forward).
+    #[cfg(target_os = "linux")]
+    {
+        let _ = &uni_links;
+        return Some(Vec::new());
+    }
+
+    #[cfg(windows)]
+    {
+        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
+            Some(Vec::new())
+        } else {
+            None
+        };
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
+            Some(Vec::new())
+        } else {
+            None
+        };
+    }
+}
+
+/// The link to the computer that the command line names.
+#[cfg(feature = "flutter")]
+fn connection_link(mut args: impl Iterator<Item = String>) -> Option<String> {
     let mut authority = None;
     let mut id = None;
     let mut relay_requested = false;
@@ -682,33 +848,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             uni_links = format!("{}{}/{}", crate::get_uri_prefix(), authority, id);
         }
     }
-    if uni_links.is_empty() {
-        return None;
-    }
-
-    // R-X6: D-Bus deep-link transport excised — self-handle the uni-link in this instance (no forward).
-    #[cfg(target_os = "linux")]
-    {
-        let _ = &uni_links;
-        return Some(Vec::new());
-    }
-
-    #[cfg(windows)]
-    {
-        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
-            Some(Vec::new())
-        } else {
-            None
-        };
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
-            Some(Vec::new())
-        } else {
-            None
-        };
-    }
+    (!uni_links.is_empty()).then_some(uni_links)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -738,6 +878,46 @@ fn is_cli_setting_change_disabled() -> bool {
     let allow_command_line_settings =
         config::option2bool(option, &crate::get_builtin_option(option));
     config::is_disable_settings() && !allow_command_line_settings
+}
+
+#[cfg(all(test, feature = "flutter"))]
+mod connection_link_tests {
+    use super::connection_link;
+
+    fn link(arguments: &[&str]) -> Option<String> {
+        connection_link(std::iter::once("rustdesk").chain(arguments.iter().copied()).map(str::to_owned))
+    }
+
+    #[test]
+    fn the_command_line_leads_to_the_computer_that_it_names() {
+        for kind in ["connect", "play", "file-transfer", "view-camera", "port-forward", "rdp", "terminal"] {
+            let option = format!("--{kind}");
+            for address in ["192.0.2.10", "192.0.2.10:21118", "host.example", "host.example:21118"] {
+                let expected = Some(format!("{}{kind}/{address}", crate::get_uri_prefix()));
+                assert_eq!(link(&[&option, address]), expected);
+                crate::ipc::validate_desktop_url_ipc_open_url(expected.as_ref().unwrap()).unwrap();
+                // A password on the command line can be read by others, so it goes nowhere.
+                assert_eq!(link(&[&option, address, "--password", "secret"]), expected);
+                assert_eq!(link(&["--password", "secret", &option, address]), expected);
+                assert_eq!(link(&[&option, address, "--relay"]), None);
+            }
+            assert_eq!(link(&[&option]), None);
+        }
+        assert_eq!(link(&[]), None);
+        assert_eq!(link(&["192.0.2.10"]), None);
+    }
+
+    #[test]
+    fn a_recent_document_of_windows_leads_to_its_computer() {
+        let extension = format!(".{}", crate::get_app_name().to_lowercase());
+        let expected = Some(format!("{}play/192.0.2.10", crate::get_uri_prefix()));
+        for name in ["192.0.2.10", "C:\\Users\\a\\Recent\\192.0.2.10"] {
+            assert_eq!(link(&["--play", &format!("{name}{extension}")]), expected);
+        }
+        // Only what opens such a document takes the end of the name away.
+        let named = link(&["--connect", &format!("192.0.2.10{extension}")]).unwrap();
+        assert!(named.contains(&extension) && crate::ipc::validate_desktop_url_ipc_open_url(&named).is_ok());
+    }
 }
 
 #[cfg(test)]
@@ -775,6 +955,44 @@ mod tests {
     fn r_s11e46_linux_tray_requires_non_root_principal() {
         assert!(linux_user_session_ui_allowed(false));
         assert!(!linux_user_session_ui_allowed(true));
+    }
+
+    #[test]
+    fn port_cli_takes_one_port_or_none() {
+        assert_eq!(port_cli_input(&args(&["--port"])), Ok(None));
+        assert_eq!(port_cli_input(&args(&["--port", "443"])), Ok(Some(443)));
+        for wrong in [
+            &["--port", "0"][..],
+            &["--port", "65536"],
+            &["--port", "+443"],
+            &["--port", ""],
+            &["--port", "443", "444"],
+        ] {
+            assert!(port_cli_input(&args(wrong)).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn port_says_what_an_owner_far_away_has_to_know() {
+        let says = |ports: &[u16], open: Option<&[u16]>| {
+            describe_ports(&crate::ipc::public_port::Report {
+                ports: ports.to_vec(),
+                open: open.map(<[u16]>::to_vec),
+            })
+        };
+        assert_eq!(says(&[4443], Some(&[4443])), "Port 4443 is open.");
+        assert!(says(&[4443], Some(&[])).starts_with("Port 4443 is not open:"));
+        assert_eq!(says(&[4443], None), "The port is 4443.");
+        let both = says(&[4443, 21118], Some(&[4443, 21118]));
+        let lines: Vec<_> = both.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (3, "Port 4443 is open."));
+        assert!(lines[1].starts_with("Port 21118 stays open too until"));
+        assert!(lines[2].ends_with("rustdesk --port 4443"));
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(port_problem(&denied.into()).ends_with("Use sudo."), cfg!(unix));
+        let other = std::io::Error::from(std::io::ErrorKind::ConnectionReset);
+        assert!(!port_problem(&other.into()).contains("sudo"));
     }
 
     #[test]

@@ -3,7 +3,7 @@ use super::{
     CursorData, ResultType,
 };
 use crate::{
-    direct_service::door::{self, Door, ReservedPort},
+    direct_service::door::{self, Door, DoorState, ReservedPorts},
     ipc,
 };
 use hbb_common::{
@@ -152,11 +152,14 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod ipc_listener;
+mod firewall;
 mod port_reservation;
 mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
-pub(crate) use server_page::{note_network_turn, take_public_port};
+pub(crate) use server_page::{
+    has_other_public_ports, note_login, note_network_turn, take_public_ports,
+};
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -1682,14 +1685,20 @@ fn restore_windows_service_configuration(last_error: &mut Option<String>) {
 /// it, so that the next attempt can use it.
 fn bind_service_password_listener(
     requests: &mut Option<mpsc::Sender<WindowsServiceOwnedPasswordRequest>>,
+    last_error: &mut Option<String>,
 ) -> Option<WindowsSensitivePasswordListener> {
     match start_windows_service_owned_password_listener(requests.as_ref()?.clone()) {
         Ok(listener) => {
             requests.take();
+            *last_error = None;
             Some(listener)
         }
         Err(err) => {
-            log::error!("Service password changes are unavailable for now: {err}");
+            let error = Some(err.to_string());
+            if error != *last_error {
+                log::error!("Service password changes are unavailable for now: {err}");
+                *last_error = error;
+            }
             None
         }
     }
@@ -1754,6 +1763,11 @@ async fn handle_windows_service_ipc_request(
             log::warn!("Rejected malformed request on protected Windows _service IPC channel");
         }
         Ok(Some(request)) => match request {
+            ipc::ServiceIpcRequest::PublicPort {} | ipc::ServiceIpcRequest::SetPublicPort { .. } => {
+                if let Some(answer) = ipc::public_port::answer(&stream, &request).await {
+                    send_windows_service_ipc_response(&mut stream, &answer).await;
+                }
+            }
             ipc::ServiceIpcRequest::LivenessProbe {} => {
                 send_windows_service_ipc_response(
                     &mut stream,
@@ -2574,7 +2588,7 @@ fn windows_service_child_is_silent(err: &hbb_common::anyhow::Error) -> bool {
 /// The server child in the session of the desktop. Nothing that goes wrong with it ends the service.
 struct WindowsServerChild {
     door: Door,
-    port: ReservedPort,
+    reserved: ReservedPorts,
     tree: Option<WindowsServiceProcessTree>,
     restarts: Restarts,
     next_question: Instant,
@@ -2585,7 +2599,7 @@ impl WindowsServerChild {
     fn new() -> Self {
         Self {
             door: Door::default(),
-            port: ReservedPort::default(),
+            reserved: ReservedPorts::default(),
             tree: None,
             restarts: Restarts::default(),
             next_question: Instant::now(),
@@ -2612,12 +2626,38 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        let port = &mut self.port;
-        let open = || port_reservation::open_public_port(port);
-        if self.door.follow(door::is_wanted(), Instant::now(), open) {
-            // A child gets the port only when it starts, and must not keep one that is closed. If
-            // the password was cleared, that ends the sessions, as every change of it does.
-            self.stop(true, None).await;
+        if let Some(port) = self.tree.as_ref().and_then(|tree| tree.page.take_login()) {
+            if let Err(err) = Config::confirm_public_port(port) {
+                log::error!("The former public port stays open: {err}");
+            }
+        }
+        let mut tried = self.door.ports();
+        let reserved = &mut self.reserved;
+        let open = |port| {
+            tried.push(port);
+            port_reservation::open_public_port(reserved, port)
+        };
+        let was_open = self.door.state() == DoorState::Open;
+        let (is_wanted, ports) = (door::is_wanted(), Config::public_ports());
+        if self.door.keep(is_wanted, &ports, Instant::now(), open) {
+            // A child that has a port gets the others as well, and its sessions go on. It must not
+            // keep one that is closed: if the password was cleared, that ends the sessions, as every
+            // change of it does.
+            let stays_open = was_open && self.door.state() == DoorState::Open;
+            let has_got_it = self.tree.as_ref().is_some_and(|tree| {
+                let handed_over = tree.page.hand_over(&self.door, tree.identity.pid);
+                handed_over.map_err(|err| log::warn!("{err}")).is_ok()
+            });
+            if !(stays_open && has_got_it) {
+                self.stop(true, None).await;
+            }
+            firewall::follow_public_ports();
+        }
+        let ports = self.door.ports();
+        tried.sort_unstable();
+        tried.dedup();
+        for port in tried.into_iter().filter(|port| !ports.contains(port)) {
+            port_reservation::release(port);
         }
         if let Some(tree) = self.tree.as_mut() {
             tree.page.tell(&self.door);
@@ -2831,8 +2871,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         let program_data = program_data_dir()?;
         Config::initialize_windows_service_owned_root(&program_data, true)?;
         hbb_common::init_log(false, "service");
-        // Before the child reads them.
+        // Before the child reads them. It cannot store anything.
         Config::repair_stored_password();
+        crate::direct_service::guesses::server_secret();
         Ok(())
     })();
     // The end of the process is what makes Windows start the service again. During an installation
@@ -2846,7 +2887,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut sas_incoming = ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX)
         .await
         .ok();
-    let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
+    let mut password_listener_error = None;
+    let mut password_listener =
+        bind_service_password_listener(&mut unclaimed_password_requests, &mut password_listener_error);
     let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
     let mut next_password_search = Instant::now() + WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL;
     let mut upkeep_error = None;
@@ -3048,7 +3091,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     }
                     if password_listener.is_none() {
                         password_listener =
-                            bind_service_password_listener(&mut unclaimed_password_requests);
+                            bind_service_password_listener(&mut unclaimed_password_requests, &mut password_listener_error);
                     }
                     if !restarts_are_ensured {
                         restarts_are_ensured = ensure_restarts();
@@ -3159,9 +3202,10 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     }
     stop_reporter.report_progress();
     server.stop(true, Some(&mut stop_reporter)).await;
+    let ports = server.door.ports();
     drop(server);
     if !shuts_down {
-        port_reservation::release();
+        ports.into_iter().for_each(port_reservation::release);
     }
     status_handle.set_service_status(windows_service_status(
         ServiceState::Stopped,
@@ -3909,49 +3953,34 @@ where
     Ok(None)
 }
 
-const SOFTWARE_SAS_GENERATION_NONE: u32 = 0;
-const SOFTWARE_SAS_GENERATION_SERVICES: u32 = 1;
-const SOFTWARE_SAS_GENERATION_EASE_OF_ACCESS: u32 = 2;
-const SOFTWARE_SAS_GENERATION_SERVICES_AND_EASE_OF_ACCESS: u32 =
-    SOFTWARE_SAS_GENERATION_SERVICES | SOFTWARE_SAS_GENERATION_EASE_OF_ACCESS;
+/// Runs `send` while the policy in `key` lets services send Ctrl+Alt+Del. Windows does not allow that by default.
+/// What the policy was before comes back.
+fn with_sas_allowed(key: &RegKey, send: impl FnOnce()) -> ResultType<()> {
+    const POLICY: &str = "SoftwareSASGeneration";
+    const SERVICES: u32 = 1;
+    const SERVICES_AND_EASE_OF_ACCESS: u32 = 3;
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-fn read_software_sas_generation_policy() -> ResultType<Option<u32>> {
-    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    let policy_key = hklm
-        .open_subkey_with_flags(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
-            KEY_READ,
-        )
-        .map_err(|err| anyhow!("Failed to open SoftwareSASGeneration policy key: {err}"))?;
-    match policy_key.get_value::<u32, _>("SoftwareSASGeneration") {
-        Ok(value) => Ok(Some(value)),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err) => bail!("Failed to read SoftwareSASGeneration: {err}"),
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Ok(SERVICES | SERVICES_AND_EASE_OF_ACCESS) = key.get_value::<u32, _>(POLICY) {
+        send();
+        return Ok(());
     }
+    let before = match key.get_raw_value(POLICY) {
+        Ok(value) => Some(value),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => bail!("Failed to read {POLICY}: {err}"),
+    };
+    key.set_value(POLICY, &SERVICES).map_err(|err| anyhow!("Failed to set {POLICY}: {err}"))?;
+    send();
+    match before {
+        Some(value) => key.set_raw_value(POLICY, &value),
+        None => key.delete_value(POLICY),
+    }
+    .map_err(|err| anyhow!("Sent Ctrl+Alt+Del, but failed to restore {POLICY}: {err}"))
 }
 
-fn send_sas_with<R, S>(read_policy: R, send: S) -> ResultType<()>
-where
-    R: FnOnce() -> ResultType<Option<u32>>,
-    S: FnOnce(),
-{
-    match read_policy()? {
-        Some(SOFTWARE_SAS_GENERATION_SERVICES)
-        | Some(SOFTWARE_SAS_GENERATION_SERVICES_AND_EASE_OF_ACCESS) => {
-            send();
-            Ok(())
-        }
-        Some(SOFTWARE_SAS_GENERATION_NONE) => {
-            bail!("SoftwareSASGeneration policy denies software SAS")
-        }
-        Some(SOFTWARE_SAS_GENERATION_EASE_OF_ACCESS) => {
-            bail!("SoftwareSASGeneration policy does not authorize services")
-        }
-        Some(value) => bail!("Unsupported SoftwareSASGeneration value: {value}"),
-        None => bail!("SoftwareSASGeneration policy is not configured for services"),
-    }
-}
-
+/// Shows the Ctrl+Alt+Del screen on the console. Only the service itself can do this.
 // https://learn.microsoft.com/en-us/windows/win32/api/sas/nf-sas-sendsas
 pub(crate) fn send_sas() -> ResultType<()> {
     #[link(name = "sas")]
@@ -3959,60 +3988,43 @@ pub(crate) fn send_sas() -> ResultType<()> {
         pub fn SendSAS(AsUser: BOOL);
     }
 
-    log::info!("Dispatching service-mediated SAS request");
-    send_sas_with(read_software_sas_generation_policy, || unsafe {
-        SendSAS(FALSE);
-    })
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
+            KEY_READ | KEY_WRITE,
+        )
+        .map_err(|err| anyhow!("Failed to open the policy for Ctrl+Alt+Del: {err}"))?;
+    log::info!("Sending Ctrl+Alt+Del");
+    with_sas_allowed(&key, || unsafe { SendSAS(FALSE) })
 }
 
 #[cfg(test)]
 mod windows_sas_policy_tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn windows_sas_policy_matrix_is_read_only_and_fail_closed() {
-        for value in [
-            SOFTWARE_SAS_GENERATION_SERVICES,
-            SOFTWARE_SAS_GENERATION_SERVICES_AND_EASE_OF_ACCESS,
-        ] {
-            let calls = AtomicUsize::new(0);
-            assert!(send_sas_with(
-                || Ok(Some(value)),
-                || {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                }
-            )
-            .is_ok());
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-        }
+    fn windows_sas_is_allowed_only_while_it_is_sent() {
+        const POLICY: &str = "SoftwareSASGeneration";
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let path = format!("Software\\rustdesk-sas-test-{}", std::process::id());
+        let (key, _) = user.create_subkey(&path).unwrap();
+        let now = || key.get_raw_value(POLICY).ok().map(|value| (value.vtype as u32, value.bytes));
+        let sent_with = || {
+            let mut seen = None;
+            with_sas_allowed(&key, || seen = key.get_value::<u32, _>(POLICY).ok()).unwrap();
+            seen
+        };
 
-        for value in [
-            None,
-            Some(SOFTWARE_SAS_GENERATION_NONE),
-            Some(SOFTWARE_SAS_GENERATION_EASE_OF_ACCESS),
-            Some(4),
-        ] {
-            let calls = AtomicUsize::new(0);
-            assert!(send_sas_with(
-                || Ok(value),
-                || {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                }
-            )
-            .is_err());
-            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!((sent_with(), now()), (Some(1), None));
+        for (policy, while_sending) in [(0u32, 1), (1, 1), (2, 1), (3, 3)] {
+            key.set_value(POLICY, &policy).unwrap();
+            let before = now();
+            assert_eq!((sent_with(), now()), (Some(while_sending), before), "{policy}");
         }
-
-        let calls = AtomicUsize::new(0);
-        assert!(send_sas_with(
-            || -> ResultType<Option<u32>> { bail!("policy read failed") },
-            || {
-                calls.fetch_add(1, Ordering::SeqCst);
-            }
-        )
-        .is_err());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        key.set_value(POLICY, &"text").unwrap();
+        let before = now();
+        assert_eq!((sent_with(), now()), (Some(1), before));
+        user.delete_subkey(&path).unwrap();
     }
 }
 
@@ -4793,12 +4805,73 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
 /// service-owned RDP-session-sharing change. This is presentation state only;
 /// the service reauthenticates the exact requester generation before mutation.
 pub fn can_request_service_owned_share_rdp_change() -> ResultType<bool> {
-    if std::env::args_os().nth(1).is_some() {
+    if std::env::args_os().nth(1).is_some_and(|argument| argument != ADMINISTRATOR_WINDOW) {
         return Ok(false);
     }
     installed_package_executable()?;
     require_current_exe_is_fixed_service_runtime()?;
-    is_elevated(None)
+    Ok(true)
+}
+
+/// `rustdesk --administrator-window` is the window for what only administrators may change: the password of the
+/// service, and whether it shares RDP sessions. No program without these rights can read what is typed into it, or
+/// type into it. So it takes nothing from the program that opens it.
+pub(crate) const ADMINISTRATOR_WINDOW: &str = "--administrator-window";
+
+/// Lets Windows ask the person at the screen for administrator rights, and opens that window with them. Returns
+/// whether they were given.
+pub fn open_administrator_window() -> ResultType<bool> {
+    use windows::Win32::{
+        Foundation::ERROR_CANCELLED,
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
+        UI::{
+            Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
+            WindowsAndMessaging::{AllowSetForegroundWindow, GetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL},
+        },
+    };
+
+    require_current_exe_is_fixed_service_runtime()?;
+    let program = std::env::current_exe()?;
+    let directory = program.parent().ok_or_else(|| anyhow!("our program is in no directory"))?;
+    let [verb, arguments] = ["runas", ADMINISTRATOR_WINDOW].map(wide_string);
+    let [program, directory] = [&program, directory].map(|path| wide_string(&path.to_string_lossy()));
+    let info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        // Otherwise the question may wait in the taskbar.
+        hwnd: unsafe { GetForegroundWindow() },
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: PCWSTR(arguments.as_ptr()),
+        lpDirectory: PCWSTR(directory.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // The new window has to get the keyboard, or the password would be typed into the one behind it.
+    if let Err(err) = unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
+        log::debug!("The window for administrators may open without the keyboard: {err}");
+    }
+    // A thread of its own, because this one may use COM in another way.
+    struct Request(SHELLEXECUTEINFOW);
+    unsafe impl Send for Request {}
+    let mut request = Request(info);
+    let started = std::thread::scope(|scope| {
+        let request = &mut request;
+        let worker = scope.spawn(move || {
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let started = unsafe { ShellExecuteExW(&mut request.0) };
+            if com.is_ok() {
+                unsafe { CoUninitialize() };
+            }
+            started
+        });
+        worker.join().map_err(|_| anyhow!("the thread that asks for administrator rights ended"))
+    })?;
+    match started {
+        Ok(()) => Ok(true),
+        Err(err) if windows_error_is(&err, ERROR_CANCELLED) => Ok(false),
+        Err(err) => bail!("Windows does not open the window for administrators: {err}"),
+    }
 }
 
 pub fn is_elevated(process_id: Option<DWORD>) -> ResultType<bool> {

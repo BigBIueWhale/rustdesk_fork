@@ -38,13 +38,16 @@ const FIRST_STATE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const STOPPED_LIMIT: Duration = Duration::from_secs(10);
 /// Base64 of the 32 bytes that are derived from the password. No password is an empty text.
 const PRS_BYTES: usize = 44;
-/// The recording setting, the length of the text, and the text.
+/// The two settings as bits, the length of the text, and the text.
 const STATE_BYTES: usize = 2 + PRS_BYTES;
 
 /// Everything that the child takes from root. It is always sent whole.
 pub(crate) struct ServiceChildState {
     pub(crate) prs: SensitivePassword,
     pub(crate) record_incoming: bool,
+    /// The passwords of an older version count. Without a `prs`, the child uses the settings of its
+    /// account. See `former_passwords` in `hbb_common`.
+    pub(crate) is_former: bool,
 }
 
 struct StateBytes([u8; STATE_BYTES]);
@@ -61,7 +64,7 @@ fn write_state(socket: &mut UnixStream, state: &ServiceChildState) -> io::Result
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut bytes = StateBytes([0; STATE_BYTES]);
-    bytes.0[0] = u8::from(state.record_incoming);
+    bytes.0[0] = u8::from(state.record_incoming) | u8::from(state.is_former) << 1;
     bytes.0[1] = prs.len() as u8;
     bytes.0[2..2 + prs.len()].copy_from_slice(prs);
     socket.write_all(&bytes.0)
@@ -76,7 +79,8 @@ fn read_state(socket: &mut UnixStream) -> io::Result<ServiceChildState> {
         .ok_or(io::ErrorKind::InvalidData)?;
     Ok(ServiceChildState {
         prs: SensitivePassword::new(prs.to_owned()),
-        record_incoming: bytes.0[0] != 0,
+        record_incoming: bytes.0[0] & 1 != 0,
+        is_former: bytes.0[0] & 2 != 0,
     })
 }
 
@@ -113,6 +117,9 @@ impl Link {
 /// The child that root started. Its exit is observed and its signals are sent under one lock, so a
 /// signal never reaches another process that got the same PID.
 pub(super) struct ServiceChild {
+    account: libc::uid_t,
+    /// Up to hardened.6, root itself served this desktop.
+    was_of_root: bool,
     process: Mutex<Child>,
     link: Mutex<Link>,
     stopped_since: Mutex<Option<Instant>>,
@@ -130,15 +137,17 @@ pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ServiceChild {
     pub(super) fn launch(
         command: &mut Command,
+        account: libc::uid_t,
+        was_of_root: bool,
         ticket_secret: &[u8; SECRET_BYTES],
         door: DoorState,
-        stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+        stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
     ) -> ResultType<Arc<Self>> {
         let (socket, inherited) = UnixStream::pair()?;
         // See `descriptors`.
         socket.shutdown(Shutdown::Read)?;
         let mut current = locked(&CURRENT);
-        let state = stored_state()?;
+        let state = stored_state(was_of_root)?;
         command.stdin(Stdio::from(OwnedFd::from(inherited)));
         let mut process = command.spawn()?;
         // Nobody but the child holds the other end now, so its exit closes the link.
@@ -161,6 +170,8 @@ impl ServiceChild {
             }
         };
         let child = Arc::new(Self {
+            account,
+            was_of_root,
             process: Mutex::new(process),
             link: Mutex::new(link),
             stopped_since: Mutex::new(None),
@@ -216,10 +227,10 @@ impl ServiceChild {
     fn update(
         &self,
         door: Option<DoorState>,
-        stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+        stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
     ) -> ResultType<()> {
         let mut link = locked(&self.link);
-        link.send(&stored_state()?, door)?;
+        link.send(&stored_state(self.was_of_root)?, door)?;
         Ok(link.wait_until_used()?)
     }
 
@@ -228,7 +239,7 @@ impl ServiceChild {
     pub(super) fn bring_in_line(
         &self,
         door: Option<DoorState>,
-        stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+        stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
     ) -> ResultType<()> {
         let Err(err) = self.update(door, stored_state) else {
             return Ok(());
@@ -244,7 +255,7 @@ impl ServiceChild {
 
 /// Bring the child that is in use in line with what root has stored.
 pub(crate) fn update_service_child(
-    stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+    stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
 ) -> ResultType<()> {
     match locked(&CURRENT).clone() {
         Some(child) => child.bring_in_line(None, stored_state),
@@ -254,23 +265,43 @@ pub(crate) fn update_service_child(
 
 /// Children that not even SIGKILL has ended yet. They keep their memory, so there is an end to them.
 static STUCK: Mutex<Vec<Arc<ServiceChild>>> = Mutex::new(Vec::new());
-pub(super) const MOST_STUCK: usize = 20;
+/// For each account: a program of the user can let a child get stuck on purpose, in a file system of
+/// his own.
+const MOST_STUCK: usize = 20;
 
 pub(super) fn leave_stuck(child: &Arc<ServiceChild>) {
     let mut stuck = locked(&STUCK);
     stuck.push(Arc::clone(child));
     log::error!(
-        "Service child pid {} is stuck in the kernel after SIGKILL, {} of {MOST_STUCK} at most",
+        "Service child pid {} of account {} is stuck in the kernel after SIGKILL",
         child.id(),
-        stuck.len()
+        child.account
     );
 }
 
-/// Forgets those that have ended meanwhile, and counts the others.
-pub(super) fn stuck_children() -> usize {
+/// Forgets those that have ended meanwhile. Returns how many of the account are left.
+pub(super) fn stuck_children(account: libc::uid_t) -> usize {
     let mut stuck = locked(&STUCK);
     stuck.retain(|child| matches!(child.try_wait(), Ok(None)));
-    stuck.len()
+    stuck.iter().filter(|child| child.account == account).count()
+}
+
+/// Whether another child of the account may start beside those that are stuck.
+pub(super) fn may_start(account: libc::uid_t) -> bool {
+    static NEXT_REPORT: Mutex<Option<Instant>> = Mutex::new(None);
+    let stuck = stuck_children(account);
+    if stuck < MOST_STUCK {
+        return true;
+    }
+    let now = Instant::now();
+    let mut next_report = locked(&NEXT_REPORT);
+    if next_report.map_or(true, |report| now >= report) {
+        *next_report = Some(now + Duration::from_secs(60));
+        log::error!(
+            "Nobody is served: {stuck} server children of account {account} are stuck in the kernel"
+        );
+    }
+    false
 }
 
 static SUPERVISOR: Mutex<Option<UnixStream>> = Mutex::new(None);
@@ -340,6 +371,7 @@ mod tests {
         ServiceChildState {
             prs: SensitivePassword::new(prs.to_owned()),
             record_incoming,
+            is_former: false,
         }
     }
 
@@ -347,9 +379,11 @@ mod tests {
     fn launch(script: &str) -> Arc<ServiceChild> {
         ServiceChild::launch(
             Command::new("/bin/sh").args(["-c", script]),
+            4001,
+            false,
             &[7; SECRET_BYTES],
             DoorState::Open,
-            || Ok(state(PRS, true)),
+            |_| Ok(state(PRS, true)),
         )
         .unwrap()
     }
@@ -415,7 +449,7 @@ mod tests {
         let _one = locked(&ONE_AT_A_TIME);
         let child = launch(ANSWERS);
         for _ in 0..3 {
-            update_service_child(|| Ok(state("", false))).unwrap();
+            update_service_child(|_| Ok(state("", false))).unwrap();
             assert!(child.try_wait().unwrap().is_none());
         }
         child.signal(libc::SIGKILL).unwrap();
@@ -425,9 +459,24 @@ mod tests {
         let child = launch("exec sleep 60");
         child.signal(libc::SIGSTOP).unwrap();
         let began = Instant::now();
-        update_service_child(|| Ok(state("", false))).unwrap();
+        update_service_child(|_| Ok(state("", false))).unwrap();
         assert!(began.elapsed() < ANSWER_LIMIT + Duration::from_secs(1));
         assert!(exits(&child));
+    }
+
+    #[test]
+    fn stuck_children_of_one_account_keep_no_other_from_being_served() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let child = launch("exec sleep 20");
+        for _ in 0..MOST_STUCK {
+            assert!(may_start(4001));
+            leave_stuck(&child);
+        }
+        assert!(!may_start(4001));
+        assert!(may_start(4002) && may_start(0));
+        child.signal(libc::SIGKILL).unwrap();
+        assert!(exits(&child));
+        assert!(may_start(4001));
     }
 
     #[test]
@@ -437,7 +486,7 @@ mod tests {
         // After a change of the password that it does not take.
         let child = launch(LEAVES_A_COPY);
         assert!(child.connections.ask().is_ok());
-        update_service_child(|| Ok(state("", false))).unwrap();
+        update_service_child(|_| Ok(state("", false))).unwrap();
         assert!(child.connections.ask().is_err());
         // After any other end, as soon as root has seen it.
         let child = launch(LEAVES_A_COPY);
@@ -476,7 +525,7 @@ mod tests {
         let (reads, read) = std::sync::mpsc::channel();
         let turn = locked(&child.link);
         let change = std::thread::spawn(move || {
-            update_service_child(|| {
+            update_service_child(|_| {
                 reads.send(()).unwrap();
                 Ok(state("", false))
             })
@@ -495,7 +544,7 @@ mod tests {
     fn a_state_that_root_cannot_read_ends_the_child_with_the_former_one() {
         let _one = locked(&ONE_AT_A_TIME);
         let child = launch("exec sleep 60");
-        update_service_child(|| bail!("damaged")).unwrap();
+        update_service_child(|_| bail!("damaged")).unwrap();
         assert!(exits(&child));
     }
 
@@ -516,14 +565,16 @@ mod tests {
     fn a_child_that_cannot_start_is_an_error_and_leaves_nothing() {
         let _one = locked(&ONE_AT_A_TIME);
         let mut missing = Command::new("/no-such-server-child");
-        let state = || Ok(state(PRS, true));
+        let state = |_| Ok(state(PRS, true));
         let door = DoorState::Open;
-        assert!(ServiceChild::launch(&mut missing, &[7; SECRET_BYTES], door, state).is_err());
+        assert!(ServiceChild::launch(&mut missing, 0, false, &[7; SECRET_BYTES], door, state).is_err());
         assert!(ServiceChild::launch(
             &mut Command::new("/bin/true"),
+            0,
+            false,
             &[7; SECRET_BYTES],
             door,
-            || bail!("damaged")
+            |_| bail!("damaged")
         )
         .is_err());
     }
@@ -535,6 +586,6 @@ mod tests {
         let child = launch("head -c 80 > /dev/null");
         assert!(exits(&child));
         child.signal(libc::SIGKILL).unwrap();
-        update_service_child(|| Ok(state("", false))).unwrap();
+        update_service_child(|_| Ok(state("", false))).unwrap();
     }
 }

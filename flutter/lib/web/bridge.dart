@@ -9,6 +9,8 @@ import 'package:flutter_hbb/consts.dart';
 
 enum PasswordMutationOutcome { Applied, Denied, Failed, Uncertain }
 
+enum PublicPortChange { Open, Taken, Refused, NoPassword, Saved, Denied, Failed }
+
 enum RecordingSettingOutcome { Applied, Denied, Failed, Uncertain }
 
 class RecordingSettingChange {
@@ -1404,6 +1406,18 @@ class RustdeskImpl {
         () => js.context.callMethod('setByName', ['remove_peer', id]));
   }
 
+  Future<bool> mainNeedsAdministratorWindow({dynamic hint}) {
+    return Future.value(false);
+  }
+
+  Future<void> mainCopySecret({required String text, dynamic hint}) {
+    throw UnimplementedError("mainCopySecret");
+  }
+
+  Future<bool> mainOpenAdministratorWindow({dynamic hint}) {
+    throw UnimplementedError("mainOpenAdministratorWindow");
+  }
+
   Future<bool> mainCanRequestShareRdpChange({dynamic hint}) {
     throw UnimplementedError("mainCanRequestShareRdpChange");
   }
@@ -1461,6 +1475,10 @@ class RustdeskImpl {
 
   String mainGetDataDirIos({dynamic hint}) {
     throw UnimplementedError("mainGetDataDirIos");
+  }
+
+  Future<PublicPortChange> mainSetPublicPort({required int port, dynamic hint}) {
+    throw UnimplementedError("mainSetPublicPort");
   }
 
   String mainPeerIdOf({required String address, dynamic hint}) {

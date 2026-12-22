@@ -685,7 +685,8 @@ fn set_ipc_socket_permissions_at(
     let descriptors = ipc_descriptor_directory()?;
     let descriptor = CString::new(fd.to_string())?;
     require_identity(descriptors.0, &descriptor, 0)?;
-    let mode = if config::is_service_ipc_postfix(postfix) { 0o666 } else { 0o600 };
+    // See `let_user_connect_to_service`.
+    let mode = 0o600;
     // Both initial mode establishment and interrupted-startup recovery mutate
     // only this retained socket; permission failure never authorizes unlinking.
     if unsafe { libc::fchmodat(descriptors.0, descriptor.as_ptr(), mode, 0) } != 0 {
@@ -696,6 +697,44 @@ fn set_ipc_socket_permissions_at(
         return Err(Error::new(ErrorKind::PermissionDenied, "ipc socket metadata changed").into());
     }
     require_identity(parent_fd, &name, libc::AT_SYMLINK_NOFOLLOW)
+}
+
+/// Root makes this folder before it starts a server for an account. See `ipc_folder_from_service`.
+#[cfg(target_os = "linux")]
+pub(crate) fn make_folder_for_server(uid: u32, gid: u32) -> std::io::Result<()> {
+    use hbb_common::libc::{umount2, MNT_DETACH, UMOUNT_NOFOLLOW};
+    use std::os::unix::fs::{lchown, PermissionsExt};
+
+    let folder = config::Config::ipc_folder_from_service(uid);
+    // The user can mount a file system of his own on it, which need not answer.
+    let name = CString::new(folder.as_str())?;
+    for _ in 0..100 {
+        if unsafe { umount2(name.as_ptr(), MNT_DETACH | UMOUNT_NOFOLLOW) } != 0 {
+            break;
+        }
+    }
+    match std::fs::create_dir(&folder) {
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+        made => made?,
+    }
+    lchown(&folder, Some(uid), Some(gid))?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700))
+}
+
+/// Only root and the user of the desktop may use the service. So its sockets belong to that user, and
+/// nobody else can even connect and hold it up. The folder is root's, so he cannot replace them.
+#[cfg(target_os = "linux")]
+pub(crate) fn let_user_connect_to_service(uid: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{lchown, PermissionsExt};
+
+    for postfix in [crate::POSTFIX_SERVICE, super::password::SERVICE_PASSWORD_IPC_POSTFIX] {
+        let path = config::Config::ipc_path(postfix);
+        // The former user may have given rights to others.
+        lchown(&path, Some(0), Some(0))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        lchown(&path, Some(uid), None)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

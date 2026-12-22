@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The C compiler of macos-check.sh. Build scripts want object files of Apple's C and Objective-C; `cargo check` never
+# The C compiler of apple-check.sh. Build scripts want object files of Apple's C and Objective-C; `cargo check` never
 # links them, so an empty one does. Everything else, such as questions about the version, goes to the real compiler.
 set -euo pipefail
 

@@ -1009,8 +1009,8 @@ preflight() {
     verify_sha512_file "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV"
     verify_windows_native_tools
     windows_helper_runtime_resolve "$ONLINE_DIR/build-images/win-helper.docker.tar.gz"
-    require_pinned_builder_image deb-builder "$DEB_BUILDER_CONFIG_ID" \
-        windows_helper_image_provenance
+    [ "$(windows_helper_docker image inspect --format '{{.Id}}' "$DEB_BUILDER_CONFIG_ID")" = "$DEB_BUILDER_CONFIG_ID" ] \
+        || die "the pinned image of the builder is not loaded"
     DEB_BUILDER_IMAGE="$DEB_BUILDER_CONFIG_ID"
 }
 

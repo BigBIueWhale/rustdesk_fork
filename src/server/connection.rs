@@ -30,11 +30,10 @@ use crate::common::DEVICE_NAME;
 use crate::flutter::connection_manager::run_channel;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 use hbb_common::anyhow::anyhow;
-#[cfg(target_os = "android")]
-use hbb_common::protobuf::EnumOrUnknown;
 use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
+mod old_viewer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod paste_hold;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -45,6 +44,10 @@ mod idle_timeout_tests;
 mod session_type_tests;
 #[cfg(any(target_os = "android", test))]
 mod phone_files;
+#[cfg(any(target_os = "android", test))]
+mod held_modifiers;
+#[cfg(target_os = "android")]
+use held_modifiers::hold_modifiers;
 mod host_end;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) use host_end::settled_password;
@@ -57,6 +60,8 @@ mod host_end_tests;
 mod peer_display_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_place_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod tunnel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -613,7 +618,7 @@ mod authed_conn_registry_tests {
             registry_generation,
             published: true,
             retiring: false,
-            silent: false,
+            silent: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             cm_auth_token: "token".to_owned(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1070,7 +1075,7 @@ mod cm_peer_identity_registry_tests {
             registry_generation: 1,
             published: true,
             retiring: false,
-            silent: false,
+            silent: None,
             cm_auth_token: "predecessor".to_owned(),
             cm_file: false,
             cm_clipboard: false,
@@ -2327,6 +2332,8 @@ enum MessageInput {
     Pointer((PointerDeviceEvent, i32)),
     BlockOn,
     BlockOff,
+    /// The peer repeats the keys that are still held, but not the modifiers.
+    ReleaseRepeating,
     Ready(tokio::sync::oneshot::Sender<()>),
     #[cfg(target_os = "windows")]
     WakeScreen,
@@ -2459,7 +2466,7 @@ impl MessageInput {
             Self::Key((event, _)) => validate_key_input(event)?,
             Self::SpecialKey(event) => validate_key_input(event)?,
             Self::Pointer((event, _)) => validate_pointer_input(event)?,
-            Self::BlockOn | Self::BlockOff | Self::Ready(_) => 1,
+            Self::BlockOn | Self::BlockOff | Self::ReleaseRepeating | Self::Ready(_) => 1,
             #[cfg(target_os = "windows")]
             Self::WakeScreen => 1,
         };
@@ -3138,11 +3145,19 @@ impl InputKeyOwnership {
 
     fn release_all(
         &mut self,
+        action: impl FnMut(&OwnedPhysicalKey) -> ResultType<()>,
+    ) -> ResultType<()> {
+        self.release_those(|_| true, action)
+    }
+
+    fn release_those(
+        &mut self,
+        which: impl Fn(&OwnedPhysicalKey) -> bool,
         mut action: impl FnMut(&OwnedPhysicalKey) -> ResultType<()>,
     ) -> ResultType<()> {
         let registry = Arc::clone(&self.registry);
         let mut owners = registry.lock();
-        let held_keys = self.held.iter().copied().collect::<Vec<_>>();
+        let held_keys = self.held.iter().copied().filter(|key| which(key)).collect::<Vec<_>>();
         for key in held_keys {
             let Some(state) = owners.get_mut(&key) else {
                 bail!("remote input key has no aggregate owner during teardown");
@@ -3998,6 +4013,29 @@ mod desktop_input_queue_tests {
     }
 
     #[test]
+    fn a_key_that_repeats_is_let_go_in_a_stall_and_pressed_by_its_next_repetition() {
+        let mut owner = InputKeyOwnership::new(Arc::new(InputKeyOwnerRegistry::default()));
+        let mut control = KeyEvent::new();
+        control.set_control_key(ControlKey::Control);
+        control.down = true;
+        let mut backspace = KeyEvent::new();
+        backspace.set_control_key(ControlKey::Backspace);
+        backspace.down = true;
+        for key in [&control, &backspace] {
+            assert!(owner.dispatch(key, |_, _| Ok(())).unwrap());
+        }
+        let mut released = Vec::new();
+        let repeats = |key: &OwnedPhysicalKey| owned_physical_modifier(key).is_none();
+        owner
+            .release_those(repeats, |key| Ok(released.push(*key)))
+            .unwrap();
+        assert_eq!(released.len(), 1);
+        assert_eq!(owner.held_modifiers(), [ControlKey::Control]);
+        assert!(owner.dispatch(&backspace, |_, _| Ok(())).unwrap(), "pressed anew");
+        owner.release_all(|_| Ok(())).unwrap();
+    }
+
+    #[test]
     fn desktop_dispatch_preserves_exact_right_side_modifiers() {
         let registry = Arc::new(InputKeyOwnerRegistry::default());
         let mut owner = InputKeyOwnership::new(Arc::clone(&registry));
@@ -4651,12 +4689,13 @@ impl AuthConnType {
     }
 }
 
+/// Zero is a viewer up to 1.4.7-hardened.6 (`old_viewer`).
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
     let is_video_session = matches!(
         login.union.as_ref(),
         None | Some(login_request::Union::ViewCamera(_))
     );
-    !is_video_session || login.video_frame_receipt_version == VIDEO_FRAME_RECEIPT_VERSION
+    !is_video_session || [0, VIDEO_FRAME_RECEIPT_VERSION].contains(&login.video_frame_receipt_version)
 }
 
 #[cfg(target_os = "windows")]
@@ -4752,6 +4791,8 @@ pub struct Connection {
     privacy_mode: bool,
     control_permissions: Option<ControlPermissions>,
     latency_probe: LatencyProbe,
+    /// If the session can go on with another connection.
+    moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
@@ -5808,13 +5849,15 @@ mod video_delivery_tests {
     #[test]
     fn r_s11fk_video_login_requires_exact_version_without_affecting_nonvideo_sessions() {
         let mut remote = LoginRequest::new();
+        assert!(login_video_frame_receipt_version_is_compatible(&remote), "hardened.6");
+        remote.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION + 1;
         assert!(!login_video_frame_receipt_version_is_compatible(&remote));
         remote.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION;
         assert!(login_video_frame_receipt_version_is_compatible(&remote));
 
         let mut camera = LoginRequest::new();
         camera.set_view_camera(ViewCamera::new());
-        assert!(!login_video_frame_receipt_version_is_compatible(&camera));
+        assert!(login_video_frame_receipt_version_is_compatible(&camera));
         camera.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION;
         assert!(login_video_frame_receipt_version_is_compatible(&camera));
 
@@ -6196,8 +6239,9 @@ fn expiry_reason(
     login_limit: Option<Duration>,
     open_for: Duration,
     silent_for: Duration,
+    silence_limit: Duration,
 ) -> Option<&'static str> {
-    if silent_for >= SEC30 {
+    if silent_for >= silence_limit {
         Some("Timeout")
     } else if login_limit.map_or(false, |limit| open_for >= limit) {
         Some("No login request")
@@ -6214,13 +6258,12 @@ mod session_admission_tests {
     fn talking_without_a_login_does_not_extend_a_session() {
         let second = Duration::from_secs(1);
         let login = Some(SEC30);
-        assert_eq!(expiry_reason(login, SEC30 - second, Duration::ZERO), None);
-        assert_eq!(
-            expiry_reason(login, SEC30, Duration::ZERO),
-            Some("No login request")
-        );
-        assert_eq!(expiry_reason(None, SEC30 * 100, SEC30 - second), None);
-        assert_eq!(expiry_reason(None, SEC30, SEC30), Some("Timeout"));
+        let none = Duration::ZERO;
+        assert_eq!(expiry_reason(login, SEC30 - second, none, SEC30), None);
+        assert_eq!(expiry_reason(login, SEC30, none, SEC30), Some("No login request"));
+        assert_eq!(expiry_reason(None, SEC30 * 100, SEC30 - second, SEC30), None);
+        assert_eq!(expiry_reason(None, SEC30, SEC30, SEC30), Some("Timeout"));
+        assert_eq!(expiry_reason(None, SEC30, SEC30, SEC30 * 10), None);
     }
 }
 
@@ -6328,6 +6371,7 @@ impl Connection {
             privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
             control_permissions,
             latency_probe: LatencyProbe::new(Instant::now()),
+            moving: None,
             network_delay: 0,
             lock_after_session_end: false,
             show_remote_cursor: false,
@@ -6478,6 +6522,12 @@ impl Connection {
         } = mailboxes;
         // The connection is dropped before the mailboxes that its services still send to.
         let mut conn = self;
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            conn.clipboard = false;
+            conn.file = false;
+            conn.audio = false;
+        }
         let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
@@ -6528,6 +6578,7 @@ impl Connection {
         let mut last_recv_time = keyed_at;
 
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
+        let mut signals = conn.stream.signals();
         let mut pending_video_delivery: Option<PendingVideoDelivery> = None;
         let mut reported_independent_video_displays = HashSet::new();
 
@@ -6546,6 +6597,9 @@ impl Connection {
             }
         };
         loop {
+            if let Some((_, moving)) = conn.moving.as_ref() {
+                signals = moving.clone();
+            }
             if let Some(end) = conn.host_end.due() {
                 conn.end(end).await;
                 // The connection manager does not wait for the peer. On Android it still has to take
@@ -6594,7 +6648,10 @@ impl Connection {
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
-                message = conn.clips_out.next(), if !conn.clips_out.is_empty() => {
+                message = async {
+                    signals.room().await;
+                    conn.clips_out.next().await
+                }, if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
@@ -6760,6 +6817,12 @@ impl Connection {
                                 }
                                 last_recv_time = Instant::now();
                                 conn.latency_probe.peer_was_heard();
+                                if !conn.authorized && hbb_common::tcp::moving::is_ask(&bytes) {
+                                    if conn.give_connection_away(&bytes).await {
+                                        break;
+                                    }
+                                    continue;
+                                }
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
                                     Err(err) => {
@@ -6770,13 +6833,16 @@ impl Connection {
                                         break;
                                     }
                                 };
-                                if let Some(message::Union::VideoFrameReceipt(receipt)) =
-                                    msg_in.union.as_ref()
-                                {
+                                let receipt = match msg_in.union.as_ref() {
+                                    Some(message::Union::VideoFrameReceipt(receipt)) => Some(receipt.clone()),
+                                    Some(message::Union::TestDelay(answer)) => old_viewer::receipt(answer),
+                                    _ => None,
+                                };
+                                if let Some(receipt) = receipt {
                                     if let Some(pending) = pending_video_delivery.as_mut() {
                                         if pending.observe_peer_receipt(
                                             conn.authenticated_video_source(),
-                                            receipt,
+                                            &receipt,
                                         ) {
                                             pending.trace(id, "peer-received");
                                         }
@@ -6827,7 +6893,23 @@ impl Connection {
                         break;
                     }
                 },
-                _ = conn.file_timer.tick(), if !conn.file_writes.has_transfer_data() => {
+                // The session goes on with another connection. What was on its way to the peer and is
+                // worth nothing later was dropped, so the pictures begin again.
+                _ = async { signals.moved().await } => {
+                    last_recv_time = Instant::now();
+                    pending_video_delivery = None;
+                    conn.latency_probe.begin_anew(Instant::now());
+                    conn.release_input().await;
+                    if !conn.refresh_video_display(None) {
+                        conn.on_close("video service retired before refresh", false).await;
+                        break;
+                    }
+                }
+                // A file waits while the session keeps enough of it for the next connection.
+                _ = async {
+                    signals.room().await;
+                    conn.file_timer.tick().await
+                }, if !conn.file_writes.has_transfer_data() => {
                     if !conn.read_jobs.is_empty() {
                         conn.send_to_cm(ipc::Data::FileTransferLog((
                             "transfer".to_string(),
@@ -6930,6 +7012,10 @@ impl Connection {
                                     let pending = PendingVideoDelivery::new(receipt, &frame);
                                     pending.trace(id, "enqueued");
                                     pending_video_delivery = Some(pending);
+                                    if let Err(err) = conn.ask_old_viewer(frame.identity).await {
+                                        conn.on_close(&err.to_string(), false).await;
+                                        break;
+                                    }
                                 }
                                 Err(err) => {
                                     conn.on_close(&err.to_string(), false).await;
@@ -7095,6 +7181,7 @@ impl Connection {
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
                     let reason = expiry_reason(
                         conn.login_limit(), keyed_at.elapsed(), last_recv_time.elapsed(),
+                        conn.moving.as_ref().map_or(SEC30, |(kind, _)| kind.keep),
                     );
                     if let Some(reason) = reason {
                         conn.on_close(reason, true).await;
@@ -7119,6 +7206,14 @@ impl Connection {
                         if let Err(error) = conn.send_checked(msg_out).await {
                             conn.on_close(&format!("Latency probe send failed: {error}"), false).await;
                             break;
+                        }
+                    }
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    if conn.latency_probe.peer_stalls() && conn.input_worker.is_some() {
+                        // One to two seconds without a repetition: the network is away, or the key is up.
+                        let release = MessageInput::ReleaseRepeating;
+                        if let Err(error) = try_enqueue_input(&conn.tx_input, release) {
+                            log::warn!("#{id}: a key may repeat until the viewer is silent: {error}");
                         }
                     }
                     if conn.latency_probe.peer_is_silent() && !was_silent {
@@ -7448,6 +7543,10 @@ impl Connection {
                                     Ok(())
                                 }
                             }
+                            MessageInput::ReleaseRepeating => cleanup.keys.release_those(
+                                |key| owned_physical_modifier(key).is_none(),
+                                release_owned_physical_key,
+                            ),
                             MessageInput::Pointer((msg, id)) => cleanup
                                 .keys
                                 .dispatch_pointer(&msg, |event| handle_owned_pointer(event, id)),
@@ -7566,6 +7665,25 @@ impl Connection {
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
         // login proactively (Client::start) the moment the stream is keyed.
         true
+    }
+
+    /// Asks a viewer that knows no receipts whether it has got this picture, right behind it.
+    async fn ask_old_viewer(&mut self, picture: VideoFrameIdentity) -> ResultType<()> {
+        if self.lr.video_frame_receipt_version != 0 {
+            return Ok(());
+        }
+        let Some(number) = old_viewer::question(picture) else {
+            bail!("no question for {picture:?}");
+        };
+        let mut message = Message::new();
+        // The viewer shows the two other values, so they are those of the last latency probe.
+        message.set_test_delay(TestDelay {
+            time: number,
+            last_delay: self.network_delay,
+            target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+            ..Default::default()
+        });
+        self.stream.send(&message).await
     }
 
     /// How long the peer may take to log in, or `None` if it has.
@@ -7935,7 +8053,10 @@ impl Connection {
             res.set_peer_info(pi);
             let mut msg_out = Message::new();
             msg_out.set_login_response(res);
-            self.send(msg_out).await;
+            if let Err(error) = self.send_login_response(msg_out, auth_conn_type).await {
+                log::warn!("#{}: a tunnel gets no login response: {error}", self.inner.id());
+                return None;
+            }
             return Some(CmLoginFollowup::NoAction);
         }
         if self.file_transfer.is_some() || self.terminal {
@@ -8047,7 +8168,7 @@ impl Connection {
         }
         let mut msg_out = Message::new();
         msg_out.set_login_response(res);
-        if let Err(err) = self.send_checked(msg_out).await {
+        if let Err(err) = self.send_login_response(msg_out, auth_conn_type).await {
             log::warn!(
                 "Failed to send login response: ip={} conn_id={} err='{}'",
                 self.ip,
@@ -8464,6 +8585,53 @@ impl Connection {
         Err(result)
     }
 
+    /// Sends the answer to a login. If the login has succeeded, and both sides can do that, the session
+    /// goes on from here when its connection is gone.
+    async fn send_login_response(
+        &mut self,
+        mut message: Message,
+        conn_type: AuthConnType,
+    ) -> ResultType<()> {
+        use crate::common::moving_kind;
+        let mut moves = None;
+        if let Some(message::Union::LoginResponse(response)) = message.union.as_mut() {
+            if self.lr.can_move && response.has_peer_info() {
+                moves = self.host_end.credential();
+                response.can_move = moves.is_some();
+            }
+        }
+        self.send_checked(message).await?;
+        if let Some(password) = moves {
+            let kind = match conn_type {
+                AuthConnType::Remote => moving_kind::CONTROL,
+                AuthConnType::ViewCamera => moving_kind::CAMERA,
+                AuthConnType::FileTransfer => moving_kind::FILES,
+                AuthConnType::Terminal => moving_kind::TERMINAL,
+                AuthConnType::PortForward => moving_kind::TUNNEL,
+            };
+            self.stream.tcp().move_as_host(kind, password)?;
+            self.moving = Some((kind, self.stream.signals()));
+        }
+        Ok(())
+    }
+
+    /// The peer has not logged in, but asks to continue a session on this connection. Returns whether
+    /// that session has taken the connection.
+    async fn give_connection_away(&mut self, ask: &[u8]) -> bool {
+        use hbb_common::tcp::moving::hand_over;
+        let stream = self.stream.tcp().take();
+        match hand_over(stream, ask, self.credential_generation) {
+            Ok(()) => true,
+            Err((stream, refusal)) => {
+                *self.stream.tcp() = stream;
+                if let Err(error) = self.stream.send_bytes(refusal).await {
+                    log::warn!("#{}: a viewer gets no answer: {error}", self.inner.id());
+                }
+                false
+            }
+        }
+    }
+
     async fn send_login_error<T: std::string::ToString>(&mut self, err: T) {
         let mut msg_out = Message::new();
         let mut res = LoginResponse::new();
@@ -8650,6 +8818,7 @@ impl Connection {
         rx_from_cm: &mut crate::ui_cm_interface::CmEgressReceiver,
         cancellation: &hbb_common::tokio_util::sync::CancellationToken,
     ) -> ResultType<()> {
+        use hbb_common::tcp::moving::TUNNEL_MESSAGE;
         if let Some(forward) = self.port_forward_socket.take() {
             log::info!("Running port forwarding loop");
             let (writer, mut reader) = forward.split();
@@ -8657,7 +8826,13 @@ impl Connection {
             let mut local_read_closed = false;
             let pending_write = None;
             tokio::pin!(pending_write);
-            let Self { stream, host_end, .. } = self;
+            let Self { stream, host_end, authed_conn_id, .. } = self;
+            let signals = stream.signals();
+            // A viewer from before sessions could move sends all that its program has written during the
+            // login as its first message, and that may be long.
+            if stream.can_move() {
+                stream.tcp().expect_at_most(TUNNEL_MESSAGE);
+            }
             let mut last_recv_time = Instant::now();
             let mut idle_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
             // Retain the same relay future across nonterminal CM messages so a pending
@@ -8665,9 +8840,12 @@ impl Connection {
             let relay = async {
                 loop {
                     // Read EOF must not discard a write already admitted to the local target.
-                    if local_read_closed && local_writer.is_some() {
+                    // What it had still sent waits for the next connection if there is none.
+                    if local_read_closed && local_writer.is_some() && !stream.is_lost() {
+                        stream.flush_writer().await?;
                         bail!("Forward reset by the peer");
                     }
+                    let takes_message = local_writer.is_some();
                     tokio::select! {
                         result = async {
                             match pending_write.as_mut().as_pin_mut() {
@@ -8678,7 +8856,11 @@ impl Connection {
                             local_writer = Some(result?);
                             pending_write.set(None);
                         }
-                        res = reader.next(), if !local_read_closed => {
+                        // The target waits while the session keeps enough of it for the next connection.
+                        res = async {
+                            signals.room().await;
+                            reader.next().await
+                        }, if !local_read_closed => {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // local target -> seal on the keyed stream -> peer.
@@ -8687,11 +8869,18 @@ impl Connection {
                                 local_read_closed = true;
                             }
                         },
-                        res = stream.next(), if local_writer.is_some() => {
+                        res = async {
+                            if takes_message {
+                                stream.next().await
+                            } else {
+                                Some(Err(stream.tcp().keep_up().await))
+                            }
+                        } => {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // peer -> decrypted frame -> local target.
                                 let bytes = res?;
+                                stream.tcp().expect_at_most(TUNNEL_MESSAGE);
                                 let Some(mut writer) = local_writer.take() else {
                                     bail!("Local tunnel writer is unavailable");
                                 };
@@ -8705,7 +8894,11 @@ impl Connection {
                                 bail!("Stream reset by the peer");
                             }
                         },
+                        _ = signals.moved() => last_recv_time = Instant::now(),
                         _ = idle_timer.tick() => {
+                            if let Some(session) = authed_conn_id.as_ref() {
+                                session.set_silent(stream.is_lost());
+                            }
                             if last_recv_time.elapsed() >= PORT_FORWARD_IDLE_TIMEOUT {
                                 bail!("Timeout");
                             }
@@ -8894,6 +9087,14 @@ impl Connection {
             self.handle_login_request_without_validation(&lr).await;
             // A dead session of the same viewer may also hold privacy mode or a persistent terminal.
             if !self.settle_session_place().await {
+                return false;
+            }
+            #[cfg(target_os = "android")]
+            if crate::before_unlock::is_active()
+                && AuthConnType::requested_by(&lr) != AuthConnType::Remote
+            {
+                // A transfer that was interrupted by the restart goes on after the unlocking.
+                self.ask_to_retry(crate::before_unlock::ONLY_CONTROL).await;
                 return false;
             }
             match lr.union {
@@ -9319,54 +9520,7 @@ impl Connection {
                         );
                         return false;
                     }
-                    let key = match (&me.union, me.mode.enum_value()) {
-                        (Some(key_event::Union::ControlKey(key)), _)
-                            if crate::is_modifier(&me) =>
-                        {
-                            key.enum_value().ok()
-                        }
-                        (
-                            Some(key_event::Union::Chr(code)),
-                            Ok(KeyboardMode::Map | KeyboardMode::Translate),
-                        ) => {
-                            // Android KeyEvent keycodes, independent of the viewer platform.
-                            match *code {
-                                57 => Some(ControlKey::Alt),
-                                58 => Some(ControlKey::RAlt),
-                                59 => Some(ControlKey::Shift),
-                                60 => Some(ControlKey::RShift),
-                                113 => Some(ControlKey::Control),
-                                114 => Some(ControlKey::RControl),
-                                117 => Some(ControlKey::Meta),
-                                118 => Some(ControlKey::RWin),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-
-                    // A press is a complete tap; it cannot change an existing hold.
-                    if !me.press {
-                        if let Some(key) = key {
-                            if me.down {
-                                self.pressed_modifiers.insert(key);
-                            } else {
-                                self.pressed_modifiers.remove(&key);
-                            }
-                        }
-                    }
-
-                    for key in self
-                        .pressed_modifiers
-                        .iter()
-                        .copied()
-                        .chain(key.filter(|_| me.press))
-                    {
-                        let modifier = EnumOrUnknown::new(key);
-                        if !me.modifiers.contains(&modifier) {
-                            me.modifiers.push(modifier);
-                        }
-                    }
+                    hold_modifiers(&mut self.pressed_modifiers, &mut me);
 
                     if let Err(err) = validate_key_input(&me) {
                         log::warn!(
@@ -10252,6 +10406,10 @@ impl Connection {
                     Some(misc::Union::TogglePrivacyMode(t)) => {
                         self.toggle_privacy_mode(t).await;
                     }
+                    #[cfg(target_os = "android")]
+                    Some(misc::Union::ChatMessage(_)) if crate::before_unlock::is_active() => {
+                        self.explain_nobody_is_there("Chat").await;
+                    }
                     Some(misc::Union::ChatMessage(c)) => {
                         if let Some(text) = self.peer_text_gate.admit_chat(c.text) {
                             self.send_to_cm(ipc::Data::ChatMessage { text }).await;
@@ -10294,7 +10452,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            crate::platform::restart_computer();
+                            self.restart_computer();
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {
@@ -10462,6 +10620,13 @@ impl Connection {
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {
+                        #[cfg(target_os = "android")]
+                        if crate::before_unlock::is_active() {
+                            self.explain_nobody_is_there("Voice call").await;
+                            let refusal = new_voice_call_response(request.req_timestamp, false);
+                            self.send(refusal).await;
+                            return true;
+                        }
                         if !self.can_drive_voice_call() {
                             return true;
                         }
@@ -10703,6 +10868,18 @@ impl Connection {
                    them. You can still send files to folders such as Download. To see all files, \
                    allow the access on the phone, on the page \"Share screen\"."
                 .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
+    #[cfg(target_os = "android")]
+    async fn explain_nobody_is_there(&mut self, title: &str) {
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: title.to_owned(),
+            text: crate::before_unlock::NO_CALLS.to_owned(),
             ..Default::default()
         });
         self.send(msg_out).await;
@@ -11726,6 +11903,35 @@ impl Connection {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn restart_computer(&self) {
+        let mut limit = Duration::from_secs(90);
+        let mut inner = self.inner.clone();
+        let mut tell = move |text: &str| {
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Restart remote device".to_owned(),
+                text: text.to_owned(),
+                ..Default::default()
+            });
+            inner.send(Arc::new(msg_out));
+        };
+        #[cfg(target_os = "linux")]
+        if crate::platform::linux::is_updating() {
+            limit += crate::platform::linux::LIMIT_OF_UPDATE;
+            tell("The remote computer is installing an update. It restarts afterwards.");
+        }
+        crate::platform::restart_computer();
+        tokio::spawn(async move {
+            // After a restart, nobody is here any more.
+            time::sleep(limit).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
+            tell("The remote computer has not restarted.");
+        });
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn lock_screen_with_input_arbiter() -> ResultType<()> {
         let _native = InputDispatchLease::new()?;
         let mut keys = InputKeyOwnership::new(Arc::clone(&INPUT_KEY_OWNERS));
@@ -11845,12 +12051,14 @@ impl Connection {
 
     /// The viewer decides by the reason whether to connect again (`client::host_reason_passes`).
     async fn send_close_reason_no_retry(&mut self, reason: &str) {
-        let mut misc = Misc::new();
-        if reason.is_empty() {
-            misc.set_close_reason(crate::client::CLOSED_BY_HOST.to_string());
-        } else {
-            misc.set_close_reason(reason.to_string());
+        let reason = Some(reason).filter(|reason| !reason.is_empty());
+        let reason = reason.unwrap_or(crate::client::CLOSED_BY_HOST);
+        if !crate::client::host_reason_passes(reason) {
+            // Also if the viewer does not get this message, because its network is away.
+            self.stream.tcp().end_on_purpose();
         }
+        let mut misc = Misc::new();
+        misc.set_close_reason(reason.to_string());
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         if let Err(err) = self.stream.send(&msg_out).await {
@@ -13099,6 +13307,10 @@ impl Connection {
     }
 
     fn can_drive_voice_call(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            return false;
+        }
         self.is_authed_remote_conn() || self.is_authed_view_camera_conn()
     }
 
@@ -14840,8 +15052,8 @@ struct AuthedConn {
     registry_generation: u64,
     published: bool,
     retiring: bool,
-    /// The peer has not answered for a while (`LatencyProbe::peer_is_silent`).
-    silent: bool,
+    /// Since when the peer has not answered (`LatencyProbe::peer_is_silent`).
+    silent: Option<Instant>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub cm_auth_token: String,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15007,7 +15219,7 @@ mod raii {
                     registry_generation,
                     published: false,
                     retiring: false,
-                    silent: false,
+                    silent: None,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     cm_auth_token,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15052,7 +15264,7 @@ mod raii {
                 registry_generation,
                 published: true,
                 retiring: false,
-                silent: false,
+                silent: None,
                 cm_auth_token: format!("test-{conn_id}"),
                 cm_file: false,
                 cm_clipboard: false,
@@ -15105,7 +15317,7 @@ mod raii {
                 conn.conn_id == self.conn_id
                     && conn.registry_generation == self.registry_generation
             }) {
-                conn.silent = silent;
+                conn.silent = silent.then(|| conn.silent.unwrap_or_else(Instant::now));
             }
         }
 

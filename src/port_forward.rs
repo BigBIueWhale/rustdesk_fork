@@ -1,6 +1,17 @@
-use std::{future::Future, net::SocketAddr, sync::Arc};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use crate::client::{Client, Interface, PortForwardTarget};
+use crate::{
+    client::{
+        network_return::{Keeper, Next},
+        Client, Interface, PortForwardTarget, CLOSED_BY_HOST,
+    },
+    common::moving_kind,
+};
 #[cfg(windows)]
 use std::process::Command;
 
@@ -8,12 +19,13 @@ use hbb_common::{
     anyhow::anyhow,
     bail,
     config::{MAX_OWNED_PORT_FORWARD_MAPPINGS, READ_TIMEOUT},
-    futures::{SinkExt, StreamExt},
+    futures::{FutureExt, SinkExt, StreamExt},
     log,
     message_proto::*,
     protobuf::Message as _,
     rendezvous_proto::ConnType,
-    tcp, timeout,
+    tcp::{self, moving::TUNNEL_MESSAGE},
+    timeout,
     tokio::{
         self,
         net::TcpStream,
@@ -407,14 +419,38 @@ where
     relay(stream).await
 }
 
+/// The session of a connection could not go on after the network was away.
+#[derive(Debug)]
+struct SessionLost(String);
+
+impl std::fmt::Display for SessionLost {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionLost {}
+
+const AWAY_FOR_TOO_LONG: &str = "The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.";
+/// All connections of a tunnel lose their sessions for the same reason and at about the same time.
+const TELL_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+/// `told` is when the person was told of a lost session the last time.
 fn report_connection_result(
     interface: &impl Interface,
+    told: &mut Option<Instant>,
     result: Result<ConnectionTaskResult, tokio::task::JoinError>,
 ) {
     match result {
         Ok((addr, Ok(()))) => log::info!("connection from {:?} closed", addr),
         Ok((addr, Err(err))) => {
             log::warn!("port-forward connection from {:?} failed: {}", addr, err);
+            if err.is::<SessionLost>() {
+                if told.map_or(false, |at| at.elapsed() < TELL_AGAIN_AFTER) {
+                    return;
+                }
+                *told = Some(Instant::now());
+            }
             interface.msgbox("error", "Error", &err.to_string(), "");
         }
         Err(err) => {
@@ -514,6 +550,7 @@ pub(crate) async fn listen_admitted(
     let admission = TunnelAdmission::new();
     let mut tasks = JoinSet::<ConnectionTaskResult>::new();
     let mut control = control;
+    let mut told = None;
     let listener_result = loop {
         if control.close.is_cancelled() {
             break Ok(());
@@ -529,7 +566,7 @@ pub(crate) async fn listen_admitted(
             Err(mpsc::error::TryRecvError::Empty) => {}
         }
         reap_ready_tasks(&mut tasks, |completed| {
-            report_connection_result(&interface, completed)
+            report_connection_result(&interface, &mut told, completed)
         });
         tokio::select! {
             biased;
@@ -545,7 +582,7 @@ pub(crate) async fn listen_admitted(
             }
             completed = tasks.join_next(), if !tasks.is_empty() => {
                 if let Some(completed) = completed {
-                    report_connection_result(&interface, completed);
+                    report_connection_result(&interface, &mut told, completed);
                 }
             }
             accepted = listener.accept() => {
@@ -586,7 +623,7 @@ pub(crate) async fn listen_admitted(
     cancellation.cancel();
     drop(listener);
     drain_join_set(&mut tasks, |completed| {
-        report_connection_result(&interface, completed)
+        report_connection_result(&interface, &mut told, completed)
     })
     .await;
     listener_result
@@ -601,6 +638,7 @@ async fn serve_connection(
     cancellation: CancellationToken,
 ) -> ResultType<()> {
     let setup_interface = interface.clone();
+    let relay_interface = interface.clone();
     let setup_cancellation = cancellation.clone();
     let setup = async move {
         let result = connect_and_login(
@@ -620,7 +658,7 @@ async fn serve_connection(
         // Creating the framed local reader only after PeerInfo is the PF-5 admission boundary. Before
         // this point the OS socket receive buffer is the only bounded buffering for local application data.
         let forward = Framed::new(forward, BytesCodec::new());
-        run_forward(forward, stream, &cancellation).await
+        run_forward(forward, stream, relay_interface, &cancellation).await
     })
     .await
 }
@@ -675,6 +713,9 @@ async fn connect_and_login(
                                 }
                             }
                             Some(login_response::Union::PeerInfo(pi)) => {
+                                if lr.can_move {
+                                    stream.tcp().move_as_viewer(moving_kind::TUNNEL)?;
+                                }
                                 interface.handle_peer_info(pi);
                                 return Ok((true, stream));
                             }
@@ -710,9 +751,10 @@ async fn connect_and_login(
 // port-forward client) and the KEYED session `stream`. `send_bytes` SEALS on the keyed stream, so the
 // wire bytes are ciphertext (R-A9); `stream.next()` yields already-DECRYPTED frames. No `set_raw` —
 // the secretbox rides the whole tunnel end-to-end.
-async fn run_forward(
+pub(crate) async fn run_forward(
     forward: Framed<TcpStream, BytesCodec>,
     stream: Stream,
+    interface: impl Interface,
     cancellation: &CancellationToken,
 ) -> ResultType<()> {
     log::info!("new port forwarding connection started");
@@ -722,12 +764,19 @@ async fn run_forward(
     let pending_write = None;
     tokio::pin!(pending_write);
     let mut stream = stream;
+    let mut keeper = Keeper::new(ConnType::PORT_FORWARD);
+    let signals = stream.signals();
+    stream.tcp().expect_at_most(TUNNEL_MESSAGE);
     let relay = async {
         loop {
             // Read EOF retires the relay only after its admitted local write completes.
-            if local_read_closed && local_writer.is_some() {
-                return Ok(());
+            // What it had still sent waits for the next connection if there is none.
+            if local_read_closed && local_writer.is_some() && !stream.is_lost() {
+                return stream.flush_writer().await;
             }
+            let takes_message = local_writer.is_some();
+            let last = stream.remote_addr();
+            let find = || Client::find_again(interface.clone(), last).boxed();
             tokio::select! {
                 result = async {
                     match pending_write.as_mut().as_pin_mut() {
@@ -738,14 +787,25 @@ async fn run_forward(
                     local_writer = Some(result?);
                     pending_write.set(None);
                 }
-                res = reader.next(), if !local_read_closed => {
+                _ = signals.moved() => {}
+                // The program waits while the session keeps enough of it for the next connection.
+                res = async {
+                    signals.room().await;
+                    reader.next().await
+                }, if !local_read_closed => {
                     match res {
                         Some(Ok(bytes)) => stream.send_bytes(bytes.into()).await?,
                         Some(Err(err)) => return Err(anyhow!("local tunnel read failed: {err}")),
                         None => local_read_closed = true,
                     }
                 },
-                res = stream.next(), if local_writer.is_some() => {
+                next = keeper.next(&mut stream, takes_message, find) => {
+                    let res = match next {
+                        Next::Read(res) => res,
+                        Next::LogIn => return Err(SessionLost(AWAY_FOR_TOO_LONG.to_owned()).into()),
+                        Next::Ended => return Err(SessionLost(CLOSED_BY_HOST.to_owned()).into()),
+                        Next::Failed(err) => return Err(SessionLost(err.to_string()).into()),
+                    };
                     match res {
                         Some(Ok(bytes)) => {
                             let Some(mut writer) = local_writer.take() else {
@@ -853,14 +913,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn process_reaper_joins_one_off_owner_and_reports_result() {
-        let thread = std::thread::Builder::new()
-            .name("port-forward-one-off-reaper-test".to_owned())
-            .spawn(|| Ok(()))
-            .expect("test owner thread");
-        join_one_off_owner_off_runtime(thread)
-            .await
-            .expect("process reaper must report the owner result");
+    async fn a_tunnel_that_still_runs_keeps_no_other_from_ending() {
+        use std::thread::spawn;
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let mut running = Box::pin(join_port_forward_supervisor_off_runtime(spawn(move || {
+            let _ = released.recv();
+        })));
+        assert!(hbb_common::futures::poll!(&mut running).is_pending());
+        let end = |owner| async move {
+            let end = join_one_off_owner_off_runtime(owner);
+            let end = tokio::time::timeout(std::time::Duration::from_secs(5), end).await;
+            end.expect("it waits for the other one").map_err(|error| error.to_string())
+        };
+        assert_eq!(end(spawn(|| Ok(()))).await, Ok(()));
+        assert_eq!(end(spawn(|| Err(anyhow!("refused")))).await, Err("refused".to_owned()));
+        let panicked = end(spawn(|| panic!("on purpose"))).await;
+        assert_eq!(panicked, Err("Port-forward owner thread panicked".to_owned()));
+        assert!(hbb_common::futures::poll!(&mut running).is_pending());
+        drop(release);
+        running.await.unwrap();
     }
 
     #[test]

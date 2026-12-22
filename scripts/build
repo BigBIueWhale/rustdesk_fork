@@ -112,7 +112,7 @@ BUILD_DEB = BRIDGE + r"""if [ "${2:-}" = test ]; then
     rm -rf /native/tests
     step the tests of libvpx
 fi
-python3 build.py --flutter --unix-file-copy-paste
+python3 build.py PROGRAM
 # The root service loads these libraries. A search path into a build directory, which does not exist on the owner's
 # computer, would let any account there create it and put a library of its own into the service.
 dpkg-deb -x rustdesk-*.deb /tmp/package
@@ -123,6 +123,7 @@ find /tmp/package -type f | while IFS= read -r file; do
 done
 step package
 """
+BUILD_DEB = BUILD_DEB.replace("PROGRAM", " ".join(f"--{feature}" for feature in fast.PROGRAM.split(",")))
 # Gradle asks three servers and Flutter's. Here every one of them is the directory of what we downloaded from them, and
 # Gradle compares each file with flutter/android/gradle/verification-metadata.xml before it uses it.
 BUILD_APK = BRIDGE + r"""target=$3 tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64

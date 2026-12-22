@@ -491,8 +491,7 @@ Everything here is read only. A legitimate Apple computer is needed.
 - Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
   `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
   slow keeps the owner out like that. The check has to be given up instead. (read)
-- `scripts/fast check macos` checks the types of the whole program for macOS on Linux. Nothing is linked or run.
-- The iOS app does not compile: it is a viewer only, but the code takes the connection manager of a host along.
+- `scripts/fast check macos ios` checks the types of the whole program for both systems on Linux. Nothing is linked or run.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.
 - On iOS the stored settings are encrypted with a key from the Keychain and excluded from backups.
 

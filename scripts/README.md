@@ -4,8 +4,8 @@ Everything runs on one Linux computer (x86-64) as an ordinary user, never as roo
 
 ```sh
 scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, Android, Dart
-scripts/fast rustdesk lib linux-pkg-config       # the tests of the program; add a word to choose some
-scripts/fast hbb_common lib -                    # the tests of the shared library
+scripts/fast rustdesk lib                        # the tests of the program; add a word to choose some
+scripts/fast hbb_common lib                      # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows
 scripts/build deb                                # the package for Debian and Ubuntu, from the present commit
 scripts/build apk                                # the app for Android phones and tablets
@@ -182,8 +182,7 @@ and probes that `build-windows.ps1` compiles. It is not a Windows build. It cann
 - linking: missing symbols, import libraries, DLL imports and linker flags;
 - how the program behaves.
 
-`scripts/fast check macos` does the same for macOS, with a silent stand-in for the sound. iOS does not compile: the viewer
-there still contains parts of the connection manager.
+`scripts/fast check macos ios` does the same for macOS and iOS, with a silent stand-in for the sound.
 
 The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
 Windows target. They are right as long as both platforms build the same port versions.
@@ -245,7 +244,7 @@ every file that is in place against its pin.
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
-| [macos-check.sh](./macos-check.sh) | the type check for macOS, for `scripts/fast check macos` |
+| [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
 | [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh) | the scanners of before, whose databases have expired |

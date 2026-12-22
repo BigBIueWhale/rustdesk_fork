@@ -1761,11 +1761,19 @@ pub fn cm_handle_incoming_voice_call(
     call_id: i64,
     accept: bool,
 ) -> bool {
-    crate::ui_cm_interface::handle_incoming_voice_call(id, registry_generation, call_id, accept)
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::handle_incoming_voice_call(id, registry_generation, call_id, accept);
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return false;
 }
 
 pub fn cm_close_voice_call(id: i32, registry_generation: i64, call_id: i64) -> bool {
-    crate::ui_cm_interface::close_voice_call(id, registry_generation, call_id)
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::close_voice_call(id, registry_generation, call_id);
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return false;
 }
 
 pub fn set_voice_call_input_device(_is_cm: bool, _device: String) -> Result<()> {
@@ -1833,11 +1841,19 @@ pub fn main_suggest_password() -> SyncReturn<String> {
 }
 
 pub fn cm_get_clients_state() -> String {
-    crate::ui_cm_interface::get_clients_state()
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::get_clients_state();
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return "[]".to_owned();
 }
 
 pub fn cm_get_clients_length() -> usize {
-    crate::ui_cm_interface::get_clients_length()
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::get_clients_length();
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return 0;
 }
 
 pub fn main_init(app_dir: String, custom_client_config: String) {

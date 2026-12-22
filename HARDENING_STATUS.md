@@ -12780,8 +12780,8 @@ sandbox implementation and checker-repair history remain in Git.
   - *Private files.* A peer that may only transfer files could delete or replace the configuration of the app, and nobody
     could log in to the phone again. `phone_files.rs` lets a peer write to the shared storage only, memory cards and USB
     drives included. An app can write nowhere else but there and in its private directory, so no function is lost.
-    Reading stays open everywhere; the private files are encrypted, and a transfer cannot read the memory of the app,
-    because it takes no offset beyond the reported size, which is 0 there.
+    Reading stays open everywhere: the passwords in the private files are encrypted, and a transfer cannot read the
+    memory of the app, because it takes no offset beyond the reported size, which is 0 there. By reasoning only.
 
   Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
   recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, over a longer
@@ -12796,8 +12796,8 @@ sandbox implementation and checker-repair history remain in Git.
 
 - **An unattended phone after a reboot or a crash — OPEN, missing functions.** The screen comes back only after somebody
   at the phone has answered the capture prompt, because the input of a peer is kept away from it (R-S14). The service
-  comes back after a reboot but not after a crash (R-D7a). Both rules have to be weighed again: the peer that they stop
-  knows the password and controls the phone otherwise.
+  comes back after a reboot but not after a crash (R-D7a). Both rules have to be weighed again: the only peer that the
+  first one stops knows the password, but it is also what keeps that peer from starting a capture by itself.
 
 - **Android without access to all files (R-X6, R-D7a) — OPEN; corrected in source; Kotlin not compiled, no device
   evidence.** A phone as viewer explains why a file transfer did not start and offers the setting again. A controlled

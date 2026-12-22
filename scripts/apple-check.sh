@@ -5,7 +5,7 @@
 # `cargo check` links nothing, so it needs no Mac. Without Apple's headers there are three stand-ins:
 # - cpal gets its silent host in place of CoreAudio, which has the same interface;
 # - C and Objective-C files are not compiled (apple-cc-shim.sh);
-# - the headers of libvpx, libyuv and opus are those of the Linux libraries.
+# - the headers of libvpx, libyuv and opus are those of our libraries for Linux.
 # So it cannot see Objective-C, whether Rust declares its functions correctly, or how the program behaves.
 set -euo pipefail
 

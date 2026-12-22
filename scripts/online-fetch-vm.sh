@@ -100,6 +100,12 @@ elif [ "$REQUEST" = --flutter-inputs ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=8192
     ONLINE_GROWTH_GIB=6
+elif [ "$REQUEST" = __full__ ] || [ "$REQUEST" = --android-build-inputs ]; then
+    # The same, and the two images with the compilers are unpacked on the guest's disk.
+    readonly VM_TIMEOUT_SECONDS=14400
+    readonly OVERLAY_SIZE=24G
+    readonly VM_MEMORY=8192
+    ONLINE_GROWTH_GIB=10
 elif [ "$REQUEST" = --rust-test-inputs ]; then
     # Cargo's downloads and the toolchain are on the guest's disk, about 4 GiB.
     readonly VM_TIMEOUT_SECONDS=7200
@@ -145,13 +151,6 @@ else
     readonly VM_TIMEOUT_SECONDS=43200
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
-    if [ "$REQUEST" = __full__ ]; then
-        # All inputs together stay below 26 GiB. Count what is not there yet.
-        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$PROJECT_STORAGE/online/inputs" | /usr/bin/awk '{ print $1 }')"
-        [[ "$online_present_gib" =~ ^[0-9]+$ ]] \
-            || { echo 'online-fetch VM: cannot measure online/inputs' >&2; exit 1; }
-        ONLINE_GROWTH_GIB=$((online_present_gib < 25 ? 26 - online_present_gib : 1))
-    fi
 fi
 readonly ONLINE_GROWTH_GIB
 

@@ -44,6 +44,7 @@ class TerminalModel with ChangeNotifier {
   // remote computer sends.
   static const _kOutputSlice = Duration(milliseconds: 8);
   static const int _kOutputPieceChars = 1024;
+  final Stopwatch Function() _stopwatch;
   // Programs can ask the terminal questions. No more output is read while this many answers wait.
   static const int _kMaxWaitingInput = 1024;
   // View ready state: true when terminal has valid dimensions, safe to write
@@ -78,8 +79,10 @@ class TerminalModel with ChangeNotifier {
   }
 
   TerminalModel(this.parent, this.terminalId,
-      {Future<void> Function(String data)? sendInput})
+      {Future<void> Function(String data)? sendInput,
+      Stopwatch Function() stopwatch = Stopwatch.new})
       : id = parent.id,
+        _stopwatch = stopwatch,
         _sendInput = sendInput ??
             ((data) => bind.sessionSendTerminalInput(
                   sessionId: parent.sessionId,
@@ -479,7 +482,7 @@ class TerminalModel with ChangeNotifier {
   /// loop.
   void _writeWaitingOutput() {
     _outputTimer = null;
-    final clock = Stopwatch()..start();
+    final clock = _stopwatch()..start();
     var done = 0;
     while (_output.isNotEmpty) {
       final answersWait = _inputBuffer.length >= _kMaxWaitingInput;

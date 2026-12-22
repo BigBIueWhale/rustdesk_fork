@@ -370,6 +370,7 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
     };
+    use std::sync::atomic::{AtomicU16, Ordering};
 
     fn open(port: u16) -> io::Result<TcpListener> {
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
@@ -383,9 +384,16 @@ mod tests {
         tokio::net::TcpListener::from_std(socket).unwrap()
     }
 
-    /// A port that was free a moment ago.
+    /// A port that nobody else gets by chance. The system hands out only higher ones, here to `open(0)` and
+    /// in the flood tests to thousands of strangers, each on an address of its own.
     fn free_port() -> u16 {
-        open(0).unwrap().local_addr().unwrap().port()
+        static NEXT: AtomicU16 = AtomicU16::new(24_000);
+        loop {
+            let port = NEXT.fetch_add(1, Ordering::Relaxed);
+            if hbb_common::public_port::open(port).is_ok() {
+                return port;
+            }
+        }
     }
 
     fn answers(port: u16) -> bool {

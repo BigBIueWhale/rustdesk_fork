@@ -358,7 +358,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
-  as it runs, that process cannot start again. (seen in a test)
+  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.

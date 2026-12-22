@@ -908,7 +908,7 @@ impl ClientClipboardHandler {
                     return false;
                 }
                 if self.is_file_required() {
-                    crate::clipboard::found_copy();
+                    crate::clipboard::found_copy(None);
                     match clipboard::platform::unix::serv_files::list_local_files(&urls) {
                         Ok(files) => clipboard::announce_files_to_viewers(
                             files,
@@ -4124,6 +4124,8 @@ pub enum Data {
     KeyboardInput(KeyboardInputCommand),
     /// The clip in `ViewerCommandControl` is ready.
     LargeClip,
+    /// The user is in this session, so the peer should have what was copied on another one.
+    OfferClip,
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
@@ -4345,6 +4347,7 @@ impl Data {
             | Self::NewVoiceCall
             | Self::CloseVoiceCall
             | Self::LargeClip
+            | Self::OfferClip
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),

@@ -288,18 +288,29 @@ mod reading_order_tests {
     }
 }
 
-/// Counts what the listener has found to send, each because the clipboard had changed.
+/// The newest copy that the viewer has sent to all sessions, or got from one.
 #[cfg(not(target_os = "android"))]
-static COPIES_FOUND: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(not(target_os = "android"))]
-pub(crate) fn copies_found() -> u64 {
-    COPIES_FOUND.load(Ordering::Relaxed)
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct NewestCopy {
+    /// Another copy has another number.
+    pub(crate) number: u64,
+    /// The session that brought it, or nothing if it was made on this computer.
+    pub(crate) session: Option<u64>,
 }
 
 #[cfg(not(target_os = "android"))]
-pub(crate) fn found_copy() {
-    COPIES_FOUND.fetch_add(1, Ordering::Relaxed);
+static NEWEST_COPY: Mutex<NewestCopy> = Mutex::new(NewestCopy { number: 0, session: None });
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn newest_copy() -> NewestCopy {
+    *NEWEST_COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Notes a copy that the listener has found, or that a session has brought.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn found_copy(session: Option<u64>) {
+    let mut newest = NEWEST_COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *newest = NewestCopy { number: newest.number + 1, session };
 }
 
 #[cfg(not(target_os = "android"))]
@@ -309,7 +320,7 @@ pub fn check_clipboard(
     force: bool,
 ) -> Option<Message> {
     let (msg, _) = read_clipboard_message(ctx, side, force)?;
-    found_copy();
+    found_copy(None);
     Some(msg)
 }
 
@@ -1203,11 +1214,11 @@ pub fn get_current_clipboard_msg(
     peer_platform: &str,
     side: ClipboardSide,
 ) -> Option<Message> {
-    let found = copies_found();
+    let newest = newest_copy();
     // Also what another peer has put here: people copy on one computer, connect to the next one and
     // paste there.
     let (msg, clipboards) = read_clipboard_message(&mut None, side, true)?;
-    if copies_found() != found {
+    if newest_copy() != newest {
         // The listener has sent a newer clip in the meantime.
         return None;
     }

@@ -832,6 +832,7 @@ pub fn session_enter_or_leave(_session_id: SessionID, _enter: bool) -> SyncRetur
         let keyboard_mode = session.get_keyboard_mode();
         if _enter {
             set_cur_session_id_(_session_id, &keyboard_mode);
+            session.send(crate::client::Data::OfferClip);
             crate::keyboard::client::change_grab_status(
                 crate::common::GrabState::Run,
                 &keyboard_mode,

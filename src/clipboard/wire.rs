@@ -30,6 +30,13 @@ pub(crate) const CLIPBOARD_PARTS_VERSION: u32 = 1;
 /// The most that a clip may have on the wire. It limits what a hostile peer can make us keep.
 const MAX_CLIP_BYTES: usize = MAX_NATIVE_CLIPBOARD_TOTAL_BYTES + 64 * 1024;
 
+/// The most that this computer takes. Phones put only text on their clipboard.
+const MAX_ARRIVING_BYTES: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    8 * 1024 * 1024
+} else {
+    MAX_CLIP_BYTES
+};
+
 /// The most that a peer without `ClipboardPart` takes in one message.
 const MAX_MESSAGE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET - 1024;
 
@@ -560,7 +567,7 @@ impl Incoming {
             self.give_up_locked(&mut shelf, inbox);
             self.clip = Some(part.clip);
             let size = usize::try_from(part.size).unwrap_or(usize::MAX);
-            if size == 0 || size > MAX_CLIP_BYTES {
+            if size == 0 || size > MAX_ARRIVING_BYTES {
                 if size != 0 {
                     log::warn!("ignoring a clip of {} bytes", part.size);
                 }

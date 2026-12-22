@@ -13128,7 +13128,7 @@ sandbox implementation and checker-repair history remain in Git.
   - *Desktop viewers, OPEN.* `send_clipboard_msg` (`src/flutter.rs`) also sends a clip to a session that is still
     connecting, because its permission flags start as allowed, and `src/client/io_loop.rs` sends it as soon as the
     connection is keyed, before the login is answered. The clip should wait for the login and then go out, not be
-    dropped. At the login a desktop sends its clip only if `sync-init-clipboard` is on.
+    dropped. At the login a desktop always sends its clip.
 
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key

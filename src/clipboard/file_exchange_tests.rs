@@ -11,7 +11,7 @@ use clipboard::{
     },
     register_cliprdr_controlled, register_cliprdr_viewer, retire_file_exchange, ClipboardFile,
 };
-use hbb_common::{message_proto::Message, rand};
+use hbb_common::{futures::FutureExt, message_proto::Message, rand};
 use std::sync::Mutex;
 
 // Announcements reach every route of a role in the process, so tests that own one take turns.
@@ -131,6 +131,42 @@ fn a_host_reads_only_files_announced_to_its_session() {
         refused_list()
     );
     assert_eq!(send(told, read_request()), served_read());
+}
+
+/// A viewer shows it, and a host sends it to its viewer: both take it from their route.
+#[test]
+fn the_user_hears_once_what_a_paste_leaves_out() {
+    use clipboard::ClipboardFileEgressItem;
+
+    let _turn = ROUTES.lock().unwrap();
+    let root = std::env::temp_dir().join(format!("file-exchange-left-out-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("folder/deeper")).unwrap();
+    std::os::unix::fs::symlink("nowhere", root.join("folder/broken")).unwrap();
+    let (viewer, mut receiver, _route) = register_cliprdr_viewer("file-exchange-left-out");
+    let send = |clip| unix_file_clip::serve_clip_messages(ClipboardSide::Client, clip, viewer);
+    let mut told = || match receiver.recv().now_or_never().flatten() {
+        Some(ClipboardFileEgressItem::Message(ClipboardFile::NotifyCallback { text, .. })) => text,
+        Some(ClipboardFileEgressItem::Message(ClipboardFile::FormatList { .. })) => "announced".to_owned(),
+        Some(_) => panic!("something else was sent"),
+        None => String::new(),
+    };
+    let sentence = "1 of the copied files and folders cannot be pasted: folder/broken (this link leads nowhere)";
+    for has_file in [false, true] {
+        if has_file { std::fs::write(root.join("folder/file"), CONTENT).unwrap(); }
+        let copied = vec![root.join("folder").to_string_lossy().into_owned()];
+        announce_files_to_viewers(list_local_files(&copied).unwrap(), unix_file_clip::get_format_list());
+        assert_eq!(told(), "announced");
+        // The other computer asks for the list after each copy. Only a paste needs the content of a file.
+        send(list_request(FILEDESCRIPTOR_FORMAT_ID));
+        assert_eq!(told(), if has_file { "" } else { sentence });
+        send(read_request());
+        assert_eq!(told(), if has_file { sentence } else { "" });
+        send(read_request());
+        assert_eq!(told(), "");
+    }
+    clipboard::tell_unreadable_copy(true, &list_local_files(&[root.join("gone").to_string_lossy().into_owned()]).err().unwrap());
+    assert!(told().contains("gone"));
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

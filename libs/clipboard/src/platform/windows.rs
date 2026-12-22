@@ -6,18 +6,25 @@
 #![allow(deref_nullptr)]
 
 use crate::{
-    admit_peer_message,
+    admit_peer_message, copied_files,
     exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
     paste_names::adapt_descriptor_names,
-    send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext,
+    send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE,
 };
 use hbb_common::{allow_err, log};
 use std::{
     boxed::Box,
-    ffi::{CStr, CString},
+    collections::HashMap,
+    ffi::{CStr, CString, OsString},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::MetadataExt,
+    },
+    path::{Path, PathBuf},
     result::Result,
+    sync::Mutex,
 };
 
 // only used error code will be recorded here
@@ -384,6 +391,23 @@ pub type pcCliprdrTempDirectory = ::std::option::Option<
 pub type pcNotifyClipboardMsg = ::std::option::Option<
     unsafe extern "C" fn(connID: UINT32, msg: *const NOTIFICATION_MESSAGE) -> UINT,
 >;
+/// See cliprdr.h.
+pub type pcAddCopiedFile = unsafe extern "C" fn(
+    list: *mut ::std::os::raw::c_void,
+    file: *const u16,
+    name: *const u16,
+    attributes: DWORD32,
+    size: UINT64,
+    written: UINT64,
+) -> BOOL;
+pub type pcListCopiedFiles = ::std::option::Option<
+    unsafe extern "C" fn(
+        connID: UINT32,
+        paths: *const u16,
+        list: *mut ::std::os::raw::c_void,
+        add: pcAddCopiedFile,
+    ) -> BOOL,
+>;
 pub type pcCliprdrClientFormatList = ::std::option::Option<
     unsafe extern "C" fn(
         context: *mut CliprdrClientContext,
@@ -512,6 +536,7 @@ pub struct _cliprdr_client_context {
     pub ClientFileContentsResponse: pcCliprdrClientFileContentsResponse,
     pub ServerFileContentsResponse: pcCliprdrServerFileContentsResponse,
     pub LastRequestedFormatId: UINT32,
+    pub ListCopiedFiles: pcListCopiedFiles,
 }
 
 // #[link(name = "user32")]
@@ -568,6 +593,7 @@ impl CliprdrClientContext {
             ClientFileContentsResponse: client_file_contents_response,
             ServerFileContentsResponse: None,
             LastRequestedFormatId: 0,
+            ListCopiedFiles: Some(list_copied_files),
         };
         let mut context = Box::new(context);
         unsafe {
@@ -611,8 +637,81 @@ impl CliprdrServiceContext for CliprdrClientContext {
     fn cancel(&mut self) {}
 
     fn release_files(&mut self, conn_id: i32) {
+        LEFT_OUT.lock().unwrap().remove(&conn_id);
         unsafe { release_cliprdr_files(self, conn_id as u32) }
     }
+}
+
+lazy_static::lazy_static! {
+    /// What is not in the list that a connection was sent, and whether that list has a file, until its user has
+    /// been told.
+    static ref LEFT_OUT: Mutex<HashMap<i32, (LeftOut, bool)>> = Default::default();
+}
+
+/// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
+/// unless there are only folders.
+fn tell_left_out(conn_id: i32, is_list_request: bool) {
+    let mut all = LEFT_OUT.lock().unwrap();
+    if is_list_request && all.get(&conn_id).map_or(false, |(_, has_file)| *has_file) { return; }
+    let left_out = all.remove(&conn_id);
+    drop(all);
+    if let Some((left_out, _)) = left_out {
+        log::warn!("{left_out}");
+        allow_err!(send_data(conn_id, left_out.notice()));
+    }
+}
+
+/// See cliprdr.h.
+unsafe extern "C" fn list_copied_files(
+    conn_id: UINT32,
+    paths: *const u16,
+    list: *mut ::std::os::raw::c_void,
+    add: pcAddCopiedFile,
+) -> BOOL {
+    let conn_id = conn_id as i32;
+    LEFT_OUT.lock().unwrap().remove(&conn_id);
+    let (mut copied, mut next) = (Vec::new(), paths);
+    while *next != 0 {
+        let length = (0..).take_while(|at| *next.add(*at) != 0).count();
+        copied.push(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(next, length))));
+        next = next.add(length + 1);
+    }
+    let mut has_file = false;
+    let listed = copied_files::list(&copied, &mut |path, around, metadata| {
+        let name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let (attributes, written) = (metadata.file_attributes(), metadata.last_write_time());
+        let place = native_path(path);
+        if add(list, place.as_ptr(), name.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, "there are too many files for one paste"));
+        }
+        has_file = has_file || metadata.is_file();
+        Ok(())
+    });
+    match listed {
+        Ok(left_out) => {
+            if !left_out.is_empty() { LEFT_OUT.lock().unwrap().insert(conn_id, (left_out, has_file)); }
+            TRUE
+        }
+        Err((path, err)) => {
+            let error = CliprdrError::FileError { path: path.to_string_lossy().into_owned(), err };
+            log::warn!("{error}");
+            allow_err!(send_data(conn_id, crate::unreadable_copy(&error)));
+            FALSE
+        }
+    }
+}
+
+/// `path` for the functions of Windows, which take more than 259 characters only in another form.
+fn native_path(path: &Path) -> Vec<u16> {
+    let path: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let begins = |with: &str| path.starts_with(&with.encode_utf16().collect::<Vec<_>>());
+    let (form, rest) = match path.len() {
+        0..=247 => ("", &path[..]),
+        _ if begins(r"\\?\") => ("", &path[..]),
+        _ if begins(r"\\") => (r"\\?\UNC\", &path[2..]),
+        _ => (r"\\?\", &path[..]),
+    };
+    form.encode_utf16().chain(rest.iter().copied()).chain([0]).collect()
 }
 
 fn ret_to_result(ret: u32) -> Result<(), CliprdrError> {
@@ -717,6 +816,7 @@ pub fn server_clip_file(
         } => {
             log::debug!("server_format_data_request called");
             ret = server_format_data_request(context, conn_id, requested_format_id);
+            tell_left_out(conn_id, true);
             log::debug!(
                 "server_format_data_request called, conn_id {}, requested_format_id {}, return {}",
                 conn_id,
@@ -771,6 +871,7 @@ pub fn server_clip_file(
             clip_data_id,
         } => {
             log::debug!("server_file_contents_request called");
+            tell_left_out(conn_id, false);
             ret = server_file_contents_request(
                 context,
                 conn_id,

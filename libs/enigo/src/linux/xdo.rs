@@ -18,10 +18,8 @@ use std::ffi::CString;
 
 /// Default delay per keypress in microseconds.
 /// This value is passed to libxdo functions and must fit in `useconds_t` (u32).
-const DEFAULT_DELAY: u64 = 12000;
+const DELAY: u64 = 12000;
 
-/// Maximum allowed delay value (u32::MAX as u64).
-const MAX_DELAY: u64 = u32::MAX as u64;
 const MAX_SCROLL_LENGTH: i32 = 64;
 
 fn mousebutton(button: MouseButton) -> c_int {
@@ -103,11 +101,10 @@ impl Drop for TextContext {
 }
 
 /// The main struct for handling the event emitting
-pub(super) struct EnigoXdo {
+pub struct EnigoXdo {
     xdo: *mut xdo_t,
     display: *mut Display,
     display_name: Option<CString>,
-    delay: u64,
     pending_text_cleanup: Option<TextContext>,
 }
 // This is safe, we have a unique pointer.
@@ -123,7 +120,6 @@ impl Default for EnigoXdo {
             xdo: std::ptr::null_mut(),
             display: std::ptr::null_mut(),
             display_name: None,
-            delay: DEFAULT_DELAY,
             pending_text_cleanup: None,
         };
         let display_name = match unix_display_name() {
@@ -153,33 +149,6 @@ impl Default for EnigoXdo {
         log::info!("xdo context created successfully");
         check_x11_button_map(display);
         owner
-    }
-}
-
-impl EnigoXdo {
-    /// Get the delay per keypress in microseconds.
-    ///
-    /// Default value is 12000 (12ms). This is Linux-specific.
-    pub fn delay(&self) -> u64 {
-        self.delay
-    }
-
-    /// Set the delay per keypress in microseconds.
-    ///
-    /// This is Linux-specific. The value is clamped to `u32::MAX` (approximately
-    /// 4295 seconds) because libxdo uses `useconds_t` which is typically `u32`.
-    ///
-    /// # Arguments
-    /// * `delay` - Delay in microseconds. Values exceeding `u32::MAX` will be clamped.
-    pub fn set_delay(&mut self, delay: u64) {
-        self.delay = delay.min(MAX_DELAY);
-        if delay > MAX_DELAY {
-            log::warn!(
-                "delay value {} exceeds maximum {}, clamped",
-                delay,
-                MAX_DELAY
-            );
-        }
     }
 }
 
@@ -234,7 +203,7 @@ impl EnigoXdo {
                 libxdo_sys::xdo_enter_text_scalar(
                     context.0,
                     character,
-                    (self.delay / 2) as libxdo_sys::useconds_t,
+                    (DELAY / 2) as libxdo_sys::useconds_t,
                 )
             };
             if status == libxdo_sys::XDO_CLEANUP_ERROR {

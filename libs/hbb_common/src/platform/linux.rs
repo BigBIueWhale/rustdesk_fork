@@ -101,9 +101,8 @@ impl<'a> LoginctlLookup<'a> {
     pub fn active_session_values(
         &mut self,
         indices: &[usize],
-        ignore_gdm_wayland: bool,
     ) -> io::Result<Vec<String>> {
-        self.active_session_values_after(indices, ignore_gdm_wayland, "")
+        self.active_session_values_after(indices, "")
     }
 
     /// `current` is the session that is controlled now. Beside the physical screen, a computer can
@@ -111,7 +110,6 @@ impl<'a> LoginctlLookup<'a> {
     pub fn active_session_values_after(
         &mut self,
         indices: &[usize],
-        ignore_gdm_wayland: bool,
         current: &str,
     ) -> io::Result<Vec<String>> {
         let output = self.query(LoginctlQuery::ListSessions)?;
@@ -121,7 +119,7 @@ impl<'a> LoginctlLookup<'a> {
             sessions.push(LoginctlSession::from_properties(id, values)?);
         }
         self.check_pending()?;
-        let session = controlled_session_of(&sessions, ignore_gdm_wayland, current);
+        let session = controlled_session_of(&sessions, current);
         Ok(session_values(indices, session))
     }
 }
@@ -131,36 +129,28 @@ impl<'a> LoginctlLookup<'a> {
 /// xrdp for example, and last whoever has logged in on the text console.
 fn controlled_session_of<'a>(
     sessions: &'a [LoginctlSession],
-    ignore_gdm_wayland: bool,
     current: &str,
 ) -> Option<&'a LoginctlSession> {
-    let eligible = || {
-        sessions.iter().filter(|session| {
-            !(ignore_gdm_wayland
-                && is_gdm_user(&session.username)
-                && session.display_server == DISPLAY_SERVER_WAYLAND)
-        })
-    };
     let is_active = |session: &&LoginctlSession| session.state == "active";
     let is_there = |session: &&LoginctlSession| is_active(session) || session.state == "online";
     let is_desktop = |session: &&LoginctlSession| {
         !matches!(session.display_server.as_str(), "tty" | "unspecified")
     };
     let on_screen = |session: &&LoginctlSession| session.seat == "seat0";
-    eligible()
+    sessions.iter()
         .find(|session| on_screen(session) && is_desktop(session) && is_active(session))
         .or_else(|| {
-            eligible().find(|session| {
+            sessions.iter().find(|session| {
                 session.id == current
                     && is_there(session)
                     && (on_screen(session) || is_desktop(session))
             })
         })
         .or_else(|| {
-            eligible().find(|session| on_screen(session) && is_desktop(session) && is_there(session))
+            sessions.iter().find(|session| on_screen(session) && is_desktop(session) && is_there(session))
         })
-        .or_else(|| eligible().find(|session| is_desktop(session) && is_active(session)))
-        .or_else(|| eligible().find(|session| on_screen(session) && is_active(session)))
+        .or_else(|| sessions.iter().find(|session| is_desktop(session) && is_active(session)))
+        .or_else(|| sessions.iter().find(|session| on_screen(session) && is_active(session)))
 }
 
 /// The id, UID, user name and display server of the session that is controlled, or empty texts
@@ -168,7 +158,7 @@ fn controlled_session_of<'a>(
 pub fn controlled_session(current: &str) -> io::Result<[String; 4]> {
     let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
     LoginctlLookup::new(deadline, &|| false)
-        .active_session_values_after(&[0, 1, 2, 4], false, current)?
+        .active_session_values_after(&[0, 1, 2, 4], current)?
         .try_into()
         .map_err(|_| invalid_loginctl_output("loginctl selection property count differs"))
 }
@@ -563,12 +553,6 @@ pub fn is_kde_session() -> bool {
 }
 
 #[inline]
-pub fn is_gdm_user(username: &str) -> bool {
-    username == "gdm" || username == "sddm"
-    // || username == "lightgdm"
-}
-
-#[inline]
 pub fn is_desktop_wayland() -> bool {
     get_display_server() == DISPLAY_SERVER_WAYLAND
 }
@@ -708,25 +692,24 @@ fn session_values(indices: &[usize], session: Option<&LoginctlSession>) -> Vec<S
         .collect::<Vec<String>>()
 }
 
-#[inline]
 pub fn get_values_of_seat0(indices: &[usize]) -> Vec<String> {
-    _get_values_of_seat0(indices, true)
-}
-
-#[inline]
-pub fn get_values_of_seat0_with_gdm_wayland(indices: &[usize]) -> Vec<String> {
-    _get_values_of_seat0(indices, false)
-}
-
-fn _get_values_of_seat0(indices: &[usize], ignore_gdm_wayland: bool) -> Vec<String> {
     let mut lookup = LoginctlLookup::new(std::time::Instant::now() + LOGINCTL_LOOKUP_TIMEOUT, &|| false);
-    match lookup.active_session_values(indices, ignore_gdm_wayland) {
+    match lookup.active_session_values(indices) {
         Ok(values) => values,
         Err(err) => {
             log::debug!("Active session lookup refused: {err}");
             session_values(indices, None)
         }
     }
+}
+
+/// The number of the virtual terminal of a session, or 0 on a seat without them.
+pub fn terminal_of_session(sid: &str) -> io::Result<u32> {
+    // The service asks this: see `controlled_session`.
+    let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
+    let values = LoginctlLookup::new(deadline, &|| false).properties(sid, &[LoginctlProperty::Terminal])?;
+    let number = values.first().and_then(|value| value.parse().ok());
+    number.ok_or_else(|| invalid_loginctl_output("loginctl session terminal is not a number"))
 }
 
 pub fn is_active(sid: &str) -> bool {
@@ -754,6 +737,7 @@ enum LoginctlProperty {
     Scope,
     Seat,
     State,
+    Terminal,
     Type,
     User,
 }
@@ -766,6 +750,7 @@ impl LoginctlProperty {
             Self::Scope => "Scope",
             Self::Seat => "Seat",
             Self::State => "State",
+            Self::Terminal => "VTNr",
             Self::Type => "Type",
             Self::User => "User",
         }
@@ -778,6 +763,7 @@ impl LoginctlProperty {
             Self::Scope => "--property=Scope",
             Self::Seat => "--property=Seat",
             Self::State => "--property=State",
+            Self::Terminal => "--property=VTNr",
             Self::Type => "--property=Type",
             Self::User => "--property=User",
         }
@@ -1111,7 +1097,7 @@ mod tests {
             &|| false,
         );
         assert_eq!(
-            lookup.active_session_values(&[1], true).unwrap(),
+            lookup.active_session_values(&[1]).unwrap(),
             vec![expected]
         );
     }
@@ -1678,7 +1664,7 @@ mod tests {
             LoginctlSession::from_properties(id.to_owned(), values.to_vec()).unwrap()
         };
         let chosen = |sessions: &[LoginctlSession], current| {
-            controlled_session_of(sessions, false, current).map(|found| found.id.clone())
+            controlled_session_of(sessions, current).map(|found| found.id.clone())
         };
         let mut sessions = vec![
             session("1", "", "active", "tty"),

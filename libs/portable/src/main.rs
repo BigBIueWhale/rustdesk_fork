@@ -49,9 +49,11 @@ fn former_release_number(library: &[u8]) -> Option<u32> {
 }
 
 #[cfg(windows)]
-mod greeting;
+mod reachable;
 #[cfg(windows)]
 mod replace_former;
+#[cfg(windows)]
+mod viewer;
 
 #[cfg(windows)]
 fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
@@ -124,7 +126,7 @@ mod win {
         fs,
         os::windows::{ffi::OsStrExt, ffi::OsStringExt},
         path::{Path, PathBuf},
-        time::{SystemTime, UNIX_EPOCH},
+        time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
     use windows::{
@@ -155,7 +157,7 @@ mod win {
             },
             UI::{
                 Shell::{
-                    FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
+                    FOLDERID_CommonPrograms, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
                     ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
                 },
                 WindowsAndMessaging::{
@@ -167,7 +169,7 @@ mod win {
     };
 
     use crate::{
-        is_accepted_msi_exit_code, replace_former::Former, InstallerPackage, ELEVATED_INSTALL_ARG,
+        is_accepted_msi_exit_code, reachable::wait_until_reachable, replace_former::Former, viewer::answering_port, InstallerPackage, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, INSTALLER_MSI_NAME,
     };
 
@@ -523,6 +525,45 @@ mod win {
         Ok(())
     }
 
+    /// Windows Installer reports success even if it took the new files for older ones, left them out, and removed the
+    /// program with the former release. So the result is what counts.
+    fn install(msi: &Path, silent: bool) -> Result<u32, String> {
+        let code = run_staged_msi(msi, silent)?;
+        if !silent && new_product().is_none() {
+            // Somebody has chosen in the window of the installer to remove it.
+            return Ok(code);
+        }
+        let Err(problem) = check_installation(Duration::from_secs(60)) else {
+            return Ok(code);
+        };
+        eprintln!("RustDesk was installed, but {problem}. Setup tries it once more.");
+        let once_more = "/qn REBOOT=ReallySuppress REINSTALL=ALL REINSTALLMODE=amus";
+        run_msiexec(&format!("/i \"{}\" {once_more}", msi.display()))
+            .and_then(accept_msi_exit_code)
+            .and_then(|code| check_installation(Duration::from_secs(5 * 60)).map(|_| code))
+            .map_err(|err| {
+                let err = format!("RustDesk was installed, but it does not work: {err}");
+                if !silent {
+                    show_error(&err);
+                }
+                err
+            })
+    }
+
+    fn check_installation(patience: Duration) -> Result<(), String> {
+        let folder = installed_folder().ok_or("Windows does not know it")?;
+        if !folder.join("rustdesk.exe").exists() {
+            return Err("its program is not there".to_owned());
+        }
+        let path = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) }
+            .map_err(|err| format!("SHGetKnownFolderPath(ProgramData) failed: {err}"))?;
+        let settings = path_from_cotaskmem_pwstr(path, "SHGetKnownFolderPath(ProgramData)")?
+            .join(r"RustDesk\config\RustDesk.toml");
+        // Without a password nobody can connect, and there may be no settings yet.
+        let settings = fs::read_to_string(settings).unwrap_or_default();
+        wait_until_reachable(answering_port(&settings), patience)
+    }
+
     /// Lets Windows' own installer program do the work, outside of the jobs and the console of this process. Started in
     /// the RustDesk terminal, setup ends together with the service, which the installation stops, and Windows would then
     /// go back to the version before. Setup itself is not started again for this, because its file may lie where any
@@ -827,7 +868,7 @@ mod win {
         let result = package
             .write_to_new_file(&staging.path)
             .and_then(|msi| validate_staged_installer_msi(&staging.path, &msi).map(|_| msi))
-            .and_then(|msi| run_staged_msi(&msi, silent));
+            .and_then(|msi| install(&msi, silent));
         finish_with_payload_cleanup(&staging, result)
     }
 }

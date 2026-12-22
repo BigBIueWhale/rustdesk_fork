@@ -12,12 +12,11 @@
 //! former release is installed again then, without its files. So before anything is deleted that could still help, all
 //! that was done before has to be on the disk.
 
-use super::{greeting::GREETING, win::*};
+use super::{reachable::*, viewer::USUAL_PORT, win::*};
 use crate::{InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
 use std::{
     fs::{self, File},
     io::{Read, Write},
-    net::{Ipv4Addr, TcpStream},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Path, PathBuf},
     thread::sleep,
@@ -46,11 +45,8 @@ use windows::{
 };
 
 const UPDATE_SERVICE: PCWSTR = w!("RustDeskUpdate");
-const RUSTDESK_SERVICE: PCWSTR = w!("RustDesk");
 /// The product code of the .msi of hardened.1 to .6.
 const FIRST_RELEASES: &str = "{C4E8B0DE-D2EF-5BF7-B9BC-A9B244BDB532}";
-/// The only port of these releases.
-const PORT: u16 = 21118;
 const SETUP: &str = "rustdesk-setup.exe";
 const FORMER: &str = "former";
 /// What Windows keeps of the former package to remove it. After a power cut it may be gone, and still be needed.
@@ -94,6 +90,11 @@ impl Former {
         }
         let share_rdp = read_uninstall_text(w!("share_rdp")).unwrap_or_default();
         Some(Self { number, was_open: false, share_rdp, folder })
+    }
+
+    /// The only one of these releases, if a viewer got an answer before. Otherwise it is enough that the service runs.
+    fn port(&self) -> Option<u16> {
+        self.was_open.then_some(USUAL_PORT)
     }
 
     fn write(&self, file: &Path) -> Result<(), String> {
@@ -165,7 +166,7 @@ fn prepare(folder: &Path, former: &mut Former, package: InstallerPackage<'_>) ->
         copy_file(&kept, &folder.join(FORMER_PACKAGE))?;
     }
     // It may just be starting.
-    former.was_open = answers_within(Duration::from_secs(10));
+    former.was_open = answers_within(USUAL_PORT, Duration::from_secs(10));
     former.write(&folder.join(STATE))
 }
 
@@ -257,54 +258,6 @@ fn open_former_settings(name: &str) -> Result<Option<File>, String> {
         return Err(format!("{} is not the file of RustDesk", path.display()));
     }
     Ok(Some(file))
-}
-
-/// Somebody answers a viewer at the port. A connection alone says nothing: the service of the new release holds the port,
-/// and Windows accepts connections for it even while the server process crashes at every start.
-fn answers_within(patience: Duration) -> bool {
-    let greet = || {
-        let mut viewer = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(2))?;
-        // Strangers may keep it busy.
-        viewer.set_read_timeout(Some(Duration::from_secs(15)))?;
-        viewer.write_all(&GREETING)?;
-        viewer.read_exact(&mut [0])
-    };
-    let deadline = Instant::now() + patience;
-    loop {
-        if greet().is_ok() {
-            return true;
-        }
-        if Instant::now() > deadline {
-            return false;
-        }
-        sleep(Duration::from_millis(500));
-    }
-}
-
-struct Service(SC_HANDLE);
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        unsafe { CloseServiceHandle(self.0) }.ok();
-    }
-}
-
-fn manager() -> Result<Service, String> {
-    unsafe { OpenSCManagerW(None, None, SC_MANAGER_ALL_ACCESS) }
-        .map(Service)
-        .map_err(|err| format!("the service manager of Windows does not answer: {err}"))
-}
-
-fn open_service(name: PCWSTR) -> Option<Service> {
-    unsafe { OpenServiceW(manager().ok()?.0, name, SERVICE_ALL_ACCESS) }.map(Service).ok()
-}
-
-/// Nothing if there is no such service.
-fn service_state(name: PCWSTR) -> Option<SERVICE_STATUS_CURRENT_STATE> {
-    let service = open_service(name)?;
-    let mut status = SERVICE_STATUS::default();
-    unsafe { QueryServiceStatus(service.0, &mut status) }.ok()?;
-    Some(status.dwCurrentState)
 }
 
 fn create_service(name: PCWSTR, title: PCWSTR, command_line: &str) -> Result<Service, String> {
@@ -431,7 +384,7 @@ impl Update {
             }
         }
         // Nobody else can help the computer.
-        while let Err(err) = self.restore(&former).and_then(|_| wait_until_reachable(&former, Duration::from_secs(60))) {
+        while let Err(err) = self.restore(&former).and_then(|_| wait_until_reachable(former.port(), Duration::from_secs(60))) {
             self.log(&format!("the former release does not run yet: {err}"));
             sleep(Duration::from_secs(10));
         }
@@ -477,7 +430,7 @@ impl Update {
             self.attempt(write_file(&installed, code.to_string().as_bytes()));
             code
         };
-        wait_until_reachable(former, START_PATIENCE)?;
+        wait_until_reachable(former.port(), START_PATIENCE)?;
         Ok(code)
     }
 
@@ -553,7 +506,7 @@ impl Update {
             let command_line = format!("\"{}\" --service", program.display());
             create_service(RUSTDESK_SERVICE, w!("RustDesk Service"), &command_line)?;
         }
-        remove_port_reservation(PORT);
+        remove_port_reservation(USUAL_PORT);
         let started = match open_service(RUSTDESK_SERVICE) {
             None => Err("the former service is not there".to_owned()),
             Some(service) => match unsafe { StartServiceW(service.0, None) } {
@@ -575,7 +528,7 @@ impl Update {
     /// The new package knows nothing of these.
     fn remove_what_is_left(&self, former: &Former) {
         // If the password has not arrived, nobody answers, and only the former settings still have it.
-        if former.number < 6 && write_everything(&former.folder).is_ok() && answers_within(Duration::from_secs(15)) {
+        if former.number < 6 && write_everything(&former.folder).is_ok() && answers_within(USUAL_PORT, Duration::from_secs(15)) {
             for name in SETTINGS_FILES {
                 self.attempt(remove_former_settings(name));
             }
@@ -625,22 +578,6 @@ fn write_everything(folder: &Path) -> Result<(), String> {
         .open(format!(r"\\.\{drive}"))
         .and_then(|drive| drive.sync_all())
         .map_err(|err| format!("the drive {drive} cannot be written: {err}"))
-}
-
-/// If a viewer got an answer before, it has to get one again. Otherwise it is enough that the service runs. No former
-/// program answers any more, see end_program.
-fn wait_until_reachable(former: &Former, patience: Duration) -> Result<(), String> {
-    let deadline = Instant::now() + patience;
-    loop {
-        let runs = service_state(RUSTDESK_SERVICE) == Some(SERVICE_RUNNING);
-        if runs && (!former.was_open || answers_within(Duration::ZERO)) {
-            return Ok(());
-        }
-        if Instant::now() > deadline {
-            return Err(if runs { "nobody can connect to it" } else { "its service does not run" }.to_owned());
-        }
-        sleep(Duration::from_secs(1));
-    }
 }
 
 /// Ends the installed program with all its windows. One that goes on would keep files in use, and a server that hangs

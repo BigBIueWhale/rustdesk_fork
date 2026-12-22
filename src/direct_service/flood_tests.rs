@@ -53,7 +53,8 @@ fn greeting() -> Vec<u8> {
     }))
 }
 
-#[path = "../../libs/portable/src/greeting.rs"]
+#[allow(dead_code)]
+#[path = "../../libs/portable/src/viewer.rs"]
 mod setup;
 
 #[test]

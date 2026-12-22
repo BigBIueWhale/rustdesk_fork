@@ -262,6 +262,11 @@ fn keep_copy_of(needed: Option<Needed>) {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../portable/src/viewer.rs"]
+mod setup;
+
+#[cfg(test)]
 pub(super) mod tests {
     use super::{super::*, *};
     use crate::config::tests::{
@@ -330,6 +335,22 @@ pub(super) mod tests {
             assert_eq!(after_restart(), prs("second password"));
             Config::repair_stored_password();
             assert_eq!(copied_password(), prs("second password"));
+        });
+    }
+
+    #[test]
+    fn setup_reads_the_settings_like_the_program() {
+        with_empty_settings(|settings| {
+            let read = || setup::answering_port(&fs::read_to_string(settings).unwrap_or_default());
+            assert_eq!(read(), None);
+            set("password");
+            assert_eq!(read(), Some(DIRECT_PORT as u16));
+            for (chosen, port) in [(&[4443, 21118][..], 4443), (&[443], 443), (&[21118], 21118)] {
+                Config::set_public_ports(chosen).unwrap();
+                assert_eq!(read(), Some(port));
+            }
+            set("");
+            assert_eq!(read(), None);
         });
     }
 

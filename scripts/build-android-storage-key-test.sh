@@ -18,12 +18,11 @@ python3 -I -S "$SOURCE/scripts/online-android-sdk-output.py" check-complete \
     --uid 1000 --gid 1000 --builder "$ANDROID_BUILDER_CONFIG_ID" \
     --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
     --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-    --package-pin "build-tools-30.0.3=$SHA256_ANDROID_BUILD_TOOLS_30_0_3" \
-    --package-pin "build-tools-34.0.0=$SHA256_ANDROID_BUILD_TOOLS_34_0_0" \
+    --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
     --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-    --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
     --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-    --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
+    --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
+    --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
 
 resolve_jar() {
     local group=$1 artifact=$2 version=$3 size=$4 digest=$5
@@ -44,7 +43,6 @@ stdlib=$(resolve_jar org.jetbrains.kotlin kotlin-stdlib "$ANDROID_KOTLIN_STDLIB_
 script_runtime=$(resolve_jar org.jetbrains.kotlin kotlin-script-runtime "$ANDROID_KOTLIN_VERSION" "$SIZE_ANDROID_KOTLIN_SCRIPT_RUNTIME" "$SHA256_ANDROID_KOTLIN_SCRIPT_RUNTIME")
 reflect=$(resolve_jar org.jetbrains.kotlin kotlin-reflect "$ANDROID_KOTLIN_COMPILER_REFLECT_VERSION" "$SIZE_ANDROID_KOTLIN_REFLECT" "$SHA256_ANDROID_KOTLIN_REFLECT")
 daemon=$(resolve_jar org.jetbrains.kotlin kotlin-daemon-embeddable "$ANDROID_KOTLIN_VERSION" "$SIZE_ANDROID_KOTLIN_DAEMON_EMBEDDABLE" "$SHA256_ANDROID_KOTLIN_DAEMON_EMBEDDABLE")
-trove=$(resolve_jar org.jetbrains.intellij.deps trove4j "$ANDROID_KOTLIN_COMPILER_TROVE_VERSION" "$SIZE_ANDROID_KOTLIN_COMPILER_TROVE" "$SHA256_ANDROID_KOTLIN_COMPILER_TROVE")
 coroutines=$(resolve_jar org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION" "$SIZE_ANDROID_KOTLIN_COMPILER_COROUTINES" "$SHA256_ANDROID_KOTLIN_COMPILER_COROUTINES")
 annotations=$(resolve_jar org.jetbrains annotations "$ANDROID_KOTLIN_COMPILER_ANNOTATIONS_VERSION" "$SIZE_ANDROID_KOTLIN_COMPILER_ANNOTATIONS" "$SHA256_ANDROID_KOTLIN_COMPILER_ANNOTATIONS")
 readonly KOTLIN_SOURCE=$SOURCE/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MobileAtRestStorageKey.kt
@@ -58,7 +56,7 @@ for relative in aapt2 d8 dexdump apksigner zipalign lib/d8.jar lib/apksigner.jar
     cp -p "$ONLINE/android-sdk/build-tools/$ANDROID_BUILD_TOOLS/$relative" "$WORK/tools/$relative"
 done
 timeout --signal=TERM --kill-after=5s 90s java -Xms32m -Xmx512m \
-    -Djava.io.tmpdir="$WORK" -cp "$compiler:$stdlib:$script_runtime:$reflect:$daemon:$trove:$coroutines:$annotations" \
+    -Djava.io.tmpdir="$WORK" -cp "$compiler:$stdlib:$script_runtime:$reflect:$daemon:$coroutines:$annotations" \
     org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -jvm-target 1.8 \
     -classpath "$ANDROID_JAR:$stdlib:$annotations" -d "$WORK/classes" "$KOTLIN_SOURCE"
 javac -encoding UTF-8 -source 8 -target 8 -classpath "$ANDROID_JAR:$stdlib:$WORK/classes" \
@@ -102,7 +100,7 @@ keytool -genkeypair -noprompt -alias probe -keyalg RSA -keysize 2048 -validity 2
 [ "$(stat -c %s "$OUTPUT/storage-key-probe.apk")" -lt 4194304 ] || exit 1
 chmod 0400 "$OUTPUT/storage-key-probe.apk"
 [ "$source_before" = "$(sha256sum "$KOTLIN_SOURCE" "$JAVA_SOURCE" "$SOURCE/scripts/build-android-storage-key-test.sh" "$SOURCE/scripts/verify-android-mobile-key-artifact.py" "$ANDROID_JAR" "$stdlib")" ] || exit 1
-printf 'ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=%s kotlin_sha256=%s fixture_sha256=%s android_jar_sha256=%s kotlin=2.0.21 target=api34 uid=1000 network=none\n' \
+printf 'ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=%s kotlin_sha256=%s fixture_sha256=%s android_jar_sha256=%s kotlin=2.2.21 target=api34 uid=1000 network=none\n' \
     "$(sha256sum "$OUTPUT/storage-key-probe.apk" | cut -d ' ' -f 1)" \
     "$(sha256sum "$KOTLIN_SOURCE" | cut -d ' ' -f 1)" \
     "$(sha256sum "$JAVA_SOURCE" | cut -d ' ' -f 1)" \

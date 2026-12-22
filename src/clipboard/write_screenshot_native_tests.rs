@@ -94,7 +94,7 @@ fn screenshot_copy_returns_payload_refusal_without_changing_clipboard() {
     let error = screenshot(bytes::Bytes::from(vec![0; MAX_NATIVE_CLIPBOARD_PAYLOAD_BYTES + 1]));
     if CLIPBOARD_UPDATER.get().is_some() {
         let (done, completion) = mpsc::sync_channel(1);
-        CLIPBOARD_UPDATES.add(ClipboardUpdateRequest::Barrier(done));
+        after_clipboard_updates(move || done.send(()).unwrap());
         completion.recv_timeout(Duration::from_secs(2)).unwrap();
     }
     let unchanged = native_text() == "before-screenshot-copy";

@@ -57,6 +57,7 @@ mod clipboard;
 /// What both ends of a session need. The app itself sets the clipboard of iOS.
 #[cfg(target_os = "ios")]
 mod clipboard {
+    pub(crate) mod gate;
     pub(crate) mod limits;
     pub(crate) mod wire;
 }

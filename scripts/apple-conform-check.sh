@@ -4067,6 +4067,7 @@ IOS_INFO_KEYS = {
     "CFBundleSignature",
     "CFBundleURLTypes",
     "CFBundleVersion",
+    "FlutterDeepLinkingEnabled",
     "ITSAppUsesNonExemptEncryption",
     "LSRequiresIPhoneOS",
     # iOS 14+ gates connections to local-network hosts behind this usage string; without it the
@@ -4098,6 +4099,7 @@ MACOS_INFO_KEYS = {
     "CFBundleShortVersionString",
     "CFBundleURLTypes",
     "CFBundleVersion",
+    "FLTEnableImpeller",
     "LSMinimumSystemVersion",
     "LSUIElement",
     "NSHumanReadableCopyright",
@@ -4108,6 +4110,10 @@ MACOS_INFO_KEYS = {
 
 ios_info = assert_keys("flutter/ios/Runner/Info.plist", IOS_INFO_KEYS)
 macos_info = assert_keys("flutter/macos/Runner/Info.plist", MACOS_INFO_KEYS)
+if ios_info.get("FlutterDeepLinkingEnabled") is not False:
+    fail("flutter/ios/Runner/Info.plist: FlutterDeepLinkingEnabled must be false; links reach Dart through uni_links only")
+if macos_info.get("FLTEnableImpeller") is not False:
+    fail("flutter/macos/Runner/Info.plist: FLTEnableImpeller must be false until a pixel test on macOS has passed (R-F5)")
 
 for path in ("flutter/third_party/uni_links/ios/Classes/UniLinksPlugin.m",
              "flutter/third_party/uni_links/ios/Classes/UniLinksPlugin.h"):
@@ -4320,6 +4326,21 @@ def assert_shell_scripts(path, expected):
 
 assert_shell_scripts("flutter/ios/Runner.xcodeproj/project.pbxproj", EXPECTED_IOS_SCRIPTS)
 assert_shell_scripts("flutter/macos/Runner.xcodeproj/project.pbxproj", EXPECTED_MACOS_SCRIPTS)
+
+# R-R2: every place that names the oldest supported system must name the same one.
+for system, places in (
+    ("15.0", (("flutter/ios/Runner.xcodeproj/project.pbxproj", r"IPHONEOS_DEPLOYMENT_TARGET = ([^;]+);", 3),
+              ("flutter/ios/Podfile", r"(?:platform :ios, |IPHONEOS_DEPLOYMENT_TARGET'\] = )'([^']+)'", 2),
+              ("flutter/ios/Flutter/AppFrameworkInfo.plist", r"<key>MinimumOSVersion</key>\s*<string>([^<]+)</string>", 1))),
+    ("12.0", (("flutter/macos/Runner.xcodeproj/project.pbxproj", r"MACOSX_DEPLOYMENT_TARGET = ([^;]+);", 6),
+              ("flutter/macos/Podfile", r"platform :osx, '([^']+)'", 1),
+              ("build.py", r"MACOSX_DEPLOYMENT_TARGET=(\S+)", 1),
+              ("Cargo.toml", r'osx_minimum_system_version = "([^"]+)"', 1))),
+):
+    for path, pattern, count in places:
+        found = re.findall(pattern, Path(path).read_text(encoding="utf-8"))
+        if found != [system] * count:
+            fail(f"{path}: expected the minimum system {system} {count} time(s), got {found}")
 
 if FAIL:
     for item in FAIL:

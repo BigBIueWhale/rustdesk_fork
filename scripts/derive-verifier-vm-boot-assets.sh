@@ -11,7 +11,7 @@ load_pins
 
 readonly UID_NOW="$(/usr/bin/id -u)"
 readonly GID_NOW="$(/usr/bin/id -g)"
-readonly STATE_ROOT="${VERIFIER_VM_INPUT_ROOT:-$REPO_ROOT/.harness-state/verifier-vm}"
+readonly STATE_ROOT="${VERIFIER_VM_INPUT_ROOT:?the caller names the verifier-VM input root}"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
 readonly BASE="$STATE_ROOT/$IMAGE_NAME"
 readonly BOOT_ROOT="$STATE_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}"

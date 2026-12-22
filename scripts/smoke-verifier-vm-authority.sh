@@ -27,17 +27,20 @@ git_closed() {
         /usr/bin/git --no-replace-objects -c core.hooksPath=/dev/null "$@"
 }
 
-# The ignored inputs exist only in the main checkout, and this launcher only reads them. The
-# Git directory that every linked worktree shares names that checkout; a standalone clone,
-# such as a release snapshot, names itself.
+# The ignored inputs are on the SSD, for every checkout. This launcher only reads them.
+PROJECT_STORAGE="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)" || exit 1
+readonly PROJECT_STORAGE
+
+# The Git directory that every linked worktree shares names the main checkout; a standalone
+# clone, such as a release snapshot, names itself.
 GIT_COMMON_ROOT="$(git_closed -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)" \
     || { echo 'verifier-VM authority smoke: cannot resolve the shared Git directory' >&2; exit 1; }
 readonly GIT_COMMON_ROOT
-readonly INPUT_CHECKOUT="${GIT_COMMON_ROOT%/.git}"
-[ "$INPUT_CHECKOUT/.git" = "$GIT_COMMON_ROOT" ] \
+readonly MAIN_CHECKOUT="${GIT_COMMON_ROOT%/.git}"
+[ "$MAIN_CHECKOUT/.git" = "$GIT_COMMON_ROOT" ] \
     && [ -d "$GIT_COMMON_ROOT" ] && [ ! -L "$GIT_COMMON_ROOT" ] \
     && [ "$(/usr/bin/readlink -f -- "$GIT_COMMON_ROOT")" = "$GIT_COMMON_ROOT" ] \
-    && [ "$(/usr/bin/stat -c '%u' -- "$INPUT_CHECKOUT")" = "$HOST_UID" ] \
+    && [ "$(/usr/bin/stat -c '%u' -- "$MAIN_CHECKOUT")" = "$HOST_UID" ] \
     || { echo 'verifier-VM authority smoke: the main checkout is ambiguous' >&2; exit 1; }
 
 MODE=authority-smoke
@@ -1138,14 +1141,14 @@ readonly MODE LIFECYCLE_ARTIFACT LIFECYCLE_ARTIFACT_SHA256 LIFECYCLE_COMMIT \
     ANDROID_RUNTIME_PEER_COMMIT ANDROID_RUNTIME_PEER_MANIFEST_SHA256
 readonly BASE_READONLY_TEST
 readonly ANDROID_STORAGE_TESTS
-readonly INPUT_ROOT="${VERIFIER_VM_INPUT_ROOT:-$INPUT_CHECKOUT/.harness-state/verifier-vm}"
+readonly INPUT_ROOT="${VERIFIER_VM_INPUT_ROOT:-$PROJECT_STORAGE/.harness-state/verifier-vm}"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
 readonly DOCKER_BUNDLE="$INPUT_ROOT/docker-${VERIFIER_VM_DOCKER_VERSION}.tgz"
 readonly GIT_PACKAGE="$INPUT_ROOT/git_${VERIFIER_VM_GIT_PACKAGE_FILENAME_VERSION}_amd64.deb"
 readonly VIRTIOFSD_PACKAGE="$INPUT_ROOT/virtiofsd_${VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION}_amd64.deb"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
-readonly ONLINE_INPUTS="$INPUT_CHECKOUT/online/inputs"
-readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$INPUT_CHECKOUT/online/candidates/android-emulator"
+readonly ONLINE_INPUTS="$PROJECT_STORAGE/online/inputs"
+readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$PROJECT_STORAGE/online/candidates/android-emulator"
 readonly ANDROID_EMULATOR_ARCHIVE="$ANDROID_EMULATOR_CANDIDATE_ROOT/emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip"
 readonly ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE="$ANDROID_EMULATOR_CANDIDATE_ROOT/x86_64-${ANDROID_EMULATOR_SYSTEM_IMAGE_API}_r${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}.zip"
 readonly ANDROID_EMULATOR_ADB="$ONLINE_INPUTS/android-sdk/platform-tools/adb"
@@ -1156,14 +1159,14 @@ readonly ANDROID_EMULATOR_FLUTTER_EMBEDDING_JAR="$ANDROID_EMULATOR_FLUTTER_MAVEN
 readonly ANDROID_EMULATOR_FLUTTER_EMBEDDING_POM="$ANDROID_EMULATOR_FLUTTER_MAVEN/flutter_embedding_release-${FLUTTER_ANDROID_MAVEN_VERSION}.pom"
 readonly ANDROID_EMULATOR_FLUTTER_X86_64_JAR="$ANDROID_EMULATOR_FLUTTER_MAVEN/x86_64_release-${FLUTTER_ANDROID_MAVEN_VERSION}.jar"
 readonly ANDROID_EMULATOR_FLUTTER_X86_64_POM="$ANDROID_EMULATOR_FLUTTER_MAVEN/x86_64_release-${FLUTTER_ANDROID_MAVEN_VERSION}.pom"
-readonly FLUTTER_PEER_CANDIDATE_ROOT="$INPUT_CHECKOUT/online/candidates/flutter-presentation"
+readonly FLUTTER_PEER_CANDIDATE_ROOT="$PROJECT_STORAGE/online/candidates/flutter-presentation"
 readonly FLUTTER_PEER_CANDIDATE_ARCHIVE="$FLUTTER_PEER_CANDIDATE_ROOT/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
-readonly FLUTTER_PEER_CANDIDATE_PUB_ROOT="$INPUT_CHECKOUT/online/candidates/flutter-plugin-migration"
+readonly FLUTTER_PEER_CANDIDATE_PUB_ROOT="$PROJECT_STORAGE/online/candidates/flutter-plugin-migration"
 readonly FLUTTER_PEER_CANDIDATE_PUB_CACHE="$FLUTTER_PEER_CANDIDATE_PUB_ROOT/pub-cache"
 readonly RUST_TEST_ARCHIVE="$ONLINE_INPUTS/rust-${RUST_VERSION}.tar.xz"
 readonly FLUTTER_TEST_ARCHIVE="$ONLINE_INPUTS/flutter-${FLUTTER_VERSION}.tar.xz"
 readonly FLUTTER_MODEL_ARCHIVE="$FLUTTER_PEER_CANDIDATE_ARCHIVE"
-readonly FLUTTER_MODEL_PUB_ROOT="$INPUT_CHECKOUT/online/candidates/flutter-plugin-migration"
+readonly FLUTTER_MODEL_PUB_ROOT="$PROJECT_STORAGE/online/candidates/flutter-plugin-migration"
 readonly FLUTTER_MODEL_PUB_CACHE="$FLUTTER_MODEL_PUB_ROOT/pub-cache"
 readonly LLVM_TEST_ARCHIVE="$ONLINE_INPUTS/llvm-${LLVM_VERSION}.tar.xz"
 readonly FRB_CODEGEN="$ONLINE_INPUTS/frb-tool/bin/flutter_rust_bridge_codegen"
@@ -1173,7 +1176,7 @@ readonly CARGO_VENDOR_CONFIG="$ONLINE_INPUTS/cargo-vendor-config.toml"
 readonly DEB_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/deb-builder.docker.tar.gz"
 readonly ANDROID_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/android-builder.docker.tar.gz"
 readonly DEV_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/devcheck.docker.tar.gz"
-readonly PA_RUNTIME_CANDIDATE="$INPUT_CHECKOUT/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
+readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
 readonly APPLE_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/apple-check.docker.tar.gz"
 readonly DART_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/dart-audit.docker.tar.gz"
 readonly RUST_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/rust-audit.docker.tar.gz"
@@ -1192,12 +1195,12 @@ if [ "$FLUTTER_PEER_CANDIDATE" -eq 1 ]; then
     FLUTTER_PEER_PUB_CACHE_ROOT=$FLUTTER_PEER_CANDIDATE_PUB_CACHE
 fi
 if [ "$MODE" = flutter-model-tests ] || [ "$MODE" = android-rust-lifecycle-tests ]; then
-    SEALED_INPUT_ROOT=$INPUT_CHECKOUT/online
+    SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
 elif [ "$MODE" = android-peer-build ]; then
     SEALED_INPUT_ROOT=$ONLINE_INPUTS
 elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
    || [ "$MODE" = android-emulator-runtime ]; then
-    SEALED_INPUT_ROOT=$INPUT_CHECKOUT/online
+    SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
 fi
 readonly FLUTTER_PEER_FLUTTER_VERSION FLUTTER_PEER_FLUTTER_ARCHIVE \
     FLUTTER_PEER_FLUTTER_SHA256 FLUTTER_PEER_FLUTTER_SIZE \
@@ -1324,11 +1327,11 @@ readonly HARDENING_SOURCE="$REPO_ROOT/HARDENING_STATUS.md"
 readonly LEDGER_TOKEN_COUNT_SOURCE="$SCRIPT_DIR/count-ledger-tokens.py"
 readonly MEDIA_BOOT_SOURCE="$SCRIPT_DIR/verifier-media-boot.py"
 readonly MEDIA_GUEST_SOURCE="$SCRIPT_DIR/verifier-media-guest.py"
-readonly MEDIA_KERNEL_PACKAGE="$INPUT_CHECKOUT/online/candidates/verifier-media-kernel/linux-image-6.1.0-50-amd64_6.1.176-1_amd64.deb"
+readonly MEDIA_KERNEL_PACKAGE="$PROJECT_STORAGE/online/candidates/verifier-media-kernel/linux-image-6.1.0-50-amd64_6.1.176-1_amd64.deb"
 readonly VM_HOST_NETWORK_SOURCE="$SCRIPT_DIR/vm-host-network.py"
 readonly VM_HOST_NETWORK_TEST="$SCRIPT_DIR/test-vm-host-network.py"
 readonly VM_RUN_SOCKETS_SOURCE="$SCRIPT_DIR/vm-run-sockets.py"
-readonly LEDGER_TOKENIZER_ARCHIVE="$INPUT_CHECKOUT/online/candidates/ledger-tokenizer/ledger-tokenizer-inputs.tar.gz"
+readonly LEDGER_TOKENIZER_ARCHIVE="$PROJECT_STORAGE/online/candidates/ledger-tokenizer/ledger-tokenizer-inputs.tar.gz"
 readonly BOOT_DERIVER="$SCRIPT_DIR/derive-verifier-vm-boot-assets.sh"
 readonly CAPTURE_HELPER="$SCRIPT_DIR/bounded-unix-stream-capture.py"
 readonly CLEANUP_HELPER="$SCRIPT_DIR/verify-private-tree-closure.py"
@@ -1339,9 +1342,9 @@ readonly ENGINE_RETIREMENT_PATCH="$REPO_ROOT/res/flutter/linux-accessibility-ret
 readonly ENGINE_RETIREMENT_TEST="$SCRIPT_DIR/test-flutter-linux-accessible-retirement.cc"
 readonly ENGINE_SETTINGS_TEST="$SCRIPT_DIR/test-flutter-linux-settings.cc"
 readonly ENGINE_COMPOSITOR_TEST="$SCRIPT_DIR/test-flutter-linux-compositor.cc"
-readonly ENGINE_GRAPH_ROOT="$INPUT_CHECKOUT/online/candidates/flutter-linux-engine-graph"
-readonly ENGINE_METADATA_ROOT="$INPUT_CHECKOUT/online/candidates/flutter-linux-engine-git-metadata"
-readonly ENGINE_SYSROOTS_ROOT="$INPUT_CHECKOUT/online/candidates/flutter-linux-engine-sysroots"
+readonly ENGINE_GRAPH_ROOT="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-graph"
+readonly ENGINE_METADATA_ROOT="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-git-metadata"
+readonly ENGINE_SYSROOTS_ROOT="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-sysroots"
 readonly SERIAL_LIMIT=8388608
 if [ "$MODE" = android-emulator-boot ] \
    || [ "$MODE" = android-emulator-app ] \
@@ -1847,8 +1850,8 @@ engine_xvfb_input_inventory() {
 
 linux_receiver_input_inventory() {
     local file root
-    local -a files=("$DEV_CHECK_IMAGE_ARCHIVE" "$INPUT_CHECKOUT/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz")
-    for root in "$INPUT_CHECKOUT/online/candidates" "$INPUT_CHECKOUT/online/candidates/polkit-runtime"; do
+    local -a files=("$DEV_CHECK_IMAGE_ARCHIVE" "$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz")
+    for root in "$PROJECT_STORAGE/online/candidates" "$PROJECT_STORAGE/online/candidates/polkit-runtime"; do
         [ -d "$root" ] && [ ! -L "$root" ] \
             && [ "$(/usr/bin/readlink -f -- "$root")" = "$root" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$root")" = "$HOST_UID:$HOST_GID:700" ] \
@@ -1882,11 +1885,11 @@ linux_receiver_input_inventory() {
 }
 
 installed_settings_input_inventory() {
-    local archive=$INPUT_CHECKOUT/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz
+    local archive=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz
     local probe_root=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer
     local file
     local -a app_sources=(src libs flutter Cargo.toml Cargo.lock build.rs .cargo res)
-    for file in "$INPUT_CHECKOUT/online/candidates" "${archive%/*}"; do
+    for file in "$PROJECT_STORAGE/online/candidates" "${archive%/*}"; do
         [ -d "$file" ] && [ ! -L "$file" ] \
             && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$file")" = "$HOST_UID:$HOST_GID:700" ] \
@@ -1953,7 +1956,7 @@ installed_settings_input_inventory() {
        || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ] \
        || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] \
        || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-        local runtime=$INPUT_CHECKOUT/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz
+        local runtime=$PROJECT_STORAGE/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz
         [ -d "${runtime%/*}" ] && [ ! -L "${runtime%/*}" ] \
             && [ "$(/usr/bin/readlink -f -- "${runtime%/*}")" = "${runtime%/*}" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "${runtime%/*}")" = "$HOST_UID:$HOST_GID:700" ] \
@@ -1971,7 +1974,7 @@ installed_settings_input_inventory() {
         /usr/bin/sha256sum -- "$SCRIPT_DIR/linux-viewer-allocator.c"
     fi
     if [ "$FLUTTER_HEAPTRACK" -eq 1 ]; then
-        local profiler=$INPUT_CHECKOUT/online/candidates/heaptrack/heaptrack-candidate.tar.gz
+        local profiler=$PROJECT_STORAGE/online/candidates/heaptrack/heaptrack-candidate.tar.gz
         [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ] \
             && [ -d "${profiler%/*}" ] && [ ! -L "${profiler%/*}" ] \
             && [ "$(/usr/bin/readlink -f -- "${profiler%/*}")" = "${profiler%/*}" ] \
@@ -1984,7 +1987,7 @@ installed_settings_input_inventory() {
         /usr/bin/sha256sum -- "$profiler"
     fi
     if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
-        local agent=$INPUT_CHECKOUT/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz
+        local agent=$PROJECT_STORAGE/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz
         [ -d "${agent%/*}" ] && [ ! -L "${agent%/*}" ] \
             && [ "$(/usr/bin/readlink -f -- "${agent%/*}")" = "${agent%/*}" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "${agent%/*}")" = "$HOST_UID:$HOST_GID:700" ] \
@@ -2581,7 +2584,7 @@ android_frame_input_inventory() {
 
 android_emulator_input_inventory() {
     /usr/bin/stat -c '%d:%i:%u:%g:%a' -- \
-        "$SEALED_INPUT_ROOT" "$INPUT_CHECKOUT/online/candidates" \
+        "$SEALED_INPUT_ROOT" "$PROJECT_STORAGE/online/candidates" \
         "$ANDROID_EMULATOR_CANDIDATE_ROOT" "$ONLINE_INPUTS" \
         "$ANDROID_EMULATOR_FLUTTER_MAVEN" \
         "$ONLINE_INPUTS/android-sdk" "$ONLINE_INPUTS/android-sdk/platform-tools" \
@@ -2619,7 +2622,7 @@ android_emulator_input_inventory() {
 
 android_emulator_runtime_input_inventory() {
     /usr/bin/stat -c '%d:%i:%u:%g:%a' -- \
-        "$SEALED_INPUT_ROOT" "$INPUT_CHECKOUT/online/candidates" \
+        "$SEALED_INPUT_ROOT" "$PROJECT_STORAGE/online/candidates" \
         "$ANDROID_EMULATOR_CANDIDATE_ROOT" "$ONLINE_INPUTS" \
         "$ONLINE_INPUTS/android-sdk" "$ONLINE_INPUTS/android-sdk/platform-tools" \
         "$CARGO_VENDOR_ROOT" "$ONLINE_INPUTS/gradle-home" \
@@ -3198,7 +3201,7 @@ admit_source() {
         || fail 'cannot resolve pushed master'
     head_status=0
     head_branch="$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" || head_status=$?
-    if [ "$REPO_ROOT" = "$INPUT_CHECKOUT" ]; then
+    if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
         [ "$head_branch" = refs/heads/master ] && [ "$FOCUSED_TEST_COMMIT" = "$pushed_commit" ] \
             || fail 'the main checkout runs only pushed master; run other commits from a detached lane worktree'
     else
@@ -3220,7 +3223,7 @@ admit_source() {
     done
 }
 # Only the main checkout publishes the shared boot cache, and it runs alone while it does.
-if [ "$REPO_ROOT" = "$INPUT_CHECKOUT" ] && [ "$BASE_READONLY_TEST" -eq 0 ] \
+if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ] && [ "$BASE_READONLY_TEST" -eq 0 ] \
    && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
     VM_WRITES_INPUTS=1
 fi
@@ -3463,6 +3466,7 @@ if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
     printf 'LINUX_FLUTTER_REPLAY_INPUT_CONTRACT=pass app_commit=%s provider_commit=%s files=3 equality=git-blob\n' \
         "$FLUTTER_APP_COMMIT" "$FLUTTER_REPLAY_INPUT_SOURCE"
 fi
+vm_require_ssd "$INPUT_ROOT" "$RUN_ROOT"
 reserve_verifier_run
 if [ "$MODE" = android-emulator-app ] || [ "$MODE" = android-peer-build ] \
    || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
@@ -3874,10 +3878,10 @@ elif [ "$MODE" = android-emulator-runtime ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$SEALED_INPUT_ROOT")" = \
              "$HOST_UID:$HOST_GID:700" ] \
         || fail 'sealed Android runtime authority root metadata differs'
-    [ -d "$INPUT_CHECKOUT/online/candidates" ] \
-        && [ ! -L "$INPUT_CHECKOUT/online/candidates" ] \
+    [ -d "$PROJECT_STORAGE/online/candidates" ] \
+        && [ ! -L "$PROJECT_STORAGE/online/candidates" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$INPUT_CHECKOUT/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
+            "$PROJECT_STORAGE/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
         || fail 'Android runtime candidate namespace metadata differs'
     [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
         && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
@@ -3945,10 +3949,10 @@ elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ]; 
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$SEALED_INPUT_ROOT")" = \
              "$HOST_UID:$HOST_GID:700" ] \
         || fail 'sealed Android emulator authority root metadata differs'
-    [ -d "$INPUT_CHECKOUT/online/candidates" ] \
-        && [ ! -L "$INPUT_CHECKOUT/online/candidates" ] \
+    [ -d "$PROJECT_STORAGE/online/candidates" ] \
+        && [ ! -L "$PROJECT_STORAGE/online/candidates" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$INPUT_CHECKOUT/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
+            "$PROJECT_STORAGE/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
         || fail 'Android emulator candidate namespace metadata differs'
     [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
         && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
@@ -4227,7 +4231,7 @@ readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
     || [ -x "$VIRTIOFSD_LAUNCHER" ] \
     || fail 'sealed-input virtiofsd launcher must be executable'
 [ "$VM_WRITES_INPUTS" -eq 1 ] || [ "$base_derivation_root" != "$INPUT_ROOT" ] || [ -d "$BOOT_ROOT" ] \
-    || fail 'the main checkout has no boot cache for this kernel; derive it there, or test a changed deriver with --base-readonly-test'
+    || fail 'there is no boot cache for this kernel; derive it from the main checkout, or test a changed deriver with --base-readonly-test'
 VERIFIER_VM_INPUT_ROOT="$base_derivation_root" \
     VERIFIER_VM_TRANSIENT_ROOT="$VM_TRANSIENT" VERIFIER_VM_TRANSIENT_ID="$VM_TRANSIENT_ID" \
     VERIFIER_VM_MEMORY_MIB="$VM_MEMORY" "$BOOT_DERIVER"
@@ -5192,7 +5196,7 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     payload_identity=(-uid 1000 -gid 1000)
     lifecycle_payload_grafts=(
         "devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE"
-        "polkit-runtime-candidate.tar.gz=$INPUT_CHECKOUT/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
+        "polkit-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
         "receiver/rustdesk=$ANDROID_PEER_INPUT_ROOT/rustdesk"
         "receiver/probe_client=$ANDROID_PEER_INPUT_ROOT/probe_client"
         "receiver/smoke_readiness=$ANDROID_PEER_INPUT_ROOT/smoke_readiness"
@@ -5425,18 +5429,18 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
            || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] \
            || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
             lifecycle_payload_grafts+=(
-                "debian-runtime-candidate.tar.gz=$INPUT_CHECKOUT/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz"
+                "debian-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz"
                 "repo/scripts/test-linux-debian-install.py=$SCRIPT_DIR/test-linux-debian-install.py"
             )
         fi
         if [ "$FLUTTER_HEAPTRACK" -eq 1 ]; then
-            lifecycle_payload_grafts+=("heaptrack-candidate.tar.gz=$INPUT_CHECKOUT/online/candidates/heaptrack/heaptrack-candidate.tar.gz")
+            lifecycle_payload_grafts+=("heaptrack-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/heaptrack/heaptrack-candidate.tar.gz")
         fi
         if [ "$FLUTTER_ALLOCATOR" -eq 1 ]; then
             lifecycle_payload_grafts+=("allocator-observer.c=$SCRIPT_DIR/linux-viewer-allocator.c")
         fi
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
-            lifecycle_payload_grafts+=("polkit-agent-candidate.tar.gz=$INPUT_CHECKOUT/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz")
+            lifecycle_payload_grafts+=("polkit-agent-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz")
         fi
         if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ]; then
             lifecycle_payload_grafts+=(
@@ -5459,7 +5463,7 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         lifecycle_payload_grafts+=(
             "settings-probe/probe_client=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/probe_client"
             "settings-probe/peer-manifest.json=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/peer-manifest.json"
-            "polkit-runtime-candidate.tar.gz=$INPUT_CHECKOUT/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
+            "polkit-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
             "repo/scripts/test-linux-installed-settings.py=$SCRIPT_DIR/test-linux-installed-settings.py"
             "repo/scripts/test-linux-service-receiver-native.py=$SCRIPT_DIR/test-linux-service-receiver-native.py"
             "repo/scripts/test-linux-logind-session-selection.py=$SCRIPT_DIR/test-linux-logind-session-selection.py"
@@ -6856,11 +6860,11 @@ elif [ "$MODE" = ledger-token-count ]; then
         'RAM admission arithmetic and refusal'
     require_exact_fixed_receipt 'VM_TRANSIENT_STORAGE_ADMISSION=pass free_space=native insufficient_storage=refused' \
         'native disk admission refusal and its status'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=6 mount=absent created=none' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ABSENT_STORAGE=pass operations=7 mount=absent created=none' \
         'refusal of absent VM storage without a fallback'
     require_exact_fixed_receipt 'VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered' \
         'VM workload class selection and unconfigured workload refusal'
-    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=10 principal=root qemu=not-started' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_ROOT_REFUSAL=pass operations=11 principal=root qemu=not-started' \
         'VM storage root refusal'
     require_exact_fixed_receipt 'VM_TRANSIENT_WAIT_REFUSAL=pass principal=4000 sigchld=ignored qemu=not-started' \
         'VM storage child-wait refusal'

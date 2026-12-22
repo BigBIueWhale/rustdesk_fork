@@ -45,7 +45,8 @@ const SETTINGS: &str = "settings.toml";
 const STATE: &str = "state.txt";
 const RESULT: &str = "result.txt";
 const LOG: &str = "update.log";
-const REPLACED: &str = "replaced";
+/// In front of the exit code of Windows Installer, which can say that Windows has to be restarted.
+const REPLACED: &str = "replaced ";
 
 /// The installed release that has to be replaced.
 pub(super) struct Former {
@@ -69,7 +70,9 @@ pub(super) fn replace(former: Former, package: InstallerPackage<'_>, silent: boo
     }
     let result = replace_without_asking(former, package);
     match &result {
-        Ok(_) => tell("RustDesk was updated."),
+        Ok(0) => tell("RustDesk was updated."),
+        // See tell_user_to_restart.
+        Ok(_) => {}
         Err(err) => show_error(err),
     }
     result
@@ -85,11 +88,10 @@ fn replace_without_asking(former: Former, package: InstallerPackage<'_>) -> Resu
     while service_state(UPDATE_SERVICE).is_some_and(|state| state != SERVICE_STOPPED) {
         sleep(Duration::from_millis(500));
     }
-    match fs::read_to_string(folder.join(RESULT)) {
-        Ok(result) if result == REPLACED => Ok(0),
-        Ok(result) => Err(result),
-        Err(err) => Err(format!("the update did not finish, and goes on when Windows starts: {err}")),
-    }
+    let result = fs::read_to_string(folder.join(RESULT))
+        .map_err(|err| format!("the update did not finish, and goes on when Windows starts: {err}"))?;
+    let code = result.strip_prefix(REPLACED).and_then(|code| code.parse().ok());
+    code.ok_or(result)
 }
 
 fn prepare(folder: &Path, former: &Former, package: InstallerPackage<'_>) -> Result<(), String> {
@@ -322,12 +324,12 @@ impl Update {
         let was_open = was_open == "true";
         let former = Former { number: number.parse().unwrap_or(0), folder: program.into() };
         self.log(&format!("replaces hardened.{number}, which could be reached: {was_open}"));
-        let result = match self.install(&former).and_then(|_| wait_until_reachable(was_open)) {
-            Ok(()) => {
+        let result = match self.install(&former).and_then(|code| wait_until_reachable(was_open).map(|_| code)) {
+            Ok(code) => {
                 if let Err(err) = remove_former_settings() {
                     self.log(&err);
                 }
-                REPLACED.to_owned()
+                format!("{REPLACED}{code}")
             }
             Err(err) => {
                 self.log(&format!("the new release does not run: {err}"));
@@ -340,7 +342,7 @@ impl Update {
         };
         self.log(&result);
         // For the case that setup has ended with the terminal.
-        let kind = if result == REPLACED { "INFORMATION" } else { "ERROR" };
+        let kind = if result.starts_with(REPLACED) { "INFORMATION" } else { "ERROR" };
         let text = result.replace(['"', '\r', '\n'], " ");
         let event = format!("/L APPLICATION /SO \"RustDesk Update\" /ID 1 /T {kind} /D \"{text}\"");
         if let Err(err) = run_system_program("eventcreate.exe", &event) {
@@ -358,9 +360,9 @@ impl Update {
         self.clean_up();
     }
 
-    fn install(&self, former: &Former) -> Result<(), String> {
+    fn install(&self, former: &Former) -> Result<u32, String> {
         if new_product().is_some() {
-            return Ok(());
+            return Ok(0);
         }
         // hardened.6 already keeps its settings where the new release looks for them.
         let mut property = String::new();
@@ -378,7 +380,7 @@ impl Update {
         self.msiexec(&format!("/i \"{}\"{property}", self.folder.join(INSTALLER_MSI_NAME).display()))
     }
 
-    fn msiexec(&self, arguments: &str) -> Result<(), String> {
+    fn msiexec(&self, arguments: &str) -> Result<u32, String> {
         const UNKNOWN_PRODUCT: u32 = 1605;
         const ANOTHER_INSTALLATION_RUNS: u32 = 1618;
         let deadline = Instant::now() + Duration::from_secs(15 * 60);
@@ -387,8 +389,8 @@ impl Update {
             self.log(&format!("msiexec {arguments}: {code}"));
             match code {
                 ANOTHER_INSTALLATION_RUNS if Instant::now() < deadline => sleep(Duration::from_secs(5)),
-                UNKNOWN_PRODUCT if arguments.starts_with("/x") => return Ok(()),
-                code => return accept_msi_exit_code(code).map(|_| ()),
+                UNKNOWN_PRODUCT if arguments.starts_with("/x") => return Ok(0),
+                code => return accept_msi_exit_code(code),
             }
         }
     }
@@ -460,7 +462,7 @@ fn wait_until_reachable(was_open: bool) -> Result<(), String> {
             return Ok(());
         }
         if Instant::now() > deadline {
-            return Err(format!("the service runs: {runs}, but nobody can connect"));
+            return Err(if runs { "nobody can connect to it" } else { "its service does not run" }.to_owned());
         }
         sleep(Duration::from_secs(1));
     }

@@ -310,6 +310,18 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   - The capture goes on when any viewer can take the next frame. It should wait a moment for the slower one, so that it misses fewer.
   - The rate control takes the worst viewer for all (`pacing_users` in `src/server/video_qos.rs`), so the first one gets one to three
     pictures a second. A viewer that lags behind must not decide for the others.
+- **Next: text that scrolls gets two pictures a second, on any line.** (measured in the installed program, with and without the pacer)
+  - Cause: the quality setting is the upper limit of the bitrate, however fast the line is (`MAX_BR_MULTIPLE` in
+    `src/server/video_qos.rs`, `base_bitrate` in `libs/scrap/src/common/codec.rs`). For 1280x800 at the usual quality that is
+    0.74 Mbit/s. A wheel step of three lines, 30 times a second, costs a whole page of some 50 KB each time, and the encoder leaves out
+    what does not fit (`rc_dropframe_thresh` in `libs/scrap/src/common/vpxcodec.rs`). With VP8 at 1280x800 the viewer got 2 pictures a
+    second at the usual quality, 4 at "best", and 25 with the custom quality 400, which took 16 Mbit/s. Both processors were idle.
+  - Idea: while the picture changes and `FramePacer` sees that the line is free, the bitrate may rise above the setting. It falls
+    back when the load rises. The setting then says how good a picture on a slow line is.
+  - The tuning of VP9 for screens is no substitute. On a recording of that scrolling it lets 21, 158 and 240 of 240 pictures through at
+    0.7, 2 and 5 Mbit/s instead of 14, 36 and 89. But a page that is turned is then sharp only after 0.3 to 0.8 seconds instead of at
+    once, and it stays a little worse (a likeness of 0.986 to 0.989 instead of 0.991 to 0.992). Flat areas are up to 22 levels off at
+    first, and `libs/scrap/tests/size_change.rs`, which allows 3, fails. VP8 has a switch of that kind, which changes nothing.
 - The limit for the memory of all pictures is a share of the whole memory and not of what is free, so a small computer can run out
   of it before. It has to look at what the system says is available when a display is added (`MemAvailable` on Linux), and leave a
   rest for other programs. What is shown already stays. (`libs/scrap/src/common/picture_memory.rs`)

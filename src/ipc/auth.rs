@@ -630,9 +630,10 @@ impl WindowsSasPipeDispatch {
                     authority.session_id
                 );
             }
-            requester.require_running("Windows SAS requester")?;
-            crate::platform::send_sas()
-        })
+            requester.require_running("Windows SAS requester")
+        })?;
+        // As the service itself: the identity of a pipe client may only be looked at, and do nothing.
+        crate::platform::send_sas()
     }
 }
 
@@ -1423,8 +1424,14 @@ fn windows_restricted_ipc_sddl(sids: &WindowsIpcDaclSids) -> String {
 #[cfg(windows)]
 pub(crate) fn ensure_windows_ipc_server_matches_current(
     client: &parity_tokio_ipc::ConnectionClient,
+    path: &str,
     postfix: &str,
 ) -> ResultType<()> {
+    // Only administrators can look at the process behind a pipe of the service, and only they can create a name
+    // where these pipes are. So for everybody else the name is the proof.
+    if super::is_windows_service_pipe(path) && !crate::platform::windows::is_elevated(None)? {
+        return Ok(());
+    }
     let server_pid = windows_named_pipe_server_pid(client)?;
     let process = WindowsPeerProcess::open(server_pid)?;
     let identity = process.immutable_identity()?;

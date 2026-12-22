@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ffi::c_void,
+    net::SocketAddr,
     ops::Deref,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -86,6 +87,7 @@ pub mod helper;
 pub mod io_loop;
 pub mod recording;
 pub mod screenshot;
+pub(crate) mod network_return;
 mod silence;
 pub(crate) use silence::is_new_input;
 #[cfg(test)]
@@ -159,6 +161,9 @@ enum ViewerKeyingError {
     /// The session waits so long before it proves the password again (`LostProofs`).
     Silent(Duration),
 }
+
+const WRONG: ViewerKeyingError =
+    ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
 
 impl ViewerKeyingError {
     fn requests_credential_entry(self) -> bool {
@@ -419,7 +424,7 @@ impl Client {
             bail!("connection type does not match the login configuration");
         }
         debug_assert!(peer == interface.get_id());
-        let connection_attempt = Self::_start(peer, interface.clone());
+        let connection_attempt = Self::_start(peer, interface.clone(), None);
         #[cfg(windows)]
         let connection_result = if windows_viewer_cpu_usage_seed_required(conn_type) {
             let ((), connection_result) =
@@ -471,7 +476,14 @@ impl Client {
     }
 
     /// Start a new connection.
-    async fn _start(peer: &str, interface: impl Interface) -> ResultType<(Stream, &'static str)> {
+    ///
+    /// `again` is where the computer was, if the network is away and the connection has to begin as soon
+    /// as it is back.
+    async fn _start(
+        peer: &str,
+        interface: impl Interface,
+        again: Option<Option<SocketAddr>>,
+    ) -> ResultType<(Stream, &'static str)> {
         if config::is_incoming_only() {
             return Err(NotPossible("Incoming only mode".to_owned()).into());
         }
@@ -528,8 +540,6 @@ impl Client {
         let mut derived_prs =
             Self::prepare_initiator_credential(&credential, credential_is_derived)?;
 
-        const WRONG: ViewerKeyingError =
-            ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
         let lch = interface.get_lch();
         let (id, refused_prs) = {
             let lch = lch.read().unwrap();
@@ -548,20 +558,28 @@ impl Client {
             return Err(ViewerKeyingError::Silent(pause).into());
         }
 
-        let mut stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
-            .await
-            .context(Unreachable)?;
         let ticket = LocalConfig::get_ticket(&id);
-        let mut has_proved = false;
-        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream, &mut has_proved).await;
-        if has_proved {
-            let lost_proofs = &mut lch.write().unwrap().lost_proofs;
-            lost_proofs.note(keyed.is_ok(), std::time::Instant::now());
-        }
+        let prs = &derived_prs;
+        let session = &lch;
+        let key = |mut stream| async move {
+            let keyed = Self::key_initiator(prs, ticket, session, &mut stream).await;
+            (stream, keyed)
+        };
+        let keyed = match again {
+            Some(last) => network_return::find(peer, prs, last, key).await,
+            None => {
+                let stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
+                    .await
+                    .context(Unreachable)?;
+                let (stream, keyed) = key(stream).await;
+                keyed.map(|ticket| (stream, ticket))
+            }
+        };
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
-        if let Some(next) = keyed? {
+        let (stream, ticket) = keyed?;
+        if let Some(next) = ticket {
             if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
             }
@@ -581,6 +599,27 @@ impl Client {
         if !stream.is_secured() {
             bail!("R-A1: _start produced an unkeyed direct stream (initiator, fail-closed)");
         }
+        Ok((stream, "TCP"))
+    }
+
+    /// Looks for the computer of a session whose network is away, for as long as it takes. It was at
+    /// `last`. Returns a connection on which the password is proved, and nothing else has happened.
+    pub(crate) async fn find_again(
+        interface: impl Interface,
+        last: Option<SocketAddr>,
+    ) -> ResultType<Stream> {
+        let id = interface.get_id();
+        let (stream, _) = Self::_start(&id, interface, Some(last)).await?;
+        Ok(stream)
+    }
+
+    /// Logs in as soon as the computer can be reached again.
+    pub(crate) async fn start_again(
+        interface: impl Interface,
+        last: Option<SocketAddr>,
+    ) -> ResultType<(Stream, &'static str)> {
+        let mut stream = Self::find_again(interface.clone(), last).await?;
+        send_login(interface.get_lch(), None, &mut stream).await?;
         Ok((stream, "TCP"))
     }
 
@@ -618,20 +657,27 @@ impl Client {
     async fn key_initiator(
         prs: &str,
         ticket: Option<hbb_common::cpace::Ticket>,
+        session: &RwLock<LoginConfigHandler>,
         conn: &mut Stream,
-        has_proved: &mut bool,
     ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let (keys, next_ticket) = {
-            let Some(fs) = conn.as_framed_tcp_mut() else {
-                return Err(ViewerKeyingError::UnsupportedTransport);
-            };
-            hbb_common::cpace::run_viewer(fs, prs, ticket, has_proved)
-                .await
-                .map_err(ViewerKeyingError::Handshake)?
+        use hbb_common::cpace::{run_viewer, HandshakeError};
+        let now = std::time::Instant::now;
+        let Some(fs) = conn.as_framed_tcp_mut() else {
+            return Err(ViewerKeyingError::UnsupportedTransport);
         };
+        let mut may_prove = || session.write().unwrap().lost_proofs.may_go(now());
+        let result = run_viewer(fs, prs, ticket, &mut may_prove).await;
+        let lost_proofs = &mut session.write().unwrap().lost_proofs;
+        if result.is_ok() {
+            lost_proofs.one_was_right(now());
+        }
+        let (keys, next_ticket) = result.map_err(|error| match lost_proofs.pause(now()) {
+            Some(pause) if error == HandshakeError::Io => ViewerKeyingError::Silent(pause),
+            _ => ViewerKeyingError::Handshake(error),
+        })?;
         conn.set_session_keys(keys);
         Ok(next_ticket)
     }
@@ -1512,25 +1558,37 @@ pub(crate) enum ViewModeChange {
 pub(crate) struct LostProofs {
     count: u32,
     last: Option<std::time::Instant>,
+    right: Option<std::time::Instant>,
 }
 
 impl LostProofs {
     /// So many are what a bad network can cause.
     const FEW: u32 = 5;
     const PAUSE: Duration = Duration::from_secs(300);
+    /// The other side has just shown that it knows the password. So the connections of a tunnel, which all
+    /// return together, do not wait for each other.
+    const TRUSTED: Duration = Duration::from_secs(5);
 
-    fn note(&mut self, was_right: bool, now: std::time::Instant) {
-        *self = match was_right {
-            true => Self::default(),
-            false => Self {
-                count: self.count.saturating_add(1),
-                last: Some(now),
-            },
-        };
+    /// Whether a proof may go out now. It counts as lost from then on, so those that are under way at the
+    /// same time and those that nobody waits for any more count too.
+    fn may_go(&mut self, now: std::time::Instant) -> bool {
+        let may_go = self.pause(now).is_none();
+        if may_go {
+            self.count = self.count.saturating_add(1);
+            self.last = Some(now);
+        }
+        may_go
+    }
+
+    fn one_was_right(&mut self, now: std::time::Instant) {
+        *self = Self { right: Some(now), ..Self::default() };
     }
 
     /// How long this session still waits before it proves the password again.
     fn pause(&self, now: std::time::Instant) -> Option<Duration> {
+        if self.right.map_or(false, |right| now.duration_since(right) < Self::TRUSTED) {
+            return None;
+        }
         let last = self.last.filter(|_| self.count >= Self::FEW)?;
         let rest = Self::PAUSE.checked_sub(now.duration_since(last))?;
         (!rest.is_zero()).then_some(rest)
@@ -2596,6 +2654,7 @@ impl LoginConfigHandler {
         #[cfg(target_os = "android")]
         let my_platform = "Android".into();
         let mut lr = LoginRequest {
+            can_move: true,
             username: pure_id,
             my_id,
             my_name: display_name,
@@ -4071,7 +4130,7 @@ pub async fn handle_login_from_ui(
 
 /// Interface for client to send data and commands.
 #[async_trait]
-pub trait Interface: Send + Clone + 'static + Sized {
+pub trait Interface: Send + Sync + Clone + 'static + Sized {
     /// Send message data to remote peer.
     fn send(&self, data: Data);
     /// Admit one command to the exact current viewer round and expose rejection to callers whose
@@ -5950,14 +6009,15 @@ mod tests {
         // The window tries again every 30 seconds, all day.
         for round in 0..24 * 120 {
             let now = start + Duration::from_secs(30) * round;
-            if lost.pause(now).is_none() {
-                proofs += 1;
-                lost.note(false, now);
-            }
+            // Two attempts side by side.
+            proofs += u32::from(lost.may_go(now)) + u32::from(lost.may_go(now));
         }
         assert!((280..=295).contains(&proofs), "{proofs}");
-        lost.note(true, start);
-        assert!(lost.pause(start).is_none());
+        lost.one_was_right(start);
+        assert!((0..100).all(|_| lost.may_go(start)));
+        assert!(!lost.may_go(start + LostProofs::TRUSTED));
+        lost.one_was_right(start);
+        assert!(lost.may_go(start + LostProofs::TRUSTED));
     }
 
     #[test]

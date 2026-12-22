@@ -12459,6 +12459,9 @@ port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and
   passed on without decoding on Linux and Windows.
 - *Pictures in the windows.* No bytes of a peer reach Flutter's image decoders. The picture that a login request could carry is
   gone; video and cursors arrive there as pixels (`decodeImageFromPixels`), and every other picture is an asset of ours.
+- *Number of decoders.* The viewer decodes only the displays that its windows show, and frees what the decoder of a display holds
+  when the user leaves it. OPEN: a user who chooses the view of all displays asks for all of them, and a hostile computer may claim
+  sixteen of 40 megapixels each.
 
 **R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
 The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.

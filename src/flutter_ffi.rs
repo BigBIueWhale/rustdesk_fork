@@ -863,6 +863,14 @@ pub fn session_pointer_in_picture(_session_id: SessionID, _time_us: i64, _is_dra
     SyncReturn(())
 }
 
+/// The user leaves the picture of a session, or its window. On Linux the keyboard grab also tells it.
+pub fn session_ask_for_phone_clip(session_id: SessionID) -> SyncReturn<()> {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.ask_for_phone_clip();
+    }
+    SyncReturn(())
+}
+
 pub fn session_input_key(
     session_id: SessionID,
     client_owner_id: SessionID,

@@ -1147,16 +1147,15 @@ class MainService : Service() {
     /**
      * Asks Android for the screen capture, which is faster than [ScreenshotCapture] and has sound.
      *
-     * The owner at the other end sees the question and can answer it. From Android 16 on, Android
-     * ignores the answer of an accessibility service, so there the question would only cover the
-     * screen. A notice offers it to a person at the phone instead. Behind a locked screen both wait for
-     * [onUnlocked].
+     * The owner at the other end sees the question and can answer it. Where Android ignores the answer
+     * of an accessibility service, the question would only cover the screen. A notice offers it to a
+     * person at the phone instead. Behind a locked screen both wait for [onUnlocked].
      */
     private fun askForCapture() {
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             return
         }
-        if (Build.VERSION.SDK_INT < 36 || !InputService.isOpen) {
+        if (!ignoresTapsFromAfar() || !InputService.isOpen) {
             startActivity(captureQuestion())
         } else {
             showNotice(
@@ -1166,6 +1165,19 @@ class MainService : Service() {
                 captureQuestion(),
             )
         }
+    }
+
+    /**
+     * Whether Android keeps the touches of an accessibility service from its question. It always does
+     * from version 36.1 on, the second release of Android 16. In the first release that was a switch
+     * for the maker of the phone, and Android's own images had it off.
+     */
+    private fun ignoresTapsFromAfar(): Boolean {
+        if (Build.VERSION.SDK_INT != 36) {
+            return Build.VERSION.SDK_INT > 36
+        }
+        // A public field, but younger than the SDK that this app is compiled with.
+        return Build.VERSION::class.java.getField("SDK_INT_FULL").getInt(null) > 36 * 100_000
     }
 
     @Synchronized

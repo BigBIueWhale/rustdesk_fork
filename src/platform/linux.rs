@@ -25,7 +25,7 @@ use service_child::ServiceChild;
 pub(crate) use connections::Passed;
 pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
-pub use systemd::stored_port;
+pub use systemd::stored_ports;
 pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
@@ -1132,13 +1132,13 @@ pub fn start_os_service() -> ResultType<()> {
         );
     }
     // Before any program is started, which would inherit it.
-    let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
+    let stored_ports = systemd::take_stored_ports().unwrap_or_else(|err| {
         log::warn!("The public port that systemd has kept is of no use: {err}");
         // Kept any longer, it would only stand in the way of the next one.
-        if let Err(err) = notification.drop_port() {
+        if let Err(err) = notification.drop_ports() {
             log::warn!("systemd was not told to give it up: {err}");
         }
-        None
+        Vec::new()
     });
 
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
@@ -1178,7 +1178,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut monitor = monitor::Monitor::new();
-    let mut public_port = PublicPort::new(stored_port)
+    let mut public_port = PublicPort::new(stored_ports)
         .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
     let nobody = Desktop::default();
     let mut without_desktop = None;

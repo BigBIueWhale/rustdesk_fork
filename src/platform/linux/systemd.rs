@@ -14,22 +14,26 @@ use std::{
     },
 };
 
-/// systemd keeps the public port open while the service starts again, and passes it as the first
-/// descriptor after the usual three.
-pub fn stored_port() -> Option<libc::c_int> {
-    let is = |name, value: &str| std::env::var(name).is_ok_and(|found| found == value);
-    (is("LISTEN_PID", &std::process::id().to_string()) && is("LISTEN_FDS", "1"))
-        .then_some(libc::STDERR_FILENO + 1)
+/// The chosen port and the former one. The unit allows no more.
+const MOST_PORTS: libc::c_int = 2;
+
+/// systemd keeps the public ports open while the service starts again, and passes them as the first
+/// descriptors after the usual three.
+pub fn stored_ports() -> std::ops::Range<libc::c_int> {
+    let variable = |name| std::env::var(name).ok();
+    let is_for_me = variable("LISTEN_PID") == Some(std::process::id().to_string());
+    let count = variable("LISTEN_FDS").and_then(|count| count.parse().ok());
+    let count = count.filter(|count| is_for_me && (0..=MOST_PORTS).contains(count));
+    let first = libc::STDERR_FILENO + 1;
+    first..first + count.unwrap_or(0)
 }
 
-/// The port that systemd has kept, if there is one. Only for the start.
-pub(super) fn take_stored_port() -> io::Result<Option<TcpListener>> {
-    let Some(stored) = stored_port() else {
-        return Ok(None);
-    };
+/// The ports that systemd has kept. Only for the start.
+pub(super) fn take_stored_ports() -> io::Result<Vec<TcpListener>> {
+    let stored = |port| unsafe { TcpListener::from_raw_fd(port) };
+    let stored: Vec<_> = stored_ports().map(stored).collect();
     // The programs that the service starts would inherit what systemd passes, but not a copy.
-    let port = unsafe { TcpListener::from_raw_fd(stored) }.try_clone()?;
-    door::listen(port).map(Some)
+    stored.iter().map(|port| door::listen(port.try_clone()?)).collect()
 }
 
 pub(super) struct ServiceNotification {
@@ -76,12 +80,12 @@ impl ServiceNotification {
         self.send(b"WATCHDOG=1")
     }
 
-    /// Keep the public port open while the service starts again after a crash or an update.
+    /// Keep a public port open while the service starts again after a crash or an update.
     pub(super) fn keep_port(&mut self, port: &TcpListener) -> io::Result<()> {
         self.send_with(b"FDSTORE=1\nFDNAME=port", Some(port))
     }
 
-    pub(super) fn drop_port(&mut self) -> io::Result<()> {
+    pub(super) fn drop_ports(&mut self) -> io::Result<()> {
         self.send(b"FDSTOREREMOVE=1\nFDNAME=port")
     }
 
@@ -173,7 +177,7 @@ mod tests {
         let (_, kept) = descriptors::receive(peer.as_fd()).unwrap().unwrap();
         let kept = TcpListener::from(kept.unwrap());
         assert_eq!(kept.local_addr().unwrap(), port.local_addr().unwrap());
-        notification.drop_port().unwrap();
+        notification.drop_ports().unwrap();
         receive(&peer, b"FDSTOREREMOVE=1\nFDNAME=port");
     }
 

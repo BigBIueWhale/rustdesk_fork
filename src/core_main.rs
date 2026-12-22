@@ -317,7 +317,7 @@ pub fn core_main() -> Option<Vec<String>> {
     if linux_service_owned_config_role {
         let mut kept = crate::platform::linux::inherited_links();
         if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
-            kept.extend(crate::platform::linux::stored_port());
+            kept.extend(crate::platform::linux::stored_ports());
         }
         if let Err(err) = crate::platform::close_service_owned_nonstdio_descriptors(&kept) {
             eprintln!(

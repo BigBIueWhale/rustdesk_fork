@@ -22,7 +22,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How often the service looks for a password if it has none that can be read.
 const SEARCH_EVERY: Duration = Duration::from_secs(60);
 
-/// Whether systemd keeps the chosen port, or still another one or none.
+/// Whether systemd keeps the ports that are open, or still others or none.
 #[derive(PartialEq)]
 enum Kept {
     Yes,
@@ -49,9 +49,9 @@ fn is_wanted() -> bool {
 }
 
 impl PublicPort {
-    /// `stored` is the port that systemd has kept while the service started again. After an update it
-    /// can be another one than is wanted now.
-    pub(super) fn new(stored: Option<TcpListener>) -> io::Result<Self> {
+    /// `stored` are the ports that systemd has kept while the service started again. Those that are not
+    /// wanted any more are closed in the first round.
+    pub(super) fn new(stored: Vec<TcpListener>) -> io::Result<Self> {
         let now = Instant::now();
         let door = Door::with(stored);
         let reception = Reception::new()?;
@@ -147,13 +147,13 @@ impl PublicPort {
         self.kept = Kept::NotYet;
     }
 
-    /// systemd keeps the chosen port while the service starts again. The former one is opened anew then.
+    /// systemd keeps the ports while the service starts again.
     fn keep_with(&mut self, systemd: &mut ServiceNotification) {
-        // It keeps every socket that it gets under this name, also one that is closed here.
-        let told = systemd.drop_port().and_then(|()| match self.door.listeners().next() {
-            Some(listener) => systemd.keep_port(listener),
-            None => Ok(()),
-        });
+        // It keeps every socket that it gets under this name, also one that is closed here. The chosen
+        // port comes first: a unit of the administrator may allow only one.
+        let told = systemd
+            .drop_ports()
+            .and_then(|()| self.door.listeners().try_for_each(|port| systemd.keep_port(port)));
         let former = std::mem::replace(&mut self.kept, Kept::Yes);
         if let Err(err) = told {
             if former == Kept::NotYet {

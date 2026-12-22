@@ -172,8 +172,6 @@ directions.
   finds a woken computer only at its saved address or name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
   on the new one, a session of the old address does not come back after its next outage.
-- Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
-  keeps only the chosen one open meanwhile, so another program could take the former one.
 - On Linux, a window that was open during an update cannot change the port any more and does not name it. It says so.
 - On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a

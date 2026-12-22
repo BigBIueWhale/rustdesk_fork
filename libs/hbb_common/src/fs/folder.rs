@@ -92,7 +92,7 @@ impl Folder {
 
     pub(super) fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
         use std::os::unix::ffi::OsStringExt;
-        let names = super::unix_directory_entry_names(&self.0, &mut Default::default())?;
+        let names = super::unix_directory_entry_names(&self.0)?;
         Ok(names.into_iter().map(|name| std::ffi::OsString::from_vec(name.into_bytes())).collect())
     }
 }

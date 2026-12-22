@@ -17759,11 +17759,10 @@ observations do not prove RSS, global exhaustion or every interleaving.
 
 All four CM/connection directory entry and batch vectors reserve fallibly. Mapping,
 order, count/name/time validation, protocol fields and the legitimate single-empty-name
-case remain; full u64 encoded size is checked against 16 MiB without serializing a
+case remain; full u64 encoded size is checked against 31 MiB without serializing a
 disposable copy. Complete converter/batch bodies, real validators and generated messages
-cover ten single/five batch controls at the 10,000-entry/directory limits, eighteen
-name/Linux drive/time/count/size and
-batch-position refusals, and nine output-allocation refusals with fresh recovery.
+cover ten single/five batch controls with up to 10,001 entries, fourteen
+name/Linux drive/size and batch-position refusals, and nine output-allocation refusals with fresh recovery.
 `cm-proto-allocation-920a4229.json` retains that A/B. Earlier entry/batch/size evidence
 remains in `cm-directory-allocation-77d5ab6a.json`,
 `cm-directory-batch-allocation-26af6d15.json` and `cm-directory-size-d023a678.json`.
@@ -18736,15 +18735,15 @@ ID and exact `(session, operation, 0)` result owner instead of reusing the displ
 identity; local removal uses its direct fallible result. The former recursive sink re-resolved
 every child and final root by pathname after one advisory metadata check. Current file,
 nonrecursive-directory, and recursive empty-directory deletion instead acquire every parent
-component no-follow and retain the admitted parent/directory authority. Unix enumeration and
+component as under "Receiving a file" in R-S11c-4d and retain the admitted parent/directory authority. Unix enumeration and
 recursion use directory descriptors plus `fdopendir`/`fstatat(AT_SYMLINK_NOFOLLOW)`/
 `openat(O_NOFOLLOW)`/`unlinkat`; Windows enumeration and recursion use parent-relative no-follow
 NT handles and `FileDispositionInformationEx` POSIX disposition on the exact admitted handle.
-Directory enumeration classifies NTFS junctions and every other reparse point as links rather
-than ordinary directories, so Flutter cannot recursively enumerate their targets. Nested links
-and reparse points are deleted as leaves, a stable link/reparse root is refused,
-observable replacement or uncertain absence is an error, and recursion is capped at 64 levels,
-10,000 directories, and 10,000 total entries. POSIX has no portable unlink-by-open-inode
+Directory enumeration classifies NTFS junctions as links rather than ordinary directories, so
+Flutter cannot recursively enumerate their targets. Other reparse points, such as the directories
+of OneDrive, are ordinary. Nested links and reparse points are deleted as leaves, a stable
+link/reparse root is refused, and observable replacement or uncertain absence is an error.
+Neither the number of entries nor the depth is limited. POSIX has no portable unlink-by-open-inode
 primitive: the final `unlinkat` remains a name operation after immediate retained-parent identity
 revalidation, so a principal already able to mutate that exact parent can still exchange the
 name in that syscall window; it cannot redirect traversal through a substitute or another parent.
@@ -19944,6 +19943,29 @@ accounts can usually change these, because directories inherit that permission. 
 user's link to a directory that is not his, or that he cannot reach. In both cases the real path works.
 
 *Evidence.* None yet: this source has not been compiled or run.
+**Folders of any size, and files that cannot be transferred — SOURCE; evidence as above.**
+A folder with more than 10,000 entries or 64 levels could not be listed, sent, received or emptied, and
+one file that was unreadable, locked, growing, or not allowed by its name ended the whole transfer. On
+the viewer, a local error such as a full disk even closed the connection.
+
+- The only limit of a list is the message that carries it: 31 MiB, about 325,000 files with names of
+  60 characters. The session frame bounds what a hostile peer can send.
+- A listing shows sockets, pipes, entries that cannot be examined, and names that are not valid
+  Unicode. They do not end it.
+- A file that the sender cannot read, or that became shorter, is reported with
+  `FileTransferError.transfer_continues`, and the job goes on. A growing file is sent up to the size that
+  was listed. What is not in the list at all (sockets, unreadable folders, names that are not valid
+  Unicode) is reported the same way.
+- A file that the receiver cannot save (name, permission, size, or an error while writing) is skipped,
+  or its remaining blocks are ignored. A full or read-only disk ends the job, because the other files
+  would fail, too.
+- The job then ends with an error that names what was not transferred. The other files are in place.
+  A job of one file ends with its error, as before.
+- An error of one download ends that job, not the connection. A finished upload or deletion is no
+  longer reported as "unknown receive-write job".
+
+An older peer ends the job at the first such file.
+
 The resume runs below were made with the earlier layouts, whose leases and digest files they mention.
 
 **Resume content binding — library correction accepted; caller acceptance OPEN/STOP-SHIP.**
@@ -20111,50 +20133,6 @@ preparation read, not an atomic snapshot against arbitrary concurrent writers.
 Fresh-transfer mutation, preparation-time source consistency, slow-source/app/CM
 integration, installed and other-platform acceptance remain OPEN. The audit retains
 artifact/raw identities and joined RAM/diagnostic cleanup.
-
-**Default send enumeration — Linux library A/B ACCEPTED; application/platform evidence OPEN.**
-`TransferJob::new_read`, used by viewer local SendFiles/AddJob, now selects the existing
-finite standard budget before collecting or publishing its file list: 10,000 scanned entries,
-10,000 directories, depth 64 and a 16-MiB serialized-size estimate. The old convenience
-constructor selected unlimited enumeration even though controlled/CM sends were bounded.
-At `35fdf3f0`, two real-filesystem tests failed because 10,001 files and depth 65 were admitted;
-the exact 10,000-entry/depth-64 controls and 162 other executed cases passed. The baseline
-receipt is `.harness-state/verifier-vm/send-budget-baseline-35fdf3f0.json`.
-Correction `f1bdad44` changes only that budget argument; the complete test module is identical.
-At `ce8cb2c1`, all **177 focused Linux tests passed in 179 VM seconds**, including 125 filesystem
-cases and both new boundary/refusal/content-preservation/retry regressions. Executed library
-artifact SHA-256 `b7917eec75236622c61c7abf2f6841cc075a5eba6c8393bdd9e1c044ab04d7a7`
-remained unchanged before, between and after execution. The filesystem lane now excludes the
-unrelated unfinished DNS diagnostic; its implementation and OPEN status are unchanged.
-`.harness-state/verifier-vm/send-budget-accepted-ce8cb2c1.json` binds the A/B sources, artifacts,
-raw results, matching controls/endpoints, unchanged resource limits and joined RAM/VM cleanup.
-It references the retained admission refusal and interrupted retry; neither is a passing run.
-Application/caller/UI/peer integration, other platforms, installed/release acceptance and
-whole-application aggregate resource bounds remain OPEN.
-
-**Default local enumeration — Linux library A/B ACCEPTED; application/platform evidence OPEN.**
-`read_dir`, `get_recursive_files` and `get_empty_dirs_recursive` now use the standard
-10,000-entry/10,000-directory, depth-64 and 16-MiB estimated serialized-size budget before
-returning a list. Source `63410c67` removes the unlimited-budget constructor and both private
-unlimited recursive wrappers. Local Flutter listing and pre-removal enumeration use these APIs;
-explicit-budget callers retain their behavior. At `19ab1bfe`, all five new real-filesystem
-regressions failed because the defaults admitted entry 10,001, including an excluded hidden
-entry, or depth 65. Exact 10,000-entry/depth-64 controls passed before those failures.
-The bounded failure tail retains 125 filesystem and 20 other passes; two earlier group summaries
-are absent. `.harness-state/verifier-vm/local-enumeration-baseline-19ab1bfe.json` retains the
-artifact-start digest, raw results, controls, limits and joined cleanup; no after digest was
-exported on failure. The complete test module is unchanged for the correction.
-At `ac0cff0e`, all **182 focused Linux tests passed in 214 VM seconds**, including 130
-filesystem cases and all five new entry/depth boundary, refusal, preserved-content and retry
-regressions. Executed library artifact SHA-256
-`42c1e06fb138ccecd118a0ab532c7f6892f52ac84c11a82fcb93cefbae3dcb48`
-remained unchanged before, between and after execution.
-`.harness-state/verifier-vm/local-enumeration-accepted-ac0cff0e.json` binds the baseline,
-source/artifact/raw results, matching controls/endpoints, unchanged resource limits and joined
-RAM/VM cleanup. It references the historical admission refusals without crediting them as runs.
-The exported-function error component is covered below. Caller/UI/peer, installed/platform/
-release evidence, filesystem I/O deadlines/cancellation and application-wide aggregate
-resource limits remain OPEN.
 
 **File listing request admission — Dart owner-state A/B ACCEPTED; native drain/aggregate/UI integration OPEN.**
 `FileFetcher` uses one exact-owner registry for its shared request limit (default 64),
@@ -20531,7 +20509,7 @@ three actual exported-function tests (0.26 seconds). Two unchanged earlier funct
 from `419f04b0` execute with the same current filesystem/JSON helpers. Missing, non-directory,
 permission-denied and 10,001-entry inputs reproduce eight earlier empty successes versus
 the exact native errors now; removing the owned excess entry permits exact 10,000-entry
-recovery. Empty/hidden success shapes and payload bytes are preserved. This is a controlled
+recovery (that limit no longer exists). Empty/hidden success shapes and payload bytes are preserved. This is a controlled
 earlier-function comparison in one artifact, not a historical whole-application A/B.
 Artifact SHA-256 `1a1d3440b0cce6ebf6f295b555b9925317ef05f8824cf3818dc2b92555ed2873`
 is stable before/after; fresh generated bridges are read-only and unchanged. The fixed
@@ -20572,28 +20550,6 @@ canonical command are in the audit entry “native file-browser link and filenam
 transport”. No product correction was needed. This establishes these two native
 exports' Linux behavior, not rendered navigation, remote-peer, concurrent namespace,
 installed or other-platform acceptance; those obligations remain OPEN.
-
-**Default receive-list admission — Linux library A/B ACCEPTED; caller/platform integration OPEN.**
-`TransferJob::set_files` and its `with_files` builder now use the shared 10,000-entry
-default instead of `usize::MAX`. The viewer's peer-directory receive path uses this
-default; controlled/CM callers retain their explicit limit. Count refusal precedes
-name/path validation and list/total/admission-state mutation. Explicit caller-supplied
-limits keep their existing semantics.
-Baseline `13bac8d3` failed both 10,001-entry setter/builder regressions while the
-exact-boundary and explicit-limit control passed. At `88e55451`, the identical full
-filesystem test module and runner passed **185 focused Linux tests in 204 VM seconds**,
-including all 133 filesystem cases. The three required new cases cover refusal with
-unchanged job state and unowned partial/digest bytes, a valid four-byte receive/publication
-after refusal with sidecar retirement, the inclusive 10,000 boundary, and explicit larger
-and smaller limits. Executed library artifact SHA-256
-`e7304899a65d0762fe28b9f3b4e935e228376be5cf23340f581acb4799dddffa`
-is stable before/between/after. `.harness-state/verifier-vm/receive-default-limit-accepted-88e55451.json`
-binds baseline/correction, exact source/artifact/pins, unchanged controls/endpoints and
-joined bounded-RAM/private-root cleanup. Resource limits are unchanged; the initial RAM
-refusal started no VM, and admission followed changed authoritative availability.
-This is real common-library receive behavior, not viewer/CM/UI or installed-principal
-execution. Predecode allocation, complete serialized-response/copy memory ceilings,
-aggregate resources, other platforms and all broader native/release obligations remain OPEN.
 
 **Send-source acquisition — Linux metadata-first library A/B ACCEPTED; installed/root/platform evidence OPEN.**
 Linux initial acquisition and first resume use one `open_send_file` primitive: acquire

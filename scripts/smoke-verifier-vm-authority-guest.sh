@@ -3904,18 +3904,7 @@ run_focused_rust_tests() {
             socket_client::tests::test_check_port
             socket_client::tests::single_address_connect_owns_the_literal_socket
             socket_client::tests::bind_collision_preserves_the_native_error
-            fs::tests::directory_enumeration_refuses_metadata_permission_failure
-            fs::tests::directory_enumeration_refuses_special_files
-            fs::tests::recursive_enumeration_refuses_special_files_before_job_admission
-            fs::tests::recursive_enumeration_refuses_unreadable_children_before_job_admission
-            fs::tests::directory_enumeration_refuses_unrepresentable_file_names
-            fs::tests::directory_enumeration_budgets_excluded_hidden_entries
-            fs::tests::recursive_enumeration_budgets_complete_relative_paths
-            fs::tests::enumeration_string_budget_matches_json_and_preserves_state
-            fs::tests::directory_enumeration_budgets_escaped_file_names
-            fs::tests::directory_enumeration_budgets_escaped_directory_paths
             fs::tests::file_job_id_allocator_never_reuses_or_wraps
-            fs::tests::file_enumeration_refuses_unrepresentable_modification_times
             config::tests::config_transaction_faults_preserve_precommit_and_make_postcommit_fatal
             config::tests::config_transaction_traverses_search_only_existing_ancestor
             config::tests::config_transaction_creates_missing_parent_components_privately
@@ -3926,7 +3915,6 @@ run_focused_rust_tests() {
             fs::tests::r_s11hm_remove_empty_directory_tree_refuses_a_directory_symlink_root
             fs::tests::r_s11hm_remove_empty_directory_tree_unlinks_nested_symlink_without_traversal
             fs::tests::r_s11hm_retained_directory_refuses_a_replacement_root_edge
-            fs::tests::r_s11hm_remove_empty_directory_tree_enforces_depth_bound
             fs::tests::remove_file_rejects_empty_path
             fs::tests::remove_file_rejects_null_byte_path
             fs::tests::create_dir_rejects_empty_path
@@ -3956,14 +3944,10 @@ run_focused_rust_tests() {
             fs::tests::send_file_job_preserves_valid_start_resume_and_exact_end
             fs::tests::send_resume_keeps_the_announced_source_after_path_replacement
             fs::tests::send_resume_bounds_the_offset_by_the_announced_source
-            fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size
-            fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size
             fs::tests::resume_confirmation_preserves_the_largest_wire_offset
             fs::tests::resume_confirmation_zero_starts_a_fresh_transfer
             fs::tests::send_read_refuses_short_source_before_declared_eof
             fs::tests::send_read_refuses_truncation_after_a_full_block
-            fs::tests::send_read_refuses_growth_beyond_admitted_size
-            fs::tests::send_read_refuses_growth_after_admitted_eof
             fs::tests::send_read_preserves_exact_lengths_and_resumed_eof
             fs::tests::send_read_retires_skipped_progress_before_the_next_file
             fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id
@@ -3974,20 +3958,9 @@ run_focused_rust_tests() {
             fs::tests::confirmation_refuses_a_receive_job_after_publication
             fs::tests::confirmation_preserves_active_empty_files_and_skip_actions
             fs::tests::file_list_admission_is_single_use_and_transactional
-            fs::tests::default_receive_builder_refuses_excess_entries
-            fs::tests::default_receive_list_accepts_boundary_and_explicit_limits
             fs::tests::receive_file_list_replacement_cannot_authorize_early_done
             fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
             fs::tests::send_file_list_is_immutable_from_construction
-            fs::tests::default_send_job_bounds_native_entry_enumeration
-            fs::tests::default_send_job_bounds_native_directory_depth
-            fs::tests::default_local_directory_listing_bounds_native_entries
-            fs::tests::default_local_recursive_listing_bounds_native_entries
-            fs::tests::default_local_empty_directory_listing_bounds_native_entries
-            fs::tests::default_local_recursive_listing_bounds_native_depth
-            fs::tests::default_local_empty_directory_listing_bounds_native_depth
-            fs::tests::directory_enumeration_budgets_returned_root_paths
-            fs::tests::empty_directory_enumeration_budgets_repeated_absolute_paths
             fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output
             fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips
             fs::tests::file_job_serialization_preserves_the_live_cm_path_field
@@ -4051,8 +4024,8 @@ run_focused_rust_tests() {
             required_tests=(
                 fs::tests::transfer_resume_send_is_once_and_preserves_live_progress
                 fs::tests::transfer_resume_receive_is_once_and_preserves_owned_output
-                fs::tests::send_digest_refuses_changed_lengths_before_cm_wait
-                fs::tests::send_digest_refuses_changed_lengths_before_wire_publication
+                fs::tests::send_digest_refuses_a_shorter_source_before_cm_wait
+                fs::tests::send_digest_refuses_a_shorter_source_before_wire_publication
                 fs::file_block::tests::allocation_refusal_returns_error_and_preserves_retry
                 fs::tests::send_read_buffer_refusal_preserves_job_and_retry
                 fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id
@@ -4068,8 +4041,6 @@ run_focused_rust_tests() {
                 fs::tests::send_resume_keeps_the_announced_source_after_path_replacement
                 fs::tests::send_resume_bounds_the_offset_by_the_announced_source
                 fs::tests::send_read_preserves_exact_lengths_and_resumed_eof
-                fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size
-                fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size
                 fs::confirmation::tests::exact_proof_completion_returns_only_the_owned_job
                 fs::confirmation::tests::pending_hash_allows_tcp_control_and_cancelled_wait_keeps_ownership
                 fs::confirmation::tests::cancellation_after_worker_completion_cannot_restore_job
@@ -4108,6 +4079,7 @@ run_focused_rust_tests() {
                 policy_rejects_the_wrong_port
                 fs::receive::tests::a_file_is_complete_when_it_has_its_name
                 fs::receive::tests::a_link_is_replaced_and_a_directory_is_not
+                fs::receive::tests::a_long_part_continues_where_the_protocol_can_say_it
                 fs::receive::tests::an_exchanged_part_is_reported_and_an_opened_directory_is_kept
                 fs::receive::tests::an_interrupted_file_continues_only_as_the_same_file
                 fs::receive::tests::links_are_followed_where_the_user_chose_the_path_and_nowhere_else
@@ -4118,8 +4090,11 @@ run_focused_rust_tests() {
                 fs::tests::receive_done_needs_the_whole_admitted_list
                 fs::tests::receive_file_list_replacement_cannot_authorize_early_done
                 fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
+                fs::tests::receive_goes_on_after_files_that_cannot_be_transferred
+                fs::tests::receive_ignores_the_rest_of_a_file_that_failed_here
                 fs::tests::receive_job_cannot_initialize_a_send_source
                 fs::tests::receive_list_continues_after_a_lost_connection
+                fs::tests::receive_starts_over_if_the_earlier_part_is_gone
                 fs::tests::receive_write_commits_only_the_exact_terminal_index
                 fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
                 fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
@@ -4127,6 +4102,10 @@ run_focused_rust_tests() {
                 fs::tests::receive_write_refuses_data_beyond_the_declared_file_size
                 fs::tests::receive_write_rejects_malformed_compression_before_false_progress
                 fs::tests::receive_write_rejects_non_monotonic_file_transition
+                fs::tests::listing_does_not_follow_a_link_that_has_replaced_a_directory
+                fs::tests::listing_has_no_limit_but_the_message
+                fs::tests::listing_shows_every_entry_and_a_transfer_names_what_it_leaves_out
+                fs::tests::report_of_missing_files_has_a_limit
                 fs::tests::mutations_follow_a_link_of_this_user_above_their_target
                 fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
                 fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
@@ -4137,7 +4116,6 @@ run_focused_rust_tests() {
                 fs::tests::file_metadata_create_stops_after_native_parent_sync_failure
                 fs::tests::file_metadata_create_traverses_search_only_ancestors
                 fs::tests::file_metadata_directory_mutations_refuse_terminal_dot
-                fs::tests::file_metadata_manifest_refuses_unrepresentable_times
                 fs::tests::file_metadata_mutation_suffix_controls_and_handles
                 fs::tests::file_metadata_mutations_refuse_file_directory_suffixes
                 fs::tests::file_metadata_mutations_traverse_search_only_ancestors
@@ -4154,57 +4132,6 @@ run_focused_rust_tests() {
                 fs::atomic_write::unix::tests::normal_paths_and_directory_links_preserve_bytes_and_requested_mode
                 fs::atomic_write::unix::tests::replaced_temporary_name_is_refused_without_removing_foreign_data
                 fs::atomic_write::unix::tests::retained_parent_cannot_be_redirected_by_a_replaced_path
-                fs::tests::directory_entry_broken_link_keeps_its_own_metadata
-                fs::tests::directory_entry_link_broken_ignores_replacement_directory
-                fs::tests::directory_entry_link_contexts_retire_their_native_handles
-                fs::tests::directory_entry_link_cycle_preserves_the_link_entry
-                fs::tests::directory_entry_link_directory_ignores_replacement_file
-                fs::tests::directory_entry_link_directory_permission_failure_is_reported
-                fs::tests::directory_entry_link_directory_survives_parent_rename
-                fs::tests::directory_entry_link_file_ignores_replacement_directory
-                fs::tests::directory_entry_link_file_permission_failure_is_reported
-                fs::tests::directory_entry_link_non_directory_roots_refuse_without_io
-                fs::tests::directory_entry_link_nondirectory_target_preserves_the_link_entry
-                fs::tests::directory_entry_link_root_alias_preserves_presentation_path
-                fs::tests::directory_entry_missing_root_remains_an_error
-                fs::tests::directory_entry_parent_metadata_reads_fresh_child_changes
-                fs::tests::directory_entry_parent_rename_retains_its_live_file
-                fs::tests::directory_entry_parent_replacement_cannot_revive_a_vanished_file
-                fs::tests::directory_entry_parent_replacement_cannot_supply_a_different_type
-                fs::tests::directory_entry_parent_symlink_cannot_supply_foreign_metadata
-                fs::tests::directory_entry_vanished_directory_preserves_the_remaining_listing
-                fs::tests::directory_entry_vanished_file_preserves_the_remaining_listing
-                fs::tests::directory_entry_vanished_names_still_consume_the_scan_budget
-                fs::tests::directory_enumeration_budgets_escaped_directory_paths
-                fs::tests::directory_enumeration_budgets_escaped_file_names
-                fs::tests::directory_enumeration_budgets_excluded_hidden_entries
-                fs::tests::directory_enumeration_budgets_returned_root_paths
-                fs::tests::directory_enumeration_refuses_metadata_permission_failure
-                fs::tests::directory_enumeration_refuses_special_files
-                fs::tests::directory_enumeration_refuses_unrepresentable_file_names
-                fs::tests::recursive_enumeration_budgets_complete_relative_paths
-                fs::tests::recursive_enumeration_refuses_special_files_before_job_admission
-                fs::tests::recursive_enumeration_refuses_unreadable_children_before_job_admission
-                fs::tests::empty_directory_enumeration_budgets_repeated_absolute_paths
-                fs::tests::default_local_directory_listing_bounds_native_entries
-                fs::tests::default_local_empty_directory_listing_bounds_native_depth
-                fs::tests::default_local_empty_directory_listing_bounds_native_entries
-                fs::tests::default_local_recursive_listing_bounds_native_depth
-                fs::tests::default_local_recursive_listing_bounds_native_entries
-                fs::tests::default_send_job_bounds_native_directory_depth
-                fs::tests::default_send_job_bounds_native_entry_enumeration
-                fs::tests::enumeration_string_budget_matches_json_and_preserves_state
-                fs::tests::file_enumeration_refuses_unrepresentable_modification_times
-                fs::tests::budgeted_read_dir_rejects_too_many_entries_before_returning_vector
-                fs::tests::recursive_owner_empty_dirs_refuse_a_replaced_child_symlink
-                fs::tests::recursive_owner_empty_dirs_retain_the_listed_parent
-                fs::tests::recursive_owner_files_refuse_a_replaced_child_symlink
-                fs::tests::recursive_owner_files_retain_the_listed_parent
-                fs::tests::recursive_owner_handles_retire_after_success_and_budget_refusal
-                fs::tests::recursive_owner_public_paths_preserve_aliases_links_and_file_roots
-                fs::tests::recursive_owner_real_directory_admission_uses_its_current_child
-                fs::tests::recursive_owner_refuses_a_child_replaced_by_a_file
-                fs::tests::recursive_owner_vanished_child_preserves_the_remaining_files
                 fs::tests::resume_confirmation_preserves_the_largest_wire_offset
                 fs::tests::resume_confirmation_zero_starts_a_fresh_transfer
                 fs::tests::confirmation_refuses_a_receive_job_after_publication
@@ -4898,8 +4825,8 @@ run_focused_rust_tests() {
             ui_cm_interface::tests::r_s11is_cm_receive_rejects_an_inconsistent_aggregate_size
             ui_cm_interface::tests::r_s11is_read_job_commits_only_after_initial_response_admission
             client::io_loop::tests::r_s11fi_incoming_write_failure_retires_exact_job_and_partial_artifacts
-            client::io_loop::tests::r_s11fi_next_file_setup_failure_retires_only_the_viewer_job
-            ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done
+            client::io_loop::tests::r_s11fi_next_file_setup_failure_leaves_out_only_that_file
+            ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file
             client::io_loop::tests::r_s11fj_download_digest_accepts_a_time_before_1970
             client::io_loop::tests::r_s11fj_download_digest_requires_the_exact_active_file
             client::io_loop::tests::r_s11fj_download_digest_refuses_size_changed_after_listing
@@ -5509,8 +5436,8 @@ run_focused_rust_tests() {
                 ui_cm_interface::tests::receive_cleanup::stalled_retirement_retains_owner_and_keeps_other_connection_responsive
                 ui_cm_interface::tests::receive_cleanup::saturated_pool_preserves_admitted_transfer_and_teardown
                 client::io_loop::tests::r_s11fi_incoming_write_failure_retires_exact_job_and_partial_artifacts
-                client::io_loop::tests::r_s11fi_next_file_setup_failure_retires_only_the_viewer_job
-                ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done
+                client::io_loop::tests::r_s11fi_next_file_setup_failure_leaves_out_only_that_file
+                ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file
                 ui_cm_interface::tests::r_s11fi_cm_stalled_directory_response_retires_native_socket_owner
                 ui_cm_interface::tests::r_s11fi_cm_stalled_read_block_retires_native_source_and_recovers
                 ui_cm_interface::tests::r_s11is_cm_file_raw_ceiling_rejects_oversize_after_accepting_exact_limit
@@ -5625,7 +5552,7 @@ run_focused_rust_tests() {
                 scripts/run-local-file-listing-tests.sh scripts/test-local-file-listing.dart
             )
             required_tests=(
-                filesystem_errors entry_budget_recovery empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names
+                filesystem_errors many_entries empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names
             )
         elif [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
             container_name=rustdesk-viewer-resume-tests
@@ -6846,20 +6773,12 @@ run_focused_rust_tests() {
                             for group in socket_surface::tests:: \
                                 fs::receive::tests:: \
                                 fs::tests::receive_ \
+                                fs::tests::listing_ \
+                                fs::tests::report_ \
                                 fs::tests::mutations_ \
                                 fs::tests::rename_ \
                                 fs::tests::file_metadata_ \
-                                fs::atomic_write::unix::tests:: \
-                                fs::tests::directory_entry_ \
-                                fs::tests::directory_enumeration_ \
-                                fs::tests::recursive_enumeration_ \
-                                fs::tests::empty_directory_enumeration_ \
-                                fs::tests::default_local_ \
-                                fs::tests::default_send_job_ \
-                                fs::tests::enumeration_string_budget_matches_json_and_preserves_state \
-                                fs::tests::file_enumeration_refuses_unrepresentable_modification_times \
-                                fs::tests::budgeted_read_dir_rejects_too_many_entries_before_returning_vector \
-                                fs::tests::recursive_owner_; do
+                                fs::atomic_write::unix::tests::; do
                                 group_status=0
                                 timeout --signal=TERM --kill-after=5s 20s \
                                     "$test_executable" "$group" --color never --test-threads=1 --show-output \
@@ -7121,8 +7040,6 @@ run_focused_rust_tests() {
                                 fs::tests::send_resume_keeps_the_announced_source_after_path_replacement \
                                 fs::tests::send_resume_bounds_the_offset_by_the_announced_source \
                                 fs::tests::send_read_preserves_exact_lengths_and_resumed_eof \
-                                fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size \
-                                fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size \
                                 fs::confirmation::tests::exact_proof_completion_returns_only_the_owned_job \
                                 fs::confirmation::tests::pending_hash_allows_tcp_control_and_cancelled_wait_keeps_ownership \
                                 fs::confirmation::tests::cancellation_after_worker_completion_cannot_restore_job \
@@ -8070,7 +7987,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         expected_groups=9
         # The digest pair and resume pair each share one invocation.
         if [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then expected_groups=$(( ${#required_tests[@]} - 2 )); fi
-        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=22; fi
+        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=14; fi
         if [ "$RUST_TEST_PROFILE" = writer-retirement ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = version-number ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = nfc-conformance ]; then expected_groups=1; fi
@@ -8382,7 +8299,7 @@ PY
             || fail 'directory size admission or encoded-copy allocation differs'
         [ "$(grep -Fxc 'CM_PROTO_ALLOC=pass cases=9 errors=reported retries=exact wire=exact probe=SIGABRT children=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^CM_PROTO_ALLOC_CASE=pass stage=(entries|batch) allow=(false|true) count=(1|5|64) bytes=[1-9][0-9]* refusals=1 error=reported retry=exact wire=exact$' "$output")" -eq 9 ] \
-            && [ "$(grep -Fxc 'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=18 fields=exact wire=exact count_boundary=preserved validators=production builtin=empty' "$output")" -eq 1 ] \
+            && [ "$(grep -Fxc 'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=14 fields=exact wire=exact validators=production' "$output")" -eq 1 ] \
             || fail 'complete connection directory conversion or allocation recovery differs'
         [ "$(grep -Fxc 'CM_READ_BLOCK_CONTROL=pass cases=12 fields=exact wire=exact' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'CM_READ_BLOCK_ALLOC=pass cases=6 rounds=2 allocations=0 fields=exact wire=exact probe=SIGABRT children=joined' "$output")" -eq 1 ] \
@@ -9206,8 +9123,8 @@ PY
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'file metadata test total differs'
             grep -E '^test fs::receive::tests::[a-z_]+ [.][.][.] ok$' "$output"
             grep -E '^test (policy_[a-z0-9_]+|r_f4_pinned_port_constant) [.][.][.] ok$|^SOCKET_DESCRIPTOR=|^SOCKET_POLICY_ARTIFACT' "$output"
-            grep -E '^test fs::tests::(receive_|mutations_|resume_confirmation_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
-            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^SOCKET_DESCRIPTOR_LIFETIME=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
+            grep -E '^test fs::tests::(receive_|listing_|report_|mutations_|resume_confirmation_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
+            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^SOCKET_DESCRIPTOR_LIFETIME=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'option persistence total differs'
             grep -E '^test (config|password_security)::[[:alnum:]_:]+ [.][.][.] ok$|^OPTION_COMMIT_' "$output"
@@ -9266,9 +9183,6 @@ PY
             grep -E '^test fs::tests::(receive_blocks_refuse_oversized_input_and_decoded_output|file_block_limit_preserves_real_sender_receiver_roundtrips|file_job_serialization_preserves_the_live_cm_path_field|file_job_id_allocator_never_reuses_or_wraps|file_transfer_type_refuses_reserved_and_unknown_wire_values) \.\.\. ok$' "$output"
             grep -E '^test fs::tests::(send_open_refuses_a_fifo_replaced_after_enumeration|send_resume_refuses_a_fifo_replaced_after_enumeration|send_open_refuses_nonregular_replacements|send_source_open_preserves_regular_files_and_source_links|receive_job_cannot_initialize_a_send_source) \.\.\. ok$' "$output"
             grep -E '^test fs::tests::send_(initial|resume)_acquisition_refuses_special_file_before_io_open \.\.\. ok$|^SEND_PREOPEN_ADMISSION=pass ' "$output"
-            grep -E '^test fs::tests::default_send_job_bounds_native_(entry_enumeration|directory_depth) \.\.\. ok$' "$output"
-            grep -E '^test fs::tests::default_receive_(list|builder)_.* \.\.\. ok$' "$output"
-            grep -E '^test fs::tests::default_local_(directory_listing|recursive_listing|empty_directory_listing)_bounds_native_(entries|depth) \.\.\. ok$' "$output"
             grep -E '^test tests::(redirected_probe_password_is_bounded_and_line_framed|remote_login_admission_requires_current_protocol_or_exact_headless_error|peer_source_swap_.*) \.\.\. ok$|^FILE_PEER_PROBE_ARTIFACT(_START)?=' "$output"
         fi
         fi
@@ -10400,7 +10314,7 @@ LAYOUT
         [ "$(grep -Fxc 'DIRECTORY_DOWNLOAD_REPLAY=pass auth=cpace viewer=production-session files=4 network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
             || fail 'directory download receipt is absent or duplicated'
     else
-    [ "$(grep -Fxc 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=terminal-preserved viewer-after-refusal=new-connection-exact-bytes network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
+    [ "$(grep -Fxc 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=refused-preserved viewer-after-refusal=same-connection-exact-bytes network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
         || fail 'CM file replay product receipt is absent or duplicated'
     [ "$(grep -Fxc 'PA_PRODUCTION_CM_REFUSAL=pass principal=same-uid-unrelated-process action=silent-connect result=eof-before-750ms endpoint=cm-owned-pa server=production network=container-loopback' "$output")" -eq 1 ] \
         || fail 'production CM _pa wrong-peer refusal receipt is absent or duplicated'

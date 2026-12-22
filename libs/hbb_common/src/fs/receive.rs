@@ -209,13 +209,13 @@ impl Incoming {
             "the filesystem of this directory cannot hold a file of {size} bytes")))
     }
 
-    pub(super) fn finish(&mut self, size: u64, modified: filetime::FileTime) -> io::Result<()> {
+    pub(super) fn finish(&mut self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<()> {
         let arrived = self.file.metadata()?.len();
         if arrived != size {
             return Err(io::Error::new(io::ErrorKind::InvalidInput,
                 format!("received file has {arrived} bytes, expected {size}")));
         }
-        if let Err(error) = filetime::set_file_handle_times(&self.file, None, Some(modified)) {
+        if let Err(error) = filetime::set_file_handle_times(&self.file, None, modified) {
             // FAT allows it only to the owner of the mount, and others do not have it.
             log::warn!("cannot set the time of a received file: {error}");
         }
@@ -294,7 +294,7 @@ mod tests {
 
     const DIGEST: FileDigest = FileDigest { size: 6, modified: 1_700_000_000 };
 
-    fn time() -> filetime::FileTime { filetime::FileTime::from_unix_time(DIGEST.modified as i64, 0) }
+    fn time() -> Option<filetime::FileTime> { super::super::file_time(DIGEST.modified) }
 
     fn receive(target: &Target, content: &[u8]) -> io::Result<()> {
         let mut incoming = Incoming::create(target, &DIGEST, true)?;
@@ -388,6 +388,19 @@ mod tests {
         Incoming::resume(&target, &DIGEST, 3).unwrap().discard().unwrap();
         drop(Incoming::create(&target, &FileDigest::default(), true).unwrap());
         assert_eq!((dir.names(), std::fs::read(dir.0.join("file")).unwrap()), (vec!["file".to_owned()], b"ABCDEF".to_vec()));
+    }
+
+    #[test]
+    fn a_long_part_continues_where_the_protocol_can_say_it() {
+        let dir = Dir::new();
+        let digest = FileDigest { size: 6 << 30, modified: 1 };
+        drop({
+            let incoming = Incoming::create(&dir.file("file"), &digest, true).unwrap();
+            incoming.stream(0).unwrap().set_len(5 << 30).unwrap();
+            incoming
+        });
+        assert_eq!(inspect(&dir.file("file"), &digest).unwrap().0, u32::MAX.into());
+        assert!(Incoming::resume(&dir.file("file"), &digest, u32::MAX.into()).is_ok());
     }
 
     #[test]

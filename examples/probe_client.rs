@@ -47,7 +47,7 @@
 //!                failed file, then the same connection confirms and reads a second file to
 //!                exact bytes and one terminal Done.
 //!   - `ftfiletype` : reserved/unknown file types receive exact errors, then the same keyed
-//!                connection rejects a post-enumeration FIFO replacement and reuses the
+//!                connection leaves out a post-enumeration FIFO replacement, ends the job, and reuses the
 //!                refused type's job ID for an ordinary digest-confirmed file read.
 //!
 //! 5th arg (optional) = local source address, e.g. `127.0.0.2:0`, to connect as a DIFFERENT source
@@ -1775,7 +1775,7 @@ async fn run_source_swap_probe(
 
     let mut received = 0usize;
     let mut blocks = 0usize;
-    let mut refused = false;
+    let (mut refused, mut done) = (false, false);
     for _ in 0..12 {
         match next_probe_file_response(stream).await? {
             file_response::Union::Block(block) => {
@@ -1788,17 +1788,21 @@ async fn run_source_swap_probe(
                 if !block.data.is_empty() { blocks += 1; }
             }
             file_response::Union::Error(error) => {
-                ensure!(error.id == FT_SOURCE_SWAP_ID && error.file_num == 1
-                    && error.error == "send source is not a regular file"
+                ensure!(error.id == FT_SOURCE_SWAP_ID && error.file_num == 1 && error.transfer_continues
+                    && error.error == "send source is not a regular file" && !refused
                     && received == FT_READ_SUCCESS_LEN && blocks >= 2,
                     "source refusal identity, reason or completed prefix differs");
                 refused = true;
+            }
+            file_response::Union::Done(end) if refused => {
+                ensure!(end.id == FT_SOURCE_SWAP_ID && end.file_num == 2, "source job end differs");
+                done = true;
                 break;
             }
             _ => return Err(anyhow!("source job emitted an unexpected response or false Done")),
         }
     }
-    ensure!(refused, "source refusal missing");
+    ensure!(refused && done, "source refusal or job end missing");
     ensure!(hbb_common::tokio::fs::symlink_metadata(&future_source).await?
         .file_type().is_fifo(), "source FIFO changed before restoration");
     hbb_common::tokio::fs::remove_file(&future_source).await?;
@@ -2707,13 +2711,14 @@ mod tests {
                     })).await.unwrap();
                 }
             }
-            let error = || hbb_common::fs::new_error(
+            let error = || hbb_common::fs::new_file_error(
                 if fault == SourceFault::ErrorId { FT_SOURCE_SWAP_ID + 1 } else { FT_SOURCE_SWAP_ID },
                 if fault == SourceFault::ErrorReason { "unrelated failure" } else { "send source is not a regular file" },
                 if fault == SourceFault::ErrorFile { 0 } else { 1 });
-            send_probe_message(&mut server, if fault == SourceFault::FalseDone {
-                hbb_common::fs::new_done(FT_SOURCE_SWAP_ID, 2)
-            } else { error() }).await.unwrap();
+            if fault != SourceFault::FalseDone {
+                send_probe_message(&mut server, error()).await.unwrap();
+            }
+            send_probe_message(&mut server, hbb_common::fs::new_done(FT_SOURCE_SWAP_ID, 2)).await.unwrap();
             server.flush_writer().await.unwrap();
             if !matches!(fault, SourceFault::None | SourceFault::DuplicateError | SourceFault::LateDone | SourceFault::Barrier) {
                 return;

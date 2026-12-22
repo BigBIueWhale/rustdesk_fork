@@ -68,8 +68,7 @@ struct ViewerPipelineState {
     file_listing_seen: bool,
     file_listing_count: usize,
     file_done_count: usize,
-    file_refusal_errors: usize,
-    file_refusal_job_errors: usize,
+    file_refusals: usize,
     recording_status: Option<bool>,
 }
 
@@ -113,7 +112,7 @@ pub(crate) struct ViewerPipelineUi {
     file_transfer: bool,
     file_size: Option<u64>,
     file_manifest: Option<Arc<Vec<(String, u64)>>>,
-    expect_file_inspection_refusal: bool,
+    expect_file_refusal: bool,
     expected_display_count: Option<usize>,
 }
 
@@ -190,7 +189,7 @@ impl ViewerPipelineUi {
 
     fn wait_for_file_refusal(&self, timeout: Duration) -> ViewerPipelineState {
         self.wait_until(timeout, |state| {
-            state.file_refusal_errors == 1 && state.file_refusal_job_errors == 1
+            state.file_refusals == 1
         })
     }
 
@@ -306,12 +305,12 @@ impl InvokeUiSession for ViewerPipelineUi {
 
     fn job_error(&self, id: i32, error: String, file_num: i32) {
         self.update(|state| {
-            if self.expect_file_inspection_refusal
+            if self.expect_file_refusal
                 && id == FILE_JOB_ID
                 && file_num == 0
-                && error.starts_with("inspect download digest failed before peer operation completion: local download digest check failed:")
+                && error == "a directory has the name of this file"
             {
-                state.file_refusal_job_errors += 1;
+                state.file_refusals += 1;
             } else {
                 state.record_error(format!("unexpected file job error {id}/{file_num}: {error}"));
             }
@@ -428,12 +427,7 @@ impl InvokeUiSession for ViewerPipelineUi {
     }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str, _retry: bool) {
-        if self.expect_file_inspection_refusal
-            && msgtype == "error"
-            && text.starts_with("inspect download digest failed before peer operation completion: local download digest check failed:")
-        {
-            self.update(|state| state.file_refusal_errors += 1);
-        } else if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
+        if msgtype == "error" || msgtype == "custom-error" || msgtype == "connect-password-prompt" {
             self.update(|state| state.record_error(format!("{msgtype}: {title}: {text}")));
         }
     }
@@ -852,7 +846,7 @@ fn production_viewer_download_refuses_a_directory_with_the_name_of_the_file() {
 
     let ui = ViewerPipelineUi {
         file_transfer: true,
-        expect_file_inspection_refusal: true,
+        expect_file_refusal: true,
         ..Default::default()
     };
     let session = Session {
@@ -894,70 +888,16 @@ fn production_viewer_download_refuses_a_directory_with_the_name_of_the_file() {
     } else {
         None
     };
-    let snapshot = if matches!(&request, Some(Ok(()))) {
+    let refused = if matches!(&request, Some(Ok(()))) {
         ui.wait_for_file_refusal(Duration::from_secs(30))
     } else {
         ready
     };
-    let joined = started && session.close_and_join();
-    let final_state = ui.snapshot();
-
-    assert!(started, "production file viewer I/O worker did not start: {start:?}");
-    assert!(joined, "production file viewer I/O worker was not joined");
-    assert_eq!(
-        panic_count.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "a production file viewer worker panicked"
-    );
-    assert!(snapshot.errors.is_empty(), "viewer errors: {:?}", snapshot.errors);
-    assert!(snapshot.connected && snapshot.peer_info, "file viewer did not connect");
-    assert!(matches!(&request, Some(Ok(()))), "file request was not admitted: {request:?}");
-    assert!(snapshot.file_listing_seen, "viewer did not admit the listed file size");
-    assert_eq!(snapshot.file_refusal_errors, 1, "round error was not visible once");
-    assert_eq!(snapshot.file_refusal_job_errors, 1, "job error was not visible once");
-    assert_eq!(snapshot.file_done_count, 0, "unsafe destination completed a file job");
-    assert!(final_state.errors.is_empty(), "viewer teardown errors: {:?}", final_state.errors);
-    assert_eq!(final_state.file_refusal_errors, 1, "later round error appeared");
-    assert_eq!(final_state.file_refusal_job_errors, 1, "later job error appeared");
-    assert_eq!(final_state.file_done_count, 0, "later file completion appeared");
-    assert!(Path::new(FILE_REFUSED_DESTINATION).is_dir());
-    assert!(crate::receive_test::part(FILE_DESTINATION_DIRECTORY.as_ref(), "viewer-refused.bin").is_none());
-    println!(
-        "\nPRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=directory-refused round-error=once job-error=once done=absent directory=preserved part=absent teardown=joined"
-    );
-
-    // The failed round is terminal, but it must not poison a fresh connection to the same peer
-    // or turn its visible error into an implicit retry. Reuse the same job ID and destination to
-    // catch stale round/job state after the local owner has removed the directory.
-    drop(session);
-    std::fs::remove_dir(FILE_REFUSED_DESTINATION).expect("remove the directory");
-    assert_file_absent(FILE_REFUSED_DESTINATION);
-    let recovered_ui = ViewerPipelineUi {
-        file_transfer: true,
-        ..Default::default()
-    };
-    let recovered_session = Session {
-        password: FIXTURE_PASSWORD.to_owned(),
-        ui_handler: recovered_ui.clone(),
-        ..Default::default()
-    };
-    recovered_session
-        .lc
-        .write()
-        .unwrap()
-        .initialize(EXACT_PEER.to_owned(), ConnType::FILE_TRANSFER, None);
-    let recovered_start = recovered_session.start_io_thread();
-    let recovered_started = matches!(&recovered_start, Ok(true));
-    let recovered_ready = if recovered_started {
-        recovered_ui.wait_for_file_ready(Duration::from_secs(20))
-    } else {
-        ViewerPipelineState::default()
-    };
-    let recovered_request = if recovered_ready.connected
-        && recovered_ready.peer_info
-        && recovered_ready.errors.is_empty()
-    {
-        Some(recovered_session.send_files(
+    let destination_kept = Path::new(FILE_REFUSED_DESTINATION).is_dir();
+    // Only this transfer has ended. After the user has removed the directory, the same connection
+    // transfers the file.
+    let retry = if refused.file_refusals == 1 && std::fs::remove_dir(FILE_REFUSED_DESTINATION).is_ok() {
+        Some(session.send_files(
             FILE_JOB_ID,
             JobType::Generic.into(),
             FILE_SOURCE.to_owned(),
@@ -969,72 +909,38 @@ fn production_viewer_download_refuses_a_directory_with_the_name_of_the_file() {
     } else {
         None
     };
-    let recovered_snapshot = if matches!(&recovered_request, Some(Ok(()))) {
-        recovered_ui.wait_for_file_done(Duration::from_secs(30))
+    let transferred = if matches!(&retry, Some(Ok(()))) {
+        ui.wait_for_file_done(Duration::from_secs(30))
     } else {
-        recovered_ready
+        refused.clone()
     };
-    let recovered_joined = recovered_started && recovered_session.close_and_join();
-    let recovered_final = recovered_ui.snapshot();
-    let old_final = ui.snapshot();
-    let retained_panic_hook = std::panic::take_hook();
-    drop(retained_panic_hook);
+    let joined = started && session.close_and_join();
+    let final_state = ui.snapshot();
+    drop(std::panic::take_hook());
     std::panic::set_hook(previous_panic_hook);
 
-    assert!(
-        recovered_started,
-        "replacement file viewer I/O worker did not start: {recovered_start:?}"
-    );
-    assert!(recovered_joined, "replacement file viewer I/O worker was not joined");
+    assert!(started, "production file viewer I/O worker did not start: {start:?}");
+    assert!(joined, "production file viewer I/O worker was not joined");
     assert_eq!(
         panic_count.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "a production file viewer worker panicked"
     );
-    assert!(
-        recovered_snapshot.connected && recovered_snapshot.peer_info,
-        "replacement file viewer did not connect"
-    );
-    assert!(
-        matches!(&recovered_request, Some(Ok(()))),
-        "replacement file request was not admitted: {recovered_request:?}"
-    );
-    assert!(
-        recovered_snapshot.errors.is_empty(),
-        "replacement viewer errors: {:?}",
-        recovered_snapshot.errors
-    );
-    assert!(
-        recovered_snapshot.file_listing_seen,
-        "replacement viewer did not admit the listing"
-    );
+    assert!(matches!(&request, Some(Ok(()))), "file request was not admitted: {request:?}");
+    assert!(refused.errors.is_empty(), "viewer errors: {:?}", refused.errors);
+    assert!(refused.connected && refused.peer_info, "file viewer did not connect");
+    assert_eq!((refused.file_refusals, refused.file_done_count), (1, 0));
+    assert!(destination_kept);
+    assert!(matches!(&retry, Some(Ok(()))), "second file request was not admitted: {retry:?}");
+    assert_eq!(transferred.file_done_count, 1);
+    assert!(final_state.errors.is_empty(), "viewer errors: {:?}", final_state.errors);
+    assert_eq!((final_state.file_refusals, final_state.file_done_count), (1, 1));
     assert_eq!(
-        recovered_snapshot.file_done_count, 1,
-        "replacement viewer must report one Done"
-    );
-    assert!(
-        recovered_final.errors.is_empty(),
-        "replacement teardown errors: {:?}",
-        recovered_final.errors
-    );
-    assert_eq!(
-        recovered_final.file_done_count, 1,
-        "replacement viewer reported a duplicate Done"
-    );
-    assert!(
-        old_final.errors.is_empty(),
-        "old round emitted a later error: {:?}",
-        old_final.errors
-    );
-    assert_eq!(old_final.file_refusal_errors, 1, "old round emitted a later error");
-    assert_eq!(old_final.file_refusal_job_errors, 1, "old job emitted a later error");
-    assert_eq!(old_final.file_done_count, 0, "old round acquired the replacement completion");
-    assert_eq!(
-        std::fs::read(FILE_REFUSED_DESTINATION).expect("read replacement viewer destination"),
+        std::fs::read(FILE_REFUSED_DESTINATION).expect("read the transferred file"),
         expected
     );
     assert!(crate::receive_test::part(FILE_DESTINATION_DIRECTORY.as_ref(), "viewer-refused.bin").is_none());
     println!(
-        "\nPRODUCTION_VIEWER_FILE_RECOVERY_OK new-connection=same-peer same-job-id=true digest=confirmed done=once destination=exact-bytes old-round=terminal part=absent teardown=joined"
+        "\nPRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=directory-refused job-error=once connection=kept retry=exact-bytes part=absent teardown=joined"
     );
 }

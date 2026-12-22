@@ -1232,8 +1232,7 @@ EOS
       tail -n 120 /tmp/cm-file-server.log >&2
       exit "$refusal_status"
     fi
-    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=directory-refused round-error=once job-error=once done=absent directory=preserved part=absent teardown=joined' <<<"$refusal_output")" -eq 1 ]
-    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_RECOVERY_OK new-connection=same-peer same-job-id=true digest=confirmed done=once destination=exact-bytes old-round=terminal part=absent teardown=joined' <<<"$refusal_output")" -eq 1 ]
+    [ "$(grep -Fxc 'PRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=directory-refused job-error=once connection=kept retry=exact-bytes part=absent teardown=joined' <<<"$refusal_output")" -eq 1 ]
     "$READY" --is-running "$SRV" "$SRV_START"
     [ -f "$viewer_refused" ] && [ ! -L "$viewer_refused" ]
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$viewer_refused")" = "$(id -u):$(id -g):600:1:150001" ]
@@ -1244,7 +1243,7 @@ EOS
     wait "$SRV"
     SRV=
     SRV_START=
-    printf 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=terminal-preserved viewer-after-refusal=new-connection-exact-bytes network=container-loopback cleanup=server-joined\n'
+    printf 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=refused-preserved viewer-after-refusal=same-connection-exact-bytes network=container-loopback cleanup=server-joined\n'
     trap - EXIT HUP INT TERM
     ;;
   inject)

@@ -16,7 +16,7 @@ use hbb_common::config::keys::*;
 use hbb_common::fs::serialize_transfer_job;
 use hbb_common::{
     allow_err, bail,
-    config::{keys::OPTION_FILE_TRANSFER_MAX_FILES, Config},
+    config::Config,
     fs::{self, get_string, DigestCheckResult},
     log,
     message_proto::*,
@@ -424,59 +424,10 @@ impl Drop for CmEgressReceiver {
     }
 }
 
-/// Default maximum number of files allowed per transfer request.
-/// Unit: number of files (not bytes).
-#[cfg(not(any(target_os = "ios")))]
-const DEFAULT_MAX_VALIDATED_FILES: usize = fs::DEFAULT_FILE_TRANSFER_MAX_FILES;
 #[cfg(not(any(target_os = "ios")))]
 const MAX_CONCURRENT_FILE_METADATA_SCANS: usize = 4;
 #[cfg(not(any(target_os = "ios")))]
 static FILE_METADATA_SCAN_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
-
-/// Maximum number of files allowed in a single file transfer request.
-///
-/// This limit prevents excessive I/O and memory usage when dealing with
-/// large directories. It applies to:
-/// - CM-side read jobs (server to client file transfers on Windows)
-/// - `AllFiles` recursive directory listing operations
-/// - Connection-side read jobs (non-Windows platforms)
-///
-/// Unit: number of files (not bytes).
-/// Default: 10,000 files.
-/// Configured via: `OPTION_FILE_TRANSFER_MAX_FILES` ("file-transfer-max-files")
-#[cfg(not(any(target_os = "ios")))]
-static MAX_VALIDATED_FILES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-
-/// Get the maximum number of files allowed per transfer request.
-///
-/// Initializes the value from configuration (`OPTION_FILE_TRANSFER_MAX_FILES`)
-/// on first call. Semantics:
-/// - If the option is set to `0`, `DEFAULT_MAX_VALIDATED_FILES` (10,000) is used as a safe upper bound.
-/// - If the option is unset, negative, or non-integer, the same safe default is
-///   used. This fork never treats an unparsable peer-facing resource limit as
-///   "no limit."
-///
-/// Unit: number of files.
-#[cfg(not(any(target_os = "ios")))]
-#[inline]
-pub fn get_max_validated_files() -> usize {
-    *MAX_VALIDATED_FILES.get_or_init(|| {
-        let c = crate::get_builtin_option(OPTION_FILE_TRANSFER_MAX_FILES)
-            .trim()
-            .parse::<usize>()
-            .unwrap_or(DEFAULT_MAX_VALIDATED_FILES);
-        if c == 0 {
-            DEFAULT_MAX_VALIDATED_FILES
-        } else {
-            c
-        }
-    })
-}
-
-#[cfg(not(any(target_os = "ios")))]
-pub fn file_transfer_enumeration_budget() -> fs::FileEnumerationBudget {
-    fs::FileEnumerationBudget::for_max_entries(get_max_validated_files())
-}
 
 #[cfg(not(any(target_os = "ios")))]
 pub fn try_acquire_file_metadata_scan() -> Result<OwnedSemaphorePermit, String> {
@@ -489,35 +440,6 @@ pub fn try_acquire_file_metadata_scan() -> Result<OwnedSemaphorePermit, String> 
             MAX_CONCURRENT_FILE_METADATA_SCANS
         )
     })
-}
-
-/// Check if file count exceeds the maximum allowed limit.
-///
-/// This check is enforced in:
-/// - `start_read_job()` for CM-side read jobs
-/// - `read_all_files()` for recursive directory listings
-/// - `Connection::on_message()` for connection-side read jobs
-///
-/// # Arguments
-/// * `file_count` - Number of files in the transfer request
-///
-/// # Returns
-/// * `Ok(())` if within limit
-/// * `Err(String)` with error message if limit exceeded
-#[cfg(not(any(target_os = "ios")))]
-pub fn check_file_count_limit(file_count: usize) -> Result<(), String> {
-    let max_files = get_max_validated_files();
-    if file_count > max_files {
-        let msg = format!(
-            "file transfer rejected: too many files ({} files exceeds limit of {}). \
-             Adjust '{}' option to increase limit.",
-            file_count, max_files, OPTION_FILE_TRANSFER_MAX_FILES
-        );
-        log::warn!("{}", msg);
-        Err(msg)
-    } else {
-        Ok(())
-    }
 }
 
 #[derive(Serialize, Clone)]
@@ -2650,6 +2572,22 @@ fn reject_write_job(
 }
 
 #[cfg(not(any(target_os = "ios")))]
+async fn fail_write_job(
+    write_jobs: &mut Vec<CmTransferJob>,
+    id: i32,
+    file_num: i32,
+    generation: u64,
+    mut error: String,
+    responder: CmFileResponder<'_>,
+) -> Result<(), CmEgressAdmissionError> {
+    if let Some(job) = remove_transfer_job_for_connection(write_jobs, id, responder.conn_id, generation) {
+        let (_retired, cleanup) = retire_cm_receive_job(job).await;
+        append_cm_receive_cleanup_failure(&mut error, cleanup);
+    }
+    reject_write_job(responder, id, generation, file_num, error)
+}
+
+#[cfg(not(any(target_os = "ios")))]
 async fn retire_cm_receive_job(mut job: CmTransferJob) -> (CmTransferJob, ResultType<()>) {
     // The selected CM operation retains its registry owner and capacity permit
     // while awaiting this exact native cleanup, including after outer-task loss.
@@ -2765,10 +2703,6 @@ async fn handle_fs(
                 )?;
                 return Ok(None);
             }
-            if let Err(msg) = check_file_count_limit(files.len()) {
-                reject_write_job(responder, id, generation, file_num, msg)?;
-                return Ok(None);
-            }
             // Convert files to FileEntry
             let file_entries: Vec<FileEntry> = files
                 .into_iter()
@@ -2792,7 +2726,7 @@ async fn handle_fs(
                 false,
                 overwrite_detection,
             );
-            if let Err(e) = job.set_files_with_limit(file_entries, get_max_validated_files()) {
+            if let Err(e) = job.set_files(file_entries) {
                 log::warn!("Reject unsafe transfer file list for {}: {}", path, e);
                 reject_write_job(responder, id, generation, file_num, e.to_string())?;
                 return Ok(None);
@@ -2927,6 +2861,16 @@ async fn handle_fs(
                 result,
             })?;
         }
+        ipc::FS::SkipWrite { id, file_num, conn_id, reason, generation } => {
+            let skipped = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
+                Some(job) => job.job.skip_received_file(file_num, &reason).await
+                    .map_err(|error| error.to_string()),
+                None => Err(format!("unknown write job id {id} generation {generation}")),
+            };
+            if let Err(error) = skipped {
+                fail_write_job(write_jobs, id, file_num, generation, error, responder).await?;
+            }
+        }
         ipc::FS::WriteBlock {
             id,
             file_num,
@@ -2954,14 +2898,8 @@ async fn handle_fs(
                     id, generation
                 ))
             };
-            if let Err(mut error) = write_result {
-                if let Some(job) =
-                    remove_transfer_job_for_connection(write_jobs, id, conn_id, generation)
-                {
-                    let (_retired, cleanup) = retire_cm_receive_job(job).await;
-                    append_cm_receive_cleanup_failure(&mut error, cleanup);
-                }
-                reject_write_job(responder, id, generation, file_num, error)?;
+            if let Err(error) = write_result {
+                fail_write_job(write_jobs, id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::CheckDigest {
@@ -2989,6 +2927,9 @@ async fn handle_fs(
                 match job.job.inspect_receive_digest(&digest, is_resume).await {
                     Ok((DigestCheckResult::NoSuchFile, _)) => {
                         ipc::CmWriteDigestResult::SendConfirm { skip: false }
+                    }
+                    Ok((DigestCheckResult::Refused, _)) => {
+                        ipc::CmWriteDigestResult::SendConfirm { skip: true }
                     }
                     Ok((DigestCheckResult::NeedConfirm(digest), _)) => {
                         ipc::CmWriteDigestResult::Digest {
@@ -3048,14 +2989,8 @@ async fn handle_fs(
                     id, generation
                 ))
             };
-            if let Err(mut error) = result {
-                if let Some(job) =
-                    remove_transfer_job_for_connection(write_jobs, id, conn_id, generation)
-                {
-                    let (_retired, cleanup) = retire_cm_receive_job(job).await;
-                    append_cm_receive_cleanup_failure(&mut error, cleanup);
-                }
-                reject_write_job(responder, id, generation, file_num, error)?;
+            if let Err(error) = result {
+                fail_write_job(write_jobs, id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::Rename {
@@ -3146,13 +3081,14 @@ async fn handle_fs(
                     generation,
                     file_num,
                     error,
+                    continues: false,
                 })?;
             }
         }
         // Recursively list all files in a directory.
         // This is a one-shot operation that cannot be cancelled via CancelRead.
         // The operation typically completes quickly as it only reads directory metadata,
-        // not file contents. File count is limited by `check_file_count_limit()`.
+        // not file contents.
         ipc::FS::ReadAllFiles {
             path,
             id,
@@ -3218,11 +3154,10 @@ async fn start_read_job(
             return Ok(());
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let path_clone = path.clone();
     let result = spawn_blocking(move || -> ResultType<fs::TransferJob> {
         let source_path = PathBuf::from(&path);
-        fs::TransferJob::new_read_with_budget(
+        fs::TransferJob::new_read(
             id,
             fs::JobType::Generic,
             "".to_string(),
@@ -3231,21 +3166,12 @@ async fn start_read_job(
             include_hidden,
             true,
             overwrite_detection,
-            budget,
         )
     })
     .await;
 
     match result {
         Ok(Ok(mut job)) => {
-            // Optional: enforce file count limit for CM-side jobs to avoid
-            // excessive I/O. This is applied on the job's file list produced
-            // by `new_read`, similar to how AllFiles uses the same helper.
-            if let Err(msg) = check_file_count_limit(job.files().len()) {
-                respond(Err(msg))?;
-                return Ok(());
-            }
-
             // Build FileDirectory from the job's file list and serialize
             let files = job.files().to_owned();
             let mut dir = FileDirectory::new();
@@ -3293,6 +3219,16 @@ async fn handle_read_jobs_tick(
     let transfer = &mut jobs[index];
     let generation = transfer.generation;
     let job = &mut transfer.job;
+    if let Some(error) = job.take_not_sent() {
+        responder.send(ipc::CmFileResponseKind::ReadError {
+            id: job.id,
+            generation,
+            file_num: -1,
+            error,
+            continues: true,
+        })?;
+        return Ok(None);
+    }
 
     match init_read_job_for_cm(job, generation).await {
         Ok(Some(response)) => {
@@ -3302,13 +3238,17 @@ async fn handle_read_jobs_tick(
         Ok(None) => {}
         Err(err) => {
             let error = err.to_string();
+            let file_num = job.file_num();
+            let continues = job.skip_sent_file();
             let log = serialize_transfer_job(job, false, false, &error);
             responder.send(ipc::CmFileResponseKind::ReadError {
                 id: job.id,
                 generation,
-                file_num: job.file_num(),
+                file_num,
                 error,
+                continues,
             })?;
+            if continues { return Ok(None); }
             drop(jobs.remove(index));
             return Ok(Some(log));
         }
@@ -3319,15 +3259,18 @@ async fn handle_read_jobs_tick(
     let (response, job_log) = match job.read().await {
         Err(err) => {
             let error = err.to_string();
+            let file_num = job.file_num();
+            let continues = job.skip_sent_file();
             let log = serialize_transfer_job(job, false, false, &error);
             (
                 Some(ipc::CmFileResponseKind::ReadError {
                     id: job.id,
                     generation,
-                    file_num: job.file_num(),
+                    file_num,
                     error,
+                    continues,
                 }),
-                Some(log),
+                if continues { None } else { Some(log) },
             )
         }
         Ok(Some(block)) => (
@@ -3354,6 +3297,7 @@ async fn handle_read_jobs_tick(
                     generation,
                     file_num: job.file_num(),
                     error,
+                    continues: false,
                 },
                 None => ipc::CmFileResponseKind::ReadDone {
                     id: job.id,
@@ -3416,24 +3360,16 @@ async fn read_all_files(
             });
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let path_clone = path.clone();
-    let result =
-        spawn_blocking(move || fs::get_recursive_files_with_budget(&path, include_hidden, budget))
-            .await;
+    let result = spawn_blocking(move || fs::get_recursive_files(&path, include_hidden)).await;
 
     let result = match result {
         Ok(Ok(files)) => {
-            // Check file count limit to prevent excessive I/O and resource usage
-            if let Err(msg) = check_file_count_limit(files.len()) {
-                Err(msg)
-            } else {
-                let mut fd = FileDirectory::new();
-                fd.id = id;
-                fd.path = path_clone.clone();
-                fd.entries = files.into();
-                cm_file_directory(fd)
-            }
+            let mut fd = FileDirectory::new();
+            fd.id = id;
+            fd.path = path_clone.clone();
+            fd.entries = files.into();
+            cm_file_directory(fd)
         }
         Ok(Err(e)) => Err(format!("{}", e)),
         Err(e) => Err(format!("task failed: {}", e)),
@@ -3462,9 +3398,8 @@ async fn read_empty_dirs(
             });
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let result = match spawn_blocking(move || {
-        fs::get_empty_dirs_recursive_with_budget(&path, include_hidden, budget)
+        fs::get_empty_dirs_recursive(&path, include_hidden)
     })
     .await
     {
@@ -3504,9 +3439,8 @@ async fn read_dir(
             });
         }
     };
-    let budget = file_transfer_enumeration_budget();
     let result =
-        match spawn_blocking(move || fs::read_dir_with_budget(&path, include_hidden, budget)).await
+        match spawn_blocking(move || fs::read_dir(&path, include_hidden)).await
         {
             Ok(Ok(directory)) => cm_file_directory(directory),
             Ok(Err(error)) => Err(error.to_string()),
@@ -4406,7 +4340,7 @@ mod tests {
                     let mut sender = ipc::ConnectionTmpl::new(sender);
                     let mut peer = ipc::ConnectionTmpl::new(peer);
                     match cm_read_tick_native_response(&mut rx, &mut sender, &mut peer).await {
-                        ipc::CmFileResponseKind::ReadError { id: 501, generation: 7, file_num: 0, error } => {
+                        ipc::CmFileResponseKind::ReadError { id: 501, generation: 7, file_num: 0, error, continues: false } => {
                             assert!(!error.is_empty());
                             if !missing { assert!(error.contains("source length changed")); }
                         }
@@ -6625,7 +6559,7 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done() {
+    async fn r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file() {
         async fn next_response(rx: &mut CmEgressReceiver) -> ipc::CmFileResponseKind {
             let item = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
                 .await
@@ -6694,19 +6628,7 @@ mod tests {
                 std::fs::create_dir(temp.join("second.bin")).expect("take the name of the next file");
             }
         }
-        assert!(write_jobs.is_empty());
-        match next_response(&mut rx).await {
-            ipc::CmFileResponseKind::WriteFailed {
-                id,
-                generation,
-                file_num,
-                error,
-            } => {
-                assert_eq!((id, generation, file_num), (78, 17, 1));
-                assert!(error.contains("a directory has the name of this file"));
-            }
-            response => panic!("unexpected next-file response: {:?}", response),
-        }
+        assert_eq!(write_jobs.len(), 1);
         handle_fs(
             ipc::FS::WriteDone {
                 id: 78,
@@ -6720,7 +6642,7 @@ mod tests {
             false,
         )
         .await
-        .expect("late Done must publish refusal");
+        .expect("Done must publish the missing file");
         match next_response(&mut rx).await {
             ipc::CmFileResponseKind::WriteFinalized {
                 id,
@@ -6728,9 +6650,10 @@ mod tests {
                 result,
             } => {
                 assert_eq!((id, generation), (78, 17));
-                assert!(result.unwrap_err().contains("unknown write job"));
+                let error = result.unwrap_err();
+                assert!(error.contains("second.bin: a directory has the name of this file"), "{error}");
             }
-            response => panic!("unexpected late Done response: {:?}", response),
+            response => panic!("unexpected Done response: {:?}", response),
         }
         assert!(write_jobs.is_empty());
         assert!(read_jobs.is_empty());

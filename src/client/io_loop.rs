@@ -706,6 +706,8 @@ pub struct Remote<T: InvokeUiSession> {
     voice_call_request_timestamp: Option<NonZeroI64>,
     read_jobs: Vec<fs::TransferJob>,
     write_jobs: Vec<fs::TransferJob>,
+    // Downloads that failed or were cancelled here. The host can still be answering them.
+    ended_downloads: HashSet<i32>,
     read_confirmations: fs::FileConfirmations,
     write_confirmations: fs::FileConfirmations,
     read_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
@@ -1118,6 +1120,7 @@ impl<T: InvokeUiSession> Remote<T> {
             clipboard_writer: None,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
+            ended_downloads: HashSet::new(),
             read_confirmations: Default::default(),
             write_confirmations: Default::default(),
             read_confirmation_checkpoint: Vec::new(),
@@ -2178,9 +2181,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         Err(err) => {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
-                        Ok(job) => {
-                            if let Err(err) =
-                                self.handler.check_transferred_files(job.files(), false)
+                        Ok(mut job) => {
+                            if let Err(err) = self.handler.refused_files(job.files(), false)
+                                .and_then(|refused| job.refuse_names(refused))
                             {
                                 self.handle_job_status(id, -1, Some(err.to_string()));
                                 return true;
@@ -2258,8 +2261,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
                         Ok(mut job) => {
-                            if let Err(err) =
-                                self.handler.check_transferred_files(job.files(), false)
+                            if let Err(err) = self.handler.refused_files(job.files(), false)
+                                .and_then(|refused| job.refuse_names(refused))
                             {
                                 self.handle_job_status(id, -1, Some(err.to_string()));
                                 return true;
@@ -2697,7 +2700,9 @@ impl<T: InvokeUiSession> Remote<T> {
         });
         msg_out.set_file_action(file_action);
         let sent = self.send_tracked_file_action(peer, &msg_out).await;
-        let cleanup_failure = fs::remove_job(id, &mut self.write_jobs).and_then(|mut job| {
+        let job = fs::remove_job(id, &mut self.write_jobs);
+        if job.is_some() || self.write_confirmations.contains(id) { self.ended_downloads.insert(id); }
+        let cleanup_failure = job.and_then(|mut job| {
             job.retire_current_file_state()
                 .err()
                 .map(|error| error.to_string())
@@ -2711,6 +2716,20 @@ impl<T: InvokeUiSession> Remote<T> {
             );
         }
         sent
+    }
+
+    /// Ends one download, whose job may be gone already. The connection and the other jobs go on.
+    async fn fail_download(&mut self, id: i32, file_num: i32, error: String, peer: &mut Stream) -> bool {
+        let error = if fs::get_job(id, &mut self.write_jobs).is_some() {
+            retire_viewer_receive_job_after_failure(&mut self.write_jobs, id, error)
+        } else {
+            error
+        };
+        log::warn!("download {id} failed at file {file_num}: {error}");
+        self.ended_downloads.insert(id);
+        if !self.cancel_transfer_job(id, peer).await { return false; }
+        self.handle_job_status(id, file_num, Some(error));
+        true
     }
 
     pub fn transfer_checkpoint(&self) -> hbb_common::ResultType<Option<TransferSerde>> {
@@ -2744,6 +2763,7 @@ impl<T: InvokeUiSession> Remote<T> {
             self.handle_job_status(id, file_num, Some("file confirmation is still pending".to_owned()));
             return false;
         }
+        self.ended_downloads.remove(&id);
         let (retained, limit, direction) = if receiving {
             (self.write_jobs.len() + self.write_confirmations.len(),
                 fs::MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN, "write")
@@ -2810,6 +2830,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 true
             }
             Ok(None) => true,
+            Err(error) if receiving => {
+                self.fail_download(completion.id, completion.file_num, error.to_string(), peer).await
+            }
             Err(error) => self.record_file_flow_failure(context, error.to_string()),
         }
     }
@@ -3387,14 +3410,6 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::FileResponse(fr)) => {
                     match fr.union {
                         Some(file_response::Union::EmptyDirs(res)) => {
-                            // An honest listing stops at the same limit.
-                            if res.empty_dirs.len() > fs::DEFAULT_FILE_TRANSFER_MAX_FILES {
-                                log::warn!(
-                                    "dropping a peer listing of {} empty directories",
-                                    res.empty_dirs.len()
-                                );
-                                return true;
-                            }
                             self.handler.update_empty_dirs(res);
                         }
                         Some(file_response::Union::Dir(fd)) => {
@@ -3420,11 +3435,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             // the error handling until after the borrow scope ends.
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
-                                log::info!("job set_files: {:?}", entries);
+                                log::info!("job {} has {} files", fd.id, entries.len());
                                 if let Err(err) = self
                                     .handler
-                                    .check_transferred_files(&entries, true)
-                                    .and_then(|()| job.set_files(entries))
+                                    .refused_files(&entries, true)
+                                    .and_then(|refused| {
+                                        job.set_files(entries)?;
+                                        job.refuse_names(refused)
+                                    })
                                 {
                                     set_files_err = Some(err.to_string());
                                 } else {
@@ -3551,15 +3569,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 let (result, write_path) = match inspected {
                                     Ok(inspected) => inspected,
                                     Err(error) => {
-                                        let context = ViewerFileWriteContext::control(
-                                            Some(digest.id),
-                                            digest.file_num,
-                                            "inspect download digest",
-                                        );
-                                        return self.record_file_flow_failure(
-                                            context,
-                                            format!("local download digest check failed: {error}"),
-                                        );
+                                        return self.fail_download(digest.id, digest.file_num, error, peer).await;
                                     }
                                 };
                                 let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) else {
@@ -3628,32 +3638,25 @@ impl<T: InvokeUiSession> Remote<T> {
                                             );
                                         }
                                     }
-                                    DigestCheckResult::NoSuchFile => {
-                                        let req = FileTransferSendConfirmRequest {
+                                    DigestCheckResult::Refused => {
+                                        let msg = new_send_confirm(FileTransferSendConfirmRequest {
                                             id: digest.id,
                                             file_num: digest.file_num,
-                                            union: Some(
-                                                file_transfer_send_confirm_request::Union::OffsetBlk(
-                                                    0,
-                                                ),
-                                            ),
+                                            union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
                                             ..Default::default()
-                                        };
-                                        if let Err(error) = job.confirm(&req).await {
-                                            let error = retire_viewer_receive_job_after_failure(
-                                                &mut self.write_jobs,
-                                                digest.id,
-                                                error.to_string(),
-                                            );
-                                            return self.record_file_flow_failure(
-                                                ViewerFileWriteContext::control(
-                                                    Some(digest.id),
-                                                    digest.file_num,
-                                                    "confirm peer upload",
-                                                ),
-                                                error,
-                                            );
+                                        });
+                                        if !self.send_tracked_file_action(peer, &msg).await {
+                                            return false;
                                         }
+                                    }
+                                    DigestCheckResult::NoSuchFile => {
+                                        let req = match job.confirm_with_offset(digest.file_num, 0).await {
+                                            Ok(req) => req,
+                                            Err(error) => {
+                                                return self.fail_download(
+                                                    digest.id, digest.file_num, error.to_string(), peer).await;
+                                            }
+                                        };
                                         let msg = new_send_confirm(req);
                                         if !self.send_tracked_file_action(peer, &msg).await {
                                             return false;
@@ -3678,15 +3681,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 }
                                 Err(failure) => {
-                                    let context = ViewerFileWriteContext::control(
-                                        Some(failure.id),
-                                        failure.file_num,
-                                        "receive file data",
-                                    );
-                                    return self.record_file_flow_failure(
-                                        context,
-                                        format!("local file write failed: {}", failure.error),
-                                    );
+                                    return self.fail_download(
+                                        failure.id, failure.file_num, failure.error, peer).await;
                                 }
                             }
                         }
@@ -3703,10 +3699,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     match job.finalize_write(d.file_num).await {
                                         Ok(()) => job.job_error(),
                                         Err(error) => {
-                                            let mut error = format!(
-                                                "local receive-write finalization failed: {}",
-                                                error
-                                            );
+                                            let mut error = error.to_string();
                                             if append_receive_cleanup_failure(&mut error, &mut job) {
                                                 return self.record_file_flow_failure(
                                                     ViewerFileWriteContext::control(
@@ -3720,13 +3713,30 @@ impl<T: InvokeUiSession> Remote<T> {
                                             Some(error)
                                         }
                                     }
+                                } else if self.ended_downloads.contains(&d.id) {
+                                    return true;
                                 } else {
-                                    Some(format!(
-                                        "unknown receive-write job {} at terminal file {}",
-                                        d.id, d.file_num
-                                    ))
+                                    // The host has finished an upload or a deletion.
+                                    None
                                 };
                             self.handle_job_status(d.id, d.file_num, err);
+                        }
+                        Some(file_response::Union::Error(e)) if e.transfer_continues => {
+                            if self.write_confirmations.contains(e.id) {
+                                self.write_confirmations.cancel(e.id);
+                                return self.record_file_flow_failure(
+                                    ViewerFileWriteContext::control(Some(e.id), e.file_num, "skip a file"),
+                                    "a file was withdrawn before its confirmation completed",
+                                );
+                            }
+                            if let Some(job) = fs::get_job(e.id, &mut self.write_jobs) {
+                                if let Err(error) = job.skip_received_file(e.file_num, &e.error).await {
+                                    return self.fail_download(e.id, e.file_num, error.to_string(), peer).await;
+                                }
+                            }
+                        }
+                        Some(file_response::Union::Error(e)) if self.ended_downloads.contains(&e.id) => {
+                            log::debug!("the host ended download {} as well: {}", e.id, e.error);
                         }
                         Some(file_response::Union::Error(e)) => {
                             self.read_confirmations.cancel(e.id);
@@ -4936,7 +4946,7 @@ mod tests {
 
     #[cfg(unix)]
     #[hbb_common::tokio::test]
-    async fn r_s11fi_next_file_setup_failure_retires_only_the_viewer_job() {
+    async fn r_s11fi_next_file_setup_failure_leaves_out_only_that_file() {
         let temp = ViewerFileTestDir::new();
         let mut entries = Vec::new();
         for name in ["first.bin", "second.bin"] {
@@ -4997,7 +5007,7 @@ mod tests {
         .expect("persist the first viewer file");
         std::fs::create_dir(temp.path.join("second.bin")).expect("take the name of the next file");
         let survivor_part = crate::receive_test::part(&temp.path, "survivor.bin").unwrap();
-        let failure = write_viewer_file_block(
+        write_viewer_file_block(
             &mut jobs,
             FileTransferBlock {
                 id: 76,
@@ -5007,28 +5017,14 @@ mod tests {
             },
         )
         .await
-        .expect_err("next-file setup failure must retire the exact viewer job");
-        assert_eq!((failure.id, failure.file_num), (76, 1));
-        assert!(failure.error.contains("a directory has the name of this file"));
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].id(), 77);
+        .expect("a refused file must not end the job");
+        assert_eq!(jobs.len(), 2);
+        assert!(survivor_part.exists());
+        let mut failed = fs::remove_job(76, &mut jobs).expect("take the job with the refused file");
+        let error = failed.finalize_write(2).await.expect_err("a missing file must be reported").to_string();
+        assert!(error.contains("second.bin: a directory has the name of this file"), "{error}");
         assert_eq!(jobs[0].finished_size(), 1);
         assert_eq!(jobs[0].transferred(), 1);
-        assert!(survivor_part.exists());
-        assert_eq!(
-            write_viewer_file_block(
-                &mut jobs,
-                FileTransferBlock {
-                    id: 76,
-                    file_num: 1,
-                    data: b"C".to_vec().into(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .expect("late data for the retired job must remain inert"),
-            ViewerFileBlockWrite::NoActiveJob
-        );
         write_viewer_file_block(
             &mut jobs,
             FileTransferBlock {

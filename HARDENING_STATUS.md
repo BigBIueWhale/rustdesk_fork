@@ -9038,12 +9038,13 @@ summary and outer receipt check. The guest copies it beside the immutable valida
 before giving the test process its source workspace; both receive read-only mounts.
 The configured suite inventory and test total, successful non-skipped completion
 and terminal checks remain mandatory. Focused profiles additionally check their
-named cases; the model checkpoint does not yet bind individual names to suites.
-Exact model-case inventory remains OPEN. Preparation `fa342297` aligns the
-reviewed data and fixture with 26 suites/357 cases, but acceptance still uses the
-aggregate. Baseline `oqK3uathmq` proves that renamed, duplicate and wrong-suite
-cases are accepted; these three regressions currently fail the shared parser step.
-The user requested a pivot before implementation.
+named cases, and since `462b4099` the model checkpoint requires each case exactly
+once in its suite. Preparation `fa342297` had aligned the reviewed data and fixture
+with 26 suites/357 cases, and baseline `oqK3uathmq` had proved that renamed,
+duplicate and wrong-suite cases were accepted. Those three regressions pass now.
+Since `ed15cb91` the checkpoint also refuses a test file in `flutter/test` that no
+profile of the checker names. A name there does not prove a run:
+`audio_mute_test.dart` has a profile, but no VM mode runs it. OPEN.
 The shared count removes the stale-summary duplication that rejected an otherwise
 successful native run.
 At `1b9f1d0c` (tree `3b573a19`), both source-bound zero-NIC transactions passed:
@@ -9069,6 +9070,52 @@ behavior in the Linux guest, not producer authenticity, an atomic hostile-writer
 snapshot, whole-app behavior or native privilege acceptance.
 
 ### Android runtime — intermittent presentation remains OPEN
+
+**One permanent-freeze path found in the source and corrected (from `b7d18643`); its tests pass on Linux,
+but no replay and no device has confirmed it yet.**
+Applies to every viewer without texture rendering: Android and iOS always, macOS by default, and
+Windows and Linux with texture rendering off. With two image conversions running, the next frame
+waited in the Dart lane. A display-topology event then made that frame return before its native
+bytes were taken, and the mailbox announces nothing further while a frame is untaken. The picture
+stayed old while input, decoding, receipts and FPS stayed healthy. Background and resume, the manual
+Refresh or a new session repaired it; in-session reconnect did not. The peer sends such events to
+every viewer whenever another one joins, including a reconnect that overlaps its old connection.
+
+- One lane operation now takes the bytes first, as R-S11fr requires, and keeps them across topology
+  changes until they are committed, superseded or replaced. The argument for each interleaving is in
+  the audit under "Viewer frame ownership".
+- Also corrected: frames taken and then lost to a failed conversion or to a topology event that brings
+  no refresh of its own; frames converted at the display list's size instead of their own; texture
+  sizes left unregistered when a suspension or an unchanged combined rectangle hid the change; and a
+  first-image wait that could outlive its picture.
+- Native and Dart now choose between textures and the single image by one rule on the admitted
+  selection. The all-displays view selects added displays, and becomes the view of the last display
+  when only one remains. A selection overtaken by a newer list or a closed round is not an error.
+- **Would produce the reported symptom:** a stale picture under immediate input that lasts until
+  resume, Refresh or a new session. That it caused any particular report is not shown.
+  **Does not explain:** the recorded `9bf6e0cf` stall, which caught up by itself, or the
+  recorded `ca569086` relaunch failure. The shape of the latter fits, but its harness waited for zero
+  server connections, no topology event is known for that moment and its raw logs are gone. It stays
+  unattributed. No recorded replay shows the precondition, so earlier passes neither confirm nor
+  exclude it.
+- **OPEN:** a replay in which a second viewer joins during changing content, with the software renderer
+  that this fix concerns; native presentation on each platform; and all R-F5 evidence. The desktop uses
+  textures by default and no replay has ever selected the software renderer there, so no earlier desktop
+  replay says anything about this fix. macOS and iOS use the software path by default and have no
+  legitimate test environment here.
+- `flutter/test/rgba_presenter_test.dart` holds two conversions, publishes a third frame, delivers one
+  topology event and expects the third and fourth frames. `flutter/test/display_view_test.dart` covers
+  display hotplug, bursts of display lists and the follow options. The three `display_list_tests` send
+  display lists and late frames through the viewer's own message handler.
+- **Evidence at `ed15cb91`, in no-NIC VMs with Flutter 3.47.5.** `--flutter-model-tests` passed: 30 suites and
+  397 tests, each in its suite. `--android-client-drain-tests` compiled the library with the `flutter`
+  feature, and all 55 tests passed: 52 in `mobile_session_lifecycle_tests` and the 3 `display_list_tests`.
+  That run was still red, because the guest script compared the total with an older one in a second place;
+  this is corrected. `--named-tests` passed 107 tests of `client` without the feature. The Dart tests
+  replace the native mailbox and the canvas, and the Rust tests use a loopback connection. None of them
+  shows a pixel on a screen.
+- **OPEN, adjacent (host side):** a selection or refresh that is on its way while the host loses a
+  display names a display the host no longer has, and the host closes the connection.
 
 **Long-session observer prerequisite (`667bf62f`, `76cd9218`).** Live publication
 lookup reads a fixed 512-KiB window; shutdown streams the complete history and
@@ -11462,7 +11509,7 @@ and Git `01113d0e`. The complete open-evidence matrix below remains authoritativ
 | Linux installed service | Execute the exact final Debian artifact under the supported systemd, SysV, OpenRC, runit, and manual supervisors across X11/Xwayland and the required desktop/login transitions. Include unauthorized local actors, restart/identity races, liveness, bounded CPU/memory/handles, and cleanup. Portable rootless smoke is not installed-service proof. |
 | Windows | Repeat affected native suites from the eventual release commit, perform the cold two-pass build/equality transaction, and retain installed credential/CM negative-principal results. Exercise a real peer, native capture/decode/presentation, focus/minimize/background/reconnect, concurrency races, session changes, and resource/latency soak. |
 | macOS | Compile, sign, install, and run the exact app/helper/LaunchDaemon/LaunchAgent artifacts on legitimate Apple hardware or an acceptable isolated Apple environment. Exercise audit-token identity, Authorization Services, helper replacement/refusal, launchd restart, abrupt parent/child exit, CM generation races, filesystem modes/ACLs, and cleanup. R-S11e-13's placeholder limit previously reopened the published directory path; the current source counts through a fresh stream opened from the retained directory handle and adds a path-replacement regression. Exact `a6f1c9c6` passed the isolated Apple source-conformance gate and three `hbb_common` target anchors; the app checks stopped at the expected Apple SDK/header boundary without a Rust error. The clipboard regression has not run on macOS. Final directory removal remains pathname-based and needs exact-identity review and native rename/cleanup testing. Source conformance is not native Apple evidence. |
-| Android and iOS | **Android intermittent presentation remains OPEN.** Named APK `ca569086` has a recorded 8,000-ms relaunch failure and a complete corrected-observer same-byte pass at `bccc02c5`. Diagnostic APK `035c9a20` has three 640x480/4-Hz schedules and Full-HD flat/changing-texture replays. Test APK `73d2703c` passed a 140-second warm hold and an independent 120-second task-absent interval before six relaunches. Test APK `d0a57035` has one complete Full-HD peer/foreground-service replay with six warm reconnects, six task relaunches and an absent-task interval; the raw serial is retained above. None reproduced the original hang, and these short schedules do not prove sustained lifetime, encoded throughput, current-release correctness or Android/Windows causation. Vary justified workload/lifetime conditions and preserve actual backlog before changing ownership; repeated identical passes are not closure. Repeat from the latest product source and exercise controlled capture/input callbacks, network transitions, stale-generation refusal, sustained CPU/memory/thread/handle/queue and latency bounds, physical devices, stable signing, cold equality, independent reproduction and external review. iOS still has no current package/device result. |
+| Android and iOS | **Android intermittent presentation remains OPEN.** Named APK `ca569086` has a recorded 8,000-ms relaunch failure and a complete corrected-observer same-byte pass at `bccc02c5`. Diagnostic APK `035c9a20` has three 640x480/4-Hz schedules and Full-HD flat/changing-texture replays. Test APK `73d2703c` passed a 140-second warm hold and an independent 120-second task-absent interval before six relaunches. Test APK `d0a57035` has one complete Full-HD peer/foreground-service replay with six warm reconnects, six task relaunches and an absent-task interval; the raw serial is retained above. None reproduced the original hang, and these short schedules do not prove sustained lifetime, encoded throughput, current-release correctness or Android/Windows causation. A source-proved permanent-freeze path is corrected from `b7d18643` on but not yet compiled or run, and the `ca569086` failure stays unattributed. Those replays did not reach its precondition; the deciding one adds a second viewer during changing content. Vary justified workload and lifetime conditions; repeated identical passes are not closure. Repeat from the latest product source and exercise controlled capture/input callbacks, network transitions, stale-generation refusal, sustained CPU/memory/thread/handle/queue and latency bounds, physical devices, stable signing, cold equality, independent reproduction and external review. iOS still has no current package/device result. |
 | Artifacts and reproducibility | Run the clean committed cold R-B2/R-B10 Debian/Android/Windows transaction from authenticated pinned inputs; require A==B and exact manifest binding. Reproduce independently and obtain external review. No named historical build closes this current-release obligation. |
 | Full verification infrastructure | R-S11bg has pin-bound recoverable devcheck and Apple verifier images. For each image, two no-cache builds in one acquisition VM produced the same runnable manifest/config, and a separate fresh acquisition VM verified, promoted, loaded, and ran the final archive. Exact commit `a6f1c9c6` passed the no-NIC Apple three-target source-conformance and SDK-boundary workload after the verifier predicates were reconciled to current source and the sealed Git index was made readable without granting source writes. Raw serial `.harness-state/verifier-vm/apple-conform-run.iUgxRcoMr3.serial.log` is 89,171 bytes, SHA-256 `c797f22e737cc4e1ab2e8594abf507d0010ddd26c42285e97c522def89dab5d3`; the outer host-listener audit and joined cleanup passed. Current product/native workloads and fresh independently administered rebuilds remain required; neither verifier-image provenance nor Apple source/cross-compile success supplies native Apple behavior. |
 | Build/test execution authority (R-S11dh) | **STOP-SHIP: focused no-NIC authority smokes and substantial product/build evidence exist, but current release workloads remain incomplete.** R-S11dh admits only authenticated ordinary-user QEMU/direct-boot/guest-Docker authority and has no host-Docker fallback; R-S11cj separately confines acquisition to an ordinary-user VM with outbound-only guest/container networking, no host forwarding, and joined finality. Product source `ca569086` passed the fresh model and Android APK build/install/render transactions; exact pushed harness `89a85f4b` passed the retained-APK production-peer lifecycle/presentation transaction. Focused source `e1015ed3` passed the verifier-plus-141-test gate in 296 seconds; exact `a6f1c9c6` passed the three-target Apple source-conformance/SDK-boundary gate. Each preserved the strict host-listener audit and joined cleanup. Stable Android signing, physical devices, sustained resource/performance soak, native Apple work, Debian/Windows product workloads, cold release artifacts, complete prepared inputs, independently administered reproduction, and external review remain open. Source checks, cross-compiles, builder fingerprints, and historical lifecycle evidence are not release or native evidence. |
@@ -12756,13 +12803,15 @@ sandbox implementation and checker-repair history remain in Git.
   of `deactivateServer` followed by a second Stop.
 
 - **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; of the
-  Kotlin code only `RecordingCopy.kt` compiled and tested; no device evidence.** Findings 10, 13, 15 and 18 of the Android
+  Kotlin code only `RecordingCopy.kt` compiled and tested; Rust and the Dart page compiled; no device evidence.** Findings 10, 13, 15 and 18 of the Android
   audit of 2026-12-22.
   - *Logs.* The coordinates of a peer's taps spell out a PIN on the lock screen. They are no longer logged, nor are the
     cursor positions in other apps' fields.
   - *Recordings and log files* lay in `RustDesk/` on the shared storage, where every app with the ordinary video
     permission can read recordings. They now go to `Android/data/com.carriez.flutter_hbb/files`. The settings list the
     recordings, save a copy through the dialog of the system, and delete one; a file transfer reaches them as well.
+    "Save all to a folder" copies those that the folder does not hold yet; one that fails does not keep the others back.
+    There Android offers a folder in the phone's storage or on a memory card, but not their root or Download itself.
     Android deletes them with the app. Older ones stay in the shared folder. A copy carries `.part` until it is whole, if
     the chosen place can rename, and a cloud service can still fail to upload it; the page says so.
   - *Windows of other apps.* From Android 13 on the accessibility service no longer asks for their content.
@@ -12771,16 +12820,18 @@ sandbox implementation and checker-repair history remain in Git.
     removal takes, and the owner is asked again before each request to the app.
   - *A service that started at boot* has the clipboard manager, the start directory of file transfers and the directory
     for recordings, without anyone opening the app.
-  - *Private files.* A peer that may only transfer files could delete or replace the configuration of the app, and nobody
-    could log in to the phone again. `phone_files.rs` lets a peer write to the shared storage only, memory cards and USB
-    drives included. An app can write nowhere else but there and in its private directory, so no function is lost.
+  - *Private files.* The attacker is somebody else who has the password, while no capture runs, for example after a
+    reboot. Input is withheld then, but a file transfer could delete or replace the configuration of the app, and the
+    owner could not log in to the phone again. `phone_files.rs` lets a peer write to the shared storage only, memory cards
+    and USB drives included. An app can write nowhere else but there and in its private directory, so no function is lost.
     Reading stays open everywhere: the passwords in the private files are encrypted, and a transfer cannot read the
     memory of the app, because it takes no offset beyond the reported size, which is 0 there. By reasoning only.
 
   Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
   recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, over a longer
-  existing file, cancelled, and cut short by a full storage and by the end of the process; the Activity recreated while
-  the dialog is open; and a clip and a file transfer after a reboot without opening the app.
+  existing file, cancelled, and cut short by a full storage and by the end of the process; all of them saved twice into
+  one folder of each kind; the Activity recreated while the dialog is open; and a clip and a file transfer after a reboot
+  without opening the app.
 
 - **Clips from a phone — OPEN, a missing function.** A controlled phone receives clips but does not send its own. That
   ended when the floating window was removed; the code for it had no caller since and is deleted. Android shows the

@@ -14,18 +14,21 @@ use std::{
     },
 };
 
-/// The chosen port and the former one. The unit allows no more.
-const MOST_PORTS: libc::c_int = 2;
-
 /// systemd keeps the public ports open while the service starts again, and passes them as the first
-/// descriptors after the usual three.
+/// descriptors after the usual three. The unit allows two. If there are ever more, the service takes them
+/// all: those that it leaves with systemd would be open for ever and answer nobody.
 pub fn stored_ports() -> std::ops::Range<libc::c_int> {
-    let variable = |name| std::env::var(name).ok();
-    let is_for_me = variable("LISTEN_PID") == Some(std::process::id().to_string());
-    let count = variable("LISTEN_FDS").and_then(|count| count.parse().ok());
-    let count = count.filter(|count| is_for_me && (0..=MOST_PORTS).contains(count));
+    let variable = |name| std::env::var(name).unwrap_or_default();
+    passed(&variable("LISTEN_PID"), &variable("LISTEN_FDS"), std::process::id())
+}
+
+fn passed(receiver: &str, count: &str, own_pid: u32) -> std::ops::Range<libc::c_int> {
+    let count = match receiver.parse::<u32>() {
+        Ok(pid) if own_pid == pid => count.parse::<u8>().unwrap_or(0),
+        _ => 0,
+    };
     let first = libc::STDERR_FILENO + 1;
-    first..first + count.unwrap_or(0)
+    first..first + libc::c_int::from(count)
 }
 
 /// The ports that systemd has kept. Only for the start.
@@ -126,6 +129,23 @@ mod tests {
         let mut data = [0; 128];
         let count = peer.recv(&mut data).unwrap();
         assert_eq!(&data[..count], expected);
+    }
+
+    #[test]
+    fn only_what_is_passed_to_this_process_is_taken() {
+        for (receiver, count, expected) in [
+            ("7", "1", 3..4),
+            ("7", "2", 3..5),
+            ("7", "3", 3..6),
+            // The program that this one was started by has got them.
+            ("8", "2", 3..3),
+            ("7", "", 3..3),
+            ("7", "-1", 3..3),
+            ("7", "300", 3..3),
+            ("", "", 3..3),
+        ] {
+            assert_eq!(passed(receiver, count, 7), expected, "{receiver} {count}");
+        }
     }
 
     #[test]

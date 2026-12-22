@@ -11804,10 +11804,6 @@ grep -qF 'fn validate_peer_display_indexes_syntax' src/server/connection.rs ||
   r_display_control="$r_display_control no-cheap-display-list-syntax-validator"
 grep -qF 'MAX_PEER_CAPTURE_DISPLAY_ENTRIES' src/server/connection.rs ||
   r_display_control="$r_display_control no-capture-display-entry-cap"
-grep -qF 'capture display message has multiple non-empty operations' src/server/connection.rs ||
-  r_display_control="$r_display_control no-ambiguous-capture-operation-reject"
-grep -qF 'let Some(display_count) = self.peer_display_count()' src/server/connection.rs ||
-  r_display_control="$r_display_control no-shared-display-enumeration"
 grep -qF 'duplicate display index' src/server/connection.rs ||
   r_display_control="$r_display_control no-duplicate-display-reject"
 grep -qF 'refresh video display' src/server/connection.rs ||

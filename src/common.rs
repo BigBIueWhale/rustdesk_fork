@@ -1042,6 +1042,17 @@ impl ThrottledInterval {
 
 pub type RustDeskInterval = ThrottledInterval;
 
+/// Wakes a file transfer if nothing else does. No step waits for this: a clock would limit every line to one block per
+/// tick, and Windows makes 15 ms of one. So it stands still in the tests.
+pub const FILE_CLOCK: Duration = Duration::from_millis(if cfg!(test) { 3_600_000 } else { 100 });
+
+/// Returns when a file transfer can do its next step: at once if it `can_go_on`, otherwise at the next tick.
+pub async fn next_file_step(can_go_on: bool, clock: &mut RustDeskInterval) {
+    if !can_go_on {
+        clock.tick().await;
+    }
+}
+
 #[inline]
 pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
     ThrottledInterval::new(i)

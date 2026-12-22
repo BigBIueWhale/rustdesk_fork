@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::{fmt, mem, slice};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_IO_INCOMPLETE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
     ERROR_PIPE_LISTENING, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -173,8 +173,8 @@ impl Inner {
     ///
     /// If the operation succeeds immediately, `Ok(Some(n))` is returned where
     /// `n` is the number of bytes read. If an asynchronous operation is
-    /// enqueued, then `Ok(None)` is returned. Otherwise if an error occurred
-    /// it is returned.
+    /// enqueued, then `Ok(None)` is returned. An error means that Windows has
+    /// refused the operation and that no completion packet will come.
     ///
     /// When this operation completes (or if it completes immediately), another
     /// mechanism must be used to learn how many bytes were transferred (such as
@@ -208,17 +208,14 @@ impl Inner {
             if err.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
                 return Err(err);
             }
+            // Submitted: a completion packet will come, so this must not return an error.
+            return Ok(None);
         }
 
+        // Completed, but the packet comes all the same and brings the outcome, so this must not return an error either.
         let mut bytes = 0;
-        let res = GetOverlappedResult(self.handle.raw(), overlapped, &mut bytes, 0);
-        if res == 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
-                Ok(None)
-            } else {
-                Err(err)
-            }
+        if GetOverlappedResult(self.handle.raw(), overlapped, &mut bytes, 0) == 0 {
+            Ok(None)
         } else {
             Ok(Some(bytes as usize))
         }
@@ -233,8 +230,8 @@ impl Inner {
     ///
     /// If the operation succeeds immediately, `Ok(Some(n))` is returned where
     /// `n` is the number of bytes written. If an asynchronous operation is
-    /// enqueued, then `Ok(None)` is returned. Otherwise if an error occurred
-    /// it is returned.
+    /// enqueued, then `Ok(None)` is returned. An error means that Windows has
+    /// refused the operation and that no completion packet will come.
     ///
     /// When this operation completes (or if it completes immediately), another
     /// mechanism must be used to learn how many bytes were transferred (such as
@@ -268,17 +265,14 @@ impl Inner {
             if err.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
                 return Err(err);
             }
+            // Submitted: a completion packet will come, so this must not return an error.
+            return Ok(None);
         }
 
+        // Completed, but the packet comes all the same and brings the outcome, so this must not return an error either.
         let mut bytes = 0;
-        let res = GetOverlappedResult(self.handle.raw(), overlapped, &mut bytes, 0);
-        if res == 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
-                Ok(None)
-            } else {
-                Err(err)
-            }
+        if GetOverlappedResult(self.handle.raw(), overlapped, &mut bytes, 0) == 0 {
+            Ok(None)
         } else {
             Ok(Some(bytes as usize))
         }
@@ -415,6 +409,10 @@ impl NamedPipe {
             return Err(would_block());
         }
 
+        // The completion needs a reference of its own, and `connect_done` can run on another thread as soon as the
+        // attempt is issued. So take it before.
+        let inner_for_completion = self.inner.clone();
+
         // Now that we've flagged ourselves in the connecting state, issue the
         // connection attempt. Afterwards interpret the return value and set
         // internal state accordingly.
@@ -433,14 +431,14 @@ impl NamedPipe {
             }
 
             // If the overlapped operation was successful and didn't finish
-            // immediately then we forget a copy of the arc we hold
+            // immediately then we forget the copy of the arc we hold
             // internally. This ensures that when the completion status comes
             // in for the I/O operation finishing it'll have a reference
             // associated with it and our data will still be valid. The
             // `connect_done` function will "reify" this forgotten pointer to
             // drop the refcount on the other side.
             Ok(false) => {
-                mem::forget(self.inner.clone());
+                mem::forget(inner_for_completion);
                 Err(would_block())
             }
 

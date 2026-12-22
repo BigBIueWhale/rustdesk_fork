@@ -15,21 +15,21 @@ becomes a sentence under "works" or disappears.
 
 ## Current verdict
 
-No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
-yet, and nobody has tried a current one on macOS or iOS.
+`1.4.7-hardened.7` is being prepared for Linux, Windows and Android. On all three, the program installs and works in both roles, on virtual
+computers and in an emulator. Nobody has used it on real devices yet. macOS and iOS are no part of this release.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
+| Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
 | Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
-**first** below; the lost functions that have been decided; then everything else.
+The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Linux and Windows with the password kept; the
+finished packages of one commit once more on every system; real devices; the open points marked **first** below; the lost functions that
+have been decided; then everything else.
 
 ## What has been used
 
@@ -65,6 +65,21 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - 20 connections a second to the public port during an update from this version on, a killed service, a killed server process and a
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
+
+A Windows 11 and a Debian 12 computer, each controlling the other:
+
+- picture, pointer and typing in both directions; the terminal, with an ordinary PowerShell of the user
+- copy and paste in both directions: 5,000 small files with a large one, names that Windows does not allow, pictures of 60 and 96 MB,
+  formatted text, 1.5 million lines, files from a search, and what was copied before the connection
+- a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
+  administrator rights, answered from the other computer
+- a server process that was killed while new connections came every 50 ms: none was refused
+- setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
+  user who enters the name of an administrator
+- a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
+  the password, to take the port and to pretend to be the service: all refused
+- the setup program by double click and without questions, updates from one build of this version to the next, also in the RustDesk
+  terminal, and removing it. During an update the computer cannot be reached for 5 to 25 seconds.
 
 What was found there and is still wrong:
 
@@ -506,36 +521,38 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 ## Windows
 
-**Works by reading and type check only.** Nothing of this has run.
+**Works.** What has been used on Windows 11 is listed under "What has been used". Unit tests ran there too, 580 of them, and pass, except two
+about the network that were corrected and have not run again. The rest of this list is read and compiled only.
 
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
   silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
 - The service holds the public port open for as long as it runs and gives every server process the same socket. A
   connection that comes while one is being replaced waits for the next, and no other program can take the port in
-  between. The socket itself is tested on Linux.
+  between. (used)
 - While the service does not run, a persistent reservation of Windows keeps the port for administrators, so no program
   takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
 - If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
-- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. This needs a
+- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
+- The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
 
-**Open: all of it on a real Windows.** In this order:
+**Open.** In this order:
 
-1. Compile, link and install. Connect in both directions with Linux: picture, input, sound, clipboard with text, pictures and
-   files, file manager, terminal.
-2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
-3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
-4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
-   beside the setup, a change of the password, the token of the reserved port.
+1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
+2. Not tried yet: sound, the file manager, tunnels, camera, recording, several monitors and unplugging the last one, two Windows
+   computers with each other, Windows 10, and a real graphics card.
+3. Two builds from the same source, to compare them.
+4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+   setup.
 5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
    rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
    Magnifier and full-screen programs do to it.
@@ -724,7 +741,7 @@ measured.
 
 **Open.**
 
-- **First.** The Windows build has not been started.
+- The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
 - The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
   runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
@@ -733,8 +750,8 @@ measured.
   (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
-- The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
-  places.
+- The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two
+  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)).
 - The VM launcher is still larger than what it does.
 - `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
   packages that exist, with their checksums.

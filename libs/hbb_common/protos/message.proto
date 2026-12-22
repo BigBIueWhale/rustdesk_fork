@@ -388,6 +388,8 @@ message ClipboardPart {
   // The parts make up the compressed format_data of a CliprdrServerFormatDataResponse instead of
   // MultiClipboards.
   bool file_list = 4;
+  // The parts make up a CliprdrFileContentsResponse. From clipboard_parts_version 2 on.
+  bool file_contents = 5;
 }
 
 // What two computers tell each other about a copy beside the copy itself.

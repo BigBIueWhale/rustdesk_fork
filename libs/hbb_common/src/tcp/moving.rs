@@ -98,22 +98,30 @@ pub struct Signals(Arc<State>);
 struct State {
     has_room: AtomicBool,
     room: Notify,
+    /// How many bytes the peer has not confirmed, without what is fleeting.
+    unconfirmed: AtomicUsize,
+    confirmed: Notify,
     is_delivered: AtomicBool,
     delivered: Notify,
     moved: Notify,
 }
 
-impl Signals {
-    fn new() -> Self {
+/// Of a session that does not move: there is always room.
+impl Default for Signals {
+    fn default() -> Self {
         Self(Arc::new(State {
             has_room: AtomicBool::new(true),
             room: Notify::new(),
+            unconfirmed: AtomicUsize::new(0),
+            confirmed: Notify::new(),
             is_delivered: AtomicBool::new(true),
             delivered: Notify::new(),
             moved: Notify::new(),
         }))
     }
+}
 
+impl Signals {
     /// Returns when the stream can keep more. Files and tunnels read their source only then.
     pub async fn room(&self) {
         loop {
@@ -122,6 +130,29 @@ impl Signals {
                 return;
             }
             changed.await;
+        }
+    }
+
+    /// How much the peer has not confirmed yet, without what is worth nothing later, such as pictures. In a session that
+    /// does not move nobody knows it, and it is zero.
+    pub fn unconfirmed(&self) -> usize {
+        self.0.unconfirmed.load(Ordering::Acquire)
+    }
+
+    /// Returns when no more than this is unconfirmed.
+    pub async fn confirmed_up_to(&self, bytes: usize) {
+        loop {
+            let changed = self.0.confirmed.notified();
+            if self.unconfirmed() <= bytes {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    fn set_unconfirmed(&self, bytes: usize) {
+        if self.0.unconfirmed.swap(bytes, Ordering::AcqRel) > bytes {
+            self.0.confirmed.notify_waiters();
         }
     }
 
@@ -462,7 +493,7 @@ impl FramedStream {
             report_at: None,
             sent_at: Instant::now(),
             share: Share::default(),
-            signals: Signals::new(),
+            signals: Signals::default(),
             lost_at: None,
             reads: 0,
         }));
@@ -506,7 +537,7 @@ impl FramedStream {
     pub fn signals(&self) -> Signals {
         match &self.moving {
             Some(moving) => moving.signals.clone(),
-            None => Signals::new(),
+            None => Signals::default(),
         }
     }
 
@@ -941,6 +972,7 @@ impl Moving {
         self.share.set(self.half.kept_bytes());
         self.signals.set_room(self.share.has_room());
         self.signals.set_delivered(self.half.kept_bytes() == 0);
+        self.signals.set_unconfirmed(self.half.kept_bytes());
     }
 }
 

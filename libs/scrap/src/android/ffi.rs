@@ -186,8 +186,7 @@ pub fn take_host_clipboards() -> Option<MultiClipboards> {
     CLIPBOARDS_HOST.lock().ok()?.take()
 }
 
-/// The only way in which this crate calls Java, except for the start of the TLS verifier below, a
-/// library call that runs under a Java caller.
+/// The only way in which this crate calls Java.
 ///
 /// A thread that Rust attached has no Java caller that would free its local references or handle an
 /// exception. References would pile up until the process dies, and a pending exception would make

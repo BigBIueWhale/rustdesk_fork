@@ -155498,8 +155498,8 @@ ended when the worker did. Another trigger needs no large clip: `MainService.kt`
 update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flutter throws there.
 
 `call_java` clears a leftover exception, opens a frame, runs the call, and clears and reports an exception. All
-ten calls from this repository into the app's Java code go through it. `init_hosted` of the TLS verifier stays outside; it
-runs under a Java caller, and the lane that updates the Rust dependencies deletes it. The oversized direct-buffer format between Rust and Kotlin, with a
+ten calls from this repository into Java go through it. The start of the TLS verifier, a library call that did not, is
+gone from master. The oversized direct-buffer format between Rust and Kotlin, with a
 second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
 handoff: 512 KiB for text and HTML together, plus a fixed allowance, counted as `ClipData.writeToParcel` writes them
 since Android 11 (`Parcel.writeString8`: UTF-8, with two bytes for a zero character). HTML that does not fit is not dropped quietly; the whole clip is
@@ -155545,11 +155545,11 @@ refused plain text at half the stated limit. All are corrected.
 **What supports this.** Reasoning over the sources named above, and these runs in the verifier VM (`--named-tests`,
 Rust 1.75, Linux x86_64):
 
-- `c901bcf6`: 53 tests of the main crate, among them the clip owner, the size limit, the notice interval and the
-  character check.
-- `3cf81737`: the pointer tests of `scrap`. This scratch commit is `7656df47` plus a change that lets the JNI bridge of
-  `scrap` compile on Linux, so its types are checked there. The same change at `ccf1f61f`, on `84503791`, did this for
-  the clipboard handlers, `android_viewer.rs` and a copy of the session list as well.
+- `ff457c43`: 59 tests of the main crate, among them the clip owner, the check of a session, the size limit, the notice
+  interval and the character check.
+- `e893af65`: 20 of these on a scratch commit, `ff457c43` plus a change that lets the JNI bridge of `scrap`, the
+  clipboard handlers and `android_viewer.rs` compile on Linux, so their types are checked there.
+- `3cf81737`: the pointer tests of `scrap`, on `7656df47` with an earlier form of that change.
 
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.

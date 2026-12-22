@@ -107,9 +107,9 @@ fn filter(requests: &[u32]) -> io::Result<()> {
         load(0),
     ];
     for call in [
-        libc::SYS_ppoll,
+        libc::SYS_epoll_pwait,
         #[cfg(target_arch = "x86_64")]
-        libc::SYS_poll,
+        libc::SYS_epoll_wait,
         libc::SYS_sendmsg,
         libc::SYS_read,
         libc::SYS_pread64,

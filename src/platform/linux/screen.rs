@@ -8,7 +8,10 @@ use super::wishes;
 use hbb_common::{anyhow::anyhow, libc, log, ResultType};
 use std::{
     io,
-    os::{fd::OwnedFd, unix::process::CommandExt as _},
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::process::CommandExt as _,
+    },
     process::{Child, Command, Stdio},
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -16,7 +19,7 @@ use std::{
 
 /// Beside the program of the service, where only root can change it.
 const PROGRAM: &str = "rustdesk-screen";
-/// Tells the child the numbers of its four descriptors.
+/// Tells the child the numbers of its six descriptors.
 const LINKS: &str = "RUSTDESK_SERVICE_SCREEN";
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
@@ -25,8 +28,9 @@ const KILL_LIMIT: Duration = Duration::from_millis(500);
 
 struct Part {
     name: &'static str,
-    /// Requests to it, and its answers. Nobody can make this service wait with them: see `wire::link`.
-    ends: [OwnedFd; 2],
+    /// Requests to it, its bell, and its answers. Nobody can make this service wait with them: see
+    /// `wire::link`.
+    ends: [OwnedFd; 3],
     process: Option<Child>,
     started: Instant,
     pause: Duration,
@@ -47,7 +51,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Part {
-    fn new(name: &'static str) -> io::Result<(Self, [OwnedFd; 2])> {
+    fn new(name: &'static str) -> io::Result<(Self, [OwnedFd; 3])> {
         let (ends, of_the_child) = rustdesk_screen::wire::link()?;
         let part = Self { name, ends, process: None, started: Instant::now(), pause: FIRST_PAUSE };
         Ok((part, of_the_child))
@@ -58,18 +62,22 @@ impl Part {
         let program = hbb_common::platform::trusted_executable::resolve(&program)
             .ok_or_else(|| anyhow!("{program:?} is not there, or does not belong to root alone"))?;
         self.started = Instant::now();
+        let [requests, bell, answers] = &self.ends;
+        let number = requests.as_raw_fd();
         let mut command = Command::new(program);
         command
-            .args([self.name, session, &terminal.to_string(), &std::process::id().to_string()])
+            .args([self.name, session, &terminal.to_string(), &std::process::id().to_string(), &number.to_string()])
             .current_dir("/")
             .env_clear()
-            .stdin(Stdio::from(self.ends[0].try_clone()?))
-            .stdout(Stdio::from(self.ends[1].try_clone()?));
+            .stdin(Stdio::from(bell.try_clone()?))
+            .stdout(Stdio::from(answers.try_clone()?));
         // Not the terminal of whoever started this service by hand.
         unsafe {
-            command.pre_exec(|| match libc::setsid() {
-                -1 => Err(io::Error::last_os_error()),
-                _ => Ok(()),
+            command.pre_exec(move || {
+                if libc::setsid() == -1 || libc::fcntl(number, libc::F_SETFD, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
             });
         }
         // The kernel kills it when the thread that starts it ends. This is the main thread.
@@ -120,7 +128,7 @@ impl Part {
 }
 
 /// The ends of the server child, for the time until it has been started.
-pub(super) struct Links([[OwnedFd; 2]; 2]);
+pub(super) struct Links([[OwnedFd; 3]; 2]);
 
 /// Before the start of a server child for this session.
 pub(super) fn begin(session: &str) -> ResultType<Links> {
@@ -141,8 +149,8 @@ pub(super) fn begin(session: &str) -> ResultType<Links> {
 
 impl Links {
     pub(super) fn pass(&self, command: &mut Command) {
-        let [[picture, pictures], [input, inputs]] = &self.0;
-        wishes::pass(command, LINKS, [picture, pictures, input, inputs]);
+        let [[a, b, c], [d, e, f]] = &self.0;
+        wishes::pass(command, LINKS, [a, b, c, d, e, f]);
     }
 }
 
@@ -165,15 +173,15 @@ pub(super) fn end() {
 
 /// In the child: the numbers of what it has inherited, which stays open when all others are closed.
 pub fn inherited_links() -> Vec<libc::c_int> {
-    [wishes::link_number(), wishes::passed(LINKS)].concat()
+    [wishes::numbers(), wishes::passed(LINKS)].concat()
 }
 
 /// In the child, before it starts anything. With the others, this process shows and controls a Wayland
 /// desktop from now on.
 pub fn take_links() -> ResultType<()> {
-    wishes::take_own_end()?;
-    if let Some([picture, pictures, input, inputs]) = wishes::take(LINKS)? {
-        rustdesk_screen::client::connect([picture, pictures], [input, inputs], wishes::another_end()?)?;
+    let watched = wishes::take_own_ends()?;
+    if let (Some([a, b, c, d, e, f]), Some(watched)) = (wishes::take(LINKS)?, watched) {
+        rustdesk_screen::client::connect([a, b, c], [d, e, f], watched)?;
     }
     Ok(())
 }

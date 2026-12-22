@@ -197,7 +197,10 @@ pub fn core_main() -> Option<Vec<String>> {
     }
     #[cfg(target_os = "linux")]
     if linux_service_owned_config_role {
-        let kept = crate::platform::linux::inherited_links();
+        let mut kept = crate::platform::linux::inherited_links();
+        if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
+            kept.extend(crate::platform::linux::stored_port());
+        }
         if let Err(err) = crate::platform::close_service_owned_nonstdio_descriptors(&kept) {
             eprintln!(
                 "Linux service-owned inherited file-descriptor authority failed closed: {err}"

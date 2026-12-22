@@ -1834,8 +1834,7 @@ def analyze(sources):
             "metadata.gid() == 0", "mode() & 0o022 == 0", "macos_path_has_no_extended_acl(path)",
         ]) and all(token in snapshot_plist for token in [
             'dict.get("Label")', '"ProgramArguments"', "program_arguments.len() != expected_arguments.len()",
-            '"--server"', "SERVICE_OWNED_SERVER_ARG", '"RunAtLoad"', '"KeepAlive"',
-            "keep_alive.len() != 2", 'get("SuccessfulExit")', 'get("AfterInitialDemand")',
+            '"--server"', "SERVICE_OWNED_SERVER_ARG", 'is_true("RunAtLoad") && is_true("KeepAlive")',
         ]) and ordered(snapshot_launchd, [
             "macos_service_owned_server_launch_agent_plist_is_trusted", "macos_service_owned_server_launch_agent_plist_content_is_expected",
             "proof_deadline.checked_sub(MACOS_LAUNCHCTL_REAP_RESERVE)", 'format!("gui/{peer_uid}/{label}")',

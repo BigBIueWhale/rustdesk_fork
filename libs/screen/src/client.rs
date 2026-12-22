@@ -2,12 +2,15 @@
 
 pub use crate::layout::Area;
 use crate::{
-    ask, layout::pointer_position, wire, Answer, Displays, Done, Message as _, Picture, Request, MAX_DISPLAYS,
+    ask,
+    layout::pointer_position,
+    wire::{self, Slot},
+    Answer, Displays, Done, Picture, Request, MAX_DISPLAYS,
     NOT_SHOWN, OK, REFUSED,
 };
 use std::{
     fs::File,
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     os::fd::{AsFd as _, OwnedFd},
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -17,7 +20,8 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(2);
 
 struct Link {
-    requests: File,
+    requests: Slot,
+    bell: File,
     answers: OwnedFd,
     serial: u32,
 }
@@ -28,13 +32,17 @@ struct Typing {
     controls: usize,
     /// The keys that are down, by their code.
     down: [u64; 4],
-    /// The service learns here whether somebody controls this desktop: 1 or 0.
+    /// The service sees here whether somebody controls this desktop: a number that is raised meanwhile.
     watched: File,
 }
 
 impl Typing {
     fn tell(&mut self, watched: bool) -> io::Result<()> {
-        self.watched.write_all(&[watched.into()])
+        match watched {
+            true => self.watched.write_all(&1u64.to_ne_bytes()),
+            // Reading sets it back.
+            false => self.watched.read(&mut [0; 8]).map(drop),
+        }
     }
 }
 
@@ -49,7 +57,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The service has handed these over: the ways to the two processes of `rustdesk-screen`, and one to
 /// itself.
-pub fn connect(picture: [OwnedFd; 2], input: [OwnedFd; 2], watched: OwnedFd) -> io::Result<()> {
+pub fn connect(picture: [OwnedFd; 3], input: [OwnedFd; 3], watched: OwnedFd) -> io::Result<()> {
     let typing = Typing { link: Link::new(input)?, controls: 0, down: [0; 4], watched: watched.into() };
     *locked(&TYPING) = Some(typing);
     *locked(&PICTURES) = Some(Link::new(picture)?);
@@ -62,15 +70,17 @@ pub fn is_connected() -> bool {
 }
 
 impl Link {
-    fn new([requests, answers]: [OwnedFd; 2]) -> io::Result<Self> {
+    fn new([requests, bell, answers]: [OwnedFd; 3]) -> io::Result<Self> {
         wire::limit(answers.as_fd(), LIMIT)?;
-        Ok(Self { requests: requests.into(), answers, serial: 0 })
+        Ok(Self { requests: Slot::of_the_partner(requests)?, bell: bell.into(), answers, serial: 0 })
     }
 
     fn exchange<T: Answer>(&mut self, mut request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
-        self.serial = self.serial.wrapping_add(1);
+        // 0 is no serial.
+        self.serial = self.serial.checked_add(1).unwrap_or(1);
         request.serial = self.serial;
-        self.requests.write_all(request.bytes())?;
+        self.requests.put(&request);
+        self.bell.write_all(&1u64.to_ne_bytes())?;
         loop {
             // Another size or serial: an answer that came too late for an earlier request.
             if let (Some(answer), descriptors) = wire::receive::<T>(self.answers.as_fd())? {

@@ -50,16 +50,23 @@ impl User {
 }
 
 /// As the service starts it.
-fn start_part(name: &str, session: &str, terminal: &str) -> io::Result<(Child, [OwnedFd; 2])> {
-    let ([requests, answers], ours) = wire::link()?;
-    let service = std::process::id().to_string();
-    let child = Command::new("/proc/self/exe")
-        .args([name, session, terminal, &service])
+fn start_part(name: &str, session: &str, terminal: &str) -> io::Result<(Child, [OwnedFd; 3])> {
+    let ([requests, bell, answers], ours) = wire::link()?;
+    let number = requests.as_raw_fd();
+    let mut command = Command::new("/proc/self/exe");
+    command
+        .args([name, session, terminal, &std::process::id().to_string(), &number.to_string()])
         .env_clear()
-        .stdin(Stdio::from(requests))
-        .stdout(Stdio::from(answers))
-        .spawn()?;
-    Ok((child, ours))
+        .stdin(Stdio::from(bell))
+        .stdout(Stdio::from(answers));
+    // SAFETY: one system call.
+    unsafe {
+        command.pre_exec(move || match libc::fcntl(number, libc::F_SETFD, 0) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        });
+    }
+    Ok((command.spawn()?, ours))
 }
 
 pub fn run() -> io::Result<()> {
@@ -86,9 +93,9 @@ pub fn run() -> io::Result<()> {
     let (mut picture, picture_link) = start_part("picture", &session, &terminal)?;
     let (mut input, input_link) = start_part("input", &session, &terminal)?;
     // The rest has the rights of the user, like the server process.
-    let links = [&picture_link[0], &picture_link[1], &input_link[0], &input_link[1]].map(|link| link.as_raw_fd());
+    let links: Vec<libc::c_int> = picture_link.iter().chain(&input_link).map(|link| link.as_raw_fd()).collect();
     let mut command = Command::new("/proc/self/exe");
-    command.arg("look").args(links.map(|link| link.to_string()));
+    command.arg("look").args(links.iter().map(|link| link.to_string()));
     // SAFETY: system calls and memory that was made before.
     unsafe {
         command.pre_exec(move || {
@@ -110,7 +117,7 @@ pub fn run() -> io::Result<()> {
 }
 
 /// The second half, with the rights of the user.
-pub fn look([picture, pictures, input, inputs]: [&str; 4]) -> io::Result<()> {
+pub fn look(numbers: &[&str]) -> io::Result<()> {
     let take = |number: &str| -> io::Result<OwnedFd> {
         let number: libc::c_int = number.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
         if number <= libc::STDERR_FILENO || unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
@@ -119,8 +126,9 @@ pub fn look([picture, pictures, input, inputs]: [&str; 4]) -> io::Result<()> {
         // SAFETY: it is open, and only this function knows its number.
         Ok(unsafe { OwnedFd::from_raw_fd(number) })
     };
-    let nobody = File::options().write(true).open("/dev/null")?;
-    client::connect([take(picture)?, take(pictures)?], [take(input)?, take(inputs)?], nobody.into())?;
+    let [a, b, c, d, e, f] = numbers else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let nobody = File::options().read(true).write(true).open("/dev/null")?;
+    client::connect([take(a)?, take(b)?, take(c)?], [take(d)?, take(e)?, take(f)?], nobody.into())?;
 
     let input = Input::new();
     let mut works = true;

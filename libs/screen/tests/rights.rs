@@ -1,17 +1,27 @@
 #![cfg(target_os = "linux")]
 use rustdesk_screen::wire;
 use std::{
-    os::fd::OwnedFd,
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::process::CommandExt as _,
+    },
     process::{Command, Output, Stdio},
 };
 
-fn start(part: &str, [requests, answers]: [OwnedFd; 2]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rustdesk-screen"))
-        .args([part, "1", "0", &std::process::id().to_string()])
-        .stdin(Stdio::from(requests))
-        .stdout(Stdio::from(answers))
-        .output()
-        .unwrap()
+fn start(part: &str, [requests, bell, answers]: [OwnedFd; 3]) -> Output {
+    let number = requests.as_raw_fd();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rustdesk-screen"));
+    command
+        .args([part, "1", "0", &std::process::id().to_string(), &number.to_string()])
+        .stdin(Stdio::from(bell))
+        .stdout(Stdio::from(answers));
+    unsafe {
+        command.pre_exec(move || {
+            assert_eq!(libc::fcntl(number, libc::F_SETFD, 0), 0);
+            Ok(())
+        });
+    }
+    command.output().unwrap()
 }
 
 fn is_started_wrongly(output: &Output) -> bool {
@@ -29,11 +39,11 @@ fn it_ends_when_it_cannot_reduce_its_rights() {
     }
 }
 
-/// Requests through a socket could carry descriptors.
+/// Memory that could shrink, or a pipe in the place of the socket, is not from the service.
 #[test]
-fn it_takes_requests_only_through_a_pipe() {
-    let [socket, _partner] = wire::socket_pair().unwrap();
-    let ([_, answers], _ours) = wire::link().unwrap();
-    let output = start("picture", [socket, answers]);
+fn it_takes_only_what_the_service_has_made() {
+    let ([_, bell, answers], _ours) = wire::link().unwrap();
+    let zero = std::fs::File::open("/dev/zero").unwrap().into();
+    let output = start("picture", [zero, bell, answers]);
     assert!(is_started_wrongly(&output), "{output:?}");
 }

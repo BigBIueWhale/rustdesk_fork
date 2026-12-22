@@ -1,39 +1,66 @@
-//! What the server child may ask of the service: a few single bytes, in this direction only.
+//! What the server child tells the service: that somebody watches a Wayland desktop, and that the
+//! owner wants to restart the computer.
 //!
-//! They go through a pipe that the child gets at its start. No other process can write into it.
+//! The child has the rights of the user of the desktop, and nothing of it may make root wait. A message
+//! can carry a connection that is slow to close, and whoever writes into a pipe can hold its lock for as
+//! long as he likes. So each of the two is an eventfd: a number that the child raises, and later sets
+//! back. Root never reads it, but only looks whether it is there (`poll`), for which the kernel takes
+//! no lock.
 
 use hbb_common::{bail, libc, log, ResultType};
 use std::{
     fs::File,
     io::{self, Read as _, Write as _},
     os::{
-        fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
+        fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd},
         unix::process::CommandExt as _,
     },
     process::Command,
     sync::{Mutex, MutexGuard},
 };
 
-/// Tells the child the number of its end.
-const LINK: &str = "RUSTDESK_SERVICE_WISHES";
-/// The first viewer begins to control the desktop, or the last one has left: see `client.rs` of
-/// `rustdesk-screen`.
-const NOT_WATCHED: u8 = 0;
-const WATCHED: u8 = 1;
-const RESTART: u8 = 2;
+/// Tells the child the numbers of its two descriptors.
+const LINKS: &str = "RUSTDESK_SERVICE_WISHES";
 
-struct Pipe {
-    file: File,
-    is_watched: bool,
-    restart: bool,
+struct Wishes {
+    watched: OwnedFd,
+    restart: OwnedFd,
+    /// The restart that is asked for has been tried.
+    is_restart_done: bool,
 }
 
-static PIPE: Mutex<Option<Pipe>> = Mutex::new(None);
+static WISHES: Mutex<Option<Wishes>> = Mutex::new(None);
 /// In the child.
-static OWN_END: Mutex<Option<File>> = Mutex::new(None);
+static RESTART: Mutex<Option<File>> = Mutex::new(None);
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn eventfd() -> io::Result<OwnedFd> {
+    let number = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if number < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: it is new, and nobody else knows its number.
+    Ok(unsafe { OwnedFd::from_raw_fd(number) })
+}
+
+fn is_raised(wish: BorrowedFd) -> bool {
+    let mut poll = libc::pollfd { fd: wish.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    unsafe { libc::poll(&mut poll, 1, 0) == 1 && poll.revents & libc::POLLIN != 0 }
+}
+
+/// In the child.
+fn set(wish: &mut File, raised: bool) -> io::Result<()> {
+    match raised {
+        true => wish.write_all(&1u64.to_ne_bytes()),
+        // Reading sets it back. If it was not raised, there is nothing to do.
+        false => match wish.read(&mut [0; 8]) {
+            Err(err) if err.kind() != io::ErrorKind::WouldBlock => Err(err),
+            _ => Ok(()),
+        },
+    }
 }
 
 /// The child gets these descriptors, and in its environment their numbers. Call it after everything
@@ -76,82 +103,60 @@ pub(super) fn take<const N: usize>(name: &str) -> io::Result<Option<[OwnedFd; N]
     Ok(Some(numbers.map(|number| unsafe { OwnedFd::from_raw_fd(number) })))
 }
 
-/// Before the start of a server child. The result is its end.
-pub(super) fn begin() -> io::Result<OwnedFd> {
-    let mut pair = [0; 2];
-    if unsafe { libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
-        return Err(io::Error::last_os_error());
+/// The ends of the child, for the time until it has been started.
+pub(super) struct OwnEnds([OwnedFd; 2]);
+
+impl OwnEnds {
+    pub(super) fn pass(&self, command: &mut Command) {
+        let [watched, restart] = &self.0;
+        pass(command, LINKS, [watched, restart]);
     }
-    // SAFETY: both are new, and nobody else knows their numbers.
-    let [read, write] = pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-    *locked(&PIPE) = Some(Pipe { file: read.into(), is_watched: false, restart: false });
-    Ok(write)
 }
 
-pub(super) fn pass_own_end(command: &mut Command, own: &OwnedFd) {
-    pass(command, LINK, [own]);
+/// Before the start of a server child.
+pub(super) fn begin() -> io::Result<OwnEnds> {
+    let (watched, restart) = (eventfd()?, eventfd()?);
+    let own_ends = OwnEnds([watched.try_clone()?, restart.try_clone()?]);
+    *locked(&WISHES) = Some(Wishes { watched, restart, is_restart_done: false });
+    Ok(own_ends)
 }
 
-/// From time to time in the service. Once, and without waiting: a child that writes without an end must
-/// not keep the service here.
-pub(super) fn read() {
-    if let Some(pipe) = locked(&PIPE).as_mut() {
-        let mut news = [0u8; 4096];
-        let length = match pipe.file.read(&mut news) {
-            // The child has ended.
-            Ok(0) => {
-                pipe.is_watched = false;
-                0
-            }
-            Ok(length) => length,
-            // There is no news.
-            Err(_) => 0,
-        };
-        for wish in &news[..length] {
-            match *wish {
-                NOT_WATCHED => pipe.is_watched = false,
-                WATCHED => pipe.is_watched = true,
-                RESTART => pipe.restart = true,
-                _ => {}
-            }
-        }
-    }
+/// When the child has ended: it has no wishes any more.
+pub(super) fn end() {
+    *locked(&WISHES) = None;
 }
 
 /// Whether a viewer controls the Wayland desktop.
 pub(super) fn is_watched() -> bool {
-    locked(&PIPE).as_ref().map_or(false, |pipe| pipe.is_watched)
+    locked(&WISHES).as_ref().map_or(false, |wishes| is_raised(wishes.watched.as_fd()))
 }
 
+/// True once each time that the child has raised its wish.
 pub(super) fn takes_restart() -> bool {
-    locked(&PIPE).as_mut().map_or(false, |pipe| std::mem::take(&mut pipe.restart))
+    let mut wishes = locked(&WISHES);
+    let Some(wishes) = wishes.as_mut() else { return false };
+    let is_asked = is_raised(wishes.restart.as_fd());
+    let is_new = is_asked && !wishes.is_restart_done;
+    wishes.is_restart_done = is_asked;
+    is_new
 }
 
-/// In the child, before it starts anything.
-pub(super) fn take_own_end() -> io::Result<()> {
-    if let Some([own]) = take(LINK)? {
-        *locked(&OWN_END) = Some(own.into());
-    }
-    Ok(())
+pub(super) fn numbers() -> Vec<libc::c_int> {
+    passed(LINKS)
 }
 
-pub(super) fn link_number() -> Vec<libc::c_int> {
-    passed(LINK)
-}
-
-/// In the child: for `rustdesk-screen`, which tells when somebody watches.
-pub(super) fn another_end() -> io::Result<OwnedFd> {
-    match &*locked(&OWN_END) {
-        Some(own) => Ok(own.try_clone()?.into()),
-        None => Err(io::ErrorKind::NotConnected.into()),
-    }
+/// In the child, before it starts anything. The result is what tells whether somebody watches.
+pub(super) fn take_own_ends() -> io::Result<Option<OwnedFd>> {
+    let Some([watched, restart]) = take(LINKS)? else { return Ok(None) };
+    *locked(&RESTART) = Some(restart.into());
+    Ok(Some(watched))
 }
 
 /// In the server process: the owner has pressed "Restart". Programs with unsaved documents do not stop
 /// that: nobody sits there to answer their questions.
 pub fn ask_restart() -> ResultType<()> {
-    match locked(&OWN_END).as_mut() {
-        Some(own) => own.write_all(&[RESTART])?,
+    match locked(&RESTART).as_mut() {
+        Some(restart) => set(restart, true)?,
         // Without the service, this process has only the rights of its user.
         None => match system_shutdown::reboot() {
             Ok(()) => {}
@@ -159,6 +164,15 @@ pub fn ask_restart() -> ResultType<()> {
         },
     }
     Ok(())
+}
+
+/// In the server process, when the computer is still there: it can be asked again.
+pub fn forget_restart() {
+    if let Some(restart) = locked(&RESTART).as_mut() {
+        if let Err(err) = set(restart, false) {
+            log::error!("The wish for a restart cannot be taken back: {err}");
+        }
+    }
 }
 
 /// In the service. The first way that works.
@@ -188,21 +202,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_child_is_heard_once_and_cannot_hold_the_service_up() {
-        let mut child = File::from(begin().unwrap());
-        read();
+    fn a_wish_counts_while_it_is_raised_and_a_restart_once() {
+        let OwnEnds([watched, restart]) = begin().unwrap();
+        let (mut watched, mut restart) = (File::from(watched), File::from(restart));
         assert!(!is_watched() && !takes_restart());
-        child.write_all(&[WATCHED, RESTART, 77]).unwrap();
-        read();
-        assert!(is_watched());
+        set(&mut watched, true).unwrap();
+        set(&mut restart, true).unwrap();
+        assert!(is_watched() && is_watched());
         assert!(takes_restart() && !takes_restart());
-        // More than one turn takes in.
-        while child.write(&[WATCHED; 4096]).is_ok() {}
-        read();
-        assert!(is_watched());
-        drop(child);
-        // Without a child, nobody watches.
-        (0..100).for_each(|_| read());
-        assert!(!is_watched());
+        // Again only after the child has taken it back.
+        set(&mut restart, true).unwrap();
+        assert!(!takes_restart());
+        set(&mut restart, false).unwrap();
+        assert!(!takes_restart());
+        set(&mut restart, true).unwrap();
+        assert!(takes_restart());
+        for _ in 0..2 {
+            set(&mut watched, false).unwrap();
+            assert!(!is_watched());
+        }
+        set(&mut watched, true).unwrap();
+        end();
+        assert!(!is_watched() && !takes_restart());
     }
 }

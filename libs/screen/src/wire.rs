@@ -1,9 +1,11 @@
 //! Messages of plain numbers, and descriptors that come along, over a socket that keeps the borders of
 //! messages.
 
-use crate::{Message, MAX_DESCRIPTORS};
+use crate::{Message, Request, MAX_DESCRIPTORS};
 use std::{
     io,
+    mem::{size_of, size_of_val},
+    sync::atomic::{AtomicU32, Ordering},
     os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd},
 };
 
@@ -23,28 +25,89 @@ pub fn socket_pair() -> io::Result<[OwnedFd; 2]> {
     Ok(pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
 }
 
-/// The way between `rustdesk-screen` and the server process, with two ends for each: where requests go,
-/// and where answers go. The first two are for `rustdesk-screen`.
+/// The way between `rustdesk-screen` and the server process: where requests are written, the bell that
+/// tells of them, and the socket for the answers. The first three are for `rustdesk-screen`.
 ///
-/// A message through a socket can carry a descriptor, and whoever closes that last can have to wait for
-/// as long as its sender has chosen. The sender would be a program with fewer rights. So requests come
-/// through a pipe, which carries nothing but bytes, and nothing can be sent against the answers.
-pub fn link() -> io::Result<([OwnedFd; 2], [OwnedFd; 2])> {
-    let mut pipe = [0; 2];
-    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+/// The server process has fewer rights, and nothing that it does may make `rustdesk-screen` or the
+/// service wait. A message through a socket can carry a connection that is slow to close, and whoever
+/// writes into a pipe can hold its lock for as long as he likes. So a request lies in memory of a fixed
+/// size, the bell is an eventfd that only its owner reads, and nothing can be sent against the answers.
+pub fn link() -> io::Result<([OwnedFd; 3], [OwnedFd; 3])> {
+    let requests = Shared::new(size_of::<Request>())?.descriptor.try_clone()?;
+    let bell = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if bell < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: both are new, and nobody else knows their numbers.
-    let [taken, asked] = pipe.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-    // A process that hangs in a driver must not hold the server process up when the pipe is full.
-    if unsafe { libc::fcntl(asked.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
+    // SAFETY: it is new, and nobody else knows its number.
+    let bell = unsafe { OwnedFd::from_raw_fd(bell) };
     let [answers, answered] = socket_pair()?;
     if unsafe { libc::shutdown(answers.as_raw_fd(), libc::SHUT_RD) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(([taken, answers], [asked, answered]))
+    let of_the_partner = [requests.try_clone()?, bell.try_clone()?, answered];
+    Ok(([requests, bell, answers], of_the_partner))
+}
+
+/// The one request that waits, or the last one. Both sides see it, so each part is read and written as
+/// a whole, and `serial` says whether they belong together: it is 0 while somebody writes.
+pub struct Slot(Shared);
+
+const WORDS: usize = size_of::<Request>() / 4;
+/// The place of `serial` in a `Request`.
+const SERIAL: usize = 3;
+
+impl Slot {
+    /// To write requests.
+    pub fn of_the_partner(requests: OwnedFd) -> io::Result<Self> {
+        Self::checked(Shared::map(requests, size_of::<Request>(), libc::PROT_READ | libc::PROT_WRITE)?)
+    }
+
+    /// To read them.
+    pub fn new(requests: OwnedFd) -> io::Result<Self> {
+        Self::checked(Shared::map(requests, size_of::<Request>(), libc::PROT_READ)?)
+    }
+
+    /// Memory behind the end of a file ends the process that touches it.
+    fn checked(memory: Shared) -> io::Result<Self> {
+        let fixed = libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
+        let seals = unsafe { libc::fcntl(memory.descriptor.as_raw_fd(), libc::F_GET_SEALS) };
+        let length = unsafe { libc::lseek(memory.descriptor.as_raw_fd(), 0, libc::SEEK_END) };
+        if seals & fixed != fixed || length != size_of::<Request>() as libc::off_t {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self(memory))
+    }
+
+    fn words(&self) -> &[AtomicU32; WORDS] {
+        // SAFETY: the memory has this length, lies at the begin of a page, and changes only by such parts.
+        unsafe { &*self.0.address().cast() }
+    }
+
+    pub fn put(&self, request: &Request) {
+        let words = self.words();
+        words[SERIAL].store(0, Ordering::SeqCst);
+        let mut serial = 0;
+        for (index, bytes) in request.bytes().chunks_exact(4).enumerate() {
+            let word = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            match index {
+                SERIAL => serial = word,
+                _ => words[index].store(word, Ordering::SeqCst),
+            }
+        }
+        words[SERIAL].store(serial, Ordering::SeqCst);
+    }
+
+    /// `None`: there is none yet, or one is just being written. The bell tells when it is complete.
+    pub fn get(&self) -> Option<Request> {
+        let words = self.words();
+        let serial = words[SERIAL].load(Ordering::SeqCst);
+        let mut request = Request::default();
+        for (bytes, word) in request.bytes_mut().chunks_exact_mut(4).zip(words) {
+            bytes.copy_from_slice(&word.load(Ordering::SeqCst).to_ne_bytes());
+        }
+        let is_whole = serial != 0 && request.serial == serial && words[SERIAL].load(Ordering::SeqCst) == serial;
+        is_whole.then_some(request)
+    }
 }
 
 /// A call that a signal has interrupted is made again.
@@ -81,7 +144,7 @@ pub fn send(
         if descriptors.len() > MAX_SENT {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let size = std::mem::size_of_val(descriptors) as u32;
+        let size = size_of_val(descriptors) as u32;
         head.msg_control = control.as_mut_ptr().cast();
         head.msg_controllen = unsafe { libc::CMSG_SPACE(size) } as _;
         // SAFETY: `control` has room for the head and `MAX_SENT` descriptors.
@@ -112,7 +175,7 @@ pub fn receive<T: Message>(socket: BorrowedFd) -> io::Result<(Option<T>, Vec<Own
     let mut head: libc::msghdr = unsafe { std::mem::zeroed() };
     (head.msg_iov, head.msg_iovlen) = (&mut part, 1);
     head.msg_control = control.as_mut_ptr().cast();
-    head.msg_controllen = std::mem::size_of_val(&control) as _;
+    head.msg_controllen = size_of_val(&control) as _;
     // With `MSG_TRUNC`, the result is the real length of a message that is too long.
     let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_TRUNC;
     let length = again(|| unsafe { libc::recvmsg(socket.as_raw_fd(), &mut head, flags) })?;
@@ -144,7 +207,7 @@ pub fn limit(socket: BorrowedFd, time: std::time::Duration) -> io::Result<()> {
         tv_usec: time.subsec_micros() as _,
     };
     for option in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-        let size = std::mem::size_of_val(&limit) as libc::socklen_t;
+        let size = size_of_val(&limit) as libc::socklen_t;
         let address = (&limit as *const libc::timeval).cast();
         if unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, address, size) }
             != 0
@@ -245,23 +308,40 @@ impl Drop for Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Done, Request};
-    use std::{fs::File, io::Write as _, os::fd::AsFd as _};
+    use crate::Done;
+    use std::{fs::File, os::fd::AsFd as _};
 
     #[test]
     fn the_server_process_can_send_no_descriptor() {
-        let ([taken, answers], [asked, answered]) = link().unwrap();
+        let ([_, _, answers], [_, _, answered]) = link().unwrap();
         let null = File::open("/dev/null").unwrap();
         let flags = libc::MSG_DONTWAIT;
-        for way in [&answered, &asked] {
-            assert!(send(way.as_fd(), &Request::default(), &[null.as_fd()], flags).is_err());
-        }
+        assert!(send(answered.as_fd(), &Request::default(), &[null.as_fd()], flags).is_err());
         send(answers.as_fd(), &Done { serial: 7, ..Default::default() }, &[null.as_fd()], flags).unwrap();
         let (answer, descriptors) = receive::<Done>(answered.as_fd()).unwrap();
         assert_eq!((answer.unwrap().serial, descriptors.len()), (7, 1));
-        // Nobody takes the requests: that is an error, and nothing waits.
-        let mut asked = File::from(asked);
-        while asked.write(Request::default().bytes()).is_ok() {}
-        drop(taken);
+    }
+
+    #[test]
+    fn a_request_is_read_whole_or_not_at_all() {
+        let ([requests, ..], [of_the_partner, ..]) = link().unwrap();
+        let (slot, partner) = (Slot::new(requests).unwrap(), Slot::of_the_partner(of_the_partner).unwrap());
+        assert!(slot.get().is_none());
+        let writer = std::thread::spawn(move || {
+            for serial in 1..=200_000 {
+                partner.put(&Request { code: serial, a: serial, b: serial, serial, mark: serial.into() });
+            }
+        });
+        let mut last = 0;
+        while last < 200_000 {
+            if let Some(request) = slot.get() {
+                assert!(request.serial >= last);
+                last = request.serial;
+                assert_eq!((request.code, request.a, request.b, request.mark), (last, last, last, last.into()));
+            }
+        }
+        writer.join().unwrap();
+        // Anything else could shrink while it is read.
+        assert!(Slot::new(File::open("/dev/zero").unwrap().into()).is_err());
     }
 }

@@ -1,6 +1,7 @@
 //! How long the owner needs while strangers flood the listener over real sockets.
 //!
 //! The whole flood runs in this process, so it competes with the listener for the same processors.
+//! On Linux the connections go through the same thread as in the root service.
 //! The strangers have thousands of addresses in 127.0.0.0/8 and the owner another one at every attempt.
 //! Or they all share one with him, as behind the same router. Then his viewer has a ticket.
 
@@ -15,7 +16,7 @@ use hbb_common::{
     tcp::FramedStream,
     tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
-        net::{TcpListener, TcpSocket, TcpStream},
+        net::{TcpSocket, TcpStream},
     },
 };
 use std::{
@@ -241,6 +242,15 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
             let strangers = Arc::clone(&strangers);
             async move { strangers.grant_turns().await }
         });
+        #[cfg(target_os = "linux")]
+        let (_service, listener) = {
+            let _runtime = served.enter();
+            let listener = listener.into_std().unwrap();
+            let (service, passed) = crate::platform::linux::connections::tests::serve(listener);
+            (service, super::super::PublicPort::Service(passed))
+        };
+        #[cfg(not(target_os = "linux"))]
+        let listener = super::super::PublicPort::Listener(listener);
         served.spawn(serve(
             listener,
             Arc::clone(&strangers),
@@ -287,7 +297,11 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
 }
 
 /// Does what the accept loop of the product does, up to the session.
-async fn serve(listener: TcpListener, strangers: Arc<Strangers>, accepted: Arc<AtomicU64>) {
+async fn serve(
+    listener: super::super::PublicPort,
+    strangers: Arc<Strangers>,
+    accepted: Arc<AtomicU64>,
+) {
     while let Ok(connection) = listener.accept().await {
         super::super::take_connections(
             &listener,

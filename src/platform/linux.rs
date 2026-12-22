@@ -1,5 +1,8 @@
 use super::{CursorData, ResultType};
+pub(crate) mod connections;
+mod descriptors;
 mod native_context;
+mod public_port;
 mod service_child;
 mod gnome_displays;
 mod monitor;
@@ -15,9 +18,12 @@ mod x11_cursor;
 pub(crate) mod wayland;
 mod wishes;
 use desktop::Desktop;
+use public_port::PublicPort;
 use service_child::ServiceChild;
+pub(crate) use connections::Passed;
 pub use screen::{inherited_links, take_links};
-pub use wishes::ask_restart;
+pub use systemd::stored_port;
+pub use wishes::{ask_restart, forget_restart};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -66,6 +72,10 @@ struct ActiveUserLookupCache {
     username: String,
 }
 
+/// Far shorter than `WatchdogSec` in the unit.
+const SERVICE_SIGN_OF_LIFE_INTERVAL: Duration = Duration::from_secs(30);
+/// So long there may be no desktop and no login screen before root serves without one.
+const WITHOUT_DESKTOP_LIMIT: Duration = Duration::from_secs(30);
 const SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_CHILD_FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_IPC_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -766,9 +776,11 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
-fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
-    let principal = selected_service_child_principal(desktop)?
-        .ok_or_else(|| anyhow!("Cannot start a service child without a selected desktop"))?;
+fn try_start_server_(
+    desktop: &Desktop,
+    principal: ServiceChildPrincipal,
+    public_port: &PublicPort,
+) -> ResultType<Arc<ServiceChild>> {
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
         .map_err(|_| anyhow!("Service supervisor pid does not fit pid_t"))?;
     let credentials = match principal {
@@ -814,8 +826,8 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
-    let own_end = wishes::begin()?;
-    wishes::pass_own_end(&mut command, &own_end);
+    let own_ends = wishes::begin()?;
+    own_ends.pass(&mut command);
     let screen = if desktop.is_wayland() {
         let links = screen::begin(&desktop.sid)?;
         links.pass(&mut command);
@@ -827,13 +839,26 @@ fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
     let child = ServiceChild::launch(
         &mut command,
         crate::direct_service::guesses::server_secret(),
+        public_port.door.state(),
         crate::ipc::read_linux_service_child_state,
     );
-    drop((own_end, screen));
-    if child.is_err() {
-        screen::end();
+    drop((own_ends, screen));
+    match &child {
+        Ok(child) => public_port.serve_with(child),
+        Err(_) => {
+            wishes::end();
+            screen::end();
+        }
     }
     child
+}
+
+/// Whether this is the child that the service starts when there is no desktop.
+pub fn serves_without_desktop() -> bool {
+    let is_empty = |name| std::env::var_os(name).map_or(true, |value| value.is_empty());
+    crate::common::is_service_owned_server_process()
+        && is_empty("DISPLAY")
+        && is_empty("WAYLAND_DISPLAY")
 }
 
 /// The first step of a server child, while it is still root: give root up, close itself to the other
@@ -846,8 +871,16 @@ pub fn become_server_child() -> ResultType<()> {
     Ok(())
 }
 
-fn start_server(desktop: &Desktop, server: &mut Option<Arc<ServiceChild>>) {
-    match try_start_server_(desktop) {
+fn start_server(
+    desktop: &Desktop,
+    principal: ServiceChildPrincipal,
+    server: &mut Option<Arc<ServiceChild>>,
+    public_port: &PublicPort,
+) {
+    if service_child::stuck_children() >= service_child::MOST_STUCK {
+        return;
+    }
+    match try_start_server_(desktop, principal, public_port) {
         Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
@@ -873,8 +906,10 @@ fn stop_server(server: &mut Option<Arc<ServiceChild>>) -> ResultType<()> {
     stop_server_within(server, SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT)
 }
 
-/// End the child and wait for its exit. Without that exit it stays in `server`, and no other child
-/// is started beside it.
+/// End the child and wait for its exit. While it ends, connections wait for the next one.
+///
+/// Not even SIGKILL ends a child that waits inside of the kernel, for example for a network folder
+/// or a graphics driver. It never runs again, so the next one starts beside it.
 fn stop_server_within(
     server: &mut Option<Arc<ServiceChild>>,
     graceful: Duration,
@@ -882,15 +917,17 @@ fn stop_server_within(
     let Some(child) = server.as_ref() else {
         return Ok(());
     };
+    child.connections.close();
     child.signal(hbb_common::libc::SIGTERM)?;
     if !wait_child_exit(child, graceful)? {
         log::warn!("--server child {} did not exit after SIGTERM", child.id());
         child.signal(hbb_common::libc::SIGKILL)?;
         if !wait_child_exit(child, SERVICE_CHILD_FORCED_STOP_TIMEOUT)? {
-            bail!("--server child {} did not exit after SIGKILL", child.id());
+            service_child::leave_stuck(child);
         }
     }
     *server = None;
+    wishes::end();
     screen::end();
     Ok(())
 }
@@ -970,6 +1007,7 @@ fn should_start_server(
         };
         log::info!("--server child {} exited with {status}", child.id());
         *server = None;
+        wishes::end();
         screen::end();
     }
     Ok(true)
@@ -1070,6 +1108,11 @@ pub fn start_os_service() -> ResultType<()> {
     .map_err(|err| anyhow!("Failed to install Linux service shutdown handlers: {err}"))?;
 
     let _lease = acquire_service_lease()?;
+    // Before any program is started, which would inherit it.
+    let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
+        log::warn!("The public port that systemd has kept is of no use: {err}");
+        None
+    });
 
     let (ipc_startup_tx, ipc_startup_rx) = mpsc::sync_channel(1);
     let mut ipc_thread = Some(
@@ -1108,8 +1151,14 @@ pub fn start_os_service() -> ResultType<()> {
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut monitor = monitor::Monitor::new();
+    let mut public_port = PublicPort::new(stored_port)
+        .map_err(|err| anyhow!("Failed to start the reception: {err}"))?;
+    let mut without_desktop = None;
+    let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
+            // The programs of other accounts start only after this, and cannot take the port.
+            public_port.look_after(None, &mut notification);
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }
@@ -1118,11 +1167,37 @@ pub fn start_os_service() -> ResultType<()> {
             if !running.load(Ordering::SeqCst) {
                 break;
             }
+            if Instant::now() >= next_sign_of_life {
+                next_sign_of_life = Instant::now() + SERVICE_SIGN_OF_LIFE_INTERVAL;
+                if let Err(err) = notification.alive() {
+                    log::debug!("systemd took no sign of life: {err}");
+                }
+                service_child::stuck_children();
+            }
             desktop.refresh();
             update_active_user_lookup_cache(&desktop);
+            let child = user_server.as_deref().or(server.as_deref());
+            if public_port.look_after(child, &mut notification) {
+                stop_server(&mut user_server)?;
+                stop_server(&mut server)?;
+            }
 
-            match selected_service_child_principal(&desktop)? {
-                Some(ServiceChildPrincipal::RootService) => {
+            // A login screen that fails after an update of a driver leaves only a text prompt. Then
+            // the owner needs the terminal and his files, and these work without a desktop.
+            let principal = match selected_service_child_principal(&desktop)? {
+                None if without_desktop.get_or_insert_with(Instant::now).elapsed()
+                    >= WITHOUT_DESKTOP_LIMIT =>
+                {
+                    Some(ServiceChildPrincipal::RootService)
+                }
+                None => None,
+                principal => {
+                    without_desktop = None;
+                    principal
+                }
+            };
+            match principal {
+                Some(principal @ ServiceChildPrincipal::RootService) => {
                     // try kill subprocess "--server"
                     stop_server(&mut user_server)?;
                     // try start subprocess "--server"
@@ -1134,10 +1209,10 @@ pub fn start_os_service() -> ResultType<()> {
                         &desktop,
                         &mut server,
                     )? {
-                        start_server(&desktop, &mut server);
+                        start_server(&desktop, principal, &mut server, &public_port);
                     }
                 }
-                Some(ServiceChildPrincipal::ActiveDesktopUser) => {
+                Some(principal @ ServiceChildPrincipal::ActiveDesktopUser) => {
                     // try kill subprocess "--server"
                     stop_server(&mut server)?;
 
@@ -1151,7 +1226,7 @@ pub fn start_os_service() -> ResultType<()> {
                         &desktop,
                         &mut user_server,
                     )? {
-                        start_server(&desktop, &mut user_server);
+                        start_server(&desktop, principal, &mut user_server, &public_port);
                     }
                 }
                 None => {
@@ -1161,7 +1236,6 @@ pub fn start_os_service() -> ResultType<()> {
             }
 
             screen::keep();
-            wishes::read();
             monitor.keep_one(desktop.is_wayland() && wishes::is_watched());
             if wishes::takes_restart() {
                 std::thread::spawn(wishes::restart);

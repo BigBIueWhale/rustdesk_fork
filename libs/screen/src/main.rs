@@ -1,5 +1,5 @@
 //! `rustdesk-screen test`: see `trial.rs`.
-//! `rustdesk-screen picture|input SESSION VT SERVICE`, `rustdesk-screen convert CARD`: these are started by RustDesk.
+//! `rustdesk-screen picture|input SESSION VT SERVICE NUMBER`, `rustdesk-screen convert CARD`: these are started by RustDesk.
 //!
 //! The service starts it twice beside the server process of a Wayland desktop. The kernel shows
 //! displayed buffers and takes typing only from root, and GNOME refuses its own interfaces to everybody
@@ -29,7 +29,7 @@ use rustdesk_screen::{
     Converted, Displays, Done, Picture, Request, DARK, NOT_SHOWN, OK, REFUSED, SAME,
 };
 use session::Session;
-use socket::{receive, send, Received};
+use socket::{send, Received, Requests};
 use std::{
     fs::File,
     io,
@@ -61,10 +61,10 @@ trait Work {
     fn look(&mut self) -> io::Result<Option<Duration>>;
 }
 
-fn serve(mut work: impl Work) -> io::Result<()> {
+fn serve(mut requests: Requests, mut work: impl Work) -> io::Result<()> {
     let mut look_again: Option<Instant> = None;
     loop {
-        match receive(look_again)? {
+        match requests.receive(look_again)? {
             Received::Request(request) => work.answer(&request)?,
             Received::TimeIsUp => {}
             Received::End => return Ok(()),
@@ -320,16 +320,16 @@ fn run() -> io::Result<()> {
     }
     match &arguments[..] {
         ["test"] => return trial::run(),
-        ["look", a, b, c, d] => return trial::look([a, b, c, d]),
+        ["look", numbers @ ..] => return trial::look(numbers),
         _ => {}
     }
-    let [part, id, vt, service] = arguments[..] else {
+    let [part, id, vt, service, requests] = arguments[..] else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "to test this computer, start it as: sudo rustdesk-screen test",
         ));
     };
-    socket::check()?;
+    let requests = Requests::new(requests)?;
     let session = Session::new(id, vt)?;
     let service: libc::pid_t = service.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
     match part {
@@ -341,7 +341,7 @@ fn run() -> io::Result<()> {
             groups.sort_unstable();
             groups.dedup();
             rights::give_up(service, &groups, rights::CAP_SYS_ADMIN, &kernel::OF_CARDS)?;
-            serve(Pictures {
+            serve(requests, Pictures {
                 session,
                 cards: Default::default(),
                 try_unknown: Instant::now(),
@@ -353,7 +353,7 @@ fn run() -> io::Result<()> {
             })?;
             let consoles = File::options().write(true).open("/dev/tty0").ok();
             rights::give_up(service, &[], rights::CAP_SYS_TTY_CONFIG, &kernel::OF_INPUT)?;
-            serve(Typing {
+            serve(requests, Typing {
                 session,
                 input,
                 consoles,

@@ -761,11 +761,6 @@ async fn own_controlled_server_lifecycle(
             }
         })
     });
-    // It is ok to run xdesktop manager when the headless function is not allowed.
-    #[cfg(target_os = "linux")]
-    if direct_listener.is_some() && crate::is_server() {
-        crate::platform::linux_desktop_manager::start_xdesktop();
-    }
 
     let event = tokio::select! {
         biased;
@@ -899,11 +894,6 @@ pub async fn start_direct_only(
             )
             .await;
         });
-        // It is ok to run xdesktop manager when the headless function is not allowed.
-        #[cfg(target_os = "linux")]
-        if crate::is_server() {
-            crate::platform::linux_desktop_manager::start_xdesktop();
-        }
         #[cfg(target_os = "ios")]
         let _direct_listener = direct_listener;
         #[cfg(target_os = "android")]

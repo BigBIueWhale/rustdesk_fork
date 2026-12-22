@@ -3,15 +3,7 @@ use crate::client::{
     LOGIN_MSG_DESKTOP_NO_DESKTOP, LOGIN_MSG_DESKTOP_SESSION_NOT_READY,
     LOGIN_MSG_DESKTOP_XORG_NOT_FOUND,
 };
-use hbb_common::{log, tokio::time};
-use std::{
-    ffi::OsStr,
-    path::Path,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-};
+use std::{ffi::OsStr, path::Path};
 
 // R-X14 / R-S18 (Appendix C #17): the os_login -> PAM desktop-session-start is EXCISED. Upstream let a
 // network peer's LoginRequest.os_login{username,password} drive a real PAM credential check + session
@@ -25,11 +17,6 @@ use std::{
 // capture-session lookup the controlled side needs (R-S14) — which never checks a peer credential and
 // never spawns anything. The peer's os_login is ignored.
 
-lazy_static::lazy_static! {
-    static ref DESKTOP_RUNNING: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-    static ref DESKTOP_MANAGER: Arc<Mutex<Option<DesktopManager>>> = Arc::new(Mutex::new(None));
-}
-
 const XORG_CANDIDATE_PATHS: [&str; 5] = [
     "/usr/libexec/Xorg",
     "/usr/lib/xorg/Xorg",
@@ -38,32 +25,6 @@ const XORG_CANDIDATE_PATHS: [&str; 5] = [
     "/usr/bin/Xorg",
 ];
 const XSESSIONS_DIR: &str = "/usr/share/xsessions";
-
-#[derive(Debug)]
-struct DesktopManager {
-    seat0_username: String,
-}
-
-pub fn start_xdesktop() {
-    debug_assert!(crate::is_server());
-    std::thread::spawn(|| {
-        *DESKTOP_MANAGER.lock().unwrap() = Some(DesktopManager::new());
-
-        let interval = time::Duration::from_millis(super::SERVICE_INTERVAL);
-        DESKTOP_RUNNING.store(true, Ordering::SeqCst);
-        // R-X14: no child X session is ever spawned, so this thread only holds the seat0-discovery
-        // manager alive until stop_xdesktop() clears it (no child to monitor).
-        while DESKTOP_RUNNING.load(Ordering::SeqCst) {
-            std::thread::sleep(interval);
-        }
-        log::info!("xdesktop discovery thread exit");
-    });
-}
-
-pub fn stop_xdesktop() {
-    DESKTOP_RUNNING.store(false, Ordering::SeqCst);
-    *DESKTOP_MANAGER.lock().unwrap() = None;
-}
 
 fn detect_headless() -> Option<&'static str> {
     if find_xorg_path().is_none() {
@@ -123,43 +84,18 @@ pub fn try_start_desktop(_username: &str, _passsword: &str) -> String {
     .to_owned()
 }
 
-#[inline]
+/// Asks logind. Nobody does this as long as `allow-linux-headless` is pinned off.
 pub fn is_headless() -> bool {
-    DESKTOP_MANAGER
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map_or(false, |manager| {
-            manager.get_supported_display_seat0_username().is_none()
-        })
+    get_username().is_empty()
 }
 
 pub fn get_username() -> String {
-    match &*DESKTOP_MANAGER.lock().unwrap() {
-        Some(manager) => manager
-            .get_supported_display_seat0_username()
-            .unwrap_or_default(),
-        None => "".to_owned(),
+    // The session and the name of its user.
+    let mut values = get_values_of_seat0(&[0, 2]);
+    if values[0].is_empty() {
+        return String::new();
     }
-}
-
-impl DesktopManager {
-    pub fn new() -> Self {
-        let mut seat0_username = "".to_owned();
-        let seat0_values = get_values_of_seat0(&[0, 2]);
-        if !seat0_values[0].is_empty() {
-            seat0_username = seat0_values[1].clone();
-        }
-        Self { seat0_username }
-    }
-
-    fn get_supported_display_seat0_username(&self) -> Option<String> {
-        if self.seat0_username.is_empty() {
-            None
-        } else {
-            Some(self.seat0_username.clone())
-        }
-    }
+    values.swap_remove(1)
 }
 
 #[cfg(test)]

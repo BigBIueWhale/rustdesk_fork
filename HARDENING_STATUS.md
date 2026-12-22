@@ -736,7 +736,13 @@ measured.
   ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
+- The Debian package names every library that its files load. The names exist in Ubuntu 22.04, 24.04 and 26.04 and in Debian 12
+  and 13 (compared with their package lists), and the build refuses a package that lacks one. The program needs glibc 2.27.
+- The Windows program needs nothing that Windows 10 and 11 do not have: the Visual C++ runtime is linked in (read from the files of
+  a build). The build refuses files that need it. The editions "N" have no camera until Media Foundation is installed.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
+- Each package has the licences of everything in it, in Rust, Dart, C, C++, Java and Kotlin, in one compressed file, and the About page
+  shows them. The build collects them from the sources that it compiles, and stops when a library has none.
 - Package versions grow with each release, so updates install and older ones are refused.
 
 **Open.**

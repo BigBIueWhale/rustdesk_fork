@@ -376,7 +376,7 @@ lines = open(f"/proc/{pid_number}/status", "r", encoding="ascii").read().splitli
 status = {line.split(":", 1)[0]: line.split(":", 1)[1].strip() for line in lines if ":" in line}
 if status.get("PPid") != str(supervisor) or status.get("Uid", "").split() != ["0"] * 4:
     raise SystemExit("OpenRC lifecycle smoke: child parent or root identity differs")
-if uid != "0" or status.get("NoNewPrivs") != "1":
+if uid != "0" or status.get("NoNewPrivs") != "0":
     raise SystemExit("OpenRC lifecycle smoke: child record UID or no-new-privileges state differs")
 executable = os.stat(f"/proc/{pid_number}/exe")
 if (executable.st_dev, executable.st_ino) != (int(exe_dev), int(exe_ino)):

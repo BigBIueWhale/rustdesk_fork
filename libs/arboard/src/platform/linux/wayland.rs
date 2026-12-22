@@ -9,7 +9,7 @@ use std::{
 use wl_clipboard_rs::{
 	copy::{self, Error as CopyError, MimeSource, MimeType, Options, Source},
 	paste::{self, get_contents, Error as PasteError, Seat},
-	utils::is_primary_selection_supported,
+	utils::{is_primary_selection_supported, PrimarySelectionCheckError},
 };
 
 use super::encode_as_png;
@@ -116,10 +116,16 @@ impl Clipboard {
 	#[allow(clippy::unnecessary_wraps)]
 	pub(crate) fn new() -> Result<Self, Error> {
 		// Check if it's possible to communicate with the wayland compositor
-		if let Err(e) = is_primary_selection_supported() {
-			return Err(into_unknown("failed to check is_primary_selection_supported", e));
+		match is_primary_selection_supported() {
+			Ok(_) => Ok(Self {}),
+			Err(e @ PrimarySelectionCheckError::WaylandCommunication(_)) => {
+				Err(into_unknown("the desktop does not answer", e))
+			}
+			Err(e) => {
+				log::debug!("No clipboard on Wayland: {e}");
+				Err(Error::ClipboardNotSupported)
+			}
 		}
-		Ok(Self {})
 	}
 
 	fn set_source(

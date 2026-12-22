@@ -130,6 +130,8 @@ impl Clipboard {
 						trace!("Successfully initialized the Wayland data control clipboard.");
 						return Ok(Self::WlDataControl(clipboard));
 					}
+					// It may only be slow, and another try finds it.
+					Err(e @ Error::Unknown { .. }) => return Err(e),
 					Err(e) => warn!(
 						"Tried to initialize the wayland data control protocol clipboard, but failed. Falling back to the X11 clipboard protocol. The error was: {}",
 						e

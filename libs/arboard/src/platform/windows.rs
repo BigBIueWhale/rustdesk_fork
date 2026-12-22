@@ -495,7 +495,7 @@ impl<'clipboard> Get<'clipboard> {
 	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		let _clipboard_assertion = self.clipboard?;
 
-		item::read_formats(mark, formats, |format, room| match format {
+		item::read_formats(Room::new(), mark, formats, |format, room| match format {
 			ClipboardFormat::Text => Self::text_(room).map(ClipboardData::Text),
 			ClipboardFormat::Rtf => Self::rtf_(room).map(ClipboardData::Rtf),
 			ClipboardFormat::Html => Self::html_(room).map(ClipboardData::Html),

@@ -16,15 +16,15 @@ use x11rb::{
 	NONE,
 };
 
-/// How long the owner may take to answer. It can need seconds to produce an image.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
-
 /// How long the owner may pause between two parts of a transfer.
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How much of a property is requested at once, in the protocol's units of four bytes. A property
 /// can be far larger than the limit, and the X11 library allocates whatever the server returns.
 const REQUEST_LONGS: u32 = 256 * 1024;
+
+/// `AnyPropertyType` of the protocol.
+const ANY_TYPE: Atom = 0;
 
 pub(super) enum Event {
 	/// The owner has written the selection, or its announcement, to the property.
@@ -61,21 +61,21 @@ enum Part {
 	Absent,
 }
 
-/// Receives the answer to one `ConvertSelection` request.
+/// Receives the answer to one `ConvertSelection` request, whose property has one of these types.
 pub(super) fn receive(
 	link: &mut impl Link,
-	target: Atom,
+	types: &[Atom],
 	incr: Atom,
 	room: Room,
 ) -> Result<Vec<u8>, Error> {
 	let mut data = Vec::new();
 	let mut in_parts = false;
-	let mut wait_until = room.deadline.min(link.now() + ANSWER_TIMEOUT);
+	let mut wait_until = room.deadline.min(link.now() + room.answer_timeout);
 	while link.now() < wait_until {
 		match (link.event()?, in_parts) {
 			(Some(Event::Refused), false) => return Err(Error::ContentNotAvailable),
 			(Some(Event::Answered), false) => {
-				match read_property(link, target, incr, in_parts, &mut data, room)? {
+				match read_property(link, types, incr, in_parts, &mut data, room)? {
 					Part::Data(_) => return Ok(finish(data)),
 					Part::Announcement => {
 						in_parts = true;
@@ -85,7 +85,7 @@ pub(super) fn receive(
 				}
 			}
 			(Some(Event::Written), true) => {
-				match read_property(link, target, incr, in_parts, &mut data, room)? {
+				match read_property(link, types, incr, in_parts, &mut data, room)? {
 					// An empty part ends the transfer.
 					Part::Data(0) => return Ok(finish(data)),
 					Part::Data(_) => wait_until = room.deadline.min(link.now() + PAUSE_TIMEOUT),
@@ -104,25 +104,29 @@ pub(super) fn receive(
 /// end, which tells the owner that it may write the next part.
 fn read_property(
 	link: &mut impl Link,
-	target: Atom,
+	types: &[Atom],
 	incr: Atom,
 	in_parts: bool,
 	data: &mut Vec<u8>,
 	room: Room,
 ) -> Result<Part, Error> {
 	let start = data.len();
+	let expected_type = match types {
+		[only] => *only,
+		_ => ANY_TYPE,
+	};
 	loop {
 		if link.now() >= room.deadline {
 			return Err(Error::OwnerNotResponding);
 		}
 		let received = data.len() - start;
-		let reply = link.get_property(target, (received / 4) as u32, REQUEST_LONGS)?;
+		let reply = link.get_property(expected_type, (received / 4) as u32, REQUEST_LONGS)?;
 		let remaining = reply.bytes_after as usize;
 		if reply.type_ == NONE && received == 0 {
 			return Ok(Part::Absent);
 		}
 		if reply.type_ == incr && received == 0 && !in_parts {
-			// The type did not match, so nothing was deleted. The value is a lower bound of the size.
+			// If the type did not match, nothing was deleted yet. The value is a lower bound of the size.
 			let reply = link.get_property(incr, 0, 1)?;
 			let announced = reply.value32().and_then(|mut values| values.next()).unwrap_or(0);
 			if announced as usize > room.bytes {
@@ -131,7 +135,7 @@ fn read_property(
 			return Ok(Part::Announcement);
 		}
 		// Some owners do not set the type of the empty part that ends the transfer.
-		if reply.type_ != target && !(in_parts && received == 0 && remaining == 0) {
+		if !types.contains(&reply.type_) && !(in_parts && received == 0 && remaining == 0) {
 			return Err(into_unknown("incorrect type received from clipboard", reply.type_));
 		}
 		// `remaining` refuses a large property before more of it is requested.
@@ -193,8 +197,8 @@ mod tests {
 		}
 
 		fn receive(&mut self, bytes: usize) -> Result<Vec<u8>, Error> {
-			let room = Room { bytes, deadline: self.started + Duration::from_secs(10) };
-			receive(self, TARGET, INCR, room)
+			let deadline = self.started + Duration::from_secs(10);
+			receive(self, &[TARGET], INCR, Room { bytes, deadline, ..Room::new() })
 		}
 
 		fn elapsed(&self) -> Duration {
@@ -246,7 +250,7 @@ mod tests {
 			let Some((kind, value)) = &self.property else {
 				return Ok(reply(NONE, 0, Vec::new()));
 			};
-			if *kind != expected_type {
+			if expected_type != ANY_TYPE && *kind != expected_type {
 				return Ok(reply(*kind, value.len(), Vec::new()));
 			}
 			let start = long_offset as usize * 4;
@@ -344,7 +348,7 @@ mod tests {
 		// It never answers.
 		let mut server = Server::new(|_| None);
 		assert!(matches!(server.receive(MIB), Err(Error::OwnerNotResponding)));
-		assert!(server.elapsed() <= ANSWER_TIMEOUT);
+		assert!(server.elapsed() <= Room::new().answer_timeout);
 
 		// It stops half way. What has arrived is not taken for the whole.
 		let part = || Step::Write(TARGET, pattern(1000), 1);
@@ -368,7 +372,7 @@ mod tests {
 		// It keeps the reader busy with events.
 		let mut server = Server::new(|_| Some(Step::Write(TARGET, vec![0], 1)));
 		assert!(server.receive(MIB).is_err());
-		assert!(server.elapsed() <= ANSWER_TIMEOUT);
+		assert!(server.elapsed() <= Room::new().answer_timeout);
 	}
 
 	#[test]

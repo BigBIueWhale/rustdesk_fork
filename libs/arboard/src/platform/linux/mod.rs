@@ -199,10 +199,10 @@ impl<'clipboard> Get<'clipboard> {
 		formats: &[ClipboardFormat],
 	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_formats(mark, formats, self.selection),
+			Clipboard::X11(clipboard) => clipboard.get_formats(Room::new(), mark, formats, self.selection),
 			#[cfg(feature = "wayland-data-control")]
 			Clipboard::WlDataControl(clipboard) => {
-				clipboard.get_formats(mark, formats, self.selection)
+				clipboard.get_formats(Room::new(), mark, formats, self.selection)
 			}
 		}
 	}

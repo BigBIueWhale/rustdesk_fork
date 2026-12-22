@@ -32,7 +32,7 @@ use x11rb::{
 	protocol::{
 		xproto::{
 			Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GetPropertyReply, PropMode,
-			Property, SelectionNotifyEvent, SelectionRequestEvent, Time, WindowClass,
+			Property, SelectionNotifyEvent, SelectionRequestEvent, Time, Window, WindowClass,
 			SELECTION_NOTIFY_EVENT,
 		},
 		Event,
@@ -219,9 +219,11 @@ impl transfer::Link for Receiver<'_> {
 			return Ok(None);
 		};
 		Ok(Some(match event {
-			// Another target is a late answer to an earlier request.
+			// Another target is a late answer to an earlier request. SDL2 names none when it refuses.
 			Event::SelectionNotify(event)
-				if event.target == self.target && self.inner.kind_of(event.selection).is_some() =>
+				if self.inner.kind_of(event.selection).is_some()
+					&& (event.target == self.target
+						|| (event.target == NONE && event.property == NONE)) =>
 			{
 				// According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
 				// the property is NONE if the conversion failed.
@@ -417,7 +419,27 @@ impl Inner {
 		trace!("Finished `convert_selection`");
 
 		let mut link = Receiver { inner: self, context: reader, target: target_format };
-		transfer::receive(&mut link, target_format, self.atoms.INCR, room)
+		let types = [target_format, AtomEnum::ATOM.into()];
+		let types = if target_format == self.atoms.TARGETS { &types[..] } else { &types[..1] };
+		transfer::receive(&mut link, types, self.atoms.INCR, room)
+	}
+
+	/// Whether the owner may have a format. Every owner has to list its formats (ICCCM, 2.6.2), so a
+	/// list without this one is a certain no.
+	fn may_have(&self, format: Atom, selection: LinuxClipboardKind, room: Room) -> Result<bool> {
+		if self.is_owner(selection)? {
+			return Ok(true);
+		}
+		// No program has 16,384 formats.
+		let room = Room { bytes: 64 * 1024, ..room };
+		let list = match self.read(&[self.atoms.TARGETS], selection, room) {
+			Ok(list) => list.bytes,
+			Err(Error::OwnerNotResponding) => return Err(Error::OwnerNotResponding),
+			Err(_) => return Ok(true),
+		};
+		let lists = |atom: Atom| list.chunks_exact(4).any(|bytes| bytes == atom.to_ne_bytes());
+		// Some programs answer a request for any format with what they have, which is no list.
+		Ok(!lists(self.atoms.TARGETS) || lists(format))
 	}
 
 	fn atom_of(&self, selection: LinuxClipboardKind) -> Atom {
@@ -446,16 +468,18 @@ impl Inner {
 	}
 
 	fn is_owner(&self, selection: LinuxClipboardKind) -> Result<bool> {
-		let current = self
+		Ok(self.owner(selection)? == self.server.win_id)
+	}
+
+	fn owner(&self, selection: LinuxClipboardKind) -> Result<Window> {
+		let reply = self
 			.server
 			.conn
 			.get_selection_owner(self.atom_of(selection))
 			.map_err(|e| into_unknown("failed to get selection owner", e))?
 			.reply()
-			.map_err(|e| into_unknown("failed to reply if is owner", e))?
-			.owner;
-
-		Ok(current == self.server.win_id)
+			.map_err(|e| into_unknown("failed to reply if is owner", e))?;
+		Ok(reply.owner)
 	}
 
 	fn atom_name(&self, atom: x11rb::protocol::xproto::Atom) -> Result<String> {
@@ -981,17 +1005,20 @@ impl Clipboard {
 		selection: LinuxClipboardKind,
 		room: Room,
 	) -> Result<Vec<u8>, Error> {
-		let atom = self
+		let formats = [self.special_atom(format_name)?];
+		self.inner.read(&formats, selection, room).map(|data| data.bytes)
+	}
+
+	fn special_atom(&self, format_name: &str) -> Result<Atom> {
+		let reply = self
 			.inner
 			.server
 			.conn
 			.intern_atom(false, format_name.as_bytes())
 			.map_err(|e| into_unknown("failed to get atom identifier", e))?
 			.reply()
-			.map_err(|e| into_unknown("failed to reply", e))?
-			.atom;
-		let formats = [atom];
-		self.inner.read(&formats, selection, room).map(|data| data.bytes)
+			.map_err(|e| into_unknown("failed to reply", e))?;
+		Ok(reply.atom)
 	}
 
 	pub(crate) fn set_special(
@@ -1006,26 +1033,26 @@ impl Clipboard {
 	}
 
 	fn special_to_clip_data(&self, format_name: &str, data: &[u8]) -> Result<ClipboardDataX11> {
-		let atom = self
-			.inner
-			.server
-			.conn
-			.intern_atom(false, format_name.as_bytes())
-			.map_err(|e| into_unknown("failed to get atom identifier", e))?
-			.reply()
-			.map_err(|e| into_unknown("failed to reply", e))?
-			.atom;
-		Ok(ClipboardDataX11 { bytes: data.to_vec(), format: atom })
+		Ok(ClipboardDataX11 { bytes: data.to_vec(), format: self.special_atom(format_name)? })
 	}
 
 	pub(crate) fn get_formats(
 		&self,
+		room: Room,
 		mark: Option<Mark>,
 		formats: &[ClipboardFormat],
 		selection: LinuxClipboardKind,
 	) -> Result<Option<Vec<ClipboardData>>, Error> {
+		let owner = self.inner.owner(selection)?;
+		let asked = match mark {
+			Some(mark) => {
+				let atom = self.special_atom(mark.name)?;
+				self.inner.may_have(atom, selection, room.patient())?.then_some(mark)
+			}
+			None => None,
+		};
 		let mut png = Png::default();
-		item::read_formats(mark, formats, |format, room| match format {
+		let items = item::read_formats(room, asked, formats, |format, room| match format {
 			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
 			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
 			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
@@ -1047,7 +1074,11 @@ impl Clipboard {
 			ClipboardFormat::Special(name) => self
 				.get_special(name, selection, room)
 				.map(|data| ClipboardData::Special((name.to_string(), data))),
-		})
+		})?;
+		if mark.is_some() && items.is_some() && self.inner.owner(selection)? != owner {
+			return Err(item::changed());
+		}
+		Ok(items)
 	}
 
 	pub(crate) fn set_formats(

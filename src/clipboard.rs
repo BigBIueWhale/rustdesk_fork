@@ -204,6 +204,18 @@ mod reading_order_tests {
     use arboard::ImageData;
 
     #[test]
+    fn only_our_own_mark_makes_a_clipboard_ours() {
+        for side in [ClipboardSide::Host, ClipboardSide::Client] {
+            assert!(side.is_owner(&ClipboardSide::Host.get_owner_data()));
+            assert!(side.is_owner(&ClipboardSide::Client.get_owner_data()));
+            assert!(side.is_owner(&[1, 0, 0, 0]));
+            for foreign in [&b""[..], b"abc", b"a", &[0], &[3], &[1, 1], &[0, 1]] {
+                assert!(!side.is_owner(foreign), "{foreign:?}");
+            }
+        }
+    }
+
+    #[test]
     fn pictures_are_read_last_and_items_are_sent_in_the_usual_order() {
         let read = SUPPORTED_FORMATS.iter().map(|format| match format {
             ClipboardFormat::Text => ClipboardData::Text(String::new()),
@@ -1080,7 +1092,7 @@ pub fn get_current_clipboard_msg(
     let mut multi_clipboards = LAST_MULTI_CLIPBOARDS.lock().unwrap();
     if multi_clipboards.clipboards.is_empty() {
         let mut ctx = ClipboardContext::new().ok()?;
-        *multi_clipboards = match proto::create_multi_clipboards(ctx.get(side, true).ok()?) {
+        *multi_clipboards = match proto::create_multi_clipboards(ctx.get(side, false).ok()?) {
             Ok(clipboards) => clipboards,
             Err(err) => {
                 log::warn!("Clipboard compression failed: {err}");
@@ -1126,11 +1138,10 @@ impl ClipboardSide {
         }
     }
 
+    /// Whether `data` is one of the values above, whichever side set it. Windows may report more bytes
+    /// than were stored, and those are zero. Some programs answer a request for any format with their text.
     fn is_owner(&self, data: &[u8]) -> bool {
-        if data.len() == 0 {
-            return false;
-        }
-        data[0] & 0b11 != 0
+        matches!(data, [0b01 | 0b10, rest @ ..] if rest.iter().all(|byte| *byte == 0))
     }
 }
 

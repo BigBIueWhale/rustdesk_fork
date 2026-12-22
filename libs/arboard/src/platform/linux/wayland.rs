@@ -381,12 +381,13 @@ impl Clipboard {
 
 	pub(crate) fn get_formats(
 		&mut self,
+		room: Room,
 		mark: Option<Mark>,
 		formats: &[ClipboardFormat],
 		selection: LinuxClipboardKind,
 	) -> Result<Option<Vec<ClipboardData>>, Error> {
 		let mut png = Png::default();
-		item::read_formats(mark, formats, |format, room| match format {
+		let items = item::read_formats(room, mark, formats, |format, room| match format {
 			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
 			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
 			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
@@ -408,7 +409,16 @@ impl Clipboard {
 			ClipboardFormat::Special(name) => self
 				.get_special(name, selection, room)
 				.map(|data| ClipboardData::Special((name.to_string(), data))),
-		})
+		})?;
+		// Wayland does not name the owner, but every format is offered by name.
+		if let (Some(mark), Some(_)) = (mark, &items) {
+			match paste::get_mime_types(selection.try_into()?, Seat::Unspecified) {
+				Ok(offered) if offered.contains(mark.name) => return Err(item::changed()),
+				Ok(_) | Err(PasteError::ClipboardEmpty) => {}
+				Err(e) => return Err(into_unknown("failed to list the clipboard's formats", e)),
+			}
+		}
+		Ok(items)
 	}
 
 	pub(crate) fn set_formats(
@@ -473,7 +483,8 @@ mod tests {
 	}
 
 	fn room(bytes: usize, milliseconds: u64) -> Room {
-		Room { bytes, deadline: Instant::now() + Duration::from_millis(milliseconds) }
+		let deadline = Instant::now() + Duration::from_millis(milliseconds);
+		Room { bytes, deadline, ..Room::new() }
 	}
 
 	#[test]

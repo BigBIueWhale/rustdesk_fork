@@ -15,6 +15,10 @@ const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 /// How long one read waits for the program that owns the clipboard, over all formats.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the owner may take to begin with one item. It can need seconds to produce an image.
+#[cfg(target_os = "linux")]
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+
 /// What one item may use of a read.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Room {
@@ -23,12 +27,29 @@ pub(crate) struct Room {
 	/// When the read gives up. Windows and macOS do not let us bound the wait for an owner.
 	#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 	pub(crate) deadline: Instant,
+	/// How long the owner may take to answer, within the deadline.
+	#[cfg(target_os = "linux")]
+	pub(crate) answer_timeout: Duration,
 }
 
 impl Room {
 	/// For a read of a single format.
 	pub(crate) fn new() -> Self {
-		Self { bytes: MAX_READ_BYTES, deadline: Instant::now() + READ_TIMEOUT }
+		Self {
+			bytes: MAX_READ_BYTES,
+			deadline: Instant::now() + READ_TIMEOUT,
+			#[cfg(target_os = "linux")]
+			answer_timeout: ANSWER_TIMEOUT,
+		}
+	}
+
+	/// For what must be known before anything else is read.
+	pub(crate) fn patient(self) -> Self {
+		Self {
+			#[cfg(target_os = "linux")]
+			answer_timeout: READ_TIMEOUT,
+			..self
+		}
 	}
 
 	/// The most bytes that the item may have before it is converted: UTF-16 text can be twice as long
@@ -52,13 +73,13 @@ pub(crate) struct Mark<'a> {
 /// The mark is read before anything else can use up the time. Returns `None` if the clipboard is
 /// ours, and an error if the owner does not say.
 pub(crate) fn read_formats(
+	mut room: Room,
 	mark: Option<Mark<'_>>,
 	formats: &[ClipboardFormat],
 	mut read: impl FnMut(&ClipboardFormat, Room) -> Result<ClipboardData, Error>,
 ) -> Result<Option<Vec<ClipboardData>>, Error> {
-	let mut room = Room::new();
 	if let Some(mark) = mark {
-		match read(&ClipboardFormat::Special(mark.name), room) {
+		match read(&ClipboardFormat::Special(mark.name), room.patient()) {
 			Ok(ClipboardData::Special((_, data))) if (mark.is_ours)(&data) => return Ok(None),
 			Err(error @ (Error::OwnerNotResponding | Error::ClipboardOccupied)) => return Err(error),
 			// Some programs answer a request for any format with what they have.
@@ -117,6 +138,11 @@ fn kept(item: &ClipboardData) -> usize {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn kept_in_list(text: &String) -> usize {
 	text.capacity() + std::mem::size_of::<String>()
+}
+
+/// The items that were read may belong to two clipboards, of which only the first one was checked.
+pub(crate) fn changed() -> Error {
+	Error::Unknown { description: "the clipboard changed while it was read".to_owned() }
 }
 
 pub(crate) fn too_large(bytes: usize) -> Error {
@@ -307,7 +333,7 @@ mod tests {
 	fn read_sizes(sizes: &[usize]) -> Vec<Option<usize>> {
 		let formats = vec![ClipboardFormat::Rtf; sizes.len()];
 		let mut sizes = sizes.iter();
-		let results = read_formats(None, &formats, |_, room| {
+		let results = read_formats(Room::new(), None, &formats, |_, room| {
 			let mut data = Vec::new();
 			let size = *sizes.next().unwrap();
 			append(&mut data, &vec![b'x'; size.min(room.bytes + 1)], room.bytes)?;
@@ -334,7 +360,7 @@ mod tests {
 	#[test]
 	fn memory_is_counted_not_length() {
 		let formats = [ClipboardFormat::Rtf, ClipboardFormat::Html];
-		let results = read_formats(None, &formats, |format, _| match format {
+		let results = read_formats(Room::new(), None, &formats, |format, _| match format {
 			ClipboardFormat::Rtf => Ok(ClipboardData::Rtf(String::with_capacity(MAX_READ_BYTES + 1))),
 			_ => Ok(ClipboardData::Html("kept".to_owned())),
 		});
@@ -348,7 +374,7 @@ mod tests {
 		let mark = Mark { name: "mark", is_ours: &|data| data == [1] };
 		let read = |answer: fn() -> Result<Vec<u8>, Error>| {
 			let mut requests = Vec::new();
-			let result = read_formats(Some(mark), &[ClipboardFormat::Text], |format, _| {
+			let result = read_formats(Room::new(), Some(mark), &[ClipboardFormat::Text], |format, _| {
 				requests.push(format!("{format:?}"));
 				match format {
 					ClipboardFormat::Text => Ok(ClipboardData::Text("text".to_owned())),
@@ -383,21 +409,21 @@ mod tests {
 	#[test]
 	fn a_read_fails_only_if_no_format_can_be_read() {
 		let formats = [ClipboardFormat::Text, ClipboardFormat::Html];
-		assert!(read_formats(None, &formats, |_, room| Err(too_large(room.bytes + 1))).is_err());
-		let absent = read_formats(None, &formats, |format, _| match format {
+		assert!(read_formats(Room::new(), None, &formats, |_, room| Err(too_large(room.bytes + 1))).is_err());
+		let absent = read_formats(Room::new(), None, &formats, |format, _| match format {
 			ClipboardFormat::Text => Err(too_large(usize::MAX)),
 			_ => Err(Error::ContentNotAvailable),
 		});
 		let absent = absent.unwrap().unwrap();
 		assert!(matches!(absent[..], [ClipboardData::None, ClipboardData::None]));
 		let mut reads = 0;
-		let occupied = read_formats(None, &formats, |_, _| {
+		let occupied = read_formats(Room::new(), None, &formats, |_, _| {
 			reads += 1;
 			Err(Error::ClipboardOccupied)
 		});
 		assert!(matches!(occupied, Err(Error::ClipboardOccupied)));
 		assert_eq!(reads, 1);
-		assert!(read_formats(None, &[], |_, _| unreachable!()).unwrap().unwrap().is_empty());
+		assert!(read_formats(Room::new(), None, &[], |_, _| unreachable!()).unwrap().unwrap().is_empty());
 	}
 
 	#[test]

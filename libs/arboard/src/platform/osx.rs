@@ -336,9 +336,14 @@ impl<'clipboard> Get<'clipboard> {
 					}
 				})?;
 
-			item::read_formats(mark, formats, |format, room| {
+			let count = unsafe { self.clipboard.pasteboard.changeCount() };
+			let items = item::read_formats(Room::new(), mark, formats, |format, room| {
 				autoreleasepool(|_| self.format(&contents, format, room))
-			})
+			})?;
+			if mark.is_some() && unsafe { self.clipboard.pasteboard.changeCount() } != count {
+				return Err(item::changed());
+			}
+			Ok(items)
 		})
 	}
 

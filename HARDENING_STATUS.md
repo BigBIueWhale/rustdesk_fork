@@ -445,6 +445,8 @@ sessions take no keys.
 - A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
+- A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
+  the tunnel and its other connections. (tested on Linux)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host

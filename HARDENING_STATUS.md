@@ -53,6 +53,8 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
   viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
 - a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
+- 20,000 files by copy and paste in 16 seconds, and a copied folder in which some things cannot be read: the rest arrives, and the
+  viewer names what stayed behind
 - typing with US, German, Hebrew and Russian layouts on either side, with AltGr, dead keys, the lock keys, held modifiers and
   shortcuts, in all three keyboard modes, and Ctrl+C in the terminal with each layout
 - the viewer's own pointer on the remote screen

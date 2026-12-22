@@ -18,7 +18,6 @@ pub use tokio_util;
 pub const VIDEO_FRAME_RECEIPT_VERSION: u32 = 1;
 pub mod cpace;
 pub mod socket_client;
-pub mod socket_surface;
 pub mod tcp;
 #[cfg(test)]
 #[path = "../../../scripts/fixtures/tcp-constructor-before-resolution-boundary.rs"]
@@ -464,11 +463,11 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
         {
             // https://docs.rs/flexi_logger/latest/flexi_logger/error_info/index.html#write
             // though async logger more efficient, but it also causes more problems, disable it for now
-            let mut path = config::Config::log_path();
             #[cfg(target_os = "android")]
-            if !config::Config::get_home().exists() {
+            if config::ANDROID_OWN_DIR.read().unwrap().is_empty() {
                 return;
             }
+            let mut path = config::Config::log_path();
             #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
             if let Err(err) = make_log_directory_private(&path) {
                 eprintln!("The log directory {path:?} may be open to other accounts: {err}");

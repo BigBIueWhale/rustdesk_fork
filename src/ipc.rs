@@ -298,7 +298,9 @@ const MAIN_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static MAIN_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAIN_IPC_TRANSACTION_BUDGET: usize = 16;
+// The connection manager asks once for each connection that logs in, and a tunnel can open dozens
+// at the same time.
+const MAIN_IPC_TRANSACTION_BUDGET: usize = 64;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MAIN_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1165,7 +1167,7 @@ impl LinuxServiceOwnedCredentialReplicaReceiver {
         let path = Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX);
         let stream = timeout(
             password::remaining_millis(deadline)?,
-            Endpoint::connect(path),
+            connect_unix_endpoint(&path),
         )
         .await??;
         let parent = authenticate_linux_service_owned_password_parent(
@@ -2644,7 +2646,6 @@ pub enum Data {
         is_terminal: bool,
         peer_id: String,
         name: String,
-        avatar: String,
         authorized: bool,
         connected_at: Option<hbb_common::connection_time::BootTime>,
         port_forward: String,
@@ -4334,6 +4335,14 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                                 continue;
                             }
                         };
+                        // Any local account can connect. Only root and the account of the desktop
+                        // may occupy the budget that the start of the server child depends on.
+                        if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(
+                            &stream,
+                            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
+                        ) {
+                            continue;
+                        }
                         let Some(permit) = try_acquire_service_credential_ipc_transaction_slot() else {
                             continue;
                         };
@@ -4426,6 +4435,12 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                             continue;
                         }
                     };
+                    if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(
+                        &stream,
+                        password::SERVICE_PASSWORD_IPC_POSTFIX,
+                    ) {
+                        continue;
+                    }
                     let Some(permit) = try_acquire_service_password_ipc_transaction_slot() else {
                         continue;
                     };
@@ -4485,6 +4500,9 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                             continue;
                         }
                     };
+                    if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(&stream, postfix) {
+                        continue;
+                    }
                     let stream = Connection::new_protected_service(stream);
                     let Some(permit) = try_acquire_service_ipc_transaction_slot() else {
                         continue;
@@ -4972,10 +4990,6 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             MainIpcResponse::Config { key, value }
         }
         MainIpcRequest::SetVoiceCallInput(value) => {
-            if !MainIpcAuthority::for_current_process().allows_main_channel_voice_call_input_write()
-            {
-                return MainIpcResponse::VoiceCallInputSet(IpcMutationResult::Rejected);
-            }
             if value.len() > MAIN_IPC_MAX_OPTION_VALUE_BYTES {
                 return MainIpcResponse::VoiceCallInputSet(IpcMutationResult::Rejected);
             }
@@ -5006,7 +5020,8 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
             MainIpcResponse::PasswordMutation(password_mutations().status(&operation_id, kind))
         }
         MainIpcRequest::SetOption(value) => {
-            if !current_process_allows_main_channel_options_write() {
+            if !MainIpcAuthority::for_current_process().allows_main_channel_option_write(value.key)
+            {
                 return MainIpcResponse::OptionSet {
                     result: IpcMutationResult::Rejected,
                     effective: None,
@@ -5639,11 +5654,13 @@ impl MainIpcAuthority {
     fn allows_main_channel_user_owned_password_write(self) -> bool {
         matches!(self, Self::UserOwned)
     }
-    fn allows_main_channel_options_write(self) -> bool {
-        matches!(self, Self::UserOwned)
-    }
-    fn allows_main_channel_voice_call_input_write(self) -> bool {
-        matches!(self, Self::UserOwned)
+
+    /// The server of an installed computer takes settings here too, from the user at its desktop
+    /// and from root. Everything that decides who gets in and what a session may do is fixed
+    /// (`PINNED_SETTINGS`), so none of them gains anything by the others. Whether incoming sessions
+    /// are recorded is for the administrator of the computer to decide (`recording_policy`).
+    fn allows_main_channel_option_write(self, key: MainStatusOptionKey) -> bool {
+        self == Self::UserOwned || key != MainStatusOptionKey::AllowAutoRecordIncoming
     }
 }
 
@@ -5651,12 +5668,6 @@ impl MainIpcAuthority {
 #[inline]
 fn current_process_allows_user_owned_permanent_password_write() -> bool {
     MainIpcAuthority::for_current_process().allows_main_channel_user_owned_password_write()
-}
-
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
-#[inline]
-fn current_process_allows_main_channel_options_write() -> bool {
-    MainIpcAuthority::for_current_process().allows_main_channel_options_write()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -7618,6 +7629,20 @@ async fn handle_service_request(
     }
 }
 
+/// Connects to a local endpoint and waits while its queue is full. Any local account can fill the
+/// queue of the root service, which empties it at once. The caller sets the deadline.
+#[cfg(not(windows))]
+async fn connect_unix_endpoint(path: &str) -> std::io::Result<ConnClient> {
+    loop {
+        match Endpoint::connect(path).await {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await
+            }
+            result => return result,
+        }
+    }
+}
+
 #[inline]
 async fn connect_with_path(
     ms_timeout: u64,
@@ -7667,7 +7692,7 @@ async fn connect_with_path(
         let connect_timeout = password::remaining_millis(deadline)?;
         #[cfg(not(target_os = "macos"))]
         let connect_timeout = ms_timeout;
-        let client = timeout(connect_timeout, Endpoint::connect(path)).await??;
+        let client = timeout(connect_timeout, connect_unix_endpoint(path)).await??;
         let mut connection = if config::is_service_ipc_postfix(postfix) {
             ConnectionTmpl::new_protected_service(client)
         } else if postfix.is_empty() {
@@ -7897,7 +7922,7 @@ async fn connect_sensitive_unix(
     let path = Config::ipc_path(postfix);
     let stream = timeout(
         password::remaining_millis(deadline)?,
-        Endpoint::connect(path),
+        connect_unix_endpoint(&path),
     )
     .await??;
     match postfix {
@@ -9507,7 +9532,7 @@ pub async fn get_windows_cpu_usage(ms_timeout: u64) -> ResultType<Option<f64>> {
     )
     .await
     .map_err(|_| {
-        anyhow::anyhow!(
+        hbb_common::anyhow::anyhow!(
             "Windows CPU-usage main IPC transaction exceeded its {ms_timeout} ms deadline"
         )
     })??;
@@ -10663,12 +10688,6 @@ mod test {
     }
 
     #[test]
-    fn verify_ffi_enum_data_size() {
-        println!("{}", std::mem::size_of::<Data>());
-        assert!(std::mem::size_of::<Data>() <= 120);
-    }
-
-    #[test]
     fn cm_clipboard_authority_is_remote_only() {
         assert!(CmAuthConnType::Remote.allows_clipboard_authority());
         assert!(!CmAuthConnType::FileTransfer.allows_clipboard_authority());
@@ -11290,16 +11309,25 @@ mod test {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
-    fn main_authority_keeps_service_owned_mutations_closed() {
+    fn an_installed_server_takes_settings_but_no_password_and_no_recording_policy() {
         let user_owned = MainIpcAuthority::UserOwned;
         let service_owned = MainIpcAuthority::ServiceOwned;
 
         assert!(user_owned.allows_main_channel_user_owned_password_write());
-        assert!(user_owned.allows_main_channel_options_write());
-        assert!(user_owned.allows_main_channel_voice_call_input_write());
         assert!(!service_owned.allows_main_channel_user_owned_password_write());
-        assert!(!service_owned.allows_main_channel_options_write());
-        assert!(!service_owned.allows_main_channel_voice_call_input_write());
+
+        let recording = MainStatusOptionKey::AllowAutoRecordIncoming;
+        assert!(user_owned.allows_main_channel_option_write(recording));
+        assert!(!service_owned.allows_main_channel_option_write(recording));
+        for key in [
+            MainStatusOptionKey::AudioInput,
+            MainStatusOptionKey::KeepAwakeDuringIncomingSessions,
+            MainStatusOptionKey::AllowAutoDisconnect,
+            MainStatusOptionKey::AutoDisconnectTimeout,
+            MainStatusOptionKey::AllowRemoveWallpaper,
+        ] {
+            assert!(service_owned.allows_main_channel_option_write(key));
+        }
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

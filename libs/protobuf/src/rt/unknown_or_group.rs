@@ -32,26 +32,22 @@ pub fn unknown_fields_size(unknown_fields: &UnknownFields) -> u64 {
     r
 }
 
-/// Handle unknown field in generated code.
-/// Either store a value in unknown, or skip a group.
+/// Skip an unknown field in generated code.
+///
+/// Upstream stores it, and then a field of four bytes takes hundreds of bytes in memory. Nothing reads them here.
 pub(crate) fn read_unknown_or_skip_group_with_tag_unpacked(
-    field_number: u32,
+    _field_number: u32,
     wire_type: WireType,
     is: &mut CodedInputStream,
-    unknown_fields: &mut UnknownFields,
+    _unknown_fields: &mut UnknownFields,
 ) -> crate::Result<()> {
     match wire_type {
         WireType::StartGroup => skip_group(is),
-        _ => {
-            let unknown = is.read_unknown(wire_type)?;
-            unknown_fields.add_value(field_number, unknown);
-            Ok(())
-        }
+        _ => is.skip_field(wire_type),
     }
 }
 
-/// Handle unknown field in generated code.
-/// Either store a value in unknown, or skip a group.
+/// Skip an unknown field in generated code.
 /// Return error if tag is incorrect.
 pub fn read_unknown_or_skip_group(
     tag: u32,

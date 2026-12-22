@@ -19,5 +19,12 @@ for test_name in \
         "$test_executable" "$TEST_PREFIX::$test_name" --exact --color never --test-threads=1
     [ "$(sha256sum "$test_executable" | cut -d ' ' -f 1)" = "$artifact_sha" ]
 done
-printf 'ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=%s executable=%s tests=2 groups=2 unchanged=before-between-after execution_seconds=%s\n' \
+# The viewer's remaining owner, display and frame state shares this artifact.
+timeout --signal=TERM --kill-after=5s 60s \
+    "$test_executable" "$TEST_PREFIX::" --skip android_lifecycle_ --color never --test-threads=1
+[ "$(sha256sum "$test_executable" | cut -d ' ' -f 1)" = "$artifact_sha" ]
+timeout --signal=TERM --kill-after=5s 60s \
+    "$test_executable" client::io_loop::display_list_tests:: --color never --test-threads=1
+[ "$(sha256sum "$test_executable" | cut -d ' ' -f 1)" = "$artifact_sha" ]
+printf 'ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=%s executable=%s tests=55 groups=4 unchanged=before-between-after execution_seconds=%s\n' \
     "$artifact_sha" "$test_executable" "$((SECONDS - execution_started))"

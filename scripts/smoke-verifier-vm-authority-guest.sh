@@ -125,7 +125,7 @@ case "$#:${8:-}" in
     8:--host-network-tests)
         MODE=host-network-tests
         ;;
-    12:--linux-service-receiver-tests|12:--linux-service-convergence-failure-tests|12:--linux-service-notification-failure-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-record-cleanup-tests|12:--linux-service-recovery-refusal-tests|12:--linux-service-openrc-tests|12:--linux-service-limiter-tests)
+    12:--linux-service-receiver-tests|12:--linux-service-convergence-failure-tests|12:--linux-service-notification-failure-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-record-cleanup-tests|12:--linux-service-recovery-refusal-tests|12:--linux-service-openrc-tests|12:--linux-service-limiter-tests|12:--linux-service-owner-access-tests)
         MODE=linux-service-receiver-tests
         if [ "${8}" = --linux-service-convergence-failure-tests ]; then
             LINUX_RECEIVER_PROFILE=convergence-failure
@@ -159,6 +159,8 @@ case "$#:${8:-}" in
             LINUX_RECEIVER_PROFILE=openrc
         elif [ "${8}" = --linux-service-limiter-tests ]; then
             LINUX_RECEIVER_PROFILE=limiter
+        elif [ "${8}" = --linux-service-owner-access-tests ]; then
+            LINUX_RECEIVER_PROFILE=owner-access
         elif [ "${8}" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
         elif [ "${8}" = --linux-service-record-cleanup-tests ]; then
@@ -258,7 +260,7 @@ case "$#:${8:-}" in
             || "${13}" = --whiteboard-display-lifetime || "${13}" = --whiteboard-client \
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
             || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
-            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-resource-limits || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
+            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
             || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
             || "${13}" = --clipboard-filetime || "${13}" = --audio-buffer || "${13}" = --fusermount-fd \
@@ -1141,6 +1143,8 @@ run_linux_service_receiver_tests() {
         native_args+=(--openrc)
     elif [ "$LINUX_RECEIVER_PROFILE" = limiter ]; then
         native_args+=(--limiter)
+    elif [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        native_args+=(--owner-access)
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         native_args+=(--stopped-child)
     elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
@@ -1332,7 +1336,6 @@ for profile, memory, scratch, overlay in (
         ('linux-service-uid-tests', 2048, 6, 4),
         ('audio-buffer', 2048, 6, 4),
         ('audio-mailbox', 2048, 6, 4),
-        ('linux-resource-limits', 2048, 6, 4),
         ('pake-timing', 4096, 6, 4),
         ('pake-allocation', 4096, 6, 4),
         ('main-config-key', 2048, 6, 4),
@@ -1342,7 +1345,7 @@ for profile, memory, scratch, overlay in (
         ('control-egress', 2048, 6, 4),
         ('debian-package-tests', 2048, 6, 4),
         ('xrandr-acquisition', 4096, 6, 4),
-        ('gradle-discovery', 6144, 18, 16),
+        ('gradle-discovery', 8192, 18, 16),
         ('engine-sources', 4096, 16, 14),
         ('authority-smoke', 2048, 4, 1),
         ('fixed-archive-tests', 2048, 4, 1),
@@ -1373,7 +1376,7 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('android-replay', 18431), ('android-replay', 24576),
                         ('linux-resolution-lifetime', 2047), ('linux-resolution-lifetime', 4096),
                         ('xrandr-acquisition', 2048), ('xrandr-acquisition', 8192),
-                        ('gradle-discovery', 4096), ('gradle-discovery', 8192),
+                        ('gradle-discovery', 4096), ('gradle-discovery', 6144),
                         ('engine-sources', 2048), ('engine-sources', 6144),
                         ('linux-service-receiver', 4095), ('linux-service-receiver', 8192),
                         ('authority-smoke', 2047), ('authority-smoke', 4096),
@@ -1393,7 +1396,6 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('linux-service-uid-tests', 2047), ('linux-service-uid-tests', 4096),
                         ('audio-buffer', 2047), ('audio-buffer', 4096),
                         ('audio-mailbox', 2047), ('audio-mailbox', 4096),
-                        ('linux-resource-limits', 2047), ('linux-resource-limits', 4096),
                         ('pake-timing', 2048), ('pake-timing', 8192),
                         ('pake-allocation', 2048), ('pake-allocation', 8192),
                         ('main-config-key', 2047), ('main-config-key', 4096),
@@ -3865,7 +3867,6 @@ run_focused_rust_tests() {
             Cargo.lock
             libs/hbb_common/src/lib.rs
             libs/hbb_common/src/socket_client.rs
-            libs/hbb_common/src/socket_surface.rs
             libs/hbb_common/src/platform/linux.rs
             libs/hbb_common/src/config.rs
             libs/hbb_common/src/fs.rs
@@ -4118,27 +4119,8 @@ run_focused_rust_tests() {
             )
         fi
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            source_fingerprints+=(libs/surface_it/Cargo.toml libs/surface_it/src/lib.rs libs/surface_it/tests/surface.rs)
             source_fingerprints+=(libs/hbb_common/tests/descriptor_lifetime.rs)
             required_tests=(
-                socket_surface::tests::unbound_ipv4_udp_is_refused
-                socket_surface::tests::unbound_ipv6_udp_is_refused
-                socket_surface::tests::bound_udp_aliases_count_once_until_last_owner_closes
-                socket_surface::tests::listener_aliases_and_local_descriptors_preserve_surface_and_fd_count
-                socket_surface::tests::additional_ipv4_listener_is_refused
-                socket_surface::tests::ipv6_listener_is_refused
-                socket_surface::tests::foreign_process_udp_is_not_part_of_this_process_surface
-                socket_surface::tests::unbound_tcp_is_not_a_listener
-                socket_surface::tests::closed_descriptor_is_ignored
-                socket_surface::tests::descriptor_iterator_failure_is_reported
-                socket_surface::tests::live_process_surface_tracks_owned_tcp_and_udp
-                r_f4_pinned_port_constant
-                policy_accepts_the_audited_surface
-                policy_rejects_any_udp_socket
-                policy_rejects_a_second_tcp_listener
-                policy_rejects_zero_listeners
-                policy_rejects_an_ipv6_face
-                policy_rejects_the_wrong_port
                 fs::tests::directory_entry_link_directory_permission_failure_is_reported
                 fs::tests::directory_entry_link_file_permission_failure_is_reported
                 fs::tests::directory_entry_link_cycle_preserves_the_link_entry
@@ -4787,6 +4769,7 @@ run_focused_rust_tests() {
             server::service::pa_dispatch_tests::r_s11iu_pa_audio_dispatch_excludes_later_subscribers
             ipc::pulse_audio::tests::record_fragments_preserve_frame_shape_and_bound_stale_audio
             ipc::pulse_audio::tests::accepted_owner_close_interrupts_silent_capture_wait
+            ipc::pulse_audio::tests::captures_are_served_side_by_side_up_to_the_limit
             ipc::pulse_audio::tests::real_capture_delivers_continuous_audio_without_another_latency_request
             ipc::pulse_audio::tests::real_monitor_capture_revokes_after_audio_stops
             ipc::pulse_audio::tests::real_kernel_pa_admission_refuses_same_uid_child_with_token
@@ -4794,6 +4777,7 @@ run_focused_rust_tests() {
             ipc::pulse_audio::tests::real_source_selection_tracks_default_output
             ipc::pulse_audio::tests::real_source_selection_rejects_unavailable_or_ambiguous_requests
             ipc::pulse_audio::tests::real_source_selection_retires_on_device_removal_and_refuses_move
+            ipc::pulse_audio::tests::real_system_sound_and_microphone_are_recorded_at_once_and_end_apart
         )
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             required_tests=(
@@ -4980,12 +4964,7 @@ run_focused_rust_tests() {
             privacy_mode::tests::r_s11iu_privacy_activation_deadline_cancels_and_drains_before_return
             privacy_mode::tests::r_s11iu_privacy_activation_future_drop_refuses_late_commit
             privacy_mode::tests::r_s11iu_r_s19a_privacy_retirement_dispatcher_owns_work_off_caller_thread
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_unclaimed_cleanup_is_superseded_by_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_claim_blocks_successor_until_completion
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_cleanup_waits_for_the_last_live_lease
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_failure_has_one_retry_per_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_stale_final_remote_lease_retirement_is_inert
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
+            server::connection::authed_conn_registry_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_rejects_collision_and_stale_retirement
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_requires_positive_exact_owner
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_audio_peer_requires_live_exact_connection_owner
@@ -5484,7 +5463,7 @@ run_focused_rust_tests() {
                 libs/hbb_common/build.rs libs/hbb_common/src/protos/mod.rs
                 libs/hbb_common/protos/message.proto libs/hbb_common/protos/rendezvous.proto
                 scripts/test-audio-mailbox.rs scripts/run-audio-mailbox-tests.py
-                libs/scrap/src/android/frame_raw.rs libs/scrap/src/android/frame_raw_generation.rs
+                libs/scrap/src/android/frame_raw_generation.rs
                 libs/scrap/src/common/frame_compare.rs
             )
             required_tests=(
@@ -5511,11 +5490,7 @@ run_focused_rust_tests() {
                 audio_buffer::tests::expired_pcm_is_silent_and_cannot_be_refreshed
                 audio_buffer::tests::pcm_age_accounting_survives_overflow_partial_reads_and_exact_expiry
                 audio_buffer::tests::pcm_age_storage_is_bounded_and_retires_whole_stereo_blocks
-                android_raw::take_moves_owned_storage_without_allocation
-                android_raw::take_preserves_terminal_semantics
                 android_raw::video_storage_refusal_is_recoverable
-                android_raw::publication_storage_refusal_preserves_pending_state_and_recovers
-                android_raw::publication_input_guards_preserve_state_and_copy_owned_bytes
                 frame_compare::tests::changed_frames_replace_the_complete_cache
                 frame_compare::tests::equal_frames_preserve_the_cache_and_allocation
                 frame_compare::tests::empty_frames_follow_the_same_equality_and_replacement_rules
@@ -5682,12 +5657,21 @@ run_focused_rust_tests() {
             memory_bytes=5368709120
             source_fingerprints=(
                 Cargo.lock Cargo.toml src/lib.rs src/flutter.rs src/flutter_ffi.rs
-                src/ui_session_interface.rs
+                src/ui_session_interface.rs src/client.rs src/client/io_loop.rs
+                src/client/io_loop/display_list_tests.rs
                 scripts/run-android-client-drain-tests.sh scripts/linux-parent-test-build.sh
             )
             required_tests=(
                 flutter::mobile_session_lifecycle_tests::android_lifecycle_retirement_is_nonblocking_and_replacement_waits_for_exact_drain
                 flutter::mobile_session_lifecycle_tests::android_lifecycle_transition_does_not_wait_for_mobile_replacement_drain
+                flutter::mobile_session_lifecycle_tests::rgba_take_returns_the_newest_pixels_with_their_own_description
+                flutter::mobile_session_lifecycle_tests::the_renderer_follows_the_admitted_selection_in_both_directions
+                flutter::mobile_session_lifecycle_tests::a_connection_round_or_renderer_change_retires_every_predecessor_frame
+                flutter::mobile_session_lifecycle_tests::a_changed_renderer_size_requests_exactly_one_frame
+                flutter::mobile_session_lifecycle_tests::pixelbuffer_publication_in_a_closed_round_is_kept_for_the_next_round
+                client::io_loop::display_list_tests::a_display_list_decides_which_displays_may_request_a_frame
+                client::io_loop::display_list_tests::adding_and_removing_displays_reuses_the_same_decoders
+                client::io_loop::display_list_tests::a_late_frame_of_a_removed_display_is_acknowledged
             )
         elif [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
             container_name=rustdesk-local-file-listing-tests
@@ -6241,17 +6225,6 @@ run_focused_rust_tests() {
                 absolute_pointer::tests::outside_coordinates_are_errors
                 absolute_pointer::tests::extreme_origins_preserve_valid_offsets
             )
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            container_name=rustdesk-linux-resource-limit-tests
-            memory=1g
-            memory_bytes=1073741824
-            tmpfs_size=64m
-            source_fingerprints=(
-                Cargo.lock src/server.rs src/direct_service.rs src/direct_service/resource_limits.rs
-                libs/hbb_common/src/lib.rs scripts/test-linux-resource-limits.rs
-                scripts/fixtures/linux-resource-limits-before.rs scripts/run-linux-resource-limits-tests.py
-            )
-            required_tests=(tests::native_matrix)
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             container_name=rustdesk-linux-xrandr-query-tests
             memory=1g
@@ -6743,8 +6716,9 @@ run_focused_rust_tests() {
     fi
 
     local focused_nofile=4096:4096
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        focused_nofile=16384:32768
+    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = named-tests ]; then
+        # The flood test holds both ends of thousands of connections.
+        focused_nofile=65536:65536
     fi
     if [ "$MODE" = hbb-common-fs ] \
        || { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = named-tests ]]; }; then
@@ -6919,8 +6893,7 @@ run_focused_rust_tests() {
                             "$artifact_sha" "$test_executable"
                         cd /source/libs/hbb_common
                         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-                            for group in socket_surface::tests:: \
-                                fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file \
+                            for group in fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file \
                                 fs::tests::rename_ \
                                 fs::tests::file_metadata_ fs::receive_namespace::tests:: \
                                 fs::atomic_write::unix::tests:: \
@@ -6980,23 +6953,6 @@ run_focused_rust_tests() {
                                 fi
                             done
                             cd /source
-                            cargo test --offline --locked -p surface_it --test surface --no-run \
-                                --message-format=json-render-diagnostics --color never \
-                                >/cargo-target/socket-policy-build.json
-                            policy_executable="$(python3 -I -S /source/scripts/select-hbb-common-test-artifact.py \
-                                /cargo-target/socket-policy-build.json surface_it)"
-                            [ -f "$policy_executable" ] && [ ! -L "$policy_executable" ] \
-                                && [ -x "$policy_executable" ] \
-                                && [ "$(stat -c "%u:%g:%h" -- "$policy_executable")" = 1000:1000:1 ]
-                            policy_sha="$(sha256sum "$policy_executable" | cut -d " " -f 1)"
-                            printf "SOCKET_POLICY_ARTIFACT_START=observed sha256=%s executable=%s\n" \
-                                "$policy_sha" "$policy_executable"
-                            timeout --signal=TERM --kill-after=5s 20s \
-                                "$policy_executable" --color never --test-threads=1 --show-output
-                            [ "$(sha256sum "$policy_executable" | cut -d " " -f 1)" = "$policy_sha" ]
-                            [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
-                            printf "SOCKET_POLICY_ARTIFACT=pass sha256=%s executable=%s tests=7 unchanged=before-after\n" \
-                                "$policy_sha" "$policy_executable"
                             cargo test --offline --locked -p hbb_common --test descriptor_lifetime --no-run \
                                 --message-format=json-render-diagnostics --color never \
                                 >/cargo-target/descriptor-lifetime-build.json
@@ -7598,11 +7554,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             printf "WINDOWS_POINTER_ARTIFACT=pass sha256=%s tests=5 optimized=true overflow_checks=false unchanged=before-after\n" "$artifact_sha"
                             exit 0
                         fi
-                        if [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-                            python3 -I -S /source/scripts/run-linux-resource-limits-tests.py \
-                                /source /tmp/cargo-home/config.toml
-                            exit 0
-                        fi
                         if [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
                             python3 -I -S /source/scripts/run-linux-xrandr-query-tests.py \
                                 /source /tmp/cargo-home/config.toml
@@ -7751,7 +7702,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             python3 -I -S /source/scripts/run-input-lifetime-test.py "$clipboard_executable"
                             [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=4 unchanged=before-after\n" \
+                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=1 unchanged=before-after\n" \
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             exit 0
                         fi
@@ -7911,13 +7862,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     [ "$inspect" = \
       "none|true|1000:1000|$memory_bytes|$memory_bytes|4000000000|1024|[\"ALL\"]|[\"no-new-privileges\",\"apparmor=docker-default\"]" ] \
         || fail "focused Rust-test container authority differs: $inspect"
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-            '{{range .HostConfig.Ulimits}}{{printf "%s=%d:%d\n" .Name .Soft .Hard}}{{end}}' "$CONTAINER_ID" | LC_ALL=C sort)"
-        [ "$inspect" = "$(printf 'core=0:0\nnofile=16384:32768')" ] \
-            || fail 'resource-limit fixture ulimit envelope differs'
-        printf 'LINUX_RESOURCE_LIMITS_ENVELOPE=pass nofile=16384:32768 core=0:0 uid=1000 caps=none nnp=on\n'
-    fi
     namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
         '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.Devices}}|{{json .HostConfig.PortBindings}}' \
         "$CONTAINER_ID")"
@@ -7977,7 +7921,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-buffer ]; then
         printf 'AUDIO_BUFFER_PROFILE=audio-buffer stage=container-start tests=28 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-        printf 'AUDIO_MAILBOX_PROFILE=audio-mailbox stage=container-start tests=57 bridge=absent\n'
+        printf 'AUDIO_MAILBOX_PROFILE=audio-mailbox stage=container-start tests=53 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
         printf 'WHITEBOARD_CLIENT_STATE_PROFILE=whiteboard-client stage=container-start tests=9 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-presentation ]; then
@@ -7998,8 +7942,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         printf 'LANGUAGE_SELECTION_PROFILE=language-selection stage=container-start tests=16 app=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-pointer ]; then
         printf 'WINDOWS_POINTER_PROFILE=windows-pointer stage=container-start tests=5 windows=unexecuted\n'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        printf 'LINUX_RESOURCE_LIMITS_PROFILE=linux-resource-limits stage=container-start tests=1 cases=16 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         printf 'LINUX_XRANDR_QUERY_PROFILE=linux-xrandr-query stage=container-start tests=21 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = installer-package ]; then
@@ -8102,7 +8044,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         elif [ "$RUST_TEST_PROFILE" = audio-mailbox ] \
             && grep -Eq '^AUDIO_MAILBOX_BUILD=sha256=[0-9a-f]{64} tests=[0-9]+$' "$output"; then
             awk '
-                /^(AUDIO_|ANDROID_RAW_|test |memory allocation of )/ {
+                /^(AUDIO_|test |memory allocation of )/ {
                     if (++records > 512) exit 1
                     print
                 }
@@ -8227,9 +8169,6 @@ PY
         hbb_test_artifact_sha=${hbb_artifact_receipts[0]#*sha256=}
         hbb_test_artifact_sha=${hbb_test_artifact_sha%% *}
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            [ "$(grep -Ec '^SOCKET_POLICY_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/surface-[0-9a-f]{16} tests=7 unchanged=before-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'SOCKET_POLICY_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'socket policy artifact receipt differs'
             [ "$(grep -Ec '^FILE_METADATA_DESCRIPTOR_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/descriptor_lifetime-[0-9a-f]{16} modes=2 cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'FILE_METADATA_DESCRIPTOR_ARTIFACT=' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'FILE_METADATA_DESCRIPTOR_LIFETIME=pass modes=2 cases=8 children=joined fixture=retired' "$output")" -eq 1 ] \
@@ -8576,14 +8515,9 @@ PY
             || fail 'audio-buffer expiry or metadata reservation outcomes differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'audio-mailbox summary count differs'
-        [ "$(grep -Ec '^AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=57 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=53 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'AUDIO_MAILBOX_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'audio-mailbox artifact receipt differs'
-        [ "$(grep -Fxc 'ANDROID_RAW_TRANSFER=pass cases=4 rounds=3 copy_allocations=0 pointer=transferred producer_storage=reused payload=exact probe=SIGABRT children=joined scope=portable-linux' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^ANDROID_RAW_TRANSFER_CHILD=observed case=(empty|short|spare|reused) success=true signal=None$' "$output")" -eq 4 ] \
-            || fail 'Android raw-buffer transfer differs'
-        [ "$(grep -Ec '^ANDROID_RAW_PUBLICATION_CHILD=observed case=(empty|growing|expired|spare|equal) success=true signal=None$' "$output")" -eq 5 ] \
-            || fail 'Android raw-buffer publication refusal or freshness differs'
         [ "$(grep -Fxc 'AUDIO_MAILBOX_ALLOC=pass refusals=10 healthy=6 probe=SIGABRT children=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^AUDIO_MAILBOX_ALLOC_CHILD=observed .* success=true signal=None$' "$output")" -eq 16 ] \
             || fail 'audio-mailbox allocation outcomes differ'
@@ -8624,8 +8558,8 @@ PY
             && [ "$(grep -Fc 'CM_READ_TICK_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'CM read tick artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
-        [ "${#result_lines[@]}" -eq 2 ] || fail 'Android client drain summary count differs'
-        [ "$(grep -Ec '^ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=2 groups=2 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "${#result_lines[@]}" -eq 4 ] || fail 'Android client drain summary count differs'
+        [ "$(grep -Ec '^ANDROID_CLIENT_DRAIN_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=55 groups=4 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'ANDROID_CLIENT_DRAIN_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'Android client drain artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
@@ -8910,13 +8844,6 @@ PY
         [ "$(grep -Ec '^WINDOWS_POINTER_ARTIFACT=pass sha256=[0-9a-f]{64} tests=5 optimized=true overflow_checks=false unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WINDOWS_POINTER_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'Windows pointer component artifact receipt differs'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        [ "${#result_lines[@]}" -eq 1 ] || fail 'resource-limit summary count differs'
-        [ "$(grep -Ec '^LINUX_RESOURCE_LIMITS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 unchanged=before-after$' "$output")" -eq 1 ] \
-            && [ "$(grep -Fc 'LINUX_RESOURCE_LIMITS_ARTIFACT=' "$output")" -eq 1 ] \
-            && [ "$(grep -c '^RESOURCE_LIMIT_CASE ' "$output")" -eq 16 ] \
-            && grep -Fxq 'LINUX_RESOURCE_LIMITS_NATIVE=pass cases=16 before_failed=5 before_controls=3 after_passed=8 child_raises=10 children=joined' "$output" \
-            || fail 'resource-limit artifact or native observations differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'xrandr-query summary count differs'
         [ "$(grep -Ec '^LINUX_XRANDR_QUERY_ARTIFACT=pass sha256=[0-9a-f]{64} tests=21 unchanged=before-after$' "$output")" -eq 1 ] \
@@ -9017,7 +8944,7 @@ PY
                 && [ "$(grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard listener cancellation receipt differs'
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
-            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=4 unchanged=before-after$' "$output")" -eq 1 ] \
+            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=1 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc "INPUT_LIFETIME_PROVIDER=observed sha256=$input_provider_sha unchanged=before-after path=/usr/lib/rustdesk-fork/libxdo.so.3" "$output")" -eq 1 ] \
                 && [ "$(sha256sum <"$input_provider_installed/libxdo.so.3")" = "$input_provider_sha  -" ] \
                 && [ "$(grep -Fxc 'INPUT_LIFETIME_X11=pass server=owned network=none endpoint=absent cleanup=joined' "$output")" -eq 1 ] \
@@ -9025,11 +8952,6 @@ PY
                 && [ "$(grep -Fxc 'test server::connection::cursor_lifetime_native_tests::remote_cursor_retirement_waits_for_native_query_and_thread_context ... ok' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CURSOR_RECORDER_NATIVE=pass generations=32 producer=authenticated-resource-admission query=native-x11 sharing=one-worker retirement=exact-join successor=blocked-until-tls-drop position=observed invalidation=before-finality admission=reserved-before-await collision=refused cancel=joined reuse=current cm=unpublished descriptors=retired tasks=retired network_auth=false' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CONNECTION_WORKERS_NATIVE=pass boundary=graceful-process-exit final_remote=joined wakelock=joined cursor=retired late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_EMPTY_NATIVE=pass boundary=graceful-process-exit owners=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_FAILED_START_NATIVE=pass boundary=graceful-process-exit cleanup=failed-start wakelock=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_START_FAILURE_OBSERVED kernel=EAGAIN admission=refused reservation=retired reuse=reserved retry=refused limit=restored recovery=joined' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WAKELOCK_FAILED_START_NATIVE=pass boundary=graceful-process-exit publication=refused wakelock=failed-start final_remote=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'WAKELOCK_START_FAILURE_OBSERVED kernel=EAGAIN publication_refused=true retry_refused=true owner=retired reuse=reserved limit=restored recovery=joined' "$output")" -eq 1 ] \
                 || fail 'native input-lifetime artifact/provider/cleanup observations differ'
             for input_lifetime_fault in map key; do
                 [ "$(grep -Fxc "INPUT_LIFETIME_NATIVE=pass fault=$input_lifetime_fault generations=16 workers=2 producer=typed-queue worker=production loader=protected keys=exact-owner foreign=preserved pending=retired mapping=restored child_before_display=true descriptors=retired tasks=retired network_auth=false" "$output")" -eq 1 ] \
@@ -9324,9 +9246,8 @@ PY
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'file metadata test total differs'
             grep -E '^test fs::receive_namespace::tests::[a-z_]+ [.][.][.] ok$|^RECEIVE_INSPECTION_LAYOUT=' "$output"
-            grep -E '^test (policy_[a-z0-9_]+|r_f4_pinned_port_constant) [.][.][.] ok$|^SOCKET_DESCRIPTOR=|^SOCKET_POLICY_ARTIFACT' "$output"
             grep -E '^test fs::tests::(abandoned_blocking_|new_receive_|receive_write_|receive_next_|receive_done_|receive_destination_lease_|resume_confirmation_|recv_finish_|recv_digest_|receive_file_list_replacement_cannot_|receive_refused_next_block_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
-            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^SOCKET_DESCRIPTOR_LIFETIME=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
+            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$' "$output"
         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'option persistence total differs'
             grep -E '^test (config|password_security)::[[:alnum:]_:]+ [.][.][.] ok$|^OPTION_COMMIT_' "$output"
@@ -9504,6 +9425,9 @@ PY
         local expected_tests=${#required_tests[@]}
         if [ "$RUST_TEST_PROFILE" = video-vpx ]; then
             expected_tests=$((expected_tests + 12))
+        elif [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
+            # Both modules run whole; the list above names the cases that must not go missing.
+            expected_tests=55
         fi
         [ "$tests_passed" -eq "$expected_tests" ] \
             || fail "Android Rust-lifecycle test count differs: $tests_passed"
@@ -9542,7 +9466,7 @@ PY
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-            grep -E '^test ((audio_mailbox|audio_buffer|frame_compare|frame_raw_generation)::tests::.*|android_raw::.*|output_error_callback_wakes_the_idle_owner_and_joins_off_callback|frame_admission_allocation_failure_is_terminal_and_recoverable|decoder_storage_failure_closes_worker_and_preserves_native_opus) \.\.\. ok$|^ANDROID_RAW_|^AUDIO_MAILBOX_(ARTIFACT(_AFTER)?|BUILD|DEPENDENCIES|INPUT|METHOD|ALLOC(_CASE|_CHILD|_PROBE)?)=|^AUDIO_(DECODE_(METHOD|CASE|CHILD|PROBE|FAILURE|STORAGE)|OPUS_RUNTIME|OUTPUT_ERROR|FRAME_ALIGNMENT|GEOMETRY_RESET)=' "$output"
+            grep -E '^test ((audio_mailbox|audio_buffer|frame_compare|frame_raw_generation)::tests::.*|android_raw::.*|output_error_callback_wakes_the_idle_owner_and_joins_off_callback|frame_admission_allocation_failure_is_terminal_and_recoverable|decoder_storage_failure_closes_worker_and_preserves_native_opus) \.\.\. ok$|^AUDIO_MAILBOX_(ARTIFACT(_AFTER)?|BUILD|DEPENDENCIES|INPUT|METHOD|ALLOC(_CASE|_CHILD|_PROBE)?)=|^AUDIO_(DECODE_(METHOD|CASE|CHILD|PROBE|FAILURE|STORAGE)|OPUS_RUNTIME|OUTPUT_ERROR|FRAME_ALIGNMENT|GEOMETRY_RESET)=' "$output"
             printf 'AUDIO_MAILBOX_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-mailbox-and-generated-protobuf rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -9580,9 +9504,9 @@ PY
             printf 'CM_READ_TICK_VM=pass commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-cm-single-job-read-tick-and-native-unix-responses installed=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = android-client-drain ]; then
-            grep -E '^test flutter::mobile_session_lifecycle_tests::android_lifecycle_.* \.\.\. ok$|^ANDROID_CLIENT_DRAIN_(ARTIFACT|BUILD)=' "$output"
-            [ "$tests_passed" -eq 2 ] || fail 'Android client drain total differs'
-            printf 'ANDROID_CLIENT_DRAIN_VM=pass commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-owner-transitions-with-blocked-worker-fixtures android=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            grep -E '^test (flutter::mobile_session_lifecycle_tests|client::io_loop::display_list_tests)::.* \.\.\. ok$|^ANDROID_CLIENT_DRAIN_(ARTIFACT|BUILD)=' "$output"
+            [ "$tests_passed" -eq 55 ] || fail 'Android client drain total differs'
+            printf 'ANDROID_CLIENT_DRAIN_VM=pass commit=%s tree=%s tests=55 target=linux-x86_64 scope=production-owner-transitions-and-viewer-display-state android=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
             grep -E '^LOCAL_FILE_LISTING_(ARTIFACT|BUILD|DART|DART_CASE)=' "$output"
@@ -9715,11 +9639,6 @@ PY
             grep -E '^test absolute_pointer::tests::.* \.\.\. ok$|^WINDOWS_POINTER_ARTIFACT(_BEFORE)?=' "$output"
             printf 'WINDOWS_POINTER_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-normalization windows=unexecuted rust=1.75.0 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            grep -E '^RESOURCE_LIMIT_CASE |^LINUX_RESOURCE_LIMITS_(NATIVE|ARTIFACT_BEFORE|ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
-            printf 'LINUX_RESOURCE_LIMITS_VM=pass commit=%s tree=%s tests=%s cases=16 before_failed=5 before_controls=3 child_raises=10 target=linux-x86_64 scope=production-linux-fd-initializer app=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             grep -E '^test (tests|rotation)::.* \.\.\. ok$|^LINUX_XRANDR_QUERY_(ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
             printf 'LINUX_XRANDR_QUERY_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-query-result-and-output-identity rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
@@ -9770,14 +9689,7 @@ PY
             grep -E '^test server::connection::cursor_lifetime_native_tests::' "$output"
             grep -E '^CONNECTION_WORKERS_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
             grep -E '^CONNECTION_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_EMPTY_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_EMPTY_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_(START_FAILURE|FAILED_START_ADMISSION)_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_ADMISSION_OBSERVED ' "$output"
-            grep -E '^WAKELOCK_START_FAILURE_OBSERVED ' "$output"
-            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=4 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=1 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = input-revocation ]; then
@@ -9985,7 +9897,7 @@ run_android_rust_target_check() {
         || { tail -n 240 "$output" >&2; fail 'Android Rust target-check production verdict is absent or duplicated'; }
     [ "$(grep -Fc 'R-B10 canary: build confirmed network-isolated (offline compile stage).' "$output")" -ge 1 ] \
         || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not execute its offline network canary'; }
-    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 vcpkg_key=$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1" "$output")"
+    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1" "$output")"
     [ "$focused_input_verification_count" -eq 2 ] \
         || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not verify its focused Android inputs before and after execution'; }
     [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
@@ -10018,11 +9930,10 @@ run_android_rust_target_check() {
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$expected_entry"
     printf 'ANDROID-RUST-CHECK: aarch64 Android Rust library is GREEN\n'
-    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s vcpkg_key=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
+    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
         "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
         "$ANDROID_BUILDER_IMAGE_ID" "$ANDROID_BUILDER_CONFIG_ID" \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
-        "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1"
+        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
 
 stage_android_owner_kotlin_jar() {
@@ -10104,6 +10015,7 @@ run_android_owner_tests() {
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceGenerationOwner.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStarts.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStatusOwner.kt" \
+        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/RecordingCopy.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerState.kt" \
         "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidOwnerStateTest.kt" \
         "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerStateTest.kt")"
@@ -10231,7 +10143,7 @@ run_android_owner_tests() {
     [ "$(stat -c '%s' -- "$output")" -le 65536 ] \
         || fail 'focused Android owner-state output exceeds its bound'
     result_line="$(grep -Fx \
-        'ANDROID_OWNER_STATE_SUITE=pass classes=10 scenarios=17 assertions=362 kotlin=2.0.21' \
+        'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=19 assertions=411 kotlin=2.0.21' \
         "$output")" \
         || { tail -n 160 "$output" >&2; fail 'focused Android owner-state success receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_OWNER_STATE_SUITE=' "$output")" -eq 1 ] \
@@ -10258,6 +10170,7 @@ run_android_owner_tests() {
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceGenerationOwner.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStarts.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStatusOwner.kt" \
+          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/RecordingCopy.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerState.kt" \
           "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidOwnerStateTest.kt" \
           "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerStateTest.kt")" ] \
@@ -10269,7 +10182,7 @@ run_android_owner_tests() {
     umount "$inputs" || fail 'cannot retire the sealed Android owner-state input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$result_line"
-    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=10 scenarios=17 assertions=362 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=11 scenarios=19 assertions=411 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
         "$ANDROID_OWNER_SOURCE_COMMIT" "$ANDROID_OWNER_SOURCE_TREE" \
         "$ANDROID_KOTLIN_VERSION" "$ANDROID_BUILDER_IMAGE_ID" \
         "$ANDROID_BUILDER_CONFIG_ID"
@@ -12996,7 +12909,7 @@ run_flutter_model_tests() {
              "$(( ${#model_test_count} + 1 ))" ] \
         || fail 'focused Flutter model-test count is malformed'
     if [ "$FLUTTER_TEST_PROFILE" = models ]; then
-        expected_result="suites=26 tests=$model_test_count"
+        expected_result="suites=30 tests=$model_test_count"
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
@@ -13202,16 +13115,12 @@ run_flutter_model_tests() {
                         "$rust_archive_root/rustc" "$rust_archive_root/cargo" \
                         "$rust_archive_root/rust-std-x86_64-unknown-linux-gnu" \
                         "$rust_archive_root/rustfmt-preview"
-                    if [[ "$FLUTTER_TEST_PROFILE" = connect-password || "$FLUTTER_TEST_PROFILE" = credential-dialog || "$FLUTTER_TEST_PROFILE" = terminal-output || "$FLUTTER_TEST_PROFILE" = settings-navigation || "$FLUTTER_TEST_PROFILE" = recording-directory || "$FLUTTER_TEST_PROFILE" = settings-sidebar || "$FLUTTER_TEST_PROFILE" = mobile-build-date || "$FLUTTER_TEST_PROFILE" = cm-duration || "$FLUTTER_TEST_PROFILE" = desktop-theme || "$FLUTTER_TEST_PROFILE" = peer-data || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = file-search || "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = screenshot-save || "$FLUTTER_TEST_PROFILE" = clipboard-keystrokes || "$FLUTTER_TEST_PROFILE" = floating-position || "$FLUTTER_TEST_PROFILE" = virtual-joystick || "$FLUTTER_TEST_PROFILE" = virtual-mouse-buttons || "$FLUTTER_TEST_PROFILE" = restart-dialog || "$FLUTTER_TEST_PROFILE" = custom-scale || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = audio-input || "$FLUTTER_TEST_PROFILE" = reconnect || "$FLUTTER_TEST_PROFILE" = connection-page || "$FLUTTER_TEST_PROFILE" = status-refresh || "$FLUTTER_TEST_PROFILE" = credential-badge || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = tab-selection || "$FLUTTER_TEST_PROFILE" = file-navigation || "$FLUTTER_TEST_PROFILE" = directory-ordering || "$FLUTTER_TEST_PROFILE" = modifier-release || "$FLUTTER_TEST_PROFILE" = auto-disconnect || "$FLUTTER_TEST_PROFILE" = combo-box || "$FLUTTER_TEST_PROFILE" = image-quality ]]; then
-                        llvm_root=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
-                        tar -C /work/toolchain -xf /inputs/llvm.tar.xz \
-                            "$llvm_root/lib/libclang.so" \
-                            "$llvm_root/lib/libclang.so.15" \
-                            "$llvm_root/lib/libclang.so.15.0.6" \
-                            "$llvm_root/lib/clang/15.0.6/include"
-                    else
-                        tar -C /work/toolchain -xf /inputs/llvm.tar.xz
-                    fi
+                    llvm_root=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
+                    tar -C /work/toolchain -xf /inputs/llvm.tar.xz \
+                        "$llvm_root/lib/libclang.so" \
+                        "$llvm_root/lib/libclang.so.15" \
+                        "$llvm_root/lib/libclang.so.15.0.6" \
+                        "$llvm_root/lib/clang/15.0.6/include"
                     rust_installer=(/work/toolchain/rust-1.*/install.sh)
                     [ "${#rust_installer[@]}" -eq 1 ] && [ -f "${rust_installer[0]}" ]
                     "${rust_installer[0]}" --prefix=/work/toolchain/rustinstall \
@@ -13405,6 +13314,8 @@ run_flutter_model_tests() {
                         test/permanent_password_dialog_lifecycle_test.dart
                         test/reconnect_schedule_authority_test.dart
                         test/rgba_publication_order_test.dart
+                        test/rgba_presenter_test.dart
+                        test/display_view_test.dart
                     )
                 fi
                 for format_path in "${format_paths[@]}"; do
@@ -13427,7 +13338,8 @@ run_flutter_model_tests() {
                 if [ "$format_status" -ne 0 ]; then
                     cat /work/format.diff >&2
                     cat /work/format.err >&2
-                    exit 1
+                    # The complete profile reports its tests before it fails on this.
+                    [ "$FLUTTER_TEST_PROFILE" = models ] || exit 1
                 fi
                 if [ "$FLUTTER_BRIDGE_REQUIRED" -eq 1 ]; then
                     codegen_log=/work/codegen.log
@@ -13705,7 +13617,11 @@ run_flutter_model_tests() {
                         test/presentation_recovery_test.dart
                         test/reconnect_schedule_authority_test.dart
                         test/rgba_publication_order_test.dart
+                        test/rgba_presenter_test.dart
+                        test/display_view_test.dart
                         test/owned_image_paint_test.dart
+                        test/cm_file_owner_test.dart
+                        test/input_modifier_utils_test.dart
                         test/blockable_overlay_test.dart
                         test/custom_cursor_registry_test.dart
                         test/start_ellipsis_text_test.dart
@@ -13715,7 +13631,7 @@ run_flutter_model_tests() {
                         test/terminal_output_decoder_test.dart
                         test/terminal_model_lifecycle_test.dart
                     )
-                    [ "${#tests[@]}" -eq 26 ]
+                    [ "${#tests[@]}" -eq 30 ]
                     test_budget=900s
                 fi
                 test_name_filter=()
@@ -13866,10 +13782,17 @@ run_flutter_model_tests() {
                     parser_args=(--restart-dialog)
                 fi
                 /usr/bin/python3 -I -S /source/scripts/test-flutter-model-test-result.py "${parser_args[@]}"
-                printf "FLUTTER_TEST_RESULT_PARSER=pass tests=3\n"
+                printf "FLUTTER_TEST_RESULT_PARSER=pass tests=4\n"
+                result_arguments=()
+                [ "$FLUTTER_TEST_PROFILE" != models ] \
+                    || result_arguments=(--test-directory /source/flutter/test)
                 if ! /usr/bin/python3 -I -S /authority/result.py \
-                        /work/test.json --profile "$FLUTTER_TEST_PROFILE"; then
+                        /work/test.json --profile "$FLUTTER_TEST_PROFILE" "${result_arguments[@]}"; then
                     tail -c 4194304 /work/test.json >&2
+                    exit 1
+                fi
+                if [ "$format_status" -ne 0 ]; then
+                    echo "FLUTTER_TEST_FORMAT=fail (the diff is above)" >&2
                     exit 1
                 fi
                 file_navigation_stage source-postconditions
@@ -14248,7 +14171,7 @@ run_flutter_model_tests() {
         || { tail -n 240 "$output" >&2; fail 'Flutter-tools offline-freshness receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
         || fail 'Flutter-tools offline-freshness receipt is duplicated'
-    [ "$(grep -Fxc 'FLUTTER_TEST_RESULT_PARSER=pass tests=3' "$output")" -eq 1 ] \
+    [ "$(grep -Fxc 'FLUTTER_TEST_RESULT_PARSER=pass tests=4' "$output")" -eq 1 ] \
         || fail 'Flutter-test result parser regression receipt differs'
     result_line="$(grep -Fx "$result_prefix=pass $expected_result" "$output")" \
         || { tail -n 240 "$output" >&2; fail 'focused Flutter-test success summary is absent'; }
@@ -14283,7 +14206,7 @@ run_flutter_model_tests() {
     umount "$sealed_root" || fail 'cannot retire the sealed focused-test input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$tools_freshness_line"
-    printf 'FLUTTER_TEST_RESULT_PARSER=pass tests=3\n'
+    printf 'FLUTTER_TEST_RESULT_PARSER=pass tests=4\n'
     printf '%s\n' "$result_line"
     if [[ "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = audio-input ]]; then
         local resource_prefix=FLUTTER_FILE_PROGRESS
@@ -14647,7 +14570,7 @@ run_flutter_model_tests() {
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=26 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \

@@ -183,18 +183,29 @@ impl ViewerKeyingError {
 
 impl std::fmt::Display for ViewerKeyingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The owner reads these texts in the connection window.
         let message = match self {
-            Self::MissingCredential => "No remembered password for this peer — cannot run the CPace handshake (R-S9, fail-closed). Enter the box's password and reconnect.",
-            Self::UndecryptableCredential => "The saved password for this host cannot be decrypted on this computer, so it was not used. This happens when the saved files come from another computer or this computer's machine ID has changed. Enter the password again to replace it.",
-            Self::CredentialDerivation => "The password could not be converted into a CPace credential. The connection was refused before the handshake.",
-            Self::UnsupportedTransport => {
-                "CPace handshake requires a direct TCP stream; the connection was refused fail-closed."
+            Self::MissingCredential => "Enter the password of the remote computer.",
+            Self::UndecryptableCredential => "The saved password cannot be decrypted on this computer, for example because its files came from another one. Please enter the password again.",
+            Self::CredentialDerivation => "This password could not be processed. Please try again.",
+            Self::UnsupportedTransport => "Only direct connections are possible.",
+            Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation) => {
+                "Wrong password. If it was changed on the remote computer, enter the new one."
             }
-            Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation) => "CPace key confirmation failed — the box's password is wrong or the box was re-provisioned with a new password. Re-enter the box's current password and reconnect. Fail-closed.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable) => "The peer did not provide CPace key confirmation after this viewer sent its confirmation. The peer may have rejected a stale or wrong password, or the connection may have ended. Re-enter the box's password if it changed; otherwise retry the connection. No session was authorized.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Protocol) => "CPace handshake aborted because the peer sent an invalid or out-of-order handshake message. The connection was refused before login.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => "CPace cryptographic processing failed. The connection was refused before login.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Io) => "CPace handshake transport ended, timed out, or violated the handshake frame bound. The connection was refused before login.",
+            Self::Handshake(hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable) => {
+                "The remote computer ended the connection. The password may be wrong or may have been changed."
+            }
+            Self::Handshake(hbb_common::cpace::HandshakeError::Protocol) => {
+                "The remote computer gave an unexpected answer. It may run a different version of RustDesk."
+            }
+            Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => {
+                "The secure connection could not be established. Please try again."
+            }
+            // `check_if_retry` lets the viewer try again after this. A weak link can cause it, and a
+            // flood of strangers at the other computer.
+            Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
+                "The connection was lost while it was being established. Please try again."
+            }
         };
         formatter.write_str(message)
     }
@@ -589,8 +600,6 @@ impl Client {
 
     #[cfg(not(target_os = "ios"))]
     pub(crate) fn acquire_clipboard_session() -> ClientClipboardSession {
-        #[cfg(target_os = "android")]
-        crate::clipboard::android_viewer::round_started();
         let mut state = CLIPBOARD_STATE.lock().unwrap();
         #[cfg(target_os = "windows")]
         let was_empty = state.leases.is_empty();
@@ -781,7 +790,7 @@ impl Client {
     #[cfg(not(target_os = "ios"))]
     fn release_clipboard_session(lease: u64) {
         #[cfg(target_os = "android")]
-        crate::clipboard::android_viewer::round_ended();
+        crate::clipboard::android_viewer::sessions_changed();
         let retired_worker = {
             let mut state = CLIPBOARD_STATE.lock().unwrap();
             match state.leases.release(lease) {
@@ -1345,6 +1354,8 @@ impl VideoHandler {
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
+        // The next picture makes it anew. The display may have been left for good.
+        self.rgb.raw = Vec::new();
     }
 
 }
@@ -2421,7 +2432,6 @@ impl LoginConfigHandler {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let my_id = Config::get_id();
         let pure_id = self.id.clone();
-        let avatar = get_builtin_option(keys::OPTION_AVATAR).trim().to_owned();
         let mut display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME)
             .trim()
             .to_owned();
@@ -2466,7 +2476,6 @@ impl LoginConfigHandler {
             // are gone; and the OSLogin field (12) + hwid (14) are now DELETED from LoginRequest
             // (message.proto) entirely, so neither can be encoded on the wire. R-S18's symmetric
             // removal is complete.
-            avatar,
             video_frame_receipt_version: if matches!(
                 self.conn_type,
                 ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA
@@ -3734,12 +3743,10 @@ pub fn handle_login_error(err: &str, interface: &impl Interface) -> bool {
             false
         }
     } else if err.starts_with("No permission of") {
-        // R-G6: the peer has DISABLED this capability (its `enable-*` is off). On the direct-only
-        // fork our OWN controlled side grants every capability (R-S16/R-X8), so this only arises
-        // against a stock or differently-built peer — surface a SPECIFIC "disabled on the peer"
-        // message (the clarifying title) rather than the confusing generic "Login Error", keeping
-        // the raw refusal (which capability) as the translatable body.
-        interface.msgbox("error", "Capability disabled on the remote peer", err, "");
+        // R-G6: the login was right, but the peer does not offer this kind of session, for example
+        // because a stock peer has it switched off. The title says so instead of "Login Error", and
+        // the body is the reason that the peer gave.
+        interface.msgbox("error", "Not available on the remote device", err, "");
         false
     } else {
         if err.contains(SCRAP_X11_REQUIRED) {
@@ -3880,7 +3887,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // is removed as dead and misdirecting: an unreachable peer means the address is
         // wrong or :21118 is not port-forwarded, never "retry via relay".
         let errno = errno::errno().0;
-        log::error!("Connection closed: {error}({errno})");
+        log::error!("Connection closed: {error:?} ({errno})");
         // R-G6: a direct connect that fails is TERMINAL (no relay fallback). If the host was simply
         // unreachable, replace the raw "Failed to connect …" with the actionable guidance the spec
         // mandates — check the address and that the port is open/forwarded — instead of a bare error.
@@ -4191,6 +4198,8 @@ struct ViewerCommandLimits {
     max_queued_bytes: usize,
 }
 
+/// One for each file or folder the user selected. They wait here only until the session has read them.
+const MAX_QUEUED_TRANSFERS: usize = 65_536;
 const VIEWER_COMMAND_LIMITS: ViewerCommandLimits = ViewerCommandLimits {
     capacity: VIEWER_COMMAND_QUEUE_CAPACITY,
     max_payload_bytes: VIEWER_COMMAND_MAX_PAYLOAD_BYTES,
@@ -4286,8 +4295,7 @@ struct ViewerCommandControl {
 #[derive(Clone)]
 pub(crate) struct ViewerCommandSender {
     commands: hbb_common::tokio::sync::mpsc::Sender<QueuedViewerCommand>,
-    /// One for each file or folder the user selected, however many that are.
-    transfers: hbb_common::tokio::sync::mpsc::UnboundedSender<Data>,
+    transfers: hbb_common::tokio::sync::mpsc::Sender<Data>,
     bytes: Arc<hbb_common::tokio::sync::Semaphore>,
     control: Arc<ViewerCommandControl>,
     limits: ViewerCommandLimits,
@@ -4295,7 +4303,7 @@ pub(crate) struct ViewerCommandSender {
 
 pub(crate) struct ViewerCommandReceiver {
     commands: hbb_common::tokio::sync::mpsc::Receiver<QueuedViewerCommand>,
-    transfers: hbb_common::tokio::sync::mpsc::UnboundedReceiver<Data>,
+    transfers: hbb_common::tokio::sync::mpsc::Receiver<Data>,
     control: Arc<ViewerCommandControl>,
     changed: hbb_common::tokio::sync::watch::Receiver<ViewerCommandTerminal>,
     terminal_delivered: bool,
@@ -4309,7 +4317,8 @@ fn viewer_command_channel_with_limits(
     limits: ViewerCommandLimits,
 ) -> (ViewerCommandSender, ViewerCommandReceiver) {
     let (commands, receiver) = hbb_common::tokio::sync::mpsc::channel(limits.capacity);
-    let (transfers, transfer_receiver) = hbb_common::tokio::sync::mpsc::unbounded_channel();
+    let (transfers, transfer_receiver) =
+        hbb_common::tokio::sync::mpsc::channel(MAX_QUEUED_TRANSFERS);
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
@@ -4499,9 +4508,26 @@ impl ViewerCommandSender {
         }
 
         if matches!(&data, Data::SendFiles(_) | Data::AddJob(_) | Data::ResumeJob(_)) {
-            if commit() && self.transfers.send(data).is_err() {
-                self.set_terminal_locked(&mut terminal, ViewerCommandTerminal::ReceiverGone);
-                return Err(ViewerCommandAdmissionError::ReceiverGone);
+            use hbb_common::tokio::sync::mpsc::error::TrySendError;
+
+            let permit = match self.transfers.try_reserve() {
+                Ok(permit) => permit,
+                // This item fails. The session and the other transfers go on.
+                Err(TrySendError::Full(())) => {
+                    return Err(ViewerCommandAdmissionError::Failed(
+                        ViewerCommandFailure::CommandCapacity {
+                            queued: MAX_QUEUED_TRANSFERS,
+                            limit: MAX_QUEUED_TRANSFERS,
+                        },
+                    ));
+                }
+                Err(TrySendError::Closed(())) => {
+                    self.set_terminal_locked(&mut terminal, ViewerCommandTerminal::ReceiverGone);
+                    return Err(ViewerCommandAdmissionError::ReceiverGone);
+                }
+            };
+            if commit() {
+                permit.send(data);
             }
             return Ok(());
         }
@@ -4796,8 +4822,17 @@ pub fn check_if_retry(
     text: &str,
     before_first_peer_message: bool,
 ) -> bool {
+    use hbb_common::cpace::HandshakeError;
+    // These do not pass by themselves.
+    let lasting = [
+        ViewerKeyingError::CredentialDerivation,
+        ViewerKeyingError::UnsupportedTransport,
+        ViewerKeyingError::Handshake(HandshakeError::Protocol),
+        ViewerKeyingError::Handshake(HandshakeError::Pake),
+    ];
     msgtype == "error"
         && title == "Connection Error"
+        && lasting.iter().all(|error| text != error.to_string())
         && ((text.contains("10054") || text.contains("104")) && before_first_peer_message
             || (!text.to_lowercase().contains("offline")
                 && !text.to_lowercase().contains("not exist")
@@ -5024,6 +5059,11 @@ mod tests {
         ] {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
+            if expected == ConnectionErrorPresentation::Error {
+                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
+                assert_eq!(retries, error == lost, "{error:?}");
+            }
         }
 
         let attacker_text = hbb_common::anyhow::anyhow!(
@@ -5422,6 +5462,25 @@ mod tests {
             Some(Err(ViewerCommandFailure::ProducersGone))
         ));
         assert!(receiver.recv().await.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_full_transfer_queue_fails_the_item_and_not_the_session() {
+        let (sender, mut receiver) = viewer_command_channel();
+        for id in 0..MAX_QUEUED_TRANSFERS as i32 {
+            sender.send(Data::ResumeJob((id, true))).unwrap();
+        }
+        assert!(sender.send(Data::ResumeJob((-1, true))).is_err());
+        sender.send(Data::CancelJob(7)).unwrap();
+        for id in 0..MAX_QUEUED_TRANSFERS as i32 {
+            assert!(
+                matches!(receiver.recv().await, Some(Ok(Data::ResumeJob((next, true)))) if next == id)
+            );
+        }
+        assert!(matches!(
+            receiver.recv().await,
+            Some(Ok(Data::CancelJob(7)))
+        ));
     }
 
     #[test]

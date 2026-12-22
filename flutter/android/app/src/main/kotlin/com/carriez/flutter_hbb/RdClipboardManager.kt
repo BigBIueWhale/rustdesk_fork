@@ -21,59 +21,42 @@ import hbb.MessageOuterClass.MultiClipboards
 
 import ffi.FFI
 
-// Marks a clip that a peer put on this phone. The viewer never sends such a clip on.
-private const val EXTRA_FROM_PEER = "com.carriez.flutter_hbb.FROM_PEER"
+// Holds the number of a clip that a peer put on this phone, so that it does not go back to that peer.
+private const val EXTRA_PEER_CLIP = "com.carriez.flutter_hbb.PEER_CLIP"
 // The value of ClipDescription.EXTRA_IS_SENSITIVE, a name that exists only from Android 13 on.
-// Password managers set it on older versions too.
+// Password managers set it on older versions too. The mark travels with the clip.
 private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 
 /**
- * Reads and writes the phone's clipboard for Rust. It keeps no clip and decides nothing about the
- * session that may get one: `src/clipboard/viewer_clip.rs` does.
+ * Reads and writes the phone's clipboard for Rust. It keeps no clip and does not decide which
+ * sessions get one: `src/clipboard/viewer_clip.rs` does.
  */
 class RdClipboardManager(private val clipboardManager: ClipboardManager) {
     private val logTag = "RdClipboardManager"
 
-    /** The user has returned to the viewer ([isClient]), or sends this phone's clip to its peers. */
-    fun syncClipboard(isClient: Boolean) {
+    /** The user has returned to the viewer. */
+    fun offerToViewerSession() = offerClip(returned = true)
+
+    /** A viewer session has opened. The clip that is on the phone may be for it. */
+    @Keep
+    fun rustOfferClip() {
+        Handler(Looper.getMainLooper()).post { offerClip(returned = false) }
+    }
+
+    private fun offerClip(returned: Boolean) {
         try {
-            if (isClient) {
-                offerToViewerSession()
-            } else {
-                clipboardManager.primaryClip?.let { serialize(it) }?.let { FFI.onClipboardUpdate(it) }
+            val description = clipboardManager.primaryClipDescription ?: return
+            val peerClip = description.extras?.getLong(EXTRA_PEER_CLIP) ?: 0L
+            // Android tells the user when an app reads a clip, so read only one that will be sent.
+            if (!FFI.admitViewerClip(description.timestamp, peerClip, returned)) {
+                return
             }
+            val clip = clipboardManager.primaryClip ?: return
+            FFI.onViewerClip(clip.description.timestamp, serialize(clip))
         } catch (e: RuntimeException) {
             // The clipboard service failed, or another app's clip is malformed.
             Log.e(logTag, "Failed to read the clipboard", e)
         }
-    }
-
-    private fun offerToViewerSession() {
-        val description = clipboardManager.primaryClipDescription ?: return
-        if (!description.hasMimeType("text/*") || !maySendUnasked(description)) {
-            return
-        }
-        // Android tells the user when an app reads a clip, so read only one that will be sent.
-        val copiedAt = description.timestamp
-        val session = FFI.admitViewerClip(copiedAt)
-        if (session == 0L) {
-            return
-        }
-        val clip = clipboardManager.primaryClip ?: return
-        if (clip.description.timestamp != copiedAt) {
-            // Another app has replaced the clip since. The next look finds the new one.
-            return
-        }
-        serialize(clip)?.let { FFI.onViewerClip(session, copiedAt, it) }
-    }
-
-    /**
-     * A clip that its app marks as sensitive, such as a password, leaves the phone only when the
-     * user asks for it with "Send clipboard keystrokes".
-     */
-    private fun maySendUnasked(description: ClipDescription): Boolean {
-        val extras = description.extras ?: return true
-        return !extras.getBoolean(EXTRA_FROM_PEER) && !extras.getBoolean(EXTRA_IS_SENSITIVE)
     }
 
     private fun serialize(clip: ClipData): ByteBuffer? {
@@ -82,9 +65,12 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         }
         // Only the first item is handled for now.
         val item = clip.getItemAt(0)
+        val sensitive = clip.description.extras?.getBoolean(EXTRA_IS_SENSITIVE) ?: false
         val clips = MultiClipboards.newBuilder()
-        item.text?.let { clips.addClipboards(part(ClipboardFormat.Text, it.toString())) }
-        item.htmlText?.let { clips.addClipboards(part(ClipboardFormat.Html, it)) }
+        item.text?.let {
+            clips.addClipboards(part(ClipboardFormat.Text, it.toString(), sensitive))
+        }
+        item.htmlText?.let { clips.addClipboards(part(ClipboardFormat.Html, it, sensitive)) }
         if (clips.clipboardsCount == 0) {
             return null
         }
@@ -92,23 +78,28 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         return ByteBuffer.allocateDirect(bytes.size).apply { put(bytes) }
     }
 
-    private fun part(format: ClipboardFormat, value: String): Clipboard =
-        Clipboard.newBuilder().setFormat(format).setContent(ByteString.copyFromUtf8(value)).build()
+    private fun part(format: ClipboardFormat, value: String, sensitive: Boolean): Clipboard =
+        Clipboard.newBuilder()
+            .setFormat(format)
+            .setContent(ByteString.copyFromUtf8(value))
+            .setSensitive(sensitive)
+            .build()
 
-    /** When the clip that this app can see now was copied, or 0 if it can see none. */
+    /** Rust turns an exception, for example for a clip that is too large, into an error. */
     @Keep
-    fun rustClipTime(): Long = clipboardManager.primaryClipDescription?.timestamp ?: 0L
-
-    /** Rust has bounded the size and turns an exception into an error, which the user hears about. */
-    @Keep
-    fun rustSetPeerClip(text: String, html: String?) {
+    fun rustSetPeerClip(text: String, html: String?, number: Long, sensitive: Boolean) {
         val mimeTypes = if (html == null) {
             arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)
         } else {
             arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN, ClipDescription.MIMETYPE_TEXT_HTML)
         }
         val description = ClipDescription("clipboard", mimeTypes)
-        description.extras = PersistableBundle().apply { putBoolean(EXTRA_FROM_PEER, true) }
+        description.extras = PersistableBundle().apply {
+            putLong(EXTRA_PEER_CLIP, number)
+            if (sensitive) {
+                putBoolean(EXTRA_IS_SENSITIVE, true)
+            }
+        }
         val item = if (html == null) ClipData.Item(text) else ClipData.Item(text, html)
         clipboardManager.setPrimaryClip(ClipData(description, item))
     }

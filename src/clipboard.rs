@@ -168,10 +168,20 @@ const CLIPBOARD_GET_MAX_RETRY: usize = 3;
 #[cfg(not(target_os = "android"))]
 const CLIPBOARD_GET_RETRY_INTERVAL_DUR: Duration = Duration::from_millis(33);
 
+/// The format, and its data, with which an app on this system asks clipboard histories not to keep a
+/// clip.
+#[cfg(target_os = "windows")]
+const SENSITIVE_MARK: (&str, &[u8]) = ("ExcludeClipboardContentFromMonitorProcessing", &[0; 4]);
+#[cfg(target_os = "macos")]
+const SENSITIVE_MARK: (&str, &[u8]) = ("org.nspasteboard.ConcealedType", b"1");
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "android")))]
+const SENSITIVE_MARK: (&str, &[u8]) = ("x-kde-passwordManagerHint", b"secret");
+
 /// In the order in which they are read. One read keeps a limited amount, and the picture of a
 /// copied spreadsheet must not take the room of its cells.
 #[cfg(not(target_os = "android"))]
 const SUPPORTED_FORMATS: &[ClipboardFormat] = &[
+    ClipboardFormat::Special(SENSITIVE_MARK.0),
     #[cfg(feature = "unix-file-copy-paste")]
     ClipboardFormat::FileUrl,
     ClipboardFormat::Text,
@@ -243,6 +253,7 @@ mod reading_order_tests {
                 ClipboardData::Image(ImageData::Rgba(_)),
                 ClipboardData::Image(ImageData::Png(_)),
                 ClipboardData::Image(ImageData::Svg(_)),
+                ClipboardData::Special(_),
                 ClipboardData::Special(_),
             ]
         ));
@@ -363,6 +374,31 @@ mod native_clipboard_limit_tests {
         MAX_NATIVE_CLIPBOARD_TOTAL_BYTES, RUSTDESK_CLIPBOARD_OWNER_FORMAT,
     };
     use hbb_common::message_proto::{Clipboard, ClipboardFormat};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_mark_of_a_sensitive_clip_crosses_from_one_native_clipboard_to_another() {
+        use super::ClipboardData;
+        let text = || ClipboardData::Text("password".to_owned());
+        let html = || ClipboardData::Html("<b>password</b>".to_owned());
+        let mark = |data: &[u8]| {
+            let format = "x-kde-passwordManagerHint".to_owned();
+            ClipboardData::Special((format, data.to_vec()))
+        };
+        for (sensitive, copied, expected) in [
+            (false, vec![text(), html()], vec![text(), html()]),
+            (true, vec![mark(b"secret"), text(), html()], vec![text(), html(), mark(b"secret")]),
+            // The program answers a request for any format with its text.
+            (false, vec![mark(b"password"), text(), html()], vec![text(), html()]),
+        ] {
+            let sent = super::proto::create_multi_clipboards(copied).unwrap();
+            assert_eq!(sent.clipboards.len(), 2);
+            assert!(sent.clipboards.iter().all(|clip| clip.sensitive == sensitive));
+            let received = sanitize_multi_clipboards_for_native_proto(sent.clipboards).unwrap();
+            let pasted = super::native_clipboard_data_from_multi_clipboards(received.clipboards);
+            assert_eq!(format!("{pasted:?}"), format!("{expected:?}"));
+        }
+    }
 
     #[test]
     fn accepts_bounded_text_payload() {
@@ -708,7 +744,26 @@ fn set_native_clipboard_data_(
 pub(crate) fn native_clipboard_data_from_multi_clipboards(
     multi_clipboards: Vec<Clipboard>,
 ) -> Vec<ClipboardData> {
-    proto::from_multi_clipboards(multi_clipboards)
+    let sensitive = multi_clipboards.iter().any(|clipboard| clipboard.sensitive);
+    let mut data = proto::from_multi_clipboards(multi_clipboards);
+    if sensitive && !data.is_empty() {
+        let (format, value) = SENSITIVE_MARK;
+        data.push(ClipboardData::Special((format.to_owned(), value.to_vec())));
+    }
+    data
+}
+
+/// Whether an item in the format of the mark is the mark, or `None` for any other item.
+#[cfg(not(target_os = "android"))]
+fn sensitive_mark(item: &ClipboardData) -> Option<bool> {
+    match item {
+        // On Windows and macOS the format alone is the mark. On Linux the data counts, because some
+        // programs answer a request for any format with what they have.
+        ClipboardData::Special((format, data)) if format == SENSITIVE_MARK.0 => {
+            Some(cfg!(any(target_os = "windows", target_os = "macos")) || data == SENSITIVE_MARK.1)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -970,6 +1025,9 @@ impl ClipboardContext {
             if data.iter().any(|c| matches!(c, ClipboardData::FileUrl(_))) {
                 return Ok(vec![]);
             }
+        }
+        if data.iter().all(|item| sensitive_mark(item).is_some()) {
+            return Ok(vec![]);
         }
         Ok(data)
     }
@@ -1255,9 +1313,15 @@ mod proto {
 
     #[cfg(not(target_os = "android"))]
     pub fn create_multi_clipboards(vec_data: Vec<ClipboardData>) -> io::Result<MultiClipboards> {
+        // The mark travels as a flag, because each system has its own.
+        let sensitive = vec_data.iter().any(|item| super::sensitive_mark(item) == Some(true));
         let mut clipboards = Vec::new();
         for data in vec_data {
-            if let Some(clipboard) = clipboard_data_to_proto(data)? {
+            if super::sensitive_mark(&data).is_some() {
+                continue;
+            }
+            if let Some(mut clipboard) = clipboard_data_to_proto(data)? {
+                clipboard.sensitive = sensitive;
                 clipboards.push(clipboard);
             }
         }
@@ -1340,12 +1404,24 @@ pub fn handle_msg_clipboard(cb: Clipboard) {
 #[cfg(target_os = "android")]
 pub fn handle_msg_multi_clipboards(mcb: MultiClipboards) {
     let notice = match android_clip::admit_peer_clip(&mcb.clipboards) {
-        Ok((text, html)) => {
-            let result =
-                scrap::android::call_clipboard_manager_set_peer_clip(&text, html.as_deref());
+        Ok(clip) => {
+            let number = android_viewer::number_peer_clip();
+            let set = |html| {
+                scrap::android::call_clipboard_manager_set_peer_clip(
+                    &clip.text,
+                    html,
+                    number,
+                    clip.sensitive,
+                )
+            };
+            let mut result = set(clip.html.as_deref());
+            if result.is_err() && clip.html.is_some() {
+                log::warn!("a peer's clip does not fit with its formatting, trying the text alone");
+                result = set(None);
+            }
             let Err(error) = result else { return };
             log::error!("could not put a peer's clip on the clipboard: {error}");
-            "The copied content could not be put on this device's clipboard."
+            "The copied content could not be put on this device's clipboard. It may be too large."
         }
         Err(refusal) => {
             log::warn!("refusing a peer's clip: {refusal}");
@@ -1362,12 +1438,6 @@ pub fn handle_msg_multi_clipboards(mcb: MultiClipboards) {
     if let Err(error) = scrap::android::call_clipboard_manager_show_notice(notice) {
         log::error!("could not tell the user about a refused clip: {error}");
     }
-}
-
-/// The clip that this phone, as the controlled side, has ready for its peers.
-#[cfg(target_os = "android")]
-pub fn get_clipboards_msg(_client: bool) -> Option<Message> {
-    android_clip_message(scrap::android::take_host_clipboards()?)
 }
 
 /// The message that carries a clip of this phone to a peer.

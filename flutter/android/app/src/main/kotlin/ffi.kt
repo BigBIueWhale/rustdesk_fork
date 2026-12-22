@@ -16,6 +16,7 @@ object FFI {
     external fun releaseService(service: Context): Boolean
     external fun setMobileAtRestStorageKey(key: ByteArray): Boolean
     external fun onAppStart(ctx: Context): Boolean
+    external fun setSharedStorageDirectory(path: String)
     external fun setClipboardManager(clipboardManager: RdClipboardManager)
     external fun startServer(service: Context): Long
     external fun activateServer(service: Context, generation: Long): Boolean
@@ -28,12 +29,10 @@ object FFI {
     external fun retireClientSessions(generation: Long, sessionId: String): Int
     external fun rebuildDirectServerListener(generation: Long): Boolean
     external fun onVideoFrameUpdate(generation: Long, buf: ByteBuffer)
-    external fun onAudioFrameUpdate(buf: ByteBuffer)
     external fun translateLocale(localeName: String, input: String): String
     external fun updateScreenInfo(generation: Long, width: Int, height: Int, scale: Int): Boolean
     external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean
-    external fun setAudioFrameRawEnable(value: Boolean)
-    external fun onClipboardUpdate(clips: ByteBuffer)
-    external fun admitViewerClip(copiedAt: Long): Long
-    external fun onViewerClip(session: Long, copiedAt: Long, clips: ByteBuffer)
+    external fun setAudioCoordinator(coordinator: Any): Boolean
+    external fun admitViewerClip(copiedAt: Long, peerClip: Long, returned: Boolean): Boolean
+    external fun onViewerClip(copiedAt: Long, clips: ByteBuffer?)
 }

@@ -1995,6 +1995,13 @@ lazy_static::lazy_static! {
     pub static ref APP_HOME_DIR: RwLock<String> = Default::default();
 }
 
+#[cfg(target_os = "android")]
+lazy_static::lazy_static! {
+    /// The app's own directory on the shared storage of a phone. No other app can read it, and
+    /// Android deletes it with the app. Empty until `scrap::android::own_storage_dir` has found it.
+    pub static ref ANDROID_OWN_DIR: RwLock<String> = Default::default();
+}
+
 lazy_static::lazy_static! {
     pub static ref HELPER_URL: HashMap<&'static str, &'static str> = HashMap::new();
 }
@@ -5008,8 +5015,7 @@ impl Config {
         }
         #[cfg(target_os = "android")]
         {
-            let mut path = Self::get_home();
-            path.push(format!("{}/Logs", *APP_NAME.read().unwrap()));
+            let path = Path::new(ANDROID_OWN_DIR.read().unwrap().as_str()).join("Logs");
             std::fs::create_dir_all(&path).ok();
             return path;
         }
@@ -6899,7 +6905,6 @@ pub mod keys {
     pub const OPTION_ENABLE_FLUTTER_HTTP_ON_RUST: &str = "enable-flutter-http-on-rust";
     // built-in options
     pub const OPTION_DISPLAY_NAME: &str = "display-name";
-    pub const OPTION_AVATAR: &str = "avatar";
     pub const OPTION_HIDE_SECURITY_SETTINGS: &str = "hide-security-settings";
     pub const OPTION_HIDE_NETWORK_SETTINGS: &str = "hide-network-settings";
     pub const OPTION_HIDE_SERVER_SETTINGS: &str = "hide-server-settings";
@@ -7132,7 +7137,6 @@ pub mod keys {
     // BUILDIN_SETTINGS
     pub const KEYS_BUILDIN_SETTINGS: &[&str] = &[
         OPTION_DISPLAY_NAME,
-        OPTION_AVATAR,
         OPTION_HIDE_SECURITY_SETTINGS,
         OPTION_HIDE_NETWORK_SETTINGS,
         OPTION_HIDE_SERVER_SETTINGS,

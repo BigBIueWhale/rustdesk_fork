@@ -1,7 +1,7 @@
 lazy_static::lazy_static! {
 pub static ref T: std::collections::HashMap<&'static str, &'static str> =
     [
-        ("desk_tip", "Your desktop can be accessed with this ID and password."),
+        ("desk_tip", "Your desktop can be accessed with its address and this password."),
         ("Build Date", "Build date"),
         ("Audio Input", "Audio input"),
         ("Hardware Codec", "Hardware codec"),
@@ -9,11 +9,11 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Wrong Password", "Wrong password"),
         ("Connection Error", "Connection error"),
         ("Login Error", "Login error"),
-        // R-G6: direct-only error/status copy. A capability the peer disabled is surfaced with a
-        // SPECIFIC "disabled on the peer" title (not a generic/confusing connect failure); an
+        // R-G6: direct-only error/status copy. A session type the peer does not offer gets a
+        // title of its own (not a generic/confusing connect failure); an
         // unreachable host gets actionable guidance, since there is no relay fallback in this
         // direct-only build (R-SV4/R-D4).
-        ("Capability disabled on the remote peer", "Capability disabled on the remote peer"),
+        ("Not available on the remote device", "Not available on the remote device"),
         ("direct_unreachable_tip", "Could not reach the host. Check that the address is correct and that its port is open or forwarded on the remote network."),
         ("Show Hidden Files", "Show hidden files"),
         ("Refresh File", "Refresh file"),

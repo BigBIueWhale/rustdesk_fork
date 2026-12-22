@@ -677,9 +677,11 @@ impl<T: InvokeUiSession> Session<T> {
                 .displays
                 .len();
             if display >= display_count {
-                bail!(
-                    "viewer video refresh display {display} is outside the peer inventory of {display_count}"
-                );
+                // The decoder of a removed display may still ask. No view shows that display, and
+                // the peer refuses such a request by closing the connection, so nothing is sent.
+                // The list that brings the display back requests a frame for its decoder.
+                log::debug!("no frame requested for display {display}, which was removed");
+                return Ok(());
             }
             if crate::common::is_support_multi_ui_session_num(lc.version) {
                 ViewerVideoRefreshRequest::Display(display)

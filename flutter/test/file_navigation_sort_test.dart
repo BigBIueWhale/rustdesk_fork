@@ -314,7 +314,8 @@ void main() {
           _sortEntry(5, 'link.txt', 3, 5),
         ];
         harness.controller.directory.value.entries = [...entries];
-        harness.controller.selectedItems.add(entries.first);
+        // Drives cannot be selected.
+        harness.controller.selectedItems.add(entries.last);
         harness.controller.changeSortStyle(sort, ascending: ascending);
         final result = harness.controller.directory.value.entries;
         debugPrint('FILE_SORT_ENTRIES sort=${sort.name} ascending=$ascending '
@@ -325,7 +326,7 @@ void main() {
             !entries.every(identities.contains)) {
           failures.add('${sort.name}:$ascending');
         }
-        expect(harness.controller.selectedItems.items, [entries.first]);
+        expect(harness.controller.selectedItems.items, [entries.last]);
         if (sort != SortBy.modified && result.length == entries.length) {
           expect(result.take(4).every((e) => e.isDirectory || e.isDrive), isTrue);
           expect(result.skip(4).every((e) => e.isFile), isTrue);

@@ -244,6 +244,7 @@ readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
 readonly WINDOWS_EVALUATION_ROOT="$ONLINE_CANDIDATE_ROOT/windows-evaluation"
+readonly NEXT_RUST_ROOT="$ONLINE_CANDIDATE_ROOT/rust-next"
 readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$ONLINE_CANDIDATE_ROOT/android-emulator"
 readonly VCPKG_FIXED_ARCHIVE_MANIFEST="$REPO_ROOT/res/vcpkg/libvpx/fixed-archive-acquisition-v1.txt"
 readonly FLUTTER_PEER_PACKAGE_MANIFEST="$SCRIPT_DIR/smoke-xvfb-packages.tsv"
@@ -563,6 +564,51 @@ readonly -a WINDOWS_GOLDEN_FIXED_ARCHIVE_ARGS=(
     "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
 )
 # The Windows of the build and test VMs.
+# For Linux, for the installer of Windows, and the standard libraries of the systems that we only cross-compile for.
+readonly -a NEXT_RUST_ARGS=(
+    --entry
+    "rust-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.msi"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.msi"
+    "$SIZE_NEXT_RUST_WINDOWS_INSTALLER"
+    "$SHA256_NEXT_RUST_WINDOWS_INSTALLER"
+    "static.rust-lang.org"
+    --entry
+    "rust-${NEXT_RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-${NEXT_RUST_VERSION}-x86_64-unknown-linux-gnu.tar.xz"
+    "$SIZE_NEXT_RUST_LINUX"
+    "$SHA256_NEXT_RUST_LINUX"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-aarch64-apple-darwin.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-aarch64-apple-darwin.tar.xz"
+    "$SIZE_NEXT_RUST_STD_MACOS"
+    "$SHA256_NEXT_RUST_STD_MACOS"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-aarch64-apple-ios.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-aarch64-apple-ios.tar.xz"
+    "$SIZE_NEXT_RUST_STD_IOS"
+    "$SHA256_NEXT_RUST_STD_IOS"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-aarch64-linux-android.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-aarch64-linux-android.tar.xz"
+    "$SIZE_NEXT_RUST_STD_ANDROID"
+    "$SHA256_NEXT_RUST_STD_ANDROID"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-x86_64-linux-android.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-x86_64-linux-android.tar.xz"
+    "$SIZE_NEXT_RUST_STD_ANDROID_X86_64"
+    "$SHA256_NEXT_RUST_STD_ANDROID_X86_64"
+    "static.rust-lang.org"
+    --entry
+    "rust-std-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+    "https://static.rust-lang.org/dist/${NEXT_RUST_DATE}/rust-std-${NEXT_RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+    "$SIZE_NEXT_RUST_STD_WINDOWS"
+    "$SHA256_NEXT_RUST_STD_WINDOWS"
+    "static.rust-lang.org"
+)
 readonly -a WINDOWS_EVALUATION_ARGS=(
     --entry
     "win11.iso"
@@ -1728,6 +1774,7 @@ archive_bundle_tool() {
         android-emulator) archive_args=("${ANDROID_EMULATOR_FIXED_ARCHIVE_ARGS[@]}") ;;
         flutter-peer) archive_args=("${FLUTTER_PEER_FIXED_ARCHIVE_ARGS[@]}") ;;
         flutter-test) archive_args=("${FLUTTER_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
+        next-rust) archive_args=("${NEXT_RUST_ARGS[@]}") ;;
         rust-android-x86) archive_args=("${RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS[@]}") ;;
         rust-test) archive_args=("${RUST_TEST_FIXED_ARCHIVE_ARGS[@]}") ;;
         systemd) archive_args=("${SYSTEMD_SMOKE_IMAGE_ARGS[@]}") ;;
@@ -1912,6 +1959,12 @@ stage_windows_evaluation_media() {
     require_candidate_directory "$WINDOWS_EVALUATION_ROOT"
     stage_archive_bundle windows-evaluation "$WINDOWS_EVALUATION_ROOT" .rustdesk-windows-evaluation \
         "pinned Windows evaluation medium"
+}
+
+# Beside the present compiler, which stays in use until the move to this one is done.
+stage_next_rust() {
+    require_candidate_directory "$NEXT_RUST_ROOT"
+    stage_archive_bundle next-rust "$NEXT_RUST_ROOT" .rustdesk-next-rust "pinned archives of the next Rust compiler"
 }
 
 stage_rust_test_inputs() {
@@ -6459,6 +6512,11 @@ main() {
             stage_windows_golden_inputs
             return 0
             ;;
+        --next-rust)
+            [ "$#" -eq 1 ] || die "--next-rust takes no arguments"
+            stage_next_rust
+            return 0
+            ;;
         --windows-evaluation-media)
             [ "$#" -eq 1 ] || die "--windows-evaluation-media takes no arguments"
             stage_windows_evaluation_media
@@ -6707,7 +6765,7 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
     load_builder_images

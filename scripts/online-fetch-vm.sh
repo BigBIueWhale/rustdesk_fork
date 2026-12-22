@@ -32,7 +32,7 @@ case "$#:${1:-}" in
     1:--maintenance-discover-gradle-dependencies|\
     1:--maintenance-stage-flutter-engine-sources|\
     1:--fixed-archives|\
-    1:--rust-test-inputs|1:--flutter-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--vcpkg-distfiles|1:--wix-nuget-packages|1:--windows-check-inputs|1:--windows-golden-inputs|1:--windows-evaluation-media|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|\
+    1:--rust-test-inputs|1:--flutter-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--vcpkg-distfiles|1:--wix-nuget-packages|1:--windows-check-inputs|1:--windows-golden-inputs|1:--next-rust|1:--windows-evaluation-media|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|\
     1:--maintenance-build-deb-builder-bootstrap-candidate|\
     1:--maintenance-acquire-verifier-media-kernel|\
     1:--maintenance-build-android-builder-bootstrap-candidate|\
@@ -61,7 +61,7 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac
@@ -130,6 +130,11 @@ elif [ "$REQUEST" = --rust-test-inputs ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=4096
     ONLINE_GROWTH_GIB=3
+elif [ "$REQUEST" = --next-rust ]; then
+    readonly VM_TIMEOUT_SECONDS=1800
+    readonly OVERLAY_SIZE=8G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=1
 elif [ "$REQUEST" = --windows-golden-inputs ] \
      || [ "$REQUEST" = --windows-evaluation-media ]; then
     # 2.3 GB of Build Tools or 8.2 GB of Windows stream to online/ and are hashed there; nothing is unpacked.

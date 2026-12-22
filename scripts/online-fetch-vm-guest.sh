@@ -282,7 +282,7 @@ case "$REQUEST" in
     --maintenance-discover-gradle-dependencies|\
     --maintenance-stage-flutter-engine-sources|\
     --flutter-peer-archives|--fixed-archives|\
-    __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|\
+    __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|\
     --maintenance-build-deb-builder-bootstrap-candidate|\
     --maintenance-acquire-verifier-media-kernel|\
     --maintenance-build-android-builder-bootstrap-candidate|\

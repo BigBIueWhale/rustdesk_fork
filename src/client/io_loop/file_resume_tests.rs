@@ -167,7 +167,7 @@ async fn upload_refuses_unrepresentable_resume_before_wire_confirmation() {
         assert!(remote.file_writes.is_empty());
         assert_eq!(std::fs::read(fixture.0.join("source")).unwrap(), b"partial");
         no_confirmation(&mut viewer, &mut peer).await;
-        remote.audio_thread.close_and_join().await;
+        remote.audio_thread.stop().await;
     }
 }
 
@@ -342,7 +342,7 @@ async fn decision_about_an_existing_file_reaches_the_host() {
         let job = &remote.read_jobs[0];
         assert_eq!((job.file_confirmed(), job.file_num()), (overwrite, i32::from(!overwrite)));
         assert_eq!(job.default_overwrite_strategy(), remember.then_some(overwrite));
-        remote.audio_thread.close_and_join().await;
+        remote.audio_thread.stop().await;
     }
 }
 
@@ -824,7 +824,7 @@ async fn viewer_job_limit_precedes_scan_dispatch_and_recovers() {
         assert!(run_commands(&mut remote, &mut viewer, &mut peer).await.is_empty());
         assert_eq!(remote.handler.take_errors().len(), 1, "an id belongs to one transfer");
         assert!(remote.file_flow_failure.is_none());
-        remote.audio_thread.close_and_join().await;
+        remote.audio_thread.stop().await;
     }
     cancelled_confirmations_keep_their_room().await;
 }
@@ -862,6 +862,6 @@ async fn cancelled_confirmations_keep_their_room() {
         assert_eq!(run_commands(&mut remote, &mut viewer, &mut peer).await, [400]);
         assert!(remote.handler.take_errors().is_empty());
         assert!(remote.file_flow_failure.is_none());
-        remote.audio_thread.close_and_join().await;
+        remote.audio_thread.stop().await;
     }
 }

@@ -415,6 +415,9 @@ class FfiModel with ChangeNotifier {
   RxBool waitForImageDialogShow = true.obs;
   Timer? waitForImageTimer;
   RxBool waitForFirstImage = true.obs;
+
+  /// For how many seconds the remote computer has not answered, or 0.
+  final silentSeconds = 0.obs;
   bool isRefreshing = false;
 
   Timer? timerScreenshot;
@@ -589,6 +592,7 @@ class FfiModel with ChangeNotifier {
     waitForImageTimer = null;
     waitForImageDialogShow.value = true;
     waitForFirstImage.value = true;
+    silentSeconds.value = 0;
     isRefreshing = false;
     timerScreenshot?.cancel();
     timerScreenshot = null;
@@ -821,6 +825,8 @@ class FfiModel with ChangeNotifier {
       updateBlockInputState(evt, peerId);
     } else if (name == 'update_privacy_mode') {
       await updatePrivacyMode(evt, sessionId, peerId);
+    } else if (name == 'silence') {
+      silentSeconds.value = int.parse(evt['seconds']);
     } else if (name == 'cancel_msgbox') {
       cancelMsgBox(evt, sessionId);
     } else if (name == 'on_url_scheme_received') {

@@ -3426,6 +3426,9 @@ pub(crate) const WINDOWS_SERVICE_SUPERVISOR_PID_ENV: &str =
 #[cfg(target_os = "windows")]
 pub(crate) const WINDOWS_SERVICE_SUPERVISOR_CREATION_ENV: &str =
     "RUSTDESK_WINDOWS_SERVICE_SUPERVISOR_CREATION";
+/// The page of memory that the service shares with its child, see `server_page`.
+#[cfg(target_os = "windows")]
+pub(crate) const WINDOWS_SERVICE_PAGE_ENV: &str = "RUSTDESK_WINDOWS_SERVICE_PAGE";
 
 #[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
@@ -4849,7 +4852,7 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                     crate::audio_service::get_voice_call_input_device()
                 }
                 MainConfigKey::DirectListenerBound {} => {
-                    Some(crate::direct_service::is_direct_listener_bound().to_string())
+                    Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
             };
             if value
@@ -8921,8 +8924,12 @@ pub fn is_permanent_password_common() -> Option<bool> {
 /// parked/rebinding listener (atomic false in the daemon) both correctly read as NOT bound, so the
 /// desktop "Reachable on :21118" status can never over-claim.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn get_direct_listener_bound() -> bool {
-    matches!(get_config("direct-listener-bound"), Ok(Some(v)) if v.trim() == "true")
+pub fn get_direct_listener_state() -> &'static str {
+    match get_config("direct-listener-bound") {
+        Ok(Some(state)) if state == "true" => "true",
+        Ok(Some(state)) if state == "port-in-use" => "port-in-use",
+        _ => "false",
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

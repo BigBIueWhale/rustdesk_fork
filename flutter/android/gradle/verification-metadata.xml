@@ -3911,11 +3911,6 @@
             <sha256 value="ade59718f49499265b2c435a0f18501f285cd9c310ddf06041b5f3922888ca44" origin="Maven Central SHA-1, signature F1A51E051F527E0C8E24D54D4B1E11D5A4B91E89"/>
          </artifact>
       </component>
-      <component group="com.google.protobuf" name="protobuf-bom" version="3.20.1">
-         <artifact name="protobuf-bom-3.20.1.pom">
-            <sha256 value="40669dec93c65edf1db268e9c25759f900ad577362616ce3336cb7f7ccabcb3f" origin="Maven Central SHA-1, signature DF93A4EDFE686D687CC4B9FCB55F59562D5321EF"/>
-         </artifact>
-      </component>
       <component group="com.google.protobuf" name="protobuf-bom" version="3.22.3">
          <artifact name="protobuf-bom-3.22.3.pom">
             <sha256 value="13a32dfb9de6fc1c3c3f7af53e4d5c77fd77d2b476bae38b74b7581cdee2e655" origin="Maven Central SHA-1, signature 696B6199A2A9D8C29CE78CC0D041CAD2E452550F"/>
@@ -3998,12 +3993,12 @@
             <sha256 value="a09d190eaa6a79616bc5f4b5404e94b0cab559803a98c8a090c4099962f41f92" origin="Maven Central SHA-1, signature 1A55F091AD28C07F831FA44D7905DE25C78AD456 (key new for the group), same bytes at Google's mirror"/>
          </artifact>
       </component>
-      <component group="com.google.protobuf" name="protobuf-javalite" version="3.20.1">
-         <artifact name="protobuf-javalite-3.20.1.jar">
-            <sha256 value="7f02d8f366139ac31ee86a3c1749d5ee638d6afb3415ac43e11161c3d1dda99e" origin="Maven Central SHA-1, signature DF93A4EDFE686D687CC4B9FCB55F59562D5321EF"/>
+      <component group="com.google.protobuf" name="protobuf-javalite" version="3.25.5">
+         <artifact name="protobuf-javalite-3.25.5.jar">
+            <sha256 value="79a3ff51ac2a8b1be7fffa228483d64974f17f3effffd966b054d87179e45634" origin="Maven Central SHA-1, signature 1A55F091AD28C07F831FA44D7905DE25C78AD456, same bytes at Google's mirror"/>
          </artifact>
-         <artifact name="protobuf-javalite-3.20.1.pom">
-            <sha256 value="9f8190b126db234e2b71891195e74ef88ffdce5dab067b5a2a48a5468dafa480" origin="Maven Central SHA-1, signature DF93A4EDFE686D687CC4B9FCB55F59562D5321EF"/>
+         <artifact name="protobuf-javalite-3.25.5.pom">
+            <sha256 value="63409d85877b2d63c81634f1b2274250fe56ee3d3ef3e8a3f65c1cb4707266f2" origin="Maven Central SHA-1, signature 1A55F091AD28C07F831FA44D7905DE25C78AD456, same bytes at Google's mirror"/>
          </artifact>
       </component>
       <component group="com.google.protobuf" name="protobuf-parent" version="3.17.2">
@@ -4016,11 +4011,6 @@
             <sha256 value="3d60bcc78d6c4f3d9f763100c4b52d6d5f1ab8ed1c2fd5b56f25342438546993" origin="Maven Central SHA-1, signature F1A51E051F527E0C8E24D54D4B1E11D5A4B91E89"/>
          </artifact>
       </component>
-      <component group="com.google.protobuf" name="protobuf-parent" version="3.20.1">
-         <artifact name="protobuf-parent-3.20.1.pom">
-            <sha256 value="ea64cc1e7b0c73239ffdecac84ba2196b1ab05e7eb790df8147dcd7cd48ac72f" origin="Maven Central SHA-1, signature DF93A4EDFE686D687CC4B9FCB55F59562D5321EF"/>
-         </artifact>
-      </component>
       <component group="com.google.protobuf" name="protobuf-parent" version="3.22.3">
          <artifact name="protobuf-parent-3.22.3.pom">
             <sha256 value="399133d7f6f57934dd76c4b18e86348f424532108daf4a01c8f820b8665f0929" origin="Maven Central SHA-1, signature 696B6199A2A9D8C29CE78CC0D041CAD2E452550F"/>
@@ -4031,12 +4021,12 @@
             <sha256 value="64cc0e3ad6e85f5aec8f9dcf9341d1379e9525364ff53e23e16d8d5824673ef7" origin="Maven Central SHA-1, signature 1A55F091AD28C07F831FA44D7905DE25C78AD456 (key new for the group), same bytes at Google's mirror"/>
          </artifact>
       </component>
-      <component group="com.google.protobuf" name="protoc" version="3.20.1">
-         <artifact name="protoc-3.20.1-linux-x86_64.exe">
-            <sha256 value="4231ac3fdd77303614df205612445f222fc30ec282002543d9541a2ed75257fe" origin="Maven Central SHA-1, signature DF93A4EDFE686D687CC4B9FCB55F59562D5321EF"/>
+      <component group="com.google.protobuf" name="protoc" version="3.25.5">
+         <artifact name="protoc-3.25.5-linux-x86_64.exe">
+            <sha256 value="d69b0a9ac8264bb3d464ae22742430943aa0a6cdf3734180af5a607c0bf8adaa" origin="Maven Central SHA-1, signature 1A55F091AD28C07F831FA44D7905DE25C78AD456, same bytes at Google's mirror"/>
          </artifact>
-         <artifact name="protoc-3.20.1.pom">
-            <sha256 value="24e4559e08a5aff91daa6285e27e7792df039d5fb819d00cf7e180e0259852cd" origin="Maven Central SHA-1, signature DF93A4EDFE686D687CC4B9FCB55F59562D5321EF"/>
+         <artifact name="protoc-3.25.5.pom">
+            <sha256 value="9473e63ac67c4b43ee5db9c5d1fd8858b60a738d435a20245de0b1bfd5413a36" origin="Maven Central SHA-1, signature 1A55F091AD28C07F831FA44D7905DE25C78AD456, same bytes at Google's mirror"/>
          </artifact>
       </component>
       <component group="com.google.testing.platform" name="core-proto" version="0.0.8-alpha08">

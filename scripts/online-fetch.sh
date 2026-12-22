@@ -3029,7 +3029,6 @@ maintenance_discover_gradle_dependencies() {
     local cache_root="$ONLINE_CANDIDATE_ROOT/flutter-plugin-migration"
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
     local pub="$ONLINE_FETCH_TMP/gradle-discovery-pub" output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
-    local maven=cargo-vendor/rustls-platform-verifier-android-0.1.1/maven
     local -a sdk_args=()
     verify_or_load_android_builder_image
     require_online_fetch_builder_image android-builder "$builder"
@@ -3056,7 +3055,6 @@ maintenance_discover_gradle_dependencies() {
         --mount "type=bind,source=$cache_root/pub-cache/hosted,target=/online/pub-cache/hosted,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$cache_root/pub-cache/hosted-hashes,target=/online/pub-cache/hosted-hashes,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$cache_root/pub-cache/git,target=/online/pub-cache/git,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/$maven,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/sdk,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/rust-$RUST_VERSION.tar.xz,target=/inputs/rust.tar.xz,readonly" \
@@ -3075,17 +3073,8 @@ maintenance_discover_gradle_dependencies() {
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/flutter/android/gradle/signing-keys.tsv,target=/authority/signing-keys.tsv,readonly" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$work/gradle-home/caches/modules-2/files-2.1,target=/cache,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/maven,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$checks,target=/checks,bind-recursive=disabled" \
         "$runtime" /usr/bin/python3 -I -S /authority/authenticate.py --cache /cache --work /checks/work \
-            --pinned rustls:rustls-platform-verifier:0.1.1 \
-            /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.aar \
-            "$SHA256_RUSTLS_PLATFORM_VERIFIER_AAR" \
-            "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
-            --pinned rustls:rustls-platform-verifier:0.1.1 \
-            /maven/rustls/rustls-platform-verifier/0.1.1/rustls-platform-verifier-0.1.1.pom \
-            "$SHA256_RUSTLS_PLATFORM_VERIFIER_POM" \
-            "crates.io checksum of rustls-platform-verifier-android 0.1.1 in Cargo.lock" \
             --flutter-sdk /inputs/flutter.tar.xz --keys /authority/signing-keys.tsv \
             --accept-new-keys /checks/signing-keys.tsv --output /checks/verification-metadata.xml \
         || die "a Gradle dependency could not be authenticated"
@@ -7579,7 +7568,7 @@ stage_android_sdk() {
 # shared android build flow online (APK_MODE=warm, scripts/android-apk-build.sh). The producer
 # writes one guest-local /outputs/gradle-home and never mounts the durable candidate. JVM archive
 # inputs that cannot be safely memory-mapped through virtiofs are independently validated,
-# guest-local projections of the exact SDK and Rustls Maven closures, nested read-only over /online.
+# a guest-local projection of the exact SDK closure, nested read-only over /online.
 # After the container terminates, the transaction revalidates those inputs and imports the quiescent
 # output into private same-filesystem staging. build_apk later projects the Gradle cache into private
 # writable execution state whose tracked init authority enables offline mode.
@@ -7910,7 +7899,6 @@ rewrite_android_sdk_cmdline_archive_arg() {
 prepare_gradle_jvm_input_projections() {
     local sdk_args=("$@")
     local projected_sdk_args=()
-    local maven_relative="cargo-vendor/rustls-platform-verifier-android-0.1.1/maven"
     local online_device
     online_device="$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" \
         || die "cannot identify the canonical online-input filesystem"
@@ -7918,14 +7906,8 @@ prepare_gradle_jvm_input_projections() {
         umask 077
         /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-sdk-projection.XXXXXXXXXX"
     )" || die "cannot create guest-local Android SDK projection root"
-    GRADLE_MAVEN_PROJECTION_ROOT="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-maven-projection.XXXXXXXXXX"
-    )" || die "cannot create guest-local Maven projection root"
     GRADLE_SDK_PROJECTION="$GRADLE_SDK_PROJECTION_ROOT/android-sdk"
     GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE="$GRADLE_SDK_PROJECTION_ROOT/android-cmdline-tools.zip"
-    GRADLE_MAVEN_SOURCE="$ONLINE_DIR/$maven_relative"
-    GRADLE_MAVEN_PROJECTION="$GRADLE_MAVEN_PROJECTION_ROOT/maven"
     /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
         --no-preserve=ownership,xattr \
         -- "$ONLINE_DIR/android-sdk" "$GRADLE_SDK_PROJECTION" \
@@ -7934,41 +7916,18 @@ prepare_gradle_jvm_input_projections() {
         --no-preserve=ownership,xattr \
         -- "$ONLINE_DIR/android-cmdline-tools.zip" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" \
         || die "cannot project the Android command-line-tools archive onto guest-local storage"
-    /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
-        --no-preserve=ownership,xattr \
-        -- "$GRADLE_MAVEN_SOURCE" "$GRADLE_MAVEN_PROJECTION" \
-        || die "cannot project the exact Android Maven repository onto guest-local storage"
     GRADLE_SDK_PROJECTION_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")"
     GRADLE_SDK_PROJECTION_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION")"
-    GRADLE_MAVEN_PROJECTION_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_MAVEN_PROJECTION_ROOT")"
-    GRADLE_MAVEN_SOURCE_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_MAVEN_SOURCE")"
-    GRADLE_MAVEN_PROJECTION_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_MAVEN_PROJECTION")"
     [ "${GRADLE_SDK_PROJECTION_ID%%:*}" != "$online_device" ] \
-        && [ "${GRADLE_MAVEN_PROJECTION_ID%%:*}" != "$online_device" ] \
         || die "Gradle JVM input projection is not guest-local storage"
     readonly GRADLE_SDK_PROJECTION_ROOT GRADLE_SDK_PROJECTION \
         GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE \
-        GRADLE_SDK_PROJECTION_ROOT_ID GRADLE_SDK_PROJECTION_ID \
-        GRADLE_MAVEN_PROJECTION_ROOT GRADLE_MAVEN_SOURCE GRADLE_MAVEN_PROJECTION \
-        GRADLE_MAVEN_PROJECTION_ROOT_ID GRADLE_MAVEN_SOURCE_ID GRADLE_MAVEN_PROJECTION_ID
+        GRADLE_SDK_PROJECTION_ROOT_ID GRADLE_SDK_PROJECTION_ID
     rewrite_android_sdk_cmdline_archive_arg \
         projected_sdk_args "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" "${sdk_args[@]}"
     android_sdk_output_tool check-complete \
         --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}" \
         || die "guest-local Android SDK projection differs from its canonical closure"
-    verify_gradle_maven_projection \
-        || die "guest-local Android Maven projection differs from its canonical closure"
-}
-
-verify_gradle_maven_projection() {
-    local source_device source_inode projection_device projection_inode
-    IFS=: read -r source_device source_inode <<<"$GRADLE_MAVEN_SOURCE_ID"
-    IFS=: read -r projection_device projection_inode <<<"$GRADLE_MAVEN_PROJECTION_ID"
-    gradle_output_tool verify-maven-projection \
-        --source "$GRADLE_MAVEN_SOURCE" --projection "$GRADLE_MAVEN_PROJECTION" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        --source-device "$source_device" --source-inode "$source_inode" \
-        --projection-device "$projection_device" --projection-inode "$projection_inode"
 }
 
 verify_gradle_jvm_input_projections() {
@@ -7980,36 +7939,25 @@ verify_gradle_jvm_input_projections() {
         --online "$ONLINE_DIR" "${sdk_args[@]}" \
         || return 1
     android_sdk_output_tool check-complete \
-        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}" \
-        || return 1
-    verify_gradle_maven_projection >/dev/null
+        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}"
 }
 
 retire_gradle_jvm_input_projections() {
-    local root root_id label
-    for root in "$GRADLE_SDK_PROJECTION_ROOT" "$GRADLE_MAVEN_PROJECTION_ROOT"; do
-        if [ "$root" = "$GRADLE_SDK_PROJECTION_ROOT" ]; then
-            root_id="$GRADLE_SDK_PROJECTION_ROOT_ID"
-            label="Android SDK projection"
-        else
-            root_id="$GRADLE_MAVEN_PROJECTION_ROOT_ID"
-            label="Android Maven projection"
-        fi
-        [ -d "$root" ] && [ ! -L "$root" ] \
-            && [ "$(/usr/bin/stat -c '%d:%i' -- "$root")" = "$root_id" ] \
-            || die "$label root identity changed before retirement"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$root" --expected-identity "$root_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "cannot restore $label traversal"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$root" --expected-identity "$root_id" \
-            || die "cannot retire guest-local $label"
-        [ ! -e "$root" ] && [ ! -L "$root" ] \
-            || die "guest-local $label survived retirement"
-    done
+    [ -d "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
+        && [ "$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")" = "$GRADLE_SDK_PROJECTION_ROOT_ID" ] \
+        || die "Android SDK projection root identity changed before retirement"
+    /usr/bin/python3 -I -S \
+        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
+        --root "$GRADLE_SDK_PROJECTION_ROOT" --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
+        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
+        || die "cannot restore Android SDK projection traversal"
+    /usr/bin/python3 -I -S \
+        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
+        --remove-private-root "$GRADLE_SDK_PROJECTION_ROOT" \
+        --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
+        || die "cannot retire guest-local Android SDK projection"
+    [ ! -e "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
+        || die "guest-local Android SDK projection survived retirement"
 }
 
 retire_gradle_producer_output() {
@@ -8089,7 +8037,6 @@ stage_gradle() {
         --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly" \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/online/android-sdk,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/cargo-vendor/rustls-platform-verifier-android-0.1.1/maven,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$GRADLE_PRODUCER_OUTPUT,target=/outputs/gradle-home" \
         --workdir /src \
         "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc /authority/android-apk-build.sh \

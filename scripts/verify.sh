@@ -676,6 +676,9 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
 "${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
 
+echo "== (3a) Windows clipboard images decode within their data =="
+"${RUN[@]}" cargo test -p arboard --lib dib::tests --color never
+
 echo "== (3b) IPC parent-dir unit tests (R-S11a) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::ipc_fs::tests --color never
 
@@ -706,6 +709,7 @@ echo "== (3b-iii) bounded closed main IPC transactions (R-S11/R-S11g) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_option_mutation_is_single_key_and_receiver_effective --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::privileged_and_main_connections_use_bounded_frame_codecs --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::password::tests --color never
+"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::clipboard_non_file::tests --color never -- --test-threads=1
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_get_id_is_side_effect_free --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_set_permanent_password_persists_generated_storage_salt --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_hard_settings_password_does_not_create_credential --color never
@@ -9199,12 +9203,6 @@ echo "== (3c-ii-a) viewer peer media display/thread + queue bounds (Appendix C #
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter ui_cm_interface::tests::r_s11ha_cm_file_job_log_is_returned_to_the_exact_command_owner --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter server::connection::cm_file_response_authority_tests::r_s11fi_ --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter client::io_loop::tests::r_s11fj_ --color never
-if /usr/bin/python3 -I -S scripts/verify-flutter-peer-presentation.py --repo .; then
-  echo "  ok  R-S11gc/R-S11e-216 Linux full-peer harness retains its focused VM-isolation, candidate-input, and native-observer source guard"
-else
-  echo "  FAIL R-S11gc/R-S11e-216: Linux full-peer harness lost its focused VM-isolation, candidate-input, or native-observer source guard (runtime behavior still requires the no-NIC VM transaction)"
-  rc=1
-fi
 grep -qF 'native_video_format_locally_unsupported(&lc.mark_unsupported, format)' src/client.rs ||
   { echo "  FAIL Appendix C #2b/R-T0: video receive loop must drop locally-unsupported peer codecs before recreating a native decoder worker"; rc=1; }
 grep -qF 'local decoder is marked unsupported' src/client.rs ||

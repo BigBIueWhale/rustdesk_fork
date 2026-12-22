@@ -193,7 +193,7 @@ export REAL_FLUTTER="$TC/flutter/bin/flutter"
 SHIM=/tmp/flutter-shim; mkdir -p "$SHIM"
 cp /src/scripts/flutter-offline-shim.sh "$SHIM/flutter"; chmod +x "$SHIM/flutter"
 export PATH="$SHIM:$TC/r/bin:/online/cargo-ndk-tool/bin:$TC/flutter/bin:/online/frb-tool/bin:$CARGO_HOME/bin:$PATH"
-# Vendored, offline cargo (gradle also shells out to `cargo metadata`).
+# Vendored, offline cargo.
 printf '[net]\noffline = true\n' > "$CARGO_HOME/config.toml"
 sed "s#directory = .*#directory = \"/online/cargo-vendor\"#" \
     /online/cargo-vendor-config.toml >> "$CARGO_HOME/config.toml"

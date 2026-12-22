@@ -41,13 +41,13 @@ EXPECTED = {
         "regular_files": 10,
     },
     "cargo_lock": {
-        "git_record_identities_sha256": "b108c6ab826c03ba4aee6d090258dffd81548d1b6d81b87ba60edebaa2cc383f",
-        "git_source_identities_sha256": "6dbcf1161de1f9a81662e9f0c091b1fbafc0d51755062e9223084d00727a57f9",
-        "git_sourced_records": 29,
-        "package_records": 832,
-        "package_records_sha256": "d71e80c906a7cafa3745ab97c70ffc1ced90ac697397401df0ae5c272bb6987f",
-        "rustdesk_org_git_records": 21,
-        "unique_git_source_urls": 21,
+        "git_record_identities_sha256": "8a7122087e0d1fb2a329ef6822033ac3372350ebaae136ead76a8115cf5a21d2",
+        "git_source_identities_sha256": "61cf6f148124fc305a4a8a9487b07b39d8f90e4cd09e6fa2d2bd77a64cab6cd4",
+        "git_sourced_records": 23,
+        "package_records": 767,
+        "package_records_sha256": "c2a8e1a085001ccc9e4fc76707dca125c26316c7d00a10360e790bf1459388c5",
+        "rustdesk_org_git_records": 20,
+        "unique_git_source_urls": 18,
     },
     "flutter_pubspec": {
         "dependencies": [

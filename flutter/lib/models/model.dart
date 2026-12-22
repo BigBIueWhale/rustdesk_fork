@@ -229,7 +229,14 @@ class _MobileSessionStartRequest {
   final String? connToken;
 }
 
-const int kMaxRemoteCursorPixels = 1024 * 1024;
+// Real cursors have at most 256 pixels on a side.
+const int kMaxRemoteCursorSide = 1024;
+const int kMaxRemoteCursorPixels = kMaxRemoteCursorSide * kMaxRemoteCursorSide;
+// After scaling to the view. X11 ends the program at 32768, and at half of that if the display scale is 2.
+const int kMaxScaledCursorSide = 4096;
+// The Windows engine reads a cursor pixel by pixel through GDI, and the window freezes meanwhile.
+final int kMaxScaledCursorPixels =
+    isWindows ? 512 * 512 : kMaxRemoteCursorPixels;
 const int kMaxRemoteCursorRgbaBytes = kMaxRemoteCursorPixels * 4;
 const int kCursorShapeCacheMaxEntries = 64;
 const int kCursorShapeCacheMaxRgbaBytes = 16 * 1024 * 1024;
@@ -258,14 +265,13 @@ int? _webCursorCoordinate(Object? value) {
 }
 
 int? _remoteCursorRgbaLen(int width, int height) {
-  if (width <= 0 || height <= 0) {
+  if (width <= 0 ||
+      height <= 0 ||
+      width > kMaxRemoteCursorSide ||
+      height > kMaxRemoteCursorSide) {
     return null;
   }
-  final pixels = width * height;
-  if (pixels > kMaxRemoteCursorPixels) {
-    return null;
-  }
-  return pixels * 4;
+  return width * height * 4;
 }
 
 bool _isRemoteCursorId(String id) {
@@ -3653,33 +3659,18 @@ class CursorData {
     if (!requestedScale.isFinite || requestedScale <= 0) {
       return null;
     }
-    var scale = requestedScale;
-    var scaledWidth = width * scale;
-    var scaledHeight = height * scale;
-    if (!scaledWidth.isFinite || !scaledHeight.isFinite) {
+    // A cursor that would become too large is shown smaller, and a tiny one larger.
+    final largest = min(
+        kMaxScaledCursorSide / max(width, height),
+        sqrt(kMaxScaledCursorPixels / (width * height)));
+    final smallest = max(kMinCursorSize / width, kMinCursorSize / height);
+    if (smallest > largest) {
       return null;
     }
-    if (scaledWidth > kMaxRemoteCursorPixels ||
-        scaledHeight > kMaxRemoteCursorPixels) {
-      return null;
-    }
-    if (scaledWidth < kMinCursorSize || scaledHeight < kMinCursorSize) {
-      scale = max(kMinCursorSize / width, kMinCursorSize / height);
-      scaledWidth = width * scale;
-      scaledHeight = height * scale;
-    }
-    if (!scaledWidth.isFinite ||
-        !scaledHeight.isFinite ||
-        scaledWidth < 1 ||
-        scaledHeight < 1 ||
-        scaledWidth > kMaxRemoteCursorPixels ||
-        scaledHeight > kMaxRemoteCursorPixels) {
-      return null;
-    }
-    final targetWidth = scaledWidth.toInt();
-    final targetHeight = scaledHeight.toInt();
-    final rgbaBytes = _remoteCursorRgbaLen(targetWidth, targetHeight);
-    if (rgbaBytes == null) {
+    final scale = requestedScale.clamp(smallest, largest);
+    final targetWidth = (width * scale).toInt();
+    final targetHeight = (height * scale).toInt();
+    if (targetWidth < 1 || targetHeight < 1) {
       return null;
     }
     final maxHotX = max(0, targetWidth - 1).toDouble();
@@ -3690,7 +3681,7 @@ class CursorData {
       height: targetHeight,
       hotx: (hotxOrigin * scale).clamp(0.0, maxHotX).toDouble(),
       hoty: (hotyOrigin * scale).clamp(0.0, maxHotY).toDouble(),
-      rgbaBytes: rgbaBytes,
+      rgbaBytes: targetWidth * targetHeight * 4,
     );
   }
 
@@ -6316,6 +6307,16 @@ class FFI {
     final model = _terminalModels[terminalId];
     if (model != null) {
       model.handleTerminalResponse(evt);
+    } else {
+      terminalOutputShown(TerminalModel.costOfEvt(evt));
+    }
+  }
+
+  /// Tells the native side that terminal events are dealt with. It reads no more of them from the
+  /// network while too many wait.
+  void terminalOutputShown(int cost) {
+    if (cost > 0) {
+      bind.sessionTerminalOutputShown(sessionId: sessionId, cost: cost);
     }
   }
 }

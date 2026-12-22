@@ -84,6 +84,7 @@ pub struct Session<T: InvokeUiSession> {
     // of leaving an orphan connection attempt after its UI owner has gone away.
     pub close_requested: Arc<AtomicBool>,
     pub close_notify: Arc<tokio::sync::Notify>,
+    pub(crate) terminal_output: Arc<crate::terminal_flow::ShownOutput>,
     // Indicate whether the session is reconnected.
     // Used to auto start file transfer after reconnection.
     pub reconnect_count: Arc<AtomicUsize>,
@@ -1158,6 +1159,7 @@ impl<T: InvokeUiSession> Session<T> {
             terminal_id,
             rows,
             cols,
+            reports_shown_output: true,
             ..Default::default()
         });
         let mut msg_out = Message::new();
@@ -2236,7 +2238,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
         data: Option<bytes::Bytes>,
         msg: String,
     );
-    fn handle_terminal_response(&self, response: TerminalResponse);
+    /// Returns what the response counts until the window has dealt with it.
+    fn handle_terminal_response(&self, response: TerminalResponse) -> u64;
 }
 
 impl<T: InvokeUiSession> Deref for Session<T> {

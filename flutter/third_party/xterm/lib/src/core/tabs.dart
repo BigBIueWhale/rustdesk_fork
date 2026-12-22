@@ -38,15 +38,13 @@ class TabStops {
   /// See also:
   /// * [clearAt] which does the opposite.
   void setAt(int index) {
-    assert(index >= 0 && index < _kMaxColumns);
-    _stops[index] = true;
+    if (index < _kMaxColumns) _stops[index] = true;
   }
 
   /// Clears the tab stop at [index]. If there is no tab stop at [index], this
   /// method does nothing.
   void clearAt(int index) {
-    assert(index >= 0 && index < _kMaxColumns);
-    _stops[index] = false;
+    if (index < _kMaxColumns) _stops[index] = false;
   }
 
   /// Clears all tab stops without resetting them to the default 8 column
@@ -57,7 +55,7 @@ class TabStops {
 
   /// Returns true if there is a tab stop at [index].
   bool isSetAt(int index) {
-    return _stops[index];
+    return index < _kMaxColumns && _stops[index];
   }
 
   /// Resets the tab stops to the default 8 column intervals.

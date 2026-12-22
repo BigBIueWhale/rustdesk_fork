@@ -985,6 +985,8 @@ message OpenTerminal {
   int32 terminal_id = 1;  // 0 for default terminal
   uint32 rows = 2;
   uint32 cols = 3;
+  // The viewer sends TerminalOutputShown, so the host can wait for it.
+  bool reports_shown_output = 4;
 }
 
 message ResizeTerminal {
@@ -1003,12 +1005,17 @@ message CloseTerminal {
   int32 terminal_id = 1;
 }
 
+// How much terminal output of this connection the viewer has dealt with so far, over all terminals. Each
+// TerminalData counts with its uncompressed length and 1024 bytes more.
+message TerminalOutputShown { uint64 total = 1; }
+
 message TerminalAction {
   oneof union {
     OpenTerminal open = 1;
     TerminalData data = 2;
     ResizeTerminal resize = 3;
     CloseTerminal close = 4;
+    TerminalOutputShown output_shown = 5;
   }
 }
 

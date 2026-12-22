@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/common/widgets/password_text_field.dart';
@@ -111,6 +112,8 @@ class PermanentPasswordDialog extends StatefulWidget {
     required this.writePassword,
     required this.mutationCoordinator,
     required this.close,
+    this.weakness,
+    this.suggestPassword,
     this.statusTip = '',
     this.compactSpacing = false,
     this.compactActions = false,
@@ -122,6 +125,10 @@ class PermanentPasswordDialog extends StatefulWidget {
   final PermanentPasswordWriter writePassword;
   final PermanentPasswordMutationCoordinator mutationCoordinator;
   final VoidCallback close;
+
+  /// Why a password is easy to guess, in one sentence, or an empty text.
+  final String Function(String password)? weakness;
+  final String Function()? suggestPassword;
   final String statusTip;
   final bool compactSpacing;
   final bool compactActions;
@@ -141,6 +148,7 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
 
   String _passwordError = '';
   String _confirmationError = '';
+  String _suggested = '';
   bool _canSubmit = false;
   bool _submitting = false;
   PermanentPasswordMutation? _mutation;
@@ -209,6 +217,50 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
         _confirmation.text.trim().isNotEmpty;
   }
 
+  void _suggest(String Function() suggestPassword) {
+    final password = suggestPassword();
+    _password.text = password;
+    _confirmation.text = password;
+    _passwordChanged(password);
+    setState(() {
+      _confirmationError = '';
+      _suggested = password;
+    });
+  }
+
+  /// The person needs the suggested password on another device, so it can be read and copied.
+  Widget _buildSuggestion(String Function() suggestPassword) {
+    final shown = _suggested.isNotEmpty && _password.text == _suggested;
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        TextButton.icon(
+          key: const ValueKey('permanent-password-suggest'),
+          onPressed: _submitting ? null : () => _suggest(suggestPassword),
+          icon: const Icon(Icons.casino_outlined, size: 18),
+          label: Text(_translate('Suggest a good password')),
+        ),
+        if (shown)
+          SelectableText(
+            _suggested,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 16),
+          ),
+        if (shown)
+          IconButton(
+            tooltip: _translate('Copy'),
+            icon: const Icon(Icons.copy, size: 18),
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: _suggested));
+              showToast(_translate('Copied'));
+            },
+          ),
+        if (shown)
+          Text(_translate('Keep it now. It is not shown again.')),
+      ],
+    );
+  }
+
   Future<void> _submit() async {
     if (!_canSubmit || _submitting) {
       return;
@@ -221,6 +273,15 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
         setState(() {
           _passwordError =
               '${_translate('Prompt')}: ${violations.map((rule) => rule.label).join(', ')}';
+          _confirmationError = '';
+        });
+        return;
+      }
+      final weakness = widget.weakness?.call(password) ?? '';
+      if (weakness.isNotEmpty) {
+        setState(() {
+          _passwordError =
+              '${_translate('This password is easy to guess.')} ${_translate(weakness)}';
           _confirmationError = '';
         });
         return;
@@ -365,6 +426,8 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
                 ),
               ],
             ),
+            if (widget.suggestPassword != null)
+              _buildSuggestion(widget.suggestPassword!),
             if (widget.statusTip.isNotEmpty)
               Row(
                 children: [

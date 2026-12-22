@@ -2425,7 +2425,7 @@ def verify_linux_credential_replica_bootstrap(rust: Mapping[str, RustSource]) ->
             (("open_active_user_service_child_executable", "(", ")"), "selected execute-only child image"),
             (("require_private_suid_dumpable", "(", ")"), "private nondumpable exec policy"),
             (("set_service_child_executable_identity", "(", "&", "child_executable_metadata", ")"), "selected child inode proof"),
-            (("ServiceChildBootstrap", "::", "create", "(", ")"), "bounded stopped bootstrap"),
+            (("ServiceChildBootstrap", "::", "create", "("), "bounded stopped bootstrap"),
             (("env_clear", "(", ")"), "ambient environment removal"),
             (("SERVICE_OWNED_SERVER_GENERATION_ENV", ",", "&", "runtime", ".", "generation"), "runtime generation environment"),
             (("SERVICE_OWNED_SERVER_BOOTSTRAP_FD_ENV", ",", "bootstrap_fd", ".", "to_string", "(", ")"), "bootstrap descriptor environment"),

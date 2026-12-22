@@ -4,6 +4,7 @@ use serde_derive::{Deserialize, Serialize};
 #[serde(tag = "t", deny_unknown_fields)]
 pub enum MainConfigKey {
     PermanentPasswordSet {},
+    PermanentPasswordIsCommon {},
     UserOwnedPermanentPasswordWritable {},
     HideConnectionManager {},
     VoiceCallInput {},
@@ -18,6 +19,7 @@ mod tests {
     fn remaining_keys_round_trip() {
         for (key, tag) in [
             (MainConfigKey::PermanentPasswordSet {}, "PermanentPasswordSet"),
+            (MainConfigKey::PermanentPasswordIsCommon {}, "PermanentPasswordIsCommon"),
             (MainConfigKey::UserOwnedPermanentPasswordWritable {}, "UserOwnedPermanentPasswordWritable"),
             (MainConfigKey::HideConnectionManager {}, "HideConnectionManager"),
             (MainConfigKey::VoiceCallInput {}, "VoiceCallInput"),

@@ -42,6 +42,21 @@ class AllPeersLoader {
     _isPeersLoaded = false;
   }
 
+  /// The known computers to suggest for [text].
+  ///
+  /// None if it already is the whole address of one of them: the list opens over the button that
+  /// connects, and would take the click.
+  List<Peer> suggestionsFor(String text) {
+    final wanted = text.trim().toLowerCase();
+    if (wanted.isEmpty || peers.any((peer) => peer.id.toLowerCase() == wanted)) {
+      return const [];
+    }
+    return peers
+        .where((peer) => [peer.id, peer.username, peer.hostname, peer.alias]
+            .any((name) => name.toLowerCase().contains(wanted)))
+        .toList();
+  }
+
   Future<void> getAllPeers() async {
     if (!needLoad) {
       return;

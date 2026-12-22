@@ -33,11 +33,19 @@ class TerminalModel with ChangeNotifier {
 
   var _inputBuffer = ListQueue<String>();
   Completer<void>? _inputDrain;
-  // Buffer for output data received before terminal view has valid dimensions.
-  // This prevents NaN errors when writing to terminal before layout is complete.
-  final _pendingOutputChunks = <_TerminalOutputChunk>[];
-  int _pendingOutputSize = 0;
-  static const int _kMaxOutputBufferChars = 8 * 1024;
+  // Output waits here while the terminal view has no valid dimensions, because writing before the
+  // layout is complete leads to NaN errors, and while earlier output is still being written.
+  final _output = ListQueue<_TerminalOutputChunk>();
+  int _outputLength = 0;
+  Timer? _outputTimer;
+  // What a view that was never shown keeps. More lines than this has do not fit into the terminal.
+  static const int _kMaxHiddenOutputChars = 1024 * 1024;
+  // How long one turn of the event loop writes output. The window has to stay usable whatever the
+  // remote computer sends.
+  static const _kOutputSlice = Duration(milliseconds: 8);
+  static const int _kOutputPieceChars = 1024;
+  // Programs can ask the terminal questions. No more output is read while this many answers wait.
+  static const int _kMaxWaitingInput = 1024;
   // View ready state: true when terminal has valid dimensions, safe to write
   bool _terminalViewReady = false;
   bool _markViewReadyScheduled = false;
@@ -263,31 +271,47 @@ class TerminalModel with ChangeNotifier {
   }
 
   void handleTerminalResponse(Map<String, dynamic> evt) {
-    if (!_isCurrent) return;
     final String? type = evt['type'];
     final int evtTerminalId = getTerminalIdFromEvt(evt);
+    final cost = costOfEvt(evt);
 
     // Only handle events for this terminal
-    if (evtTerminalId != terminalId) {
+    if (!_isCurrent || evtTerminalId != terminalId) {
       debugPrint(
           '[TerminalModel] Ignoring event for terminal $evtTerminalId (not mine)');
+      _outputDone(cost);
       return;
     }
 
-    switch (type) {
-      case 'opened':
-        _handleTerminalOpened(evt);
-        break;
-      case 'data':
-        _handleTerminalData(evt);
-        break;
-      case 'closed':
-        _handleTerminalClosed(evt);
-        break;
-      case 'error':
-        _handleTerminalError(evt);
-        break;
+    if (type == 'data') {
+      _handleTerminalData(evt, cost);
+      return;
     }
+    try {
+      switch (type) {
+        case 'opened':
+          _handleTerminalOpened(evt);
+          break;
+        case 'closed':
+          _handleTerminalClosed(evt);
+          break;
+        case 'error':
+          _handleTerminalError(evt);
+          break;
+      }
+    } finally {
+      _outputDone(cost);
+    }
+  }
+
+  /// What the native side counts for an event until it is told that the event is dealt with.
+  static int costOfEvt(Map<String, dynamic> evt) {
+    final cost = evt['cost'];
+    return cost is int ? cost : 0;
+  }
+
+  void _outputDone(int cost) {
+    if (cost > 0) parent.terminalOutputShown(cost);
   }
 
   void _handleTerminalOpened(Map<String, dynamic> evt) {
@@ -388,11 +412,13 @@ class TerminalModel with ChangeNotifier {
     _inputDrain = null;
   }
 
-  void _handleTerminalData(Map<String, dynamic> evt) {
+  void _handleTerminalData(Map<String, dynamic> evt, int cost) {
     final data = evt['data'];
+    var text = '';
+    var suppressOutput = false;
 
     if (data != null) {
-      final suppressTerminalOutput = _suppressNextTerminalDataOutput;
+      suppressOutput = _suppressNextTerminalDataOutput;
       _suppressNextTerminalDataOutput = false;
       try {
         List<int> bytes;
@@ -409,93 +435,93 @@ class TerminalModel with ChangeNotifier {
           bytes = List<int>.from(data);
         } else {
           debugPrint('[TerminalModel] Unknown data type: ${data.runtimeType}');
-          return;
+          bytes = const [];
         }
 
-        _writeToTerminal(_outputDecoder.add(bytes),
-            suppressTerminalOutput: suppressTerminalOutput);
+        text = _outputDecoder.add(bytes);
       } catch (e) {
         debugPrint('[TerminalModel] Failed to process terminal data: $e');
       }
     }
+    _writeToTerminal(text,
+        suppressTerminalOutput: suppressOutput, cost: cost);
   }
 
-  /// Write text to terminal, buffering if the view is not yet ready.
+  /// Write text to the terminal, after everything that waits already.
   /// All terminal output should go through this method to avoid NaN errors
   /// from writing before the terminal view has valid layout dimensions.
   void _writeToTerminal(
     String text, {
     bool suppressTerminalOutput = false,
+    int cost = 0,
   }) {
-    if (!_isCurrent || text.isEmpty) return;
-    final generation = _openGeneration;
+    if (!_isCurrent || text.isEmpty) {
+      _outputDone(cost);
+      return;
+    }
     if (!_terminalViewReady) {
-      // If a single chunk exceeds the cap, keep only its tail.
-      // Note: truncation may split a multi-byte ANSI escape sequence,
-      // which can cause a brief visual glitch on flush. This is acceptable
-      // because it only affects the pre-layout buffering window and the
-      // terminal will self-correct on subsequent output.
-      if (text.length >= _kMaxOutputBufferChars) {
-        final truncated = text.substring(text.length - _kMaxOutputBufferChars);
-        _pendingOutputChunks
-          ..clear()
-          ..add(_TerminalOutputChunk(
-            truncated,
-            generation,
-            suppressTerminalOutput,
-          ));
-        _pendingOutputSize = truncated.length;
-      } else {
-        _pendingOutputChunks.add(_TerminalOutputChunk(
-          text,
-          generation,
-          suppressTerminalOutput,
-        ));
-        _pendingOutputSize += text.length;
-        // Drop oldest chunks if exceeds limit (whole chunks to preserve ANSI sequences)
-        while (_pendingOutputSize > _kMaxOutputBufferChars &&
-            _pendingOutputChunks.length > 1) {
-          final removed = _pendingOutputChunks.removeAt(0);
-          _pendingOutputSize -= removed.text.length;
-        }
+      // The host does not have to wait for a view that may never be shown, so this output has a
+      // limit of its own. Whole chunks go, to preserve ANSI sequences.
+      _outputDone(cost);
+      cost = 0;
+      while (_output.isNotEmpty &&
+          _outputLength + text.length > _kMaxHiddenOutputChars) {
+        _outputLength -= _output.removeFirst().text.length;
       }
-      return;
     }
-    _writeTerminalChunk(text,
-        openGeneration: generation,
-        suppressTerminalOutput: suppressTerminalOutput);
+    _output.add(_TerminalOutputChunk(
+        text, _openGeneration, suppressTerminalOutput, cost));
+    _outputLength += text.length;
+    if (_terminalViewReady && _outputTimer == null) _writeWaitingOutput();
   }
 
-  void _flushOutputBuffer() {
-    if (_pendingOutputChunks.isEmpty) return;
-    debugPrint(
-        '[TerminalModel] Flushing $_pendingOutputSize buffered chars (${_pendingOutputChunks.length} chunks)');
-    for (final chunk in _pendingOutputChunks) {
-      _writeTerminalChunk(
-        chunk.text,
-        openGeneration: chunk.openGeneration,
-        suppressTerminalOutput: chunk.suppressTerminalOutput,
-      );
+  /// Writes waiting output for one slice of time, and leaves the rest to a later turn of the event
+  /// loop.
+  void _writeWaitingOutput() {
+    _outputTimer = null;
+    final clock = Stopwatch()..start();
+    var done = 0;
+    while (_output.isNotEmpty) {
+      final answersWait = _inputBuffer.length >= _kMaxWaitingInput;
+      if (answersWait || clock.elapsed >= _kOutputSlice) {
+        _outputTimer = Timer(answersWait ? _kOutputSlice : Duration.zero,
+            _writeWaitingOutput);
+        break;
+      }
+      final chunk = _output.first;
+      if (chunk.endsStream) {
+        terminal.resetOutputParser();
+      } else {
+        _writeTerminalPiece(chunk);
+        if (chunk.written < chunk.text.length) continue;
+      }
+      _output.removeFirst();
+      _outputLength -= chunk.text.length;
+      done += chunk.cost;
     }
-    _pendingOutputChunks.clear();
-    _pendingOutputSize = 0;
+    _outputDone(done);
   }
 
-  void _writeTerminalChunk(
-    String text, {
-    required Object? openGeneration,
-    required bool suppressTerminalOutput,
-  }) {
-    if (!suppressTerminalOutput &&
-        _terminalOpened &&
-        identical(_openGeneration, openGeneration)) {
-      terminal.write(text);
-      return;
+  void _writeTerminalPiece(_TerminalOutputChunk chunk) {
+    final text = chunk.text;
+    final start = chunk.written;
+    var end = start + _kOutputPieceChars;
+    if (end >= text.length) {
+      end = text.length;
+    } else if (text.codeUnitAt(end - 1) & 0xFC00 == 0xD800) {
+      end++; // Both halves of a character belong to one piece.
     }
+    chunk.written = end;
+
     final previous = _suppressTerminalOutput;
-    _suppressTerminalOutput = true;
+    _suppressTerminalOutput = previous ||
+        chunk.suppressTerminalOutput ||
+        !_terminalOpened ||
+        !identical(_openGeneration, chunk.openGeneration);
     try {
-      terminal.write(text);
+      terminal.write(text.substring(start, end));
+    } catch (e) {
+      debugPrint('[TerminalModel] Failed to write terminal output: $e');
     } finally {
       _suppressTerminalOutput = previous;
     }
@@ -518,7 +544,7 @@ class TerminalModel with ChangeNotifier {
   void _markViewReady() {
     if (_terminalViewReady) return;
     _terminalViewReady = true;
-    _flushOutputBuffer();
+    _writeWaitingOutput();
   }
 
   void _handleTerminalClosed(Map<String, dynamic> evt) {
@@ -536,12 +562,25 @@ class TerminalModel with ChangeNotifier {
     _writeToTerminal('\r\nTerminal error: $message\r\n');
   }
 
+  /// Ends the current output stream. What has arrived of it is still shown.
   void _retireTerminalOutput() {
     _writeToTerminal(_outputDecoder.finish(), suppressTerminalOutput: true);
-    terminal.resetOutputParser();
-    _pendingOutputChunks.clear();
-    _pendingOutputSize = 0;
+    if (_isCurrent && _output.isNotEmpty) {
+      _output.add(_TerminalOutputChunk.endOfStream());
+    } else {
+      _dropWaitingOutput();
+      terminal.resetOutputParser();
+    }
     _suppressNextTerminalDataOutput = false;
+  }
+
+  void _dropWaitingOutput() {
+    _outputTimer?.cancel();
+    _outputTimer = null;
+    while (_output.isNotEmpty) {
+      _outputDone(_output.removeFirst().cost);
+    }
+    _outputLength = 0;
   }
 
   @override
@@ -564,10 +603,22 @@ class _TerminalOutputChunk {
   final String text;
   final Object? openGeneration;
   final bool suppressTerminalOutput;
+  final int cost;
+  final bool endsStream;
+  int written = 0;
 
-  const _TerminalOutputChunk(
+  _TerminalOutputChunk(
     this.text,
     this.openGeneration,
     this.suppressTerminalOutput,
-  );
+    this.cost,
+  ) : endsStream = false;
+
+  /// What is unfinished in the output before this does not concern the output after it.
+  _TerminalOutputChunk.endOfStream()
+      : text = '',
+        openGeneration = null,
+        suppressTerminalOutput = true,
+        cost = 0,
+        endsStream = true;
 }

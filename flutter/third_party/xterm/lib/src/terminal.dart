@@ -1,4 +1,4 @@
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 
 import 'package:xterm/src/base/observable.dart';
 import 'package:xterm/src/core/buffer/buffer.dart';
@@ -363,7 +363,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     int? pixelHeight,
   ]) {
     newWidth = max(newWidth, 1);
-    newHeight = max(newHeight, 1);
+    newHeight = newHeight.clamp(1, maxLines);
 
     onResize?.call(newWidth, newHeight, pixelWidth ?? 0, pixelHeight ?? 0);
 
@@ -469,7 +469,7 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
 
   @override
   void setTapStop() {
-    _tabStops.isSetAt(_buffer.cursorX);
+    _tabStops.setAt(_buffer.cursorX);
   }
 
   @override
@@ -494,6 +494,9 @@ class Terminal with Observable implements TerminalState, EscapeHandler {
     if (_precedingCodepoint == 0) {
       return;
     }
+
+    // More than the view can show would only cost time.
+    count = min(count, _viewWidth * _viewHeight);
 
     for (var i = 0; i < count; i++) {
       _buffer.writeChar(_precedingCodepoint);

@@ -38,6 +38,11 @@ OVERLAY_RATE = 128 * 1024 ** 2
 MAX_RUNS = 2
 WAIT_SECONDS = 6 * 3600
 PASS_SECONDS = 15 * 60
+# How long a waiting run still counts as fitting after it stopped to fit. The use of other
+# projects changes all the time, and an ended guest's memory comes back after its process is gone.
+FIT_SECONDS = 60
+# How long a step that has no other limit waits for the queue lock.
+LOCK_SECONDS = 30
 # How long an older run lets a younger one give its memory back.
 YIELD_SECONDS = 10
 POLL_SECONDS = 1
@@ -400,10 +405,20 @@ def uptime():
 
 
 @contextlib.contextmanager
-def queue_lock(wait=True):
+def queue_lock(seconds=None):
     descriptor = private_root(QUEUE_ROOT, storage_device())
+    seconds = LOCK_SECONDS if seconds is None else seconds
+    deadline = time.monotonic() + seconds
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                admit_only(time.monotonic() < deadline,
+                           f'VM refused: another process has held the lock on {QUEUE_ROOT} for '
+                           f'{seconds} seconds; /proc/locks names it, and it may be stopped')
+                time.sleep(0.01)
         yield
     finally:
         os.close(descriptor)
@@ -538,9 +553,17 @@ def misfit(ticket, tickets, used, available, free):
 
 
 def fits_alone(ticket, used, available, free):
-    """Whether this run could start if the active ones were over. If not, it is other projects
-    that keep it out, and it must not hold up anybody."""
+    """Whether this run could start now if the active ones were over."""
     return misfit(ticket, [], {}, available + sum(used.values()), free) is None
+
+
+def fits_lately(ticket, used, available, free, now):
+    """The same with some patience. If this is not so, it is other projects that keep the run
+    out, and it must not hold up anybody."""
+    # Launchers of older commits do not record when they fitted.
+    fitted = ticket.get('fitted')
+    return (fits_alone(ticket, used, available, free)
+            or fitted is not None and now - fitted < FIT_SECONDS)
 
 
 def stopped(ticket):
@@ -559,6 +582,13 @@ def ahead(ticket, tickets):
             and other['arrived'] < ticket['arrived'] and not stopped(other)]
 
 
+def slot_is_stuck(tickets):
+    """Whether a stopped run holds the slot. No exclusive job gets it until that run continues,
+    so whoever waited for such a job meanwhile would wait for the stopped run."""
+    return any(stopped(ticket) and holds_lock(ticket['launcher'], HEAVY_SLOT)
+               for ticket in tickets)
+
+
 def obstacle(ticket, tickets, used, available, free, outside, now):
     """Why this run may not start now, or None."""
     if stopped(ticket):
@@ -571,7 +601,8 @@ def obstacle(ticket, tickets, used, available, free, outside, now):
     waiting = ahead(ticket, tickets)
     if any(misfit(other, tickets, used, available, free) is None for other in waiting):
         return 'an earlier run starts first'
-    first = next((other for other in waiting if fits_alone(other, used, available, free)), None)
+    first = next((other for other in waiting
+                  if fits_lately(other, used, available, free, now)), None)
     if first is not None and first['first_since'] is not None \
             and now - first['first_since'] > PASS_SECONDS:
         return 'an earlier run has been passed for long enough'
@@ -591,21 +622,25 @@ OUTSIDE_JOB = 'a job outside the queue holds the whole machine'
 
 def try_start(name, slot):
     """Start the run if it may start now. Return the reason why not, or None."""
-    with queue_lock():
+    with queue_lock(WAIT_SECONDS):
         held, outside = outside_jobs()
         if held:
             return OUTSIDE_JOB
         tickets = read_tickets()
+        if slot_is_stuck(tickets):
+            outside = []
         ticket = next(ticket for ticket in tickets if ticket['name'] == name)
         used, available = measure(tickets)
         now = uptime()
         free = free_storage()
         reason = obstacle(ticket, tickets, used, available, free, outside, now)
-        fits = fits_alone(ticket, used, available, free)
+        if fits_alone(ticket, used, available, free):
+            ticket['fitted'] = now
+        fits = fits_lately(ticket, used, available, free, now)
         # A waiting run keeps the slot shared, so that exclusive jobs that came later do not get
         # in when the active runs end. It lets those in that came earlier.
         overtakes = any(arrived < ticket['arrived'] for arrived, _ in outside)
-        if reason is None or not overtakes and fits:
+        if reason is None or fits and not overtakes and not stopped(ticket):
             try:
                 fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -615,10 +650,8 @@ def try_start(name, slot):
         if reason is None:
             ticket['started'] = now
         elif ticket['first_since'] is None and fits and not any(
-                fits_alone(other, used, available, free) for other in ahead(ticket, tickets)):
+                fits_lately(other, used, available, free, now) for other in ahead(ticket, tickets)):
             ticket['first_since'] = now
-        else:
-            return reason
         descriptor = os.open(QUEUE_ROOT / name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
             write_ticket(descriptor, ticket)
@@ -648,7 +681,7 @@ def preflight(args):
 
     signal.signal(signal.SIGALRM, expired)
     signal.setitimer(signal.ITIMER_REAL, WAIT_SECONDS)
-    with queue_lock():
+    with queue_lock(WAIT_SECONDS):
         hold(args.ticket_fd, path, 'the queue ticket belongs to another run')
         # Launchers of older commits read this record, so its keys stay. A 'writer' runs alone.
         write_ticket(args.ticket_fd, {
@@ -702,12 +735,12 @@ def require_room(name, disk):
 def younger_guest(name):
     """Whether a run admitted later has a guest, whose memory comes back when it stops."""
     try:
-        with queue_lock(wait=False):
+        with queue_lock(0):
             active = running(read_tickets())
             names = [run['name'] for run in active]
             return any(run['qemu'] is not None for run in active[names.index(name) + 1:])
-    except BlockingIOError:
-        # The monitor must not hang on a stopped process. It asks again at its next sample, and
+    except NotAdmitted:
+        # The monitor must not wait for another process. It asks again at its next sample, and
         # its limits for waiting apply meanwhile.
         return True
 
@@ -777,6 +810,7 @@ def show_queue():
         tickets = read_tickets()
         used, available = measure(tickets)
         free, (held, outside), now = free_storage(), outside_jobs(), uptime()
+    ignored = slot_is_stuck(tickets)
     active = running(tickets)
     waiting = [ticket for ticket in tickets if ticket['started'] is None]
     reserved = sum(ticket['memory'] for ticket in active)
@@ -813,7 +847,8 @@ def show_queue():
     queue = [(arrived, describe_outsider(pid, arrived)) for arrived, pid in outside]
     for ticket in waiting:
         reason = (OUTSIDE_JOB if held else
-                  obstacle(ticket, tickets, used, available, free, outside, now))
+                  obstacle(ticket, tickets, used, available, free,
+                           [] if ignored else outside, now))
         if not fits_alone(ticket, used, available, free):
             reason = f'{reason}; it would not fit alone either'
         queue.append((ticket['arrived'], describe(ticket, ticket['arrived'])

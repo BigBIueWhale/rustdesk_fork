@@ -1213,6 +1213,8 @@ capture_status=0
 wait "$CAPTURE_PID" || capture_status=$?
 CAPTURE_PID=
 CAPTURE_START=
+# The supervisor gave up before it let the guest run.
+[ "$vm_status" -ne 75 ] || vm_refuse 75
 [ "$vm_status" -eq 0 ] \
     || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail "acquisition VM exited with status $vm_status"; }
 [ "$capture_status" -eq 0 ] || fail "bounded serial capture exited with status $capture_status"

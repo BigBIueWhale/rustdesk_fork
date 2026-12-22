@@ -547,6 +547,7 @@ def queued_run(helper, base, label, memory_mib, options):
     subject = load(helper, base)
     options = json.loads(options)
     subject.PASS_SECONDS = options.get('pass', 60)
+    subject.FIT_SECONDS = options.get('fit', 60)
     subject.WAIT_SECONDS = options.get('wait', 60)
     if options.get('lock'):
         with subject.queue_lock():
@@ -557,7 +558,8 @@ def queued_run(helper, base, label, memory_mib, options):
     try:
         subject.preflight(SimpleNamespace(
             memory_mib=int(memory_mib), storage_profile=options.get('profile', 'standard'), ticket=str(path),
-            ticket_fd=ticket, slot_fd=slot, parent=os.getpid(), label=label, checkout='fixture',
+            ticket_fd=ticket, slot_fd=slot, parent=options.get('launcher', os.getpid()),
+            label=label, checkout='fixture',
             writer=options.get('writer', False)))
     except subject.NotAdmitted as refusal:
         publish(base / f'refused.{label}', {'status': refusal.status, 'reason': str(refusal)})
@@ -614,6 +616,30 @@ class Queue:
         for label in labels:
             assert not self.started(label), f'{label} started too early'
             assert self.runs[label].poll() is None, f'{label} gave up'
+
+    def keeps_slot(self, label):
+        """Wait until this waiting run holds the slot shared."""
+        deadline = time.monotonic() + 3
+        while not self.subject.holds_lock(self.runs[label].pid, self.subject.HEAVY_SLOT):
+            assert time.monotonic() < deadline, f'{label} does not hold the slot'
+            time.sleep(0.01)
+
+    def stop(self, process):
+        with self.subject.queue_lock():  # so that it does not stop while it holds this lock
+            process.send_signal(signal.SIGSTOP)
+            while self.subject.process_fields(process.pid)[0] != 'T':
+                time.sleep(0.01)
+
+    def outsider(self, *after):
+        """An exclusive job outside the queue. It succeeds if none of `after` started before it."""
+        time.sleep(0.05)  # the start time of a process has a resolution of 10 ms
+        job = subprocess.Popen(
+            ['/usr/bin/flock', str(self.base / 'slot'), '/bin/sh', '-c',
+             'sleep 0.5; for run; do [ ! -e "$run" ] || exit 1; done', 'sh',
+             *(str(self.base / f'started.{label}') for label in after)])
+        while not self.subject.outside_jobs()[1]:
+            time.sleep(0.01)
+        return job
 
     def finish(self, label):
         publish(self.base / f'finish.{label}', {})
@@ -718,16 +744,79 @@ def run_queue_cases(helper):
         queue.starts('b')
         queue.add('halted')
         queue.waits('halted')
-        with queue.subject.queue_lock():  # so that it does not stop while it holds this lock
-            queue.runs['halted'].send_signal(signal.SIGSTOP)
-            while queue.subject.process_fields(queue.runs['halted'].pid)[0] != 'T':
-                time.sleep(0.01)
+        queue.keeps_slot('halted')
+        queue.stop(queue.runs['halted'])
+        outside = queue.outsider()
         queue.add('c')
         queue.finish('a')
-        queue.starts('c')  # it passes the stopped one
+        queue.starts('c')  # it passes the stopped run, and the job that this run keeps out
+        queue.add('d')
         queue.finish('b')
+        queue.starts('d')
+        queue.finish('c')
         queue.runs['halted'].send_signal(signal.SIGCONT)
         queue.starts('halted')
+        queue.add('e')
+        queue.finish('d')
+        queue.waits('e')  # the job gets its turn again
+        assert outside.poll() is None, 'an exclusive job overlapped a run'
+        queue.finish('halted')
+        assert outside.wait(timeout=5) == 0
+        queue.starts('e')
+
+    # Only the launcher is stopped, not its helper: the run lets the exclusive job in.
+    with queue_of(helper, 10) as queue:
+        launcher = subprocess.Popen(['/usr/bin/sleep', '60'])
+        try:
+            queue.add('a')
+            queue.starts('a')
+            queue.add('big', 8192, launcher=launcher.pid)
+            queue.keeps_slot('big')
+            queue.stop(launcher)
+            outside = queue.outsider('big')
+            queue.finish('a')
+            assert outside.wait(timeout=5) == 0, 'the run did not release the slot'
+            queue.waits('big')
+            launcher.send_signal(signal.SIGCONT)
+            queue.starts('big')
+        finally:
+            launcher.kill()
+            launcher.wait(timeout=3)
+
+    # The memory that the big run needs is gone for a while, as when another project uses it or
+    # an ended guest has not returned it yet.
+    with queue_of(helper, 10) as queue:
+        queue.add('a', **{'pass': 0})
+        queue.starts('a')
+        queue.add('big', 8192, **{'pass': 0})
+        queue.add('small', **{'pass': 0})
+        queue.waits('big', 'small')
+        outside = queue.outsider()
+        for _ in range(3):
+            queue.memory(8)
+            queue.waits('big', 'small')
+            queue.memory(10)
+            time.sleep(0.2)
+        queue.memory(8)
+        queue.finish('a')
+        queue.waits('big', 'small')
+        assert outside.poll() is None, 'an exclusive job used the gap'
+        queue.memory(10)
+        queue.starts('big')
+        queue.finish('big')
+        queue.starts('small')
+        queue.finish('small')
+        assert outside.wait(timeout=5) == 0
+
+    with queue_of(helper, 10) as queue:
+        queue.add('a', **{'pass': 0})
+        queue.starts('a')
+        queue.add('big', 8192, **{'pass': 0})
+        queue.add('small', fit=1, **{'pass': 0})
+        queue.waits('big', 'small')
+        queue.memory(8)
+        queue.starts('small')  # the memory has been gone for too long
+        queue.waits('big')
 
     with queue_of(helper, 40) as queue:
         queue.add('a', **{'pass': 0})
@@ -745,21 +834,15 @@ def run_queue_cases(helper):
         queue.add('a')
         queue.starts('a')
         queue.add('big', 8192)
-        time.sleep(0.05)  # the start time of a process has a resolution of 10 ms
-        done = queue.base / 'outside.done'
-        outside = subprocess.Popen(['/usr/bin/flock', str(queue.base / 'slot'), '/bin/sh', '-c',
-                                    'sleep 0.5; [ ! -e "$1" ] && touch "$2"', 'sh',
-                                    str(queue.base / 'started.b'), str(done)])
-        while not queue.subject.outside_jobs()[1]:
-            time.sleep(0.01)
+        outside = queue.outsider('b')
         queue.add('b')
         queue.waits('big', 'b')  # b fits, but an older job waits for the whole machine
         queue.finish('a')
         queue.starts('big')  # it was there before that job
         queue.waits('b')
-        assert not done.exists(), 'a later exclusive job overtook or overlapped a run'
+        assert outside.poll() is None, 'a later exclusive job overtook or overlapped a run'
         queue.finish('big')
-        assert outside.wait(timeout=5) == 0 and done.exists(), 'a run overlapped an exclusive job'
+        assert outside.wait(timeout=5) == 0, 'a run overlapped an exclusive job'
         queue.starts('b')
 
     with queue_of(helper, 40) as queue:
@@ -941,6 +1024,16 @@ def run_recovery_cases(helper):
         with contextlib.redirect_stdout(io.StringIO()):
             subject.reconcile()
         assert not dead.exists() and not old.exists() and live.exists()
+        stuck = os.open(subject.QUEUE_ROOT, os.O_RDONLY)
+        fcntl.flock(stuck, fcntl.LOCK_EX)
+        subject.LOCK_SECONDS = 0.2
+        try:
+            reserve(third)
+        except subject.NotAdmitted as refusal:
+            assert refusal.status == 75 and 'has held the lock' in str(refusal)
+        else:
+            raise AssertionError('a start step ignored the queue lock')
+        os.close(stuck)
         reserve(third).rmdir()
         for descriptor in (held_second, held_third, root):
             os.close(descriptor)
@@ -980,12 +1073,12 @@ def main():
     print('VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored')
     run_queue_cases(sys.argv[1])
     print('VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded '
-          'unfit=not-blocking stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2')
+          'unfit=not-blocking dip=tolerated stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2')
     run_queue_kill_cases(sys.argv[1])
     print('VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process')
     run_recovery_cases(sys.argv[1])
     print('VM_TRANSIENT_RECOVERY=pass reserve=named retained=refused live=kept foreign=refused '
-          'outside=refused reconciled=removed readmission=pass')
+          'outside=refused stuck_queue=75 reconciled=removed readmission=pass')
     results = [run_supervisor_case(sys.argv[1], case)
                for case in ('normal', 'graceful', 'stubborn')]
     for result in results:

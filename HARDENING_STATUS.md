@@ -8311,7 +8311,10 @@ then its memory and disk reservation, and the name of its workspace, diagnostics
 MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
 reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
 a refusal. Later runs may pass an earlier one for 15 minutes; this protects the first waiting run that would fit
-alone, so a run that cannot fit starves nobody behind it. A run whose launcher is stopped holds up nobody. The
+alone, so a run that cannot fit starves nobody behind it. The protection outlasts a lack of memory of up to a
+minute. A run whose launcher is stopped holds up no other run: later runs ignore an exclusive job that is stuck
+behind it, and it releases the slot if its helper still runs. A start step waits 30 seconds for the queue lock
+and then ends with 75. The
 acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
 what they write, and so do the PAKE timing comparisons, where the noise of a second guest could hide a leak.
 QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk runs short the younger run stops first, with status 75. Every run holds

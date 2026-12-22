@@ -6300,6 +6300,8 @@ output_capture_status=0
 wait "$OUTPUT_CAPTURE_PID" || output_capture_status=$?
 OUTPUT_CAPTURE_PID=
 OUTPUT_CAPTURE_START=
+# The supervisor gave up before it let the guest run.
+[ "$vm_status" -ne 75 ] || vm_refuse 75
 [ "$vm_status" -eq 0 ] || { tail -n 240 "$SERIAL_LOG" >&2; fail "networkless verifier VM exited with status $vm_status"; }
 [ "$capture_status" -eq 0 ] || fail "bounded serial capture exited with status $capture_status"
 [ "$output_capture_status" -eq 0 ] \
@@ -6850,11 +6852,11 @@ elif [ "$MODE" = ledger-token-count ]; then
         'VM storage monitor filesystem lifetime and refusal cases'
     require_exact_fixed_receipt 'VM_TRANSIENT_ACCOUNTING=pass guest_memory=native-memfd counted=once stranger=ignored' \
         'VM memory reservation against real guest memory'
-    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE=pass overlap=2 third=waits memory=reserved order=arrival pass=bounded unfit=not-blocking dip=tolerated stopped=not-blocking alone=writer,timing outside=exclusive expired=75 caller_held=2' \
         'VM run queue order, overlap and exclusion'
     require_exact_fixed_receipt 'VM_TRANSIENT_QUEUE_KILLS=pass waiting=left admitting=unlocked running=reserved-until-last-process' \
         'VM run queue after killed processes'
-    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=named retained=refused live=kept foreign=refused outside=refused reconciled=removed readmission=pass' \
+    require_exact_fixed_receipt 'VM_TRANSIENT_RECOVERY=pass reserve=named retained=refused live=kept foreign=refused outside=refused stuck_queue=75 reconciled=removed readmission=pass' \
         'interrupted VM workspace refusal and reconciliation'
     require_exact_fixed_receipt 'VM_TRANSIENT_SUPERVISOR=pass cases=3 normal=joined graceful=joined stubborn=killed-joined signals=pidfd qmp=fixture qemu=not-started' \
         'VM storage supervisor native child cancellation and joins'

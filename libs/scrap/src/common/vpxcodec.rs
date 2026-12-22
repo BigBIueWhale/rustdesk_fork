@@ -263,13 +263,6 @@ impl EncoderApi for VpxEncoder {
                         VP9E_SET_TILE_COLUMNS as _,
                         4 as c_int
                     ));
-                    // Text that scrolls is searched for farther away, so at the same bitrate up to six times as many pictures get
-                    // through. A video or a camera loses nothing by it.
-                    call_vpx!(vpx_codec_control_(
-                        &mut ctx,
-                        VP9E_SET_TUNE_CONTENT as _,
-                        vp9e_tune_content::VP9E_CONTENT_SCREEN as c_int
-                    ));
                 } else if config.codec == VpxVideoCodecId::VP8 {
                     // https://github.com/webmproject/libvpx/blob/972149cafeb71d6f08df89e91a0130d6a38c4b15/vpx/vp8cx.h#L172
                     // https://groups.google.com/a/webmproject.org/g/webm-discuss/c/DJhSrmfQ61M

@@ -43,6 +43,11 @@ impl Room {
 		}
 	}
 
+	#[cfg(target_os = "linux")]
+	pub(crate) fn is_over(&self) -> bool {
+		Instant::now() >= self.deadline
+	}
+
 	/// For what must be known before anything else is read.
 	pub(crate) fn patient(self) -> Self {
 		Self {

@@ -40,6 +40,8 @@ enum Answer {
 	Whole(Vec<u8>),
 	/// First comes the refusal of an earlier request for another target.
 	AfterLateRefusal(Vec<u8>),
+	/// Text in parts, whatever was asked for. No size is announced.
+	TextInParts(Vec<Vec<u8>>),
 	/// The size that is announced, and the parts. An empty one ends the transfer.
 	Parts(u32, Vec<Vec<u8>>),
 	/// The formats that the owner has, in a property of this type.
@@ -195,6 +197,12 @@ impl Connection {
 				let incr = self.atom("INCR");
 				self.write_property(incr, 32, announced.to_ne_bytes().to_vec())?;
 			}
+			Answer::TextInParts(parts) => {
+				self.parts = parts.into();
+				self.transfer.1 = self.atom("UTF8_STRING");
+				let incr = self.atom("INCR");
+				self.write_property(incr, 32, Vec::new())?;
+			}
 			Answer::List(kind, formats) => {
 				let kind = if kind == "ATOM" { AtomEnum::ATOM.into() } else { self.atom(kind) };
 				let list = formats.iter().flat_map(|name| self.atom(name).to_ne_bytes()).collect();
@@ -262,6 +270,8 @@ impl Connection {
 					self.reply(0, [self.window.load(Ordering::Relaxed), 0, 0], &[])?
 				}
 				GET_INPUT_FOCUS_REQUEST => self.reply(0, [ROOT, 0, 0], &[])?,
+				// There is none.
+				QUERY_EXTENSION_REQUEST => self.reply(0, [0; 3], &[])?,
 				CONVERT_SELECTION_REQUEST => {
 					self.transfer = (word(0), word(2), word(3));
 					self.convert(word(1))?;
@@ -338,7 +348,10 @@ fn a_hostile_owner_spoils_only_its_own_items() {
 		encode_as_png(&ImageRgba { bytes: vec![7; 16].into(), width: 2, height: 2 }).unwrap()
 	}
 	let owner = |target: &str| match target {
-		"TARGETS" => Answer::List("ATOM", &["TARGETS", "UTF8_STRING", "text/html", "image/png"]),
+		"TARGETS" => Answer::List(
+			"ATOM",
+			&["TARGETS", "UTF8_STRING", "text/html", "text/rtf", "image/svg+xml", "image/png"],
+		),
 		"UTF8_STRING" => Answer::AfterLateRefusal(b"text".to_vec()),
 		"text/html" => {
 			let mut parts: Vec<_> = html().as_bytes().chunks(700_001).map(<[u8]>::to_vec).collect();
@@ -444,7 +457,7 @@ fn a_foreign_clipboard_is_read_whatever_its_owner_says_about_the_mark() {
 				_ => text(),
 			},
 			"text",
-			&["TARGETS", "UTF8_STRING"],
+			&["TARGETS", "STRING"],
 		),
 		// This one is busy for longer than one item may take.
 		(
@@ -467,4 +480,37 @@ fn a_foreign_clipboard_is_read_whatever_its_owner_says_about_the_mark() {
 		assert_eq!(requests, expected);
 		assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
 	}
+}
+
+/// xclip 0.13 gives its text for every format. If the text is large, it serves one program until that
+/// has read everything, and forgets what others ask for in the meantime.
+#[test]
+fn a_large_text_arrives_from_xclip() {
+	static ASKED: AtomicU32 = AtomicU32::new(0);
+	fn text() -> String {
+		"0123456789abcde\n".repeat(3 * MIB / 16)
+	}
+	let owner = |target: &str| {
+		// A clipboard manager was first, twice.
+		if matches!(ASKED.fetch_add(1, Ordering::Relaxed), 0 | 2) {
+			return Answer::Silence;
+		}
+		if target == "TARGETS" {
+			return Answer::List("ATOM", &["TARGETS", "UTF8_STRING"]);
+		}
+		let mut parts: Vec<_> = text().as_bytes().chunks(MIB - 1).map(<[u8]>::to_vec).collect();
+		parts.push(Vec::new());
+		Answer::TextInParts(parts)
+	};
+	let formats =
+		[ClipboardFormat::FileUrl, ClipboardFormat::Html, ClipboardFormat::Text, ClipboardFormat::ImagePng];
+	let room = Room { answer_timeout: Duration::from_millis(200), ..Room::new() };
+	let (items, requests, _) = read(owner, room, &formats);
+	let items = items.unwrap().unwrap();
+	assert!(matches!(
+		&items[..],
+		[ClipboardData::None, ClipboardData::None, ClipboardData::Text(read), ClipboardData::None]
+			if *read == text()
+	));
+	assert_eq!(requests, ["TARGETS", "TARGETS", "UTF8_STRING", "UTF8_STRING"]);
 }

@@ -137,7 +137,7 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn text(self) -> Result<String, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_text(self.selection, Room::new()),
+			Clipboard::X11(clipboard) => clipboard.get_text(self.selection.into(), Room::new()),
 			#[cfg(feature = "wayland-data-control")]
 			Clipboard::WlDataControl(clipboard) => clipboard.get_text(self.selection, Room::new()),
 		}
@@ -145,7 +145,7 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn rtf(self) -> Result<String, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_rtf(self.selection, Room::new()),
+			Clipboard::X11(clipboard) => clipboard.get_rtf(self.selection.into(), Room::new()),
 			#[cfg(feature = "wayland-data-control")]
 			Clipboard::WlDataControl(clipboard) => clipboard.get_rtf(self.selection, Room::new()),
 		}
@@ -153,7 +153,7 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn html(self) -> Result<String, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_html(self.selection, Room::new()),
+			Clipboard::X11(clipboard) => clipboard.get_html(self.selection.into(), Room::new()),
 			#[cfg(feature = "wayland-data-control")]
 			Clipboard::WlDataControl(clipboard) => clipboard.get_html(self.selection, Room::new()),
 		}
@@ -161,7 +161,7 @@ impl<'clipboard> Get<'clipboard> {
 
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
 		match self.clipboard {
-			Clipboard::X11(clipboard) => clipboard.get_image(self.selection, Room::new()),
+			Clipboard::X11(clipboard) => clipboard.get_image(self.selection.into(), Room::new()),
 			#[cfg(feature = "wayland-data-control")]
 			Clipboard::WlDataControl(clipboard) => clipboard.get_image(self.selection, Room::new()),
 		}
@@ -170,7 +170,7 @@ impl<'clipboard> Get<'clipboard> {
 	pub(crate) fn special(self, format_name: &str) -> Result<Vec<u8>, Error> {
 		match self.clipboard {
 			Clipboard::X11(clipboard) => {
-				clipboard.get_special(format_name, self.selection, Room::new())
+				clipboard.get_special(format_name, self.selection.into(), Room::new())
 			}
 			#[cfg(feature = "wayland-data-control")]
 			Clipboard::WlDataControl(clipboard) => {

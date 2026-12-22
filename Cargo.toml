@@ -218,7 +218,7 @@ dbus = "0.9"
 # EXCISED -- zero `pam::` usage remains after that excision, so the dep + its transitive pam-sys libpam
 # link + the .deb libpam0g Depends + the /etc/pam.d/rustdesk install were all dead weight (a third-party
 # git dep dropped, shrinking the supply-chain + runtime-link surface the spec's sovereignty posture wants).
-x11rb-listener = { package = "x11rb", version = "0.13", features = ["xfixes"] }
+x11rb-listener = { package = "x11rb", version = "0.13", features = ["xfixes", "xinput"] }
 nix = { version = "0.29", features = ["term", "process"]}
 gtk = "0.18"
 winit = "0.30"

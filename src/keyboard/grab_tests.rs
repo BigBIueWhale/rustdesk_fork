@@ -54,6 +54,10 @@ enum Step {
     Vanish(u8),
     Down(Key),
     Up(Key),
+    /// A button or finger goes down somewhere, at this time.
+    Press(u32),
+    /// The picture reports a pointer event of this time.
+    Pointer(u8, u32),
 }
 use Step::*;
 
@@ -70,7 +74,7 @@ struct World<'a> {
     grabbed: bool,
     alive: [bool; 2],
     /// Typed while grabbed and not read yet, with the step that typed it.
-    typed: VecDeque<(Event, usize)>,
+    typed: VecDeque<(Input, usize)>,
     /// The step that typed the key that the thread read last.
     read: usize,
     /// Session, key, press, and for a press the step that typed the key.
@@ -92,9 +96,11 @@ impl World<'_> {
                 // Otherwise the local desktop gets the key.
                 if self.grabbed {
                     let event = key_event(key, matches!(step, Down(_)));
-                    self.typed.push_back((event, self.next));
+                    self.typed.push_back((Input::Key(event), self.next));
                 }
             }
+            Press(time) => self.typed.push_back((Input::Press(time), self.next)),
+            Pointer(session, time) => self.route.pointer(id(session), time),
         }
         self.next += 1;
     }
@@ -135,18 +141,20 @@ impl Keyboard for &Shared<'_> {
         world.race();
         assert!(world.grabbed);
         world.grabbed = false;
-        world.typed.clear();
+        world
+            .typed
+            .retain(|(input, _)| matches!(input, Input::Press(_)));
         Ok(())
     }
 
-    fn next_key(&mut self) -> ResultType<Option<Event>> {
+    fn next(&mut self) -> ResultType<Option<Input>> {
         let mut world = self.borrow_mut();
         world.race();
-        let Some((event, step)) = world.typed.pop_front() else {
+        let Some((input, step)) = world.typed.pop_front() else {
             return Ok(None);
         };
         world.read = step;
-        Ok(Some(event))
+        Ok(Some(input))
     }
 
     fn wait(&mut self, timeout: Option<Duration>) -> ResultType<()> {
@@ -215,7 +223,9 @@ fn owners(script: &[Step]) -> Vec<Option<u8>> {
     let mut owners = vec![owner];
     for step in script {
         match *step {
-            Enter(session) if alive[session as usize] => owner = Some(session),
+            Enter(session) | Pointer(session, _) if alive[session as usize] => {
+                owner = Some(session)
+            }
             Leave(session) if owner == Some(session) => owner = None,
             Close(session) => {
                 alive[session as usize] = false;
@@ -266,8 +276,9 @@ fn check(world: &World) {
     }
 }
 
-/// Runs a script with every order of its steps and the steps of the thread.
-fn explore(script: &[Step], refusals: usize) -> usize {
+/// Runs a script with every order of its steps and the steps of the thread. `end` is who must have
+/// the keyboard afterwards, if that is certain.
+fn explore(script: &[Step], refusals: usize, end: Option<Option<u8>>) -> usize {
     let mut choices = Vec::new();
     let mut runs = 0;
     loop {
@@ -293,6 +304,9 @@ fn explore(script: &[Step], refusals: usize) -> usize {
 
         // The keyboard still works for whoever has it now.
         let owner = route.wanted().0;
+        if let Some(end) = end {
+            assert_eq!(owner, end.map(id), "{script:?}: {:?}", world.borrow().sent);
+        }
         let expected = match owner.filter(|id| Sessions::find(&&world, *id).is_some()) {
             Some(owner) => vec![(owner, true), (owner, false)],
             None => Vec::new(),
@@ -351,14 +365,41 @@ const SCRIPTS: &[&[Step]] = &[
 #[test]
 fn a_key_never_reaches_a_session_that_was_left() {
     for script in SCRIPTS {
-        assert!(explore(script, 0) > 1);
+        assert!(explore(script, 0, None) > 1);
     }
 }
 
 #[test]
 fn a_refused_grab_is_tried_again() {
-    explore(&[Enter(A), Down(Key::KeyX), Up(Key::KeyX)], 3);
-    explore(&[Enter(A), Leave(A), Enter(B), Down(Key::KeyX)], 1);
+    explore(&[Enter(A), Down(Key::KeyX), Up(Key::KeyX)], 3, Some(Some(A)));
+    explore(&[Enter(A), Leave(A), Enter(B), Down(Key::KeyX)], 1, Some(Some(B)));
+}
+
+#[test]
+fn a_press_outside_the_picture_ends_the_visit() {
+    let x = Key::KeyX;
+    let end = u32::MAX;
+    let cases: [(&[Step], Option<u8>); 9] = [
+        // A finger touches the picture and types.
+        (&[Press(10), Pointer(A, 10), Down(x), Up(x)], Some(A)),
+        // Then it touches something else, or the other picture.
+        (&[Press(10), Pointer(A, 10), Press(20), Down(x)], None),
+        (&[Press(10), Pointer(A, 10), Press(20), Pointer(B, 20), Down(x)], Some(B)),
+        // It touches the picture again.
+        (&[Press(10), Pointer(A, 10), Down(x), Press(20), Pointer(A, 20)], Some(A)),
+        // The window is slow: it reports a touch when the finger is somewhere else already.
+        (&[Press(10), Press(20), Pointer(A, 10), Down(x)], None),
+        // A mouse clicks elsewhere, enters the picture and clicks there.
+        (&[Press(10), Pointer(A, 12), Enter(A), Press(20), Pointer(A, 20)], Some(A)),
+        // It leaves without a report, as after a grab of the window manager, and clicks elsewhere.
+        (&[Pointer(A, 5), Enter(A), Down(x), Press(20)], None),
+        // The clock of the X11 server starts again at zero.
+        (&[Press(end), Pointer(A, end), Press(5), Pointer(A, 5)], Some(A)),
+        (&[Press(end), Pointer(A, end), Press(5), Pointer(A, 3)], None),
+    ];
+    for (script, end) in cases {
+        assert!(explore(script, 0, Some(end)) > 1);
+    }
 }
 
 #[test]
@@ -384,6 +425,8 @@ fn a_left_alt_key_is_pressed_once_more_and_released() {
     assert_eq!(key_release_events(Key::KeyX, key_event(Key::KeyX, true)).len(), 1);
 }
 
+const QUERY_EXTENSION: u8 = 98;
+const XINPUT: u8 = 131;
 const GRAB: u8 = 31;
 const UNGRAB: u8 = 32;
 const GET_INPUT_FOCUS: u8 = 43;
@@ -433,20 +476,41 @@ impl Server {
         head[0]
     }
 
-    fn packet(&mut self, kind: u8, detail: u8) {
+    fn packet(&mut self, kind: u8, detail: u8, body: &[u8]) {
         let mut packet = [0; 32];
         packet[0] = kind;
         packet[1] = detail;
         packet[2..4].copy_from_slice(&self.sequence.to_ne_bytes());
+        packet[8..8 + body.len()].copy_from_slice(body);
         self.stream.write_all(&packet).unwrap();
     }
 
     fn reply(&mut self, detail: u8) {
-        self.packet(1, detail);
+        self.packet(1, detail, &[]);
     }
 
     fn key(&mut self, code: u8, is_press: bool) {
-        self.packet(if is_press { 2 } else { 3 }, code);
+        self.packet(if is_press { 2 } else { 3 }, code, &[]);
+    }
+
+    /// The left button goes down.
+    fn press(&mut self, time: u32) {
+        let mut body = [0; 12];
+        body[..2].copy_from_slice(&15u16.to_ne_bytes());
+        body[4..8].copy_from_slice(&time.to_ne_bytes());
+        body[8] = 1;
+        self.packet(35, XINPUT, &body);
+    }
+
+    /// The thread asks for presses.
+    fn offer_xinput(&mut self) {
+        assert_eq!(self.request(), QUERY_EXTENSION);
+        self.packet(1, 0, &[1, XINPUT, 80, 160]);
+        assert_eq!(self.request(), XINPUT);
+        self.packet(1, 0, &[2, 0, 2, 0]);
+        assert_eq!(self.request(), XINPUT);
+        assert_eq!(self.request(), GET_INPUT_FOCUS);
+        self.reply(0);
     }
 
     fn ungrab(&mut self) {
@@ -506,9 +570,11 @@ impl Running {
                 while grabber.turn().is_ok() {}
             }
         });
+        let mut server = Server::accept(server);
+        server.offer_xinput();
         Self {
             route,
-            server: Server::accept(server),
+            server,
             peers,
             thread,
         }
@@ -554,6 +620,23 @@ fn keys_follow_the_pointer_over_an_x11_connection() {
     running.route.leave(id(B));
     // This key arrives after the leave and before the end of the grab.
     running.server.key(KEY_A, true);
+    running.server.ungrab();
+    running.stop();
+}
+
+#[test]
+fn a_finger_that_goes_elsewhere_gives_the_keyboard_back() {
+    let mut running = Running::start();
+    running.server.press(50);
+    running.route.pointer(id(A), event_time(50));
+    assert_eq!(running.server.request(), GRAB);
+    running.server.reply(0);
+    // The picture has reported this touch, so nothing happens when the time for that is over.
+    std::thread::sleep(PRESS_REPORT * 2);
+    running.server.key(38, true);
+    running.expect(A, Key::KeyA, true);
+    running.server.press(5_000_000);
+    running.expect(A, Key::KeyA, false);
     running.server.ungrab();
     running.stop();
 }

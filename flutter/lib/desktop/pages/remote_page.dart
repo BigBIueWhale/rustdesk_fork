@@ -605,6 +605,7 @@ class _RemotePageState extends State<RemotePage>
       if (!_rawKeyFocusNode.hasFocus) {
         _rawKeyFocusNode.requestFocus();
       }
+      _ffi.inputModel.pointerInPicture(evt);
       _ffi.inputModel.enterOrLeave(true);
     }
   }
@@ -651,6 +652,8 @@ class _RemotePageState extends State<RemotePage>
     return RawPointerMouseRegion(
       onEnter: onEnter,
       onExit: onExit,
+      // Only the picture itself has these listeners.
+      onPointer: onEnter == null ? null : _ffi.inputModel.pointerInPicture,
       onPointerDown: (event) {
         // A double check for blur status.
         // Note: If there's an `onPointerDown` event is triggered, `_isWindowBlur` is expected being false.

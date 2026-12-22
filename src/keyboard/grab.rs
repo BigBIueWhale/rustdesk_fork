@@ -8,6 +8,10 @@
 //! Every change has its own generation. The thread compares it again right before it sends a
 //! key, so a key that is typed after the pointer left never reaches the session that it left.
 //! Whatever is still down there is released first.
+//!
+//! A finger enters no picture and leaves none. It touches the picture, which gives the keyboard to
+//! the session, and later something else. The thread therefore also learns of every press and
+//! touch on the desktop: one that the picture does not report ends the visit.
 
 use super::{forget_modifiers, key_release_events};
 use hbb_common::{anyhow::anyhow, libc, log, ResultType, SessionID};
@@ -23,6 +27,7 @@ use std::{
 use x11rb_listener::{
     connection::Connection,
     protocol::{
+        xinput::{self, ConnectionExt as _, XIEventMask},
         xproto::{ConnectionExt, GrabMode, GrabStatus, Window},
         Event as X11Event,
     },
@@ -40,6 +45,11 @@ mod tests;
 const MIN_GRAB: Duration = Duration::from_millis(100);
 /// The pause between two attempts while another program, such as an open menu, has the keyboard.
 const GRAB_RETRY: Duration = Duration::from_millis(200);
+/// How long a window may take to report a press in its picture.
+const PRESS_REPORT: Duration = Duration::from_millis(200);
+/// How long a press outside the pictures can still correct a window that reports an older one.
+/// [`event_time`] can only be compared within half an hour.
+const PRESS_MEMORY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Wanted {
@@ -47,6 +57,13 @@ struct Wanted {
     enabled: bool,
     session: Option<SessionID>,
     generation: u64,
+    /// When the picture of this session last got a pointer event, in [`event_time`].
+    pointer: Option<u32>,
+}
+
+/// The time of an X11 event in microseconds, without the upper bits. Flutter passes it on so.
+fn event_time(milliseconds: u32) -> u32 {
+    milliseconds.wrapping_mul(1000)
 }
 
 /// Which session should have the keyboard. Only the latest wish counts. Both sides hold the lock
@@ -96,10 +113,22 @@ impl Route {
         });
     }
 
+    /// The pointer is in the picture of this session, and its window reports when it leaves.
     fn enter(&self, session: SessionID) {
+        self.update(|wanted| {
+            if wanted.enabled && wanted.session != Some(session) {
+                wanted.session = Some(session);
+                wanted.pointer = None;
+            }
+        });
+    }
+
+    /// The picture of this session got a pointer event, perhaps from a finger.
+    fn pointer(&self, session: SessionID, time: u32) {
         self.update(|wanted| {
             if wanted.enabled {
                 wanted.session = Some(session);
+                wanted.pointer = Some(time);
             }
         });
     }
@@ -125,6 +154,10 @@ impl Route {
     fn wanted(&self) -> (Option<SessionID>, u64) {
         let wanted = self.wanted.lock().unwrap();
         (wanted.session, wanted.generation)
+    }
+
+    fn last_pointer(&self) -> Option<u32> {
+        self.wanted.lock().unwrap().pointer
     }
 
     /// Waits until the wish has changed, X11 has something to read or the time is over.
@@ -161,15 +194,21 @@ impl Route {
     }
 }
 
+enum Input {
+    Key(Event),
+    /// A button or a finger went down anywhere on the desktop, at this [`event_time`].
+    Press(u32),
+}
+
 /// The local keyboard.
 trait Keyboard {
     /// Whether the keyboard is ours now. Another program can have it.
     fn grab(&mut self) -> ResultType<bool>;
     /// Gives the keyboard back and forgets the keys that were typed before that.
     fn ungrab(&mut self) -> ResultType<()>;
-    /// The next key that was typed, if there is one.
-    fn next_key(&mut self) -> ResultType<Option<Event>>;
-    /// Waits for a key, a new wish or the end of the time.
+    /// What came next, if there is something.
+    fn next(&mut self) -> ResultType<Option<Input>>;
+    /// Waits for input, a new wish or the end of the time.
     fn wait(&mut self, timeout: Option<Duration>) -> ResultType<()>;
     fn now(&self) -> Instant;
 }
@@ -199,6 +238,15 @@ struct Grabber<'a, K, S: Sessions> {
     held_by: Option<S::Session>,
     grabbed_at: Option<Instant>,
     refused: bool,
+    press: Option<Press>,
+}
+
+/// The last press that no picture has reported.
+struct Press {
+    time: u32,
+    read_at: Instant,
+    /// The owner has had time to report it since then.
+    awaited_since: Instant,
 }
 
 impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
@@ -213,20 +261,31 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             held_by: None,
             grabbed_at: None,
             refused: false,
+            press: None,
         }
     }
 
-    /// Follows the wish, then takes one key or waits.
+    /// Follows the wish, then takes one input or waits.
     fn turn(&mut self) -> ResultType<()> {
         self.follow_route();
-        let timeout = self.follow_grab()?;
-        match self.keyboard.next_key()? {
-            Some(event) => {
-                self.deliver(event);
-                Ok(())
+        let press_timeout = self.follow_press();
+        let grab_timeout = self.follow_grab()?;
+        match self.keyboard.next()? {
+            Some(Input::Key(event)) => self.deliver(event),
+            Some(Input::Press(time)) => {
+                let now = self.keyboard.now();
+                self.press = Some(Press {
+                    time,
+                    read_at: now,
+                    awaited_since: now,
+                });
             }
-            None => self.keyboard.wait(timeout),
+            None => {
+                let timeout = press_timeout.into_iter().chain(grab_timeout).min();
+                self.keyboard.wait(timeout)?;
+            }
         }
+        Ok(())
     }
 
     fn follow_route(&mut self) {
@@ -238,10 +297,37 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             self.release_held();
             self.owner = session;
             self.generation = generation;
+            let now = self.keyboard.now();
+            let is_recent = |press: &Press| now.duration_since(press.read_at) < PRESS_MEMORY;
+            // Without a pointer event the window itself says that the pointer is in its picture.
+            let has_pointer = session.is_none() || self.route.last_pointer().is_some();
+            self.press = self.press.take().filter(is_recent).filter(|_| has_pointer);
+            if let Some(press) = &mut self.press {
+                press.awaited_since = now;
+            }
             if session.is_some_and(|id| self.sessions.find(id).is_none()) {
                 self.route.revoke(generation);
             }
         }
+    }
+
+    /// Ends the visit after a press that the picture does not report. Returns when to look again.
+    fn follow_press(&mut self) -> Option<Duration> {
+        self.owner?;
+        let press = self.press.as_ref()?;
+        let pointer = self.route.last_pointer();
+        if pointer.is_some_and(|pointer| pointer.wrapping_sub(press.time) as i32 >= 0) {
+            self.press = None;
+            return None;
+        }
+        let waited = self.keyboard.now().duration_since(press.awaited_since);
+        if waited < PRESS_REPORT {
+            return Some(PRESS_REPORT - waited);
+        }
+        log::debug!("[grab] the user pressed something else");
+        self.route.revoke(self.generation);
+        self.follow_route();
+        None
     }
 
     /// Makes the grab match the owner. Returns when to look again without a new wish.
@@ -352,6 +438,8 @@ struct X11Keyboard<'a, T> {
     root: Window,
     /// Turns a key code into a key and its text.
     translate: T,
+    /// A press that was read while the keyboard was given back.
+    press: Option<u32>,
 }
 
 impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
@@ -367,18 +455,63 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
             .get(screen)
             .ok_or_else(|| anyhow!("X11 screen {screen} does not exist"))?
             .root;
+        if let Err(error) = watch_presses(&connection, root) {
+            log::warn!("A touch outside a picture will not give the keyboard back: {error}");
+        }
         Ok(Self {
             route,
             connection,
             root,
             translate,
+            press: None,
         })
     }
+
+    fn read(&mut self) -> ResultType<Option<Input>> {
+        while let Some(event) = self.connection.poll_for_event()? {
+            match event {
+                X11Event::KeyPress(key) => {
+                    return Ok(Some(Input::Key((self.translate)(key.detail, true))))
+                }
+                X11Event::KeyRelease(key) => {
+                    return Ok(Some(Input::Key((self.translate)(key.detail, false))))
+                }
+                // Buttons 4 to 7 are the wheel.
+                X11Event::XinputRawButtonPress(press) if !(4..=7).contains(&press.detail) => {
+                    return Ok(Some(Input::Press(event_time(press.time))))
+                }
+                X11Event::XinputRawTouchBegin(touch) => {
+                    return Ok(Some(Input::Press(event_time(touch.time))))
+                }
+                X11Event::Error(error) => log::error!("X11 refused a keyboard request: {error:?}"),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Asks for each button and finger that goes down anywhere, whichever window gets it.
+fn watch_presses(connection: &RustConnection, root: Window) -> ResultType<()> {
+    let version = connection.xinput_xi_query_version(2, 2)?.reply()?;
+    if (version.major_version, version.minor_version) < (2, 2) {
+        hbb_common::bail!("the X11 server is too old");
+    }
+    connection
+        .xinput_xi_select_events(
+            root,
+            &[xinput::EventMask {
+                deviceid: xinput::Device::ALL_MASTER.into(),
+                mask: vec![XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_TOUCH_BEGIN],
+            }],
+        )?
+        .check()?;
+    Ok(())
 }
 
 impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
     fn grab(&mut self) -> ResultType<bool> {
-        // The connection selects no events, so it gets keys only while it has the grab.
+        // The connection selects no keys, so it gets them only while it has the grab.
         let reply = self
             .connection
             .grab_keyboard(
@@ -396,20 +529,19 @@ impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
         self.connection.ungrab_keyboard(CURRENT_TIME)?;
         // Everything from before the release has arrived when the answer to a later request has.
         self.connection.get_input_focus()?.reply()?;
-        while self.connection.poll_for_event()?.is_some() {}
+        while let Some(input) = self.read()? {
+            if let Input::Press(time) = input {
+                self.press = Some(time);
+            }
+        }
         Ok(())
     }
 
-    fn next_key(&mut self) -> ResultType<Option<Event>> {
-        while let Some(event) = self.connection.poll_for_event()? {
-            match event {
-                X11Event::KeyPress(key) => return Ok(Some((self.translate)(key.detail, true))),
-                X11Event::KeyRelease(key) => return Ok(Some((self.translate)(key.detail, false))),
-                X11Event::Error(error) => log::error!("X11 refused a keyboard request: {error:?}"),
-                _ => {}
-            }
+    fn next(&mut self) -> ResultType<Option<Input>> {
+        match self.press.take() {
+            Some(time) => Ok(Some(Input::Press(time))),
+            None => self.read(),
         }
-        Ok(None)
     }
 
     fn wait(&mut self, timeout: Option<Duration>) -> ResultType<()> {
@@ -423,7 +555,7 @@ impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
 }
 
 #[cfg(feature = "flutter")]
-pub(crate) use viewer::{enter_or_leave, select};
+pub(crate) use viewer::{enter_or_leave, pointer_in_picture, select};
 
 #[cfg(feature = "flutter")]
 mod viewer {
@@ -446,6 +578,14 @@ mod viewer {
             route.enter(session);
         } else {
             route.leave(session);
+        }
+    }
+
+    /// The picture of this window got a pointer event of any kind. `time` is its time in
+    /// microseconds, as Flutter reports it. Returns at once.
+    pub(crate) fn pointer_in_picture(session: SessionID, time: i64) {
+        if let Some(route) = ROUTE.get() {
+            route.pointer(session, time as u32);
         }
     }
 

@@ -1568,7 +1568,6 @@ class MainService : Service() {
             description = "RustDesk Service Channel"
         }
         channel.lightColor = Color.BLUE
-        channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         notificationManager.createNotificationChannel(channel)
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
             .setSmallIcon(R.mipmap.ic_stat_logo)
@@ -1597,10 +1596,22 @@ class MainService : Service() {
             .setContentTitle(DEFAULT_NOTIFY_TITLE)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(withoutNames())
             .setContentIntent(openApp())
             .setColor(ContextCompat.getColor(this, R.color.primary))
             .build()
     }
+
+    /** For a lock screen that hides private content: that somebody is connected, but not who. */
+    private fun withoutNames(): Notification =
+        NotificationCompat.Builder(this, notificationChannel)
+            .setSmallIcon(R.mipmap.ic_stat_logo)
+            .setContentTitle(DEFAULT_NOTIFY_TITLE)
+            .setContentText(
+                translate(if (connectedDevices.isEmpty()) DEFAULT_NOTIFY_TEXT else "Connected")
+            )
+            .build()
 
     private fun updatePermanentNotification() {
         if (inForeground && !destroying) {
@@ -1648,6 +1659,8 @@ class MainService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle("$type ${translate("Established")}")
             .setContentText("$username - $peerId")
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(withoutNames())
             .build()
         notificationManager.notify(clientNotificationId(clientID), notification)
     }
@@ -1663,6 +1676,9 @@ class MainService : Service() {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentTitle(translate("Do you accept?"))
             .setContentText("$type:$username-$peerId")
+            // While the screen is shared, Android 15 and later hide a private one, and a tap on it does
+            // nothing. Then nobody could answer the call from it.
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .build()
         notificationManager.notify(clientNotificationId(clientID), notification)
     }

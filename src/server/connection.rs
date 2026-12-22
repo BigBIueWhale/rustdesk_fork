@@ -6549,12 +6549,17 @@ impl Connection {
             return;
         }
         #[cfg(target_os = "android")]
-        let mut cm_channel = Some(Box::pin(run_channel(
-            rx_to_cm,
-            cm_terminal_rx,
-            tx_from_cm,
-            conn.android_server_generation,
-        )));
+        let mut cm_channel = {
+            // A task of its own: this loop waits until there is room for a block of a file, and nobody
+            // would make room meanwhile. It ends when the connection drops its sender.
+            let task = tokio::spawn(run_channel(
+                rx_to_cm,
+                cm_terminal_rx,
+                tx_from_cm,
+                conn.android_server_generation,
+            ));
+            Some(Box::pin(async move { task.await? }))
+        };
         #[cfg(not(target_os = "android"))]
         let mut cm_channel = None::<std::future::Pending<hbb_common::ResultType<()>>>;
         #[cfg(target_os = "android")]

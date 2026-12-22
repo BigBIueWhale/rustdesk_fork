@@ -64,7 +64,9 @@ class _DropDownAction extends StatelessWidget {
         },
         onSelected: (value) async {
           if (value == "setPermanentPassword") {
-            setPasswordDialog();
+            await setPasswordDialog();
+            // The page gives the missing password as a reason, and asks for it only when it is built.
+            gFFI.serverModel.permanentPasswordMayHaveChanged();
           }
         })
   ];

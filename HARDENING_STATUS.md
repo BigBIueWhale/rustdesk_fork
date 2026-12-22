@@ -17524,10 +17524,10 @@ object.
 Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
 (`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
 tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
-messages, the message limits and the existing viewer-loop tests.
+messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
+`flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
 
-Open: `src/flutter_ffi.rs` has not been compiled with this slice. The tests in
-`src/client/io_loop/hostile_host_tests.rs` need `flutter` and `unix-file-copy-paste` together, which
+Open: the tests in `src/client/io_loop/hostile_host_tests.rs` need `flutter` and `unix-file-copy-paste` together, which
 only `scripts/dart-verify.sh` builds, so no test has yet driven the viewer loop with a hostile host or
 switched the option during a paste. Also open: the FUSE read, control-egress, CLIPRDR read, Dart
 file-navigation and `path_style` runs; a compile and focused tests on Windows (C and Rust) and macOS;

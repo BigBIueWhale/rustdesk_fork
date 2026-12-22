@@ -3037,6 +3037,10 @@ mod saved_tunnel_tests;
 #[path = "ui_session_interface/lost_session_tests.rs"]
 mod lost_session_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "ui_session_interface/upload_loop_tests.rs"]
+mod upload_loop_tests;
+
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod port_forward_mapping_tests {
     use super::*;

@@ -3,30 +3,35 @@ use clipboard::ClipboardFile;
 /// The list of the files that the viewer has copied, as long as nothing else was copied after them. Only the
 /// connection manager holds them on the Windows clipboard, and a Linux viewer does not announce them again
 /// when another one takes its place. An outdated list must not be told: it would replace what is there now.
+/// So the list waits for a manager here and not in the queue.
 #[derive(Default)]
 pub(super) struct ViewerFiles {
     list: Option<ClipboardFile>,
-    is_lost: bool,
+    has_manager: bool,
 }
 
 impl ViewerFiles {
-    /// The viewer says this, and a manager hears it, be it later.
+    /// Whether a manager has begun to exchange files, and nothing is known of its end.
+    pub(super) fn has_manager(&self) -> bool {
+        self.has_manager
+    }
+
     pub(super) fn viewer_says(&mut self, clip: &ClipboardFile) {
         match clip {
-            ClipboardFile::FormatList { .. } => {
-                self.list = Some(clip.clone());
-                self.is_lost = false;
-            }
+            ClipboardFile::FormatList { .. } => self.list = Some(clip.clone()),
             ClipboardFile::TryEmpty => self.list = None,
             _ => {}
         }
     }
 
-    /// The manager says this: somebody else has copied files.
-    pub(super) fn manager_says(&mut self, clip: &ClipboardFile) {
+    /// Returns the list if the manager is new and has to be told.
+    pub(super) fn manager_says(&mut self, clip: &ClipboardFile) -> Option<ClipboardFile> {
         if matches!(clip, ClipboardFile::FormatList { .. } | ClipboardFile::TryEmpty) {
+            // Somebody else has copied files.
             self.list = None;
         }
+        let is_new = !std::mem::replace(&mut self.has_manager, true);
+        self.list.clone().filter(|_| is_new)
     }
 
     /// Text or a picture was copied, here or at the viewer.
@@ -35,12 +40,7 @@ impl ViewerFiles {
     }
 
     pub(super) fn manager_is_lost(&mut self) {
-        self.is_lost = true;
-    }
-
-    /// What a new manager has to be told, once.
-    pub(super) fn take_lost(&mut self) -> Option<ClipboardFile> {
-        std::mem::take(&mut self.is_lost).then(|| self.list.clone()).flatten()
+        self.has_manager = false;
     }
 }
 
@@ -52,8 +52,9 @@ mod tests {
         ClipboardFile::FormatList { format_list: vec![(id, "FileGroupDescriptorW".to_owned())] }
     }
 
-    fn id(clip: Option<ClipboardFile>) -> Option<i32> {
-        match clip {
+    /// A manager begins with this.
+    fn told_to_a_new_manager(files: &mut ViewerFiles) -> Option<i32> {
+        match files.manager_says(&ClipboardFile::MonitorReady) {
             Some(ClipboardFile::FormatList { format_list }) => Some(format_list[0].0),
             None => None,
             other => panic!("{other:?}"),
@@ -63,20 +64,21 @@ mod tests {
     #[test]
     fn every_new_manager_learns_which_files_the_viewer_has_copied() {
         let mut files = ViewerFiles::default();
+        assert!(!files.has_manager());
+        // Copied before the first manager, with one, and while there is none.
         files.viewer_says(&list(1));
+        assert_eq!(told_to_a_new_manager(&mut files), Some(1));
+        assert!(files.has_manager());
+        assert_eq!(told_to_a_new_manager(&mut files), None, "once is enough");
         files.viewer_says(&list(2));
-        files.manager_says(&ClipboardFile::FormatListResponse { msg_flags: 1 });
-        assert_eq!(id(files.take_lost()), None, "this manager knows them");
         for _ in 0..2 {
             files.manager_is_lost();
-            files.manager_says(&ClipboardFile::MonitorReady);
-            assert_eq!(id(files.take_lost()), Some(2));
-            assert_eq!(id(files.take_lost()), None, "once is enough");
+            assert!(!files.has_manager());
+            assert_eq!(told_to_a_new_manager(&mut files), Some(2));
         }
-        // What is copied while there is no manager waits for the next one by itself.
         files.manager_is_lost();
         files.viewer_says(&list(3));
-        assert_eq!(id(files.take_lost()), None);
+        assert_eq!(told_to_a_new_manager(&mut files), Some(3));
     }
 
     #[test]
@@ -84,21 +86,24 @@ mod tests {
         let later: [fn(&mut ViewerFiles); 4] = [
             |files| files.are_replaced(),
             |files| files.viewer_says(&ClipboardFile::TryEmpty),
-            |files| files.manager_says(&ClipboardFile::TryEmpty),
-            |files| files.manager_says(&list(9)),
+            |files| assert!(files.manager_says(&ClipboardFile::TryEmpty).is_none()),
+            |files| assert!(files.manager_says(&list(9)).is_none()),
         ];
         for copy in later {
+            // Before the first manager.
+            let mut files = ViewerFiles::default();
+            files.viewer_says(&list(1));
+            copy(&mut files);
+            assert_eq!(told_to_a_new_manager(&mut files), None);
+            // Before and after a manager is lost.
             for is_lost_first in [false, true] {
-                let mut files = ViewerFiles::default();
                 files.viewer_says(&list(1));
                 if is_lost_first {
                     files.manager_is_lost();
-                    copy(&mut files);
-                } else {
-                    copy(&mut files);
-                    files.manager_is_lost();
                 }
-                assert_eq!(id(files.take_lost()), None);
+                copy(&mut files);
+                files.manager_is_lost();
+                assert_eq!(told_to_a_new_manager(&mut files), None);
             }
         }
     }

@@ -264,6 +264,26 @@ fn set_cli_permanent_password(
     crate::ipc::set_permanent_password_sensitive(password)?.into_result()
 }
 
+#[cfg(target_os = "linux")]
+fn account_that_root_means() -> Option<crate::ipc::own_server::Account> {
+    crate::ipc::own_server::Account::that_root_means().unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(1)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn run_as(
+    account: &crate::ipc::own_server::Account,
+    args: &[String],
+    password: Option<&crate::ipc::SensitivePassword>,
+) -> ! {
+    std::process::exit(account.run(args, password).unwrap_or_else(|err| {
+        eprintln!("{err}");
+        1
+    }))
+}
+
 /// shared by flutter and sciter main function
 ///
 /// [Note]
@@ -514,12 +534,16 @@ pub fn core_main() -> Option<Vec<String>> {
         hbb_common::platform::windows::start_cpu_performance_monitor();
     } else {
         #[cfg(target_os = "linux")]
-        if matches!(args[0].as_str(), "--password" | "--password-stdin" | "--port" | "--option") {
-            if let Err(err) = crate::ipc::own_server::continue_as_its_account() {
-                eprintln!("{err}");
-                std::process::exit(1);
+        let account = match args[0].as_str() {
+            "--password" | "--password-stdin" => account_that_root_means(),
+            "--port" | "--option" => {
+                if let Some(account) = account_that_root_means() {
+                    run_as(&account, &args, None);
+                }
+                None
             }
-        }
+            _ => None,
+        };
         #[cfg(target_os = "linux")]
         let asks_own_server =
             is_user_main_ipc_scope_cli_command(&args) && crate::ipc::own_server::stands_in_now();
@@ -678,6 +702,10 @@ pub fn core_main() -> Option<Vec<String>> {
                     std::process::exit(1);
                 }
             };
+            #[cfg(target_os = "linux")]
+            if let Some(account) = account {
+                run_as(&account, &["--password-stdin".to_owned()], Some(&password));
+            }
             if let Err(err) = set_cli_permanent_password(password) {
                 eprintln!("{}", no_answer(&err));
                 std::process::exit(1);

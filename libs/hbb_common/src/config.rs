@@ -5363,6 +5363,13 @@ impl Config {
         Ok(option2bool(key, &value))
     }
 
+    /// Reads the options again after another process has stored some.
+    pub fn reload_options() -> crate::ResultType<()> {
+        let mut config = CONFIG2.write().unwrap();
+        *config = read_config_view(&Config2::file())?;
+        Ok(())
+    }
+
     pub fn set_option(k: String, v: String) -> crate::ResultType<()> {
         let desired = (is_option_can_save(&OVERWRITE_SETTINGS, &k, &DEFAULT_SETTINGS, &v)
             && !v.is_empty())

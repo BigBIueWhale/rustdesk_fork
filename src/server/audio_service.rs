@@ -16,6 +16,8 @@ use super::*;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use hbb_common::anyhow::anyhow;
 use magnum_opus::{Application::*, Channels::*, Encoder};
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -455,6 +457,8 @@ pub fn is_screen_capture_kit_available() -> bool {
 mod cpal_impl {
     use self::service::ServiceSwap;
     use super::*;
+    use crate::sound_device::{Advice, DeviceWatch};
+    use std::time::Instant;
     use cpal::{
         traits::{DeviceTrait, HostTrait, StreamTrait},
         BufferSize, Device, Host, InputCallbackInfo, StreamConfig, SupportedStreamConfig,
@@ -473,12 +477,71 @@ mod cpal_impl {
     pub struct State {
         stream: Option<(Box<dyn StreamTrait>, Arc<Message>)>,
         revision: u64,
+        /// The input that was chosen, or nothing for the default.
         device: Option<String>,
+        /// The device that the stream records.
+        watch: DeviceWatch,
+        /// What the log said last about a device that does not open.
+        error: String,
     }
 
     impl super::service::Reset for State {
         fn reset(&mut self) {
-            self.stream.take();
+            self.close();
+        }
+    }
+
+    impl State {
+        fn close(&mut self) {
+            self.stream = None;
+            self.watch.uses_none();
+        }
+
+        fn open(&mut self, sp: &GenericService, recording: Recording, device: &str) -> ResultType<()> {
+            self.close();
+            match play(sp, recording, device, &mut self.watch) {
+                Ok(stream) => {
+                    self.stream = stream;
+                    self.error.clear();
+                    Ok(())
+                }
+                Err(err) => {
+                    self.watch.uses_none();
+                    Err(err)
+                }
+            }
+        }
+
+        /// The device can go away and come back, or another one can become the default.
+        fn follow_device(&mut self, sp: &GenericService, recording: Recording) {
+            let Some(device) = self.device.clone() else {
+                return;
+            };
+            if !self.watch.is_due(Instant::now()) {
+                return;
+            }
+            let present = choose_device(recording, &device)
+                .ok()
+                .flatten()
+                .and_then(|source| source.device.name().ok());
+            match self.watch.advice(present.as_deref()) {
+                Advice::Keep => {}
+                Advice::Close => self.close(),
+                Advice::Open => match self.open(sp, recording, &device) {
+                    Ok(()) => {
+                        if let Some((_, format)) = &self.stream {
+                            sp.send_shared(format.clone());
+                        }
+                    }
+                    Err(err) => {
+                        let err = err.to_string();
+                        if self.error != err {
+                            log::error!("The sound device does not open: {err}");
+                            self.error = err;
+                        }
+                    }
+                },
+            }
         }
     }
 
@@ -493,10 +556,10 @@ mod cpal_impl {
             let device = recording.device();
             if state.device.as_ref() != Some(&device) {
                 state.device = None;
-                state.stream = None;
+                state.close();
                 sp.snapshot(|_sps: ServiceSwap<_>| Ok(()))?;
-                match play(&sp, recording, &device) {
-                    Ok(stream) => state.stream = stream,
+                match state.open(&sp, recording, &device) {
+                    Ok(()) => {}
                     // The next call of this function tries again. The system sound waits for another
                     // listener or device instead: many computers have no sound device at all.
                     Err(err) if recording.is_microphone() => return Err(err),
@@ -509,10 +572,11 @@ mod cpal_impl {
             }
             state.revision = revision;
         }
+        state.follow_device(&sp, recording);
         sp.snapshot(|sps| {
             if state.stream.is_none() {
-                if let Some(device) = &state.device {
-                    state.stream = play(&sp, recording, device)?;
+                if let Some(device) = state.device.clone() {
+                    state.open(&sp, recording, &device)?;
                 }
             }
             if let Some((_, format)) = &state.stream {
@@ -547,10 +611,27 @@ mod cpal_impl {
         encoder.encode(&data, |msg| sp.send(msg));
     }
 
+    struct Source {
+        device: Device,
+        /// Windows records what an output plays.
+        is_output: bool,
+    }
+
+    impl Source {
+        fn format(&self) -> ResultType<SupportedStreamConfig> {
+            let format = if self.is_output {
+                self.device.default_output_config()
+            } else {
+                self.device.default_input_config()
+            };
+            format.map_err(|e| anyhow!(e)).with_context(|| "Failed to get the format of the sound device")
+        }
+    }
+
     /// The device that plays the computer's sound, or nothing where that cannot be recorded. The
     /// default input is no substitute: it is the microphone, and only a call may send that.
     #[cfg(feature = "screencapturekit")]
-    fn get_system_sound() -> ResultType<Option<(Device, SupportedStreamConfig)>> {
+    fn get_system_sound() -> ResultType<Option<Source>> {
         if !is_screen_capture_kit_available() {
             return Ok(None);
         }
@@ -558,33 +639,19 @@ mod cpal_impl {
             .as_ref()?
             .default_input_device()
             .with_context(|| "Failed to get default input device for loopback")?;
-        let format = device
-            .default_input_config()
-            .map_err(|e| anyhow!(e))
-            .with_context(|| "Failed to get input output format")?;
-        log::info!("Default input format: {:?}", format);
-        Ok(Some((device, format)))
+        Ok(Some(Source { device, is_output: false }))
     }
 
     #[cfg(windows)]
-    fn get_system_sound() -> ResultType<Option<(Device, SupportedStreamConfig)>> {
+    fn get_system_sound() -> ResultType<Option<Source>> {
         let device = HOST
             .default_output_device()
             .with_context(|| "Failed to get default output device for loopback")?;
-        log::info!(
-            "Default output device: {}",
-            device.name().unwrap_or("".to_owned())
-        );
-        let format = device
-            .default_output_config()
-            .map_err(|e| anyhow!(e))
-            .with_context(|| "Failed to get default output format")?;
-        log::info!("Default output format: {:?}", format);
-        Ok(Some((device, format)))
+        Ok(Some(Source { device, is_output: true }))
     }
 
     #[cfg(not(any(windows, feature = "screencapturekit")))]
-    fn get_system_sound() -> ResultType<Option<(Device, SupportedStreamConfig)>> {
+    fn get_system_sound() -> ResultType<Option<Source>> {
         Ok(None)
     }
 
@@ -612,10 +679,7 @@ mod cpal_impl {
         Ok(None)
     }
 
-    fn get_device(
-        recording: Recording,
-        name: &str,
-    ) -> ResultType<Option<(Device, SupportedStreamConfig)>> {
+    fn choose_device(recording: Recording, name: &str) -> ResultType<Option<Source>> {
         let named = if name.is_empty() {
             None
         } else {
@@ -629,25 +693,25 @@ mod cpal_impl {
                 .default_input_device()
                 .with_context(|| "Failed to get default input device")?,
         };
-        log::info!("Input device: {}", device.name().unwrap_or("".to_owned()));
-        let format = device
-            .default_input_config()
-            .map_err(|e| anyhow!(e))
-            .with_context(|| "Failed to get default input format")?;
-        log::info!("Default input format: {:?}", format);
-        Ok(Some((device, format)))
+        Ok(Some(Source { device, is_output: false }))
     }
 
     fn play(
         sp: &GenericService,
         recording: Recording,
         device: &str,
+        watch: &mut DeviceWatch,
     ) -> ResultType<Option<(Box<dyn StreamTrait>, Arc<Message>)>> {
         use cpal::SampleFormat::*;
-        let Some((device, config)) = get_device(recording, device)? else {
+        let Some(source) = choose_device(recording, device)? else {
             log::warn!("This computer cannot record its own sound");
             return Ok(None);
         };
+        let config = source.format()?;
+        let device = source.device;
+        let name = device.name().unwrap_or_default();
+        log::info!("Recording the sound of {name}: {config:?}");
+        let ended = watch.uses(name);
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.
         let sample_rate_0 = config.sample_rate().0;
@@ -664,16 +728,16 @@ mod cpal_impl {
         };
         let ch = if config.channels() > 1 { Stereo } else { Mono };
         let stream = match config.sample_format() {
-            I8 => build_input_stream::<i8>(device, &config, sp, sample_rate, ch)?,
-            I16 => build_input_stream::<i16>(device, &config, sp, sample_rate, ch)?,
-            I32 => build_input_stream::<i32>(device, &config, sp, sample_rate, ch)?,
-            I64 => build_input_stream::<i64>(device, &config, sp, sample_rate, ch)?,
-            U8 => build_input_stream::<u8>(device, &config, sp, sample_rate, ch)?,
-            U16 => build_input_stream::<u16>(device, &config, sp, sample_rate, ch)?,
-            U32 => build_input_stream::<u32>(device, &config, sp, sample_rate, ch)?,
-            U64 => build_input_stream::<u64>(device, &config, sp, sample_rate, ch)?,
-            F32 => build_input_stream::<f32>(device, &config, sp, sample_rate, ch)?,
-            F64 => build_input_stream::<f64>(device, &config, sp, sample_rate, ch)?,
+            I8 => build_input_stream::<i8>(device, &config, sp, sample_rate, ch, ended)?,
+            I16 => build_input_stream::<i16>(device, &config, sp, sample_rate, ch, ended)?,
+            I32 => build_input_stream::<i32>(device, &config, sp, sample_rate, ch, ended)?,
+            I64 => build_input_stream::<i64>(device, &config, sp, sample_rate, ch, ended)?,
+            U8 => build_input_stream::<u8>(device, &config, sp, sample_rate, ch, ended)?,
+            U16 => build_input_stream::<u16>(device, &config, sp, sample_rate, ch, ended)?,
+            U32 => build_input_stream::<u32>(device, &config, sp, sample_rate, ch, ended)?,
+            U64 => build_input_stream::<u64>(device, &config, sp, sample_rate, ch, ended)?,
+            F32 => build_input_stream::<f32>(device, &config, sp, sample_rate, ch, ended)?,
+            F64 => build_input_stream::<f64>(device, &config, sp, sample_rate, ch, ended)?,
             f => bail!("unsupported audio format: {:?}", f),
         };
         stream.play()?;
@@ -689,14 +753,17 @@ mod cpal_impl {
         sp: GenericService,
         sample_rate: u32,
         encode_channel: magnum_opus::Channels,
+        ended: Arc<AtomicBool>,
     ) -> ResultType<cpal::Stream>
     where
         T: cpal::SizedSample,
         f32: cpal::FromSample<T>,
     {
         let err_fn = move |err| {
-            // too many UnknownErrno, will improve later
-            log::trace!("an error occurred on stream: {}", err);
+            // The stream is opened again, see `follow_device`.
+            if !ended.swap(true, Ordering::AcqRel) {
+                log::warn!("The recording of the sound ended: {err}");
+            }
         };
         let sample_rate_0 = config.sample_rate().0;
         log::debug!("Audio sample rate : {}", sample_rate);

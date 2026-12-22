@@ -15,7 +15,6 @@ readonly SCRIPT_DIR="$(cd "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")" && /usr/b
 source "$SCRIPT_DIR/lib.sh"
 load_pins
 # Acquisitions write online/ and .harness-state/ on the SSD, whatever checkout they run from.
-PROJECT_STORAGE="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)" || exit 1
 readonly PROJECT_STORAGE
 
 REQUEST=__full__

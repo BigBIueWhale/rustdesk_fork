@@ -36,16 +36,15 @@ case "$#:${1:-}" in
     1:--maintenance-acquire-verifier-media-kernel|\
     1:--maintenance-stage-pa-runtime-candidate|\
     1:--maintenance-stage-polkit-runtime-candidate|\
-    1:--build-deb-builder-image|1:--build-android-builder-image|1:--build-win-helper-image|\
+    1:--build-deb-builder-image|1:--build-android-builder-image|\
     1:--build-devcheck-image|1:--build-apple-check-image|\
     1:--devcheck-image|1:--apple-check-image|\
-    1:--maintenance-print-online-closure|1:--maintenance-print-cargo-vendor-candidate|\
-    1:--maintenance-write-online-closure|\
-    1:--verify-offline-inputs|1:--debian-systemd-smoke-image)
+    1:--maintenance-print-cargo-vendor-candidate|\
+    1:--debian-systemd-smoke-image)
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-cargo-vendor-candidate|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac
@@ -217,11 +216,11 @@ reserve_verifier_run() {
         || fail 'another verifier run is active or reserving'
     for entry in "/proc/$$/fd/$parent_descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$descriptor/run.XXXXXXXXXX") \
         || fail 'cannot create the private acquisition-VM run'
@@ -467,7 +466,7 @@ cleanup() {
             vm_keep_failed_run || cleanup_failed=1
         fi
         [ "$cleanup_failed" -eq 0 ] \
-            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/README.md, "Interrupted runs")\n' "$RUN" >&2
+            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/VMS.md, "Interrupted runs")\n' "$RUN" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
     fi
@@ -511,16 +510,14 @@ SOURCE_COMMIT=
 SOURCE_TREE=
 admit_source() {
     local earlier=$SOURCE_COMMIT unwatched_sources source
-    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-        || fail 'online acquisition requires the one checked-out master authority'
+    ! has_worktrees || [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
+        || fail 'of several worktrees only the one on master downloads, because all of them read the result'
     SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
         || fail 'cannot resolve the acquisition source commit'
     SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
         || fail 'cannot resolve the acquisition source tree'
-    [ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-        || fail 'checked-out source differs from master'
     [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-        || fail 'online acquisition requires a clean source tree'
+        || fail 'commit your changes first, on any branch: the VM gets the files of a commit'
     [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
         || fail 'Git replacement refs are forbidden'
     [ "${earlier:-$SOURCE_COMMIT}" = "$SOURCE_COMMIT" ] \
@@ -749,7 +746,7 @@ ONLINE_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$CACHE_EXPORT/inputs")"
 SYSTEMD_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$SYSTEMD_EXPORT")"
 RESULT_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$RESULT_EXPORT")"
 
-vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" refs/heads/master \
+vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" HEAD \
     || fail 'cannot create the exact committed acquisition source bundle'
 git_closed -C "$REPO_ROOT" bundle verify "$SOURCE_BUNDLE" >/dev/null \
     || fail 'acquisition source bundle verification failed'

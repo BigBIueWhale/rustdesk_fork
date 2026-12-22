@@ -48,7 +48,7 @@ No independent expert has reviewed the cryptography.
 - Everything after that is encrypted and protected against changes, tunnels included.
 - Guessing is slowed down until it is hopeless, without keeping you out, also while thousands of addresses flood the port.
 - Parts of the original that let others in, loaded programs or sent data out are deleted, not switched off.
-- Two builds of the same source give the same package, so anybody can check what it was made of.
+- Two builds of the same source give the same package. Others will be able to check that when the images with the compilers are published.
 
 [requirements.html](requirements.html) describes all of this completely, the protocol to the byte included.
 

@@ -140,7 +140,7 @@ impl VideoDelivery {
 
     /// The rate that the viewer's decoders can follow, if it is another one than before.
     pub(super) fn new_decoder_rate(&mut self) -> Option<u32> {
-        let rate = self.pacer.decoder_rate().map_or(u32::MAX, |rate| rate.max(1.0) as u32);
+        let rate = self.pacer.decoder_rate(Instant::now()).map_or(u32::MAX, |rate| rate.max(1.0) as u32);
         (std::mem::replace(&mut self.decoder_rate, rate) != rate).then_some(rate)
     }
 

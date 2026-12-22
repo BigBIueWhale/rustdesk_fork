@@ -104,6 +104,11 @@ bool TextureRgba::NotifyPendingFrame() {
          texture_registrar_->MarkTextureFrameAvailable(texture_id_);
 }
 
+bool TextureRgba::IsFramePending() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  return !retired_ && buffer_ready_;
+}
+
 void TextureRgba::Retire() {
   const std::lock_guard<std::mutex> lock(mutex_);
   retired_ = true;

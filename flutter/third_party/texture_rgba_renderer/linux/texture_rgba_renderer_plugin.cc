@@ -575,3 +575,14 @@ int FlutterRgbaRendererPluginTryNotifyPending(void* texture_rgba) {
              ? 1
              : 0;
 }
+
+int FlutterRgbaRendererPluginIsPending(void* texture_rgba) {
+  TextureRgba* self = reinterpret_cast<TextureRgba*>(texture_rgba);
+  if (self == nullptr) {
+    return 0;
+  }
+  g_mutex_lock(&self->mutex);
+  const gboolean pending = !self->retired && self->buffer_ready;
+  g_mutex_unlock(&self->mutex);
+  return pending ? 1 : 0;
+}

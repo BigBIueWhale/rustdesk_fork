@@ -129,8 +129,12 @@ int main() {
   uint32_t width = 0;
   uint32_t height = 0;
   GError* error = nullptr;
+  passed &= check(FlutterRgbaRendererPluginIsPending(texture) == 1,
+                  "a waiting frame was not reported");
   passed &= check(copy_pixels(texture, &copied, &width, &height, &error),
                   "latest pending frame was not copied");
+  passed &= check(FlutterRgbaRendererPluginIsPending(texture) == 0,
+                  "a copied frame still waits");
   passed &= check(error == nullptr, "successful copy reported an error");
   passed &= check(width == 2 && height == 2,
                   "copied frame dimensions were incorrect");
@@ -199,6 +203,8 @@ int main() {
       "a retired texture accepted a new frame");
   passed &= check(FlutterRgbaRendererPluginTryNotifyPending(texture) == 0,
                   "a retired texture accepted re-notification");
+  passed &= check(FlutterRgbaRendererPluginIsPending(texture) == 0,
+                  "nobody takes the frame of a retired texture");
 
   g_object_unref(texture);
 

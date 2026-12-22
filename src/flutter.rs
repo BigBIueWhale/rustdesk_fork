@@ -1235,6 +1235,9 @@ pub type FlutterRgbaRendererPluginTryOnRgba = unsafe extern "C" fn(
 pub type FlutterRgbaRendererPluginTryNotifyPending =
     unsafe extern "C" fn(texture_rgba: *mut c_void) -> c_int;
 
+pub type FlutterRgbaRendererPluginIsPending =
+    unsafe extern "C" fn(texture_rgba: *mut c_void) -> c_int;
+
 fn commit_first_texture_notification<F>(
     render_notified: &mut bool,
     frame_admitted: bool,
@@ -1268,59 +1271,35 @@ struct VideoRenderer {
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginTryOnRgba>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     notify_pending_func: Option<Symbol<'static, FlutterRgbaRendererPluginTryNotifyPending>>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    is_pending_func: Option<Symbol<'static, FlutterRgbaRendererPluginIsPending>>,
+}
+
+/// `T` has to be the type of the function with this name.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn texture_plugin_function<T>(name: &str) -> Option<Symbol<'static, T>> {
+    let library = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
+        Ok(library) => library,
+        Err(error) => {
+            log::error!("Failed to load texture rgba renderer plugin, {error}");
+            return None;
+        }
+    };
+    unsafe { library.get::<T>(name.as_bytes()) }
+        .map_err(|error| log::error!("Failed to find symbol {name}, {error}"))
+        .ok()
 }
 
 impl Default for VideoRenderer {
     fn default() -> Self {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let on_rgba_func = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
-            Ok(lib) => {
-                let find_sym_res = unsafe {
-                    lib.get::<FlutterRgbaRendererPluginTryOnRgba>(
-                        b"FlutterRgbaRendererPluginTryOnRgba\0",
-                    )
-                };
-                match find_sym_res {
-                    Ok(sym) => Some(sym),
-                    Err(e) => {
-                        log::error!(
-                            "Failed to find symbol FlutterRgbaRendererPluginTryOnRgba, {e}"
-                        );
-                        None
-                    }
-                }
-            }
-            Err(e) => {
-                log::error!("Failed to load texture rgba renderer plugin, {e}");
-                None
-            }
-        };
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let notify_pending_func = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
-            Ok(lib) => {
-                let find_sym_res = unsafe {
-                    lib.get::<FlutterRgbaRendererPluginTryNotifyPending>(
-                        b"FlutterRgbaRendererPluginTryNotifyPending\0",
-                    )
-                };
-                match find_sym_res {
-                    Ok(sym) => Some(sym),
-                    Err(e) => {
-                        log::error!(
-                            "Failed to find symbol FlutterRgbaRendererPluginTryNotifyPending, {e}"
-                        );
-                        None
-                    }
-                }
-            }
-            Err(_) => None,
-        };
         Self {
             map_display_sessions: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            on_rgba_func,
+            on_rgba_func: texture_plugin_function("FlutterRgbaRendererPluginTryOnRgba"),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            notify_pending_func,
+            notify_pending_func: texture_plugin_function("FlutterRgbaRendererPluginTryNotifyPending"),
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            is_pending_func: texture_plugin_function("FlutterRgbaRendererPluginIsPending"),
         }
     }
 }
@@ -1467,6 +1446,16 @@ impl VideoRenderer {
             .values_mut()
             .map(|v| v.render_notified = false)
             .count();
+    }
+
+    /// Whether the texture of this display has a picture that the window has not taken yet. None: it has no texture.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn picture_waits(&self, display: usize) -> Option<bool> {
+        let sessions = self.map_display_sessions.read().unwrap();
+        let texture = sessions.get(&display)?.texture_rgba_ptr;
+        let func = self.is_pending_func.as_ref().filter(|_| texture != usize::default())?;
+        // Nobody gives the texture back while this holds the lock.
+        Some(unsafe { func(texture as _) } != 0)
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2405,6 +2394,20 @@ impl InvokeUiSession for FlutterHandler {
             current_display,
             display_count,
         )
+    }
+
+    fn picture_waits(&self, display: usize) -> bool {
+        let handlers = self.session_handlers.read().unwrap();
+        let by_texture = self.use_texture_render.load(Ordering::Relaxed);
+        let mut waits = handlers.iter().filter(|(_, handler)| handler.displays.contains(&display) && handler.event_stream.is_some()).map(|(id, handler)| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if handler.presents_textures(by_texture) {
+                return handler.renderer.picture_waits(display).unwrap_or(false);
+            }
+            self.display_rgbas.read().unwrap().get(&(*id, display)).map_or(false, |image| image.valid)
+        });
+        // If several windows show it, the fastest one counts. The others may be hidden.
+        waits.next().map_or(false, |first| first && waits.all(|waits| waits))
     }
 
     fn set_peer_info(&self, pi: &PeerInfo) {

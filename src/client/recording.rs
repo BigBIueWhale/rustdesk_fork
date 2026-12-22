@@ -24,7 +24,9 @@ impl RecordingStatus {
 
 #[derive(Default)]
 struct State {
-    writers: usize,
+    /// The number and the display of each.
+    writers: Vec<(u64, usize)>,
+    last_writer: u64,
     started: bool,
     stopping: bool,
     failed: bool,
@@ -57,7 +59,7 @@ impl RecordingAttempt {
     pub fn snapshot(&self) -> RecordingSnapshot {
         let mut state = self.state.lock().unwrap();
         RecordingSnapshot {
-            writers: state.writers,
+            writers: state.writers.len(),
             started: state.started,
             stopping: state.stopping,
             failure: state.failure.take(),
@@ -92,8 +94,16 @@ impl RecordingAttempt {
                 return None;
             }
         };
-        state.writers += 1;
-        Some(RecordingWriter { recorder: Some(recorder), attempt: self.clone() })
+        state.last_writer += 1;
+        let number = state.last_writer;
+        state.writers.push((number, display));
+        Some(RecordingWriter { recorder: Some(recorder), attempt: self.clone(), number })
+    }
+
+    /// The decoder of this display hangs, so its writer may never end. The next decoder gets a new one.
+    pub fn forget_writer(&self, display: usize) {
+        self.state.lock().unwrap().writers.retain(|(_, of_display)| *of_display != display);
+        self.changed.notify_one();
     }
 }
 
@@ -103,6 +113,7 @@ impl RecordingAttempt {
 pub(crate) struct RecordingWriter {
     recorder: Option<Recorder>,
     attempt: Arc<RecordingAttempt>,
+    number: u64,
 }
 
 impl RecordingWriter {
@@ -141,13 +152,49 @@ impl Drop for RecordingWriter {
             }
         }
         let mut state = self.attempt.state.lock().unwrap();
+        let Some(place) = state.writers.iter().position(|(number, _)| *number == self.number) else {
+            // It had been forgotten, and the recording went on without it.
+            return;
+        };
         if !state.stopping {
             state.stopping = true;
             state.failed = true;
             state.failure = Some("Recording video worker stopped".to_owned());
         }
-        state.writers -= 1;
+        state.writers.swap_remove(place);
         drop(state);
         self.attempt.changed.notify_one();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_decoder_that_hangs_neither_ends_a_recording_nor_keeps_it_from_ending() {
+        let context = RecorderContext {
+            server: false,
+            id: "hangs".to_owned(),
+            // Nothing is written there without a frame.
+            dir: "/nonexistent".to_owned(),
+            display_idx: 0,
+            camera: false,
+        };
+        let attempt = RecordingAttempt::new(context, Default::default());
+        let (hangs, other) = (attempt.writer(0).unwrap(), attempt.writer(1).unwrap());
+        attempt.forget_writer(0);
+        let next = attempt.writer(0).unwrap();
+        assert_eq!(attempt.snapshot().writers, 2);
+        // It does come to its end, much later.
+        drop(hangs);
+        let snapshot = attempt.snapshot();
+        assert_eq!((snapshot.writers, snapshot.stopping, snapshot.failure), (2, false, None));
+        // This one never does.
+        attempt.forget_writer(1);
+        attempt.stop();
+        drop(next);
+        assert_eq!(attempt.snapshot().writers, 0);
+        std::mem::forget(other);
     }
 }

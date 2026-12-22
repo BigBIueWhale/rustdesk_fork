@@ -145,20 +145,16 @@ async fn a_rate_that_could_not_be_asked_for_is_not_taken_for_granted() {
     assert_eq!(viewer.remote.handler.ui_handler.take_errors().len(), 1);
 }
 
-/// The host lets hardly any picture wait for a slow decoder, so its queue says nothing. A video starts on a still desktop, and the
-/// decoder manages 12 of the 18 pictures that the host was asked for.
+/// A newer host limits the rate by itself, much faster than this.
 #[tokio::test]
-async fn a_decoder_that_is_busy_all_the_time_asks_for_less_without_a_queue() {
-    for (shown, expected) in [(12, 10), (10, 10), (5, 18)] {
-        let mut viewer = Viewer::new(Some(18), 1);
-        viewer.show(0, Some(12), 1);
-        assert!(viewer.remote.fps_control([(0, shown)].into_iter().collect()));
-        assert_eq!(viewer.asked(), Some(expected), "{shown} of 12 shown");
-        // It has what it can do, and stays there.
-        viewer.requests();
-        assert!(viewer.remote.fps_control([(0, shown.min(expected as i32))].into_iter().collect()));
-        assert_eq!((viewer.asked(), viewer.requests()), (Some(expected), vec![]));
+async fn a_host_that_knows_the_decoder_is_not_asked_for_less() {
+    let mut viewer = Viewer::new(None, 1);
+    viewer.remote.video_receipts = Some(VideoReceipts::Exact);
+    viewer.show(0, Some(5), 6);
+    for _ in 0..5 {
+        assert!(viewer.tick(&[0]));
     }
+    assert_eq!((viewer.asked(), viewer.requests(), viewer.refreshed()), (None, vec![], vec![]));
 }
 
 #[tokio::test]

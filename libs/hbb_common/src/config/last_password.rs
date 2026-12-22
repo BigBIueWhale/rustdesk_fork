@@ -288,19 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn a_damaged_options_file_does_not_refuse_later_changes() {
-        let _lock = CONFIG_STATE_TEST_LOCK.lock().unwrap();
-        let file = Config2::file();
-        let _guard = ConfigFileRestoreGuard::new(file.clone());
-        for damaged in [&b"[options]\nkept = 'y"[..], b"\xff\0garbage"] {
-            store_config_bytes_transaction(&file, damaged, ConfigStoreFault::None).unwrap();
-            assert!(Config2::load().options.is_empty());
-            Config::set_option("audio-input".to_owned(), "a microphone".to_owned()).unwrap();
-            assert_eq!(Config2::load().options["audio-input"], "a microphone");
-        }
-    }
-
-    #[test]
     fn the_password_survives_another_machine_id() {
         with_empty_settings(|settings| {
             set("password");

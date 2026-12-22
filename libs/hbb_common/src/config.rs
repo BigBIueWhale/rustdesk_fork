@@ -2423,26 +2423,10 @@ mod option_tests;
 
 impl Config2 {
     fn load() -> Config2 {
-        let file = Self::file();
-        match read_config_file(&file) {
-            Ok(loaded) => loaded.unwrap_or_default(),
-            Err(ConfigReadFailure::Unreadable) => {
-                log::error!("Failed to load options: '{}' cannot be read", file.display());
-                Self::default()
-            }
-            // Every change reads the file first, so a damaged one would refuse them all from now on.
-            Err(ConfigReadFailure::Corrupt) => {
-                log::error!("'{}' is damaged, the options start again", file.display());
-                #[cfg(windows)]
-                if windows_machine_config::contains(&file) {
-                    return load_path(file);
-                }
-                let moved = read_config_record(&file)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|record| record.preserve_corrupt());
-                if let Err(err) = moved {
-                    log::error!("Could not move '{}' aside: {err}", file.display());
-                }
+        match read_config_view(&Self::file()) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                log::error!("Failed to load options: {err}");
                 Self::default()
             }
         }

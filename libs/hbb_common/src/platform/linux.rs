@@ -126,34 +126,38 @@ impl<'a> LoginctlLookup<'a> {
     }
 }
 
+/// The desktop on the screen comes first. Without one, the session that is controlled stays, also
+/// behind a text console: Ctrl+Alt+F3 makes it "online" only, and its owner still needs it. Then
+/// comes whoever has logged in on the console, and then a desktop that has no screen, of xrdp for
+/// example.
 fn controlled_session_of<'a>(
     sessions: &'a [LoginctlSession],
     ignore_gdm_wayland: bool,
     current: &str,
 ) -> Option<&'a LoginctlSession> {
-    let active = || {
+    let eligible = || {
         sessions.iter().filter(|session| {
-            session.state == "active"
-                && !(ignore_gdm_wayland
-                    && is_gdm_user(&session.username)
-                    && session.display_server == DISPLAY_SERVER_WAYLAND)
+            !(ignore_gdm_wayland
+                && is_gdm_user(&session.username)
+                && session.display_server == DISPLAY_SERVER_WAYLAND)
         })
     };
-    // Ctrl+Alt+F3 leads to the prompt of a text console, which is no session. The desktop behind it
-    // is only "online" then, and its owner still needs it.
-    let behind_the_console = || {
-        sessions
-            .iter()
-            .find(|session| session.id == current && session.state == "online")
+    let active = || eligible().filter(|session| session.state == "active");
+    let is_desktop = |session: &&LoginctlSession| {
+        !matches!(session.display_server.as_str(), "tty" | "unspecified")
     };
+    let on_screen = |session: &&LoginctlSession| session.seat == "seat0";
     active()
-        .find(|session| session.seat == "seat0")
-        .or_else(behind_the_console)
+        .find(|session| on_screen(session) && is_desktop(session))
         .or_else(|| {
-            active()
-                .filter(|session| !matches!(session.display_server.as_str(), "tty" | "unspecified"))
-                .min_by_key(|session| session.id != current)
+            eligible().find(|session| {
+                session.id == current
+                    && matches!(session.state.as_str(), "active" | "online")
+                    && (on_screen(session) || is_desktop(session))
+            })
         })
+        .or_else(|| active().find(on_screen))
+        .or_else(|| active().find(is_desktop))
 }
 
 /// The id, UID, user name and display server of the session that is controlled, or empty texts
@@ -1694,9 +1698,18 @@ mod tests {
         assert_eq!(chosen(&screen, "2").as_deref(), Some("c1"));
         screen[0].state = "closing".to_owned();
         assert_eq!(chosen(&screen[..2], "2").as_deref(), Some("9"));
-        // The physical screen always comes first, a text console on it included.
+        // Whoever logs in on the text console does not take the place of a desktop, with a screen or
+        // without. Where no desktop is controlled, the console is.
         sessions.push(session("11", "seat0", "active", "tty"));
-        assert_eq!(chosen(&sessions, "9").as_deref(), Some("11"));
+        assert_eq!(chosen(&sessions, "9").as_deref(), Some("9"));
+        assert_eq!(chosen(&sessions, "").as_deref(), Some("11"));
+        let behind = [session("2", "seat0", "online", "x11"), session("11", "seat0", "active", "tty")];
+        assert_eq!(chosen(&behind, "2").as_deref(), Some("2"));
+        // The desktop on the screen comes before everything else.
+        sessions.push(session("12", "seat0", "active", "x11"));
+        for current in ["", "9", "11"] {
+            assert_eq!(chosen(&sessions, current).as_deref(), Some("12"));
+        }
         assert!(chosen(&sessions[..1], "").is_none());
     }
 

@@ -53,8 +53,7 @@ acquire_verifier_vm_inputs() {
         [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$tool")" = "0:0:755:1" ] \
             || die "verifier-VM acquisition tool metadata changed: $tool"
     done
-    state_root="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)/.harness-state" \
-        || die "the SSD with the harness state is unavailable"
+    state_root="$PROJECT_STORAGE/.harness-state"
     vm_root="$state_root/verifier-vm"
     if [ -e "$vm_root" ] || [ -L "$vm_root" ]; then
         [ -d "$vm_root" ] && [ ! -L "$vm_root" ] \

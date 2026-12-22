@@ -15,15 +15,15 @@ use hbb_common::{
 };
 
 /// Every test here replaces the credential of the process.
-static CREDENTIAL_TEST: Mutex<()> = Mutex::new(());
+pub(super) static CREDENTIAL_TEST: Mutex<()> = Mutex::new(());
 
-fn put_in_force(password: u8) {
+pub(super) fn put_in_force(password: u8) {
     let prs = base64::encode([password; 32], base64::Variant::Original);
     Config::set_permanent_password_prs_for_runtime(&prs).unwrap();
 }
 
 /// Once a process has a lease, it keeps one. This one outlives every other test.
-fn renew_lease() {
+pub(super) fn renew_lease() {
     let day = Duration::from_secs(24 * 60 * 60);
     Config::set_runtime_permanent_password_lease_end(std::time::Instant::now() + day);
 }

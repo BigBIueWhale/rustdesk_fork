@@ -21,6 +21,7 @@ EXPECTED_COMPONENTS = {
     (LAUNCH_ACTIVITY, "activity"): True,
     (MAIN_ACTIVITY, "activity"): False,
     (f"{PACKAGE}.PermissionRequestTransparentActivity", "activity"): False,
+    (f"{PACKAGE}.PinPadActivity", "activity"): False,
     (f"{PACKAGE}.MainService", "service"): False,
 }
 
@@ -58,6 +59,7 @@ BEFORE_UNLOCK = {
     (f"{PACKAGE}.BootReceiver", "receiver"),
     (f"{PACKAGE}.InputService", "service"),
     (f"{PACKAGE}.MainService", "service"),
+    (f"{PACKAGE}.PinPadActivity", "activity"),
 }
 
 BOOT_ACTIONS = {

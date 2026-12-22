@@ -7290,6 +7290,10 @@ impl Connection {
             .try_port_forward_loop(&mut rx_from_cm, &cancellation)
             .await
         {
+            // Otherwise the viewer takes this for an outage, and tells its user so.
+            if let Err(error) = conn.stream.flush_writer().await {
+                log::debug!("#{id}: the viewer does not learn that a tunnel is closed: {error}");
+            }
             conn.on_close(&err.to_string(), false).await;
         }
 
@@ -8847,10 +8851,14 @@ impl Connection {
             let relay = async {
                 loop {
                     // Read EOF must not discard a write already admitted to the local target.
-                    // What it had still sent waits for the next connection if there is none.
-                    if local_read_closed && local_writer.is_some() && !stream.is_lost() {
-                        stream.flush_writer().await?;
-                        bail!("Forward reset by the peer");
+                    // The viewer gets all that the target had sent, however slow the network is, or away.
+                    let is_ending = local_read_closed && local_writer.is_some();
+                    if is_ending {
+                        stream.tcp().say_end();
+                        if signals.is_delivered() && !stream.is_lost() {
+                            stream.flush_writer().await?;
+                            bail!("Forward reset by the peer");
+                        }
                     }
                     let takes_message = local_writer.is_some();
                     tokio::select! {
@@ -8902,6 +8910,7 @@ impl Connection {
                             }
                         },
                         _ = signals.moved() => last_recv_time = Instant::now(),
+                        _ = signals.delivered(), if is_ending && !signals.is_delivered() => {}
                         _ = idle_timer.tick() => {
                             if let Some(session) = authed_conn_id.as_ref() {
                                 session.set_silent(stream.is_lost());

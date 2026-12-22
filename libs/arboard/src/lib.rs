@@ -359,6 +359,16 @@ mod tests {
 	use super::*;
 	use std::{sync::Arc, thread, time::Duration};
 
+	/// Some systems hand a picture back as PNG.
+	fn pixels(image: ImageData) -> (usize, usize, Vec<u8>) {
+		let image = match image {
+			ImageData::Rgba(image) => image,
+			ImageData::Png(png) => decode_png(&png).unwrap(),
+			ImageData::Svg(_) => panic!("nobody has copied a drawing"),
+		};
+		(image.width, image.height, image.bytes.into_owned())
+	}
+
 	#[test]
 	#[cfg_attr(target_os = "linux", ignore = "needs an X server: runs in the VM with --native-tests x11")]
 	fn all_tests() {
@@ -448,8 +458,7 @@ mod tests {
 
 			// Test if we get the same image that we put onto the clipboard
 			ctx.set_image(img_data.clone()).unwrap();
-			let got = ctx.get_image().unwrap();
-			assert_eq!(img_data.bytes(), got.bytes());
+			assert_eq!(pixels(ctx.get_image().unwrap()), (2, 2, bytes.to_vec()));
 
 			#[rustfmt::skip]
 			let big_bytes = vec![
@@ -461,11 +470,9 @@ mod tests {
 				0, 1, 2, 255,
 				0, 1, 2, 255,
 			];
-			let bytes_cloned = big_bytes.clone();
-			let big_img_data = ImageData::rgba(3, 2, Cow::from(bytes.as_ref()));
+			let big_img_data = ImageData::rgba(3, 2, Cow::from(&big_bytes));
 			ctx.set_image(big_img_data).unwrap();
-			let got = ctx.get_image().unwrap();
-			assert_eq!(bytes_cloned.as_slice(), got.bytes().as_ref());
+			assert_eq!(pixels(ctx.get_image().unwrap()), (3, 2, big_bytes));
 		}
 		#[cfg(all(
 			unix,

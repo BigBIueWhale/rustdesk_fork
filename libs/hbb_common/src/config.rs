@@ -20,6 +20,8 @@ use serde_json;
 use sodiumoxide::{base64, crypto::auth::hmacsha256};
 use tokio::sync::watch;
 
+#[cfg(target_os = "linux")]
+mod former_passwords;
 mod permanent_password;
 mod last_password;
 

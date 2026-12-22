@@ -454,7 +454,7 @@ fn the_viewer_believes_only_the_host_of_the_session_and_only_its_newest_question
 fn a_running_connection_takes_no_answer_and_no_question() {
     for role in [Role::Viewer, Role::Host] {
         let ask = Frame::Ask(ask(&secret(), 1, 1, 0));
-        for frame in [ask, agreed(0, 0), Frame::Refused(false), Frame::Begin] {
+        for frame in [ask, agreed(0, 0), Frame::Refused(false), Frame::Begin, Frame::End] {
             assert_eq!(half(role).receive(0, frame.clone()), Err(Broken), "{frame:?}");
         }
     }
@@ -472,6 +472,7 @@ fn every_form_of_a_frame_has_one_length() {
         Frame::Refused(true),
         Frame::Refused(false),
         Frame::Begin,
+        Frame::End,
     ] {
         assert_eq!(over_the_wire(frame.clone()), frame);
     }
@@ -484,7 +485,7 @@ fn every_form_of_a_frame_has_one_length() {
                 AGREED => Some(40),
                 ASK => Some(60),
                 REFUSED => Some(1),
-                BEGIN => Some(0),
+                BEGIN | END => Some(0),
                 _ => None,
             };
             let frame = Frame::parse(bytes.into());

@@ -2150,8 +2150,7 @@ def network_shutdown(value, record, probe_sha):
             os.close(fd)
 
 
-def installed_desktop(scenario, close_session=False, settings=False, session_controller=False,
-                      display_in_logind=True):
+def installed_desktop(scenario, close_session=False, display_in_logind=True):
     pam = pam_module()
     confdir = WORK / "pam"
     confdir.mkdir(mode=0o700)
@@ -2175,7 +2174,7 @@ def installed_desktop(scenario, close_session=False, settings=False, session_con
             "uid": account.pw_uid, "name": account.pw_name, "shell": account.pw_shell,
         }, sort_keys=True), flush=True)
         actor = subprocess.Popen(["/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)),
-                                  "--settings-pam-actor" if settings else "--pam-actor" if display_in_logind
+                                  "--pam-actor" if display_in_logind
                                   else "--unnamed-display-pam-actor"],
                                  env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         opened = pam.reply(actor)
@@ -2186,7 +2185,7 @@ def installed_desktop(scenario, close_session=False, settings=False, session_con
             if actor.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError("PAM-owned desktop did not start")
             time.sleep(0.05)
-        if close_session or session_controller:
+        if close_session:
             scenario(actor, session, pam)
         else:
             scenario()
@@ -2719,7 +2718,7 @@ def owner_changes_the_port(record, probe):
     # The other program has ended. The service does not take its port.
     time.sleep(7)
     expect("a port that was refused opened later", not is_open(5555))
-    expect("the port changed", choose(None).strip() == "4443")
+    expect("the port changed", choose(None).strip() == "Port 4443 is open.")
     probe("login", address="127.0.0.1:4443")
 
     choose(21118)
@@ -4193,23 +4192,18 @@ def tests(args, superseded=False, network_drain=False, authorization_timeout=Fal
           "fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined", flush=True)
 
 
-def actor(uid=4001, display=77, settings=False, display_in_logind=True):
+def actor(uid=4001, display=77, display_in_logind=True):
     guard()
     # pam_systemd creates the user's runtime directory during open_session. The desktop
     # command creates its authority file after that session is registered.
     command = ["/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)),
-               "--settings-desktop" if settings else "--desktop" if uid == 4001 else "--handoff-desktop"]
-    application = None
-    if settings:
-        application = ["/usr/bin/setpriv", "--reuid=4001", "--regid=4001", "--clear-groups",
-                       "--inh-caps=-all", "--ambient-caps=-all", "/usr/bin/python3", "-B", "-I", "-S",
-                       str(MEDIA / "repo/scripts/test-linux-installed-settings.py"), "--session-graphical"]
+               "--desktop" if uid == 4001 else "--handoff-desktop"]
     pam_module().pam_actor(f"rdreceiver{uid}", "x11", WORK / "pam",
                           display=f":{display}" if display_in_logind else None,
-                          desktop_command=command, application_command=application)
+                          desktop_command=command)
 
 
-def desktop(uid=4001, display=77, settings=False):
+def desktop(uid=4001, display=77):
     guard()
     auth = Path(f"/run/user/{uid}/gdm/Xauthority")
     auth.parent.mkdir(mode=0o700)
@@ -4223,7 +4217,7 @@ def desktop(uid=4001, display=77, settings=False):
     os.execve("/usr/bin/setpriv", ["/usr/bin/setpriv", f"--reuid={uid}", f"--regid={uid}", "--clear-groups",
               "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs",
               str(WORK / "Xvfb"), f":{display}", "-nolisten", "tcp", "-auth", str(auth),
-              "-screen", "0", "1024x768x24" if settings else "640x480x24",
+              "-screen", "0", "640x480x24",
               "-xkbdir", str(WORK / "xkb"), "-fp", "built-ins"], ENV)
 
 
@@ -4251,10 +4245,6 @@ if __name__ == "__main__":
         actor()
     elif sys.argv[1:] == ["--unnamed-display-pam-actor"]:
         actor(display_in_logind=False)
-    elif sys.argv[1:] == ["--settings-pam-actor"]:
-        actor(settings=True)
-    elif sys.argv[1:] == ["--settings-desktop"]:
-        desktop(settings=True)
     elif sys.argv[1:] == ["--desktop"]:
         desktop()
     elif sys.argv[1:] == ["--handoff-actor"]:

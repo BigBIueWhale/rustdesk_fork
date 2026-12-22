@@ -23,10 +23,8 @@ elif [ "${MODE:-}:${MEDIA_NOKHWA:-0}" = media-kernel-tests:1 ]; then
     readonly VM_STORAGE_PROFILE=media-nokhwa
 elif [ "${MODE:-}" = media-kernel-tests ]; then
     readonly VM_STORAGE_PROFILE=media-kernel-tests
-elif [ "${MODE:-}" = debian-maintainer-tests ]; then
+elif [ "${MODE:-}" = debian-maintainer-tests ] || [ "${MODE:-}" = authority-smoke ]; then
     readonly VM_STORAGE_PROFILE=authority-smoke
-elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-xrandr-runtime-candidate ]; then
-    readonly VM_STORAGE_PROFILE=xrandr-acquisition
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-discover-gradle-dependencies ]; then
     readonly VM_STORAGE_PROFILE=gradle-discovery
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-flutter-engine-sources ]; then
@@ -43,24 +41,11 @@ elif [ "${MODE:-}" = android-peer-build ]; then
 elif [[ "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:authorization-timeout \
     || "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:committed-requester-exit ]]; then
     readonly VM_STORAGE_PROFILE=linux-service-receiver
-elif [ "${MODE:-}:${FLUTTER_APP_BUILD_ONLY:-0}" = flutter-peer-presentation:1 ]; then
-    readonly VM_STORAGE_PROFILE=linux-flutter-build
 elif [ "${MODE:-}" = linux-flutter-engine-prepare ] || [ "${MODE:-}" = linux-flutter-engine-build ]; then
     readonly VM_STORAGE_PROFILE="$MODE"
-elif [ "${MODE:-}:${FLUTTER_APP_REPLAY:-0}" = flutter-peer-presentation:1 ]; then
-    case "${FLUTTER_VIEWER_SUSPEND:-0}" in
-        0) readonly VM_STORAGE_PROFILE=linux-flutter-replay ;;
-        1) readonly VM_STORAGE_PROFILE=linux-flutter-suspend ;;
-        *) fail 'VM workload has no admitted storage profile' ;;
-    esac
-elif [ "${MODE:-}:${ANDROID_STORAGE_TESTS:-0}" = android-emulator-boot:1 ]; then
-    readonly VM_STORAGE_PROFILE=android-storage-key
-elif [ "${MODE:-}" = android-emulator-runtime ]; then
-    readonly VM_STORAGE_PROFILE=android-replay
 else
     case "${MODE:-}" in
-        android-emulator-boot|android-owner-tests|cm-file-replay|\
-        debian-systemd-lifecycle|flutter-peer-presentation|harness-tests|\
+        cm-file-replay|debian-systemd-lifecycle|harness-tests|\
         linux-service-receiver-tests|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard
             ;;

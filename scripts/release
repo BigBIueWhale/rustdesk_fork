@@ -1,0 +1,150 @@
+#!/usr/bin/python3 -I
+"""Prepare a release of the present commit from the packages that scripts/build has made of it.
+
+    scripts/release            check everything, write the checksums and the text of the release, and show both
+    scripts/release --draft    the same, and put it all on GitHub as a draft
+
+Only the owner of the repository sees a draft. Nothing here publishes it: that is the button "Publish release" on the page
+of the draft, which also makes the tag. docs/VERSIONING.md says what to do before.
+
+It refuses a commit that is not on master, a version that exists already, a CHANGELOG.md that does not begin with this
+version, a package that is not the one that was built, and one for Linux or Android that was not built twice with the same
+result. A system without a package is named in the text.
+"""
+
+import datetime
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SCRIPTS = Path(__file__).resolve().parent
+TREE = SCRIPTS.parent
+# The system, the end of the name of its package, and whether two builds have to give the same file.
+PACKAGES = (("Debian and Ubuntu, x86_64", ".deb", True), ("Android, arm64", "-arm64-v8a.apk", True),
+            ("Windows, x86_64, the setup program", "-setup.exe", False), ("Windows, x86_64, for administrators", ".msi", False))
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name, str(SCRIPTS / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def run(*words, allowed=(0,)):
+    result = subprocess.run(words, cwd=TREE, stdout=subprocess.PIPE, text=True)
+    if result.returncode not in allowed:
+        sys.exit(f"release: failed: {' '.join(map(str, words[:4]))}")
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def changes(text, version):
+    """What CHANGELOG.md says of this version, which has to be the newest there, by exactly one."""
+    order = load("package-identity.py").identity
+    headings = re.findall(r"^## (\S+) [-—] (\S+)$", text, re.MULTILINE)
+    if not headings or headings[0][0] != version:
+        sys.exit(f"release: the first heading in CHANGELOG.md has to be: ## {version} - {datetime.date.today()}")
+    if datetime.date.fromisoformat(headings[0][1]) > datetime.date.today():
+        sys.exit("release: the date in CHANGELOG.md is in the future")
+    if len(headings) > 1:
+        new, old = (order(name) for name, _ in headings[:2])
+        counters = [int(name.rpartition(".")[2]) for name, _ in headings[:2]]
+        expected = counters[1] + 1 if new["base_version"] == old["base_version"] else 1
+        if counters[0] != expected or int(new["android_version_code"]) <= int(old["android_version_code"]):
+            sys.exit(f"release: {version} does not follow {headings[1][0]}")
+    section = text.split(f"## {version} ", 1)[1].split("\n", 1)[1]
+    return re.split(r"^## ", section, maxsplit=1, flags=re.MULTILINE)[0].strip()
+
+
+def finished(folder, version, digest):
+    """The packages of this commit as (system, file, SHA-256, number of builds), and the systems that have none."""
+    record = json.loads((folder / "builds.json").read_text()) if (folder / "builds.json").exists() else {}
+    packages, missing = [], []
+    for system, ending, twice in PACKAGES:
+        file = folder / f"rustdesk-{version}{ending}"
+        if not file.exists():
+            missing.append(system)
+            if ending.endswith(".apk") and list(folder.glob(f"*{ending.removesuffix('.apk')}-TEST-KEY.apk")):
+                print("release: left out: the app for Android is signed with the test key")
+            continue
+        built = record.get(file.name)
+        if not built or built["sha256"] != digest(file):
+            sys.exit(f"release: {file} is not what scripts/build has made")
+        if twice and built["builds"] < 2:
+            sys.exit(f"release: {file.name} was built once; build it again without --once")
+        packages.append((system, file, built["sha256"], built["builds"]))
+    if not packages:
+        sys.exit(f"release: there is no finished package of this commit in {folder}")
+    return packages, missing
+
+
+def describe(text, packages, missing, version, commit, page):
+    # A link from CHANGELOG.md to another file of the source leads nowhere on the page of a release.
+    text = re.sub(r"\]\((?!https?:|#)([^)\s]+)\)", rf"]({page}/blob/{commit}/\1)", text)
+    lines = [text, "", "## Packages", "", "| System | Package | Built |", "| --- | --- | --- |"]
+    lines += [f"| {system} | `{file.name}` | {'twice from nothing, with the same result' if builds > 1 else 'once'} |"
+              for system, file, _, builds in packages]
+    if missing:
+        lines += ["", f"This release has no package for: {'; '.join(missing)}."]
+    lines += ["", f"Version {version}, built from commit `{commit}`. [Check a package]({page}/blob/{commit}/docs/RELEASE-VERIFICATION.md)"
+              f" before you install it. [How to install it]({page}/blob/{commit}/docs/DEPLOYMENT.md)."]
+    return "\n".join(lines) + "\n"
+
+
+def releases(repository, tag):
+    lines = run("gh", "api", "--paginate", f"repos/{repository}/releases?per_page=100", "--jq", ".[] | @json").splitlines()
+    return [release for release in map(json.loads, lines) if release["tag_name"] == tag]
+
+
+def make_draft(repository, tag, commit, folder, files, digest):
+    if releases(repository, tag):
+        sys.exit(f"release: GitHub has a release or a draft {tag} already; delete the draft on its page first")
+    run("gh", "release", "create", tag, *files, "--repo", repository, "--draft", "--target", commit, "--title", tag,
+        "--notes-file", folder / "notes.md")
+    found = releases(repository, tag)
+    if len(found) != 1 or not found[0]["draft"] or found[0]["target_commitish"] != commit:
+        sys.exit("release: GitHub shows something else than one draft of this commit; look at it before anything else")
+    there = {asset["name"]: asset.get("digest") for asset in found[0]["assets"]}
+    if there != {file.name: f"sha256:{digest(file)}" for file in files}:
+        sys.exit(f"release: the files of the draft differ from these; delete it: {found[0]['html_url']}")
+    return found[0]["html_url"]
+
+
+def main():
+    if sys.argv[1:] not in ([], ["--draft"]):
+        sys.exit(__doc__)
+    build = load("build")
+    if run("git", "status", "--porcelain", "--untracked-files=no"):
+        sys.exit("release: commit your changes first")
+    commit, version = run("git", "rev-parse", "HEAD"), (TREE / "FORK_VERSION").read_text().strip()
+    origin = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+?)(\.git)?", run("git", "config", "remote.origin.url"))
+    if not origin:
+        sys.exit("release: the remote origin is not a repository on GitHub")
+    run("git", "fetch", "--quiet", "origin", "+refs/heads/master:refs/remotes/origin/master")
+    if run("git", "merge-base", "--is-ancestor", commit, "refs/remotes/origin/master", allowed=(0, 1)) is None:
+        sys.exit(f"release: {commit[:12]} is not on master of {origin[1]}")
+    tag = f"v{version}"
+    if run("git", "ls-remote", "origin", f"refs/tags/{tag}"):
+        sys.exit(f"release: {tag} exists already; raise FORK_VERSION")
+    text = changes((TREE / "CHANGELOG.md").read_text(), version)
+    packages, missing = finished(build.STORE / f"packages/{version}-{commit[:12]}", version, build.digest)
+
+    folder = build.STORE / f"releases/{version}-{commit[:12]}"
+    folder.mkdir(parents=True, exist_ok=True)
+    sums = f"# RustDesk, hardened fork, {version}\n# commit {commit}\n"
+    (folder / "SHA256SUMS").write_text(sums + "".join(f"{sha256}  {file.name}\n" for _, file, sha256, _ in packages))
+    (folder / "notes.md").write_text(describe(text, packages, missing, version, commit, f"https://github.com/{origin[1]}"))
+    print((folder / "notes.md").read_text(), (folder / "SHA256SUMS").read_text(), sep="\n")
+    if sys.argv[1:]:
+        files = [*(file for _, file, _, _ in packages), folder / "SHA256SUMS"]
+        print("release: a draft, which only you can see and publish:", make_draft(origin[1], tag, commit, folder, files, build.digest))
+    else:
+        print(f"release: ready in {folder}; nothing has been sent. scripts/release --draft makes the draft on GitHub.")
+
+
+if __name__ == "__main__":
+    main()

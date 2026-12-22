@@ -47,7 +47,7 @@ class Cache(unittest.TestCase):
         builds = [self.build(number) for number in range(1, 16)]
         self.assertEqual(self.make_room().returncode, 0)
         self.assertEqual(self.names(), builds)
-        builds.append(self.build(16, folder="linux-x86_64-flutter-app", manifest="app-manifest.json"))
+        builds.append(self.build(16))
         result = self.make_room()
         self.assertEqual((result.returncode, self.names()), (0, builds[1:]), result.stderr)
         self.assertIn(builds[0], result.stdout)

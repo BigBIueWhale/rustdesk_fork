@@ -70,7 +70,7 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 
 - picture, pointer and typing in both directions; the terminal, with an ordinary PowerShell of the user
 - copy and paste in both directions: 5,000 small files with a large one, names that Windows does not allow, pictures of 60 and 96 MB,
-  formatted text, 1.5 million lines, files from a search, and what was copied before the connection
+  formatted text, 1.5 million lines, files from a search, and what was copied at the viewer before the connection
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused
@@ -121,14 +121,23 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
+  opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
+  nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
+  published `hardened.5`; GDM only read)
+- The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
+  same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
+  then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
+  Debian 12 with `apt`; the line in the viewer only tested)
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
   the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
   the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
-  21118 back. (tested with the real sockets and files; no installed service has done it, and on Windows and macOS it is a
-  type check or less)
+  21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
+  new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
+  a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -156,6 +165,9 @@ directions.
 - The system's resolver may use UDP to look up a host name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
   on the new one, a session of the old address does not come back after its next outage.
+- Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
+  keeps only the chosen one open meanwhile, so another program could take the former one.
+- On Linux, a window that was open during an update cannot change the port any more and does not name it. It says so.
 - On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
@@ -610,8 +622,9 @@ paste in both directions, and receiving a folder and a file. Installing it over 
 - *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
   Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. A
   file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again by itself,
-  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop
-  and in the middle of a change of the password: the former password was never valid again, and a stopped phone stayed stopped)
+  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop,
+  right after a start, and in the middle of a change of the password: the former password was never valid again, a stopped phone
+  stayed stopped, and a started one stayed reachable)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -634,10 +647,10 @@ app over a dangerous button, and twenty crashes of the entry in a row.
   ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
   release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
   Without a screen lock it does not end. (read)
-- The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
-  without seeing them, which works. (used on 16) Typed digits do not reach it, because Android gives an accessibility service no
-  way to a window without a text field. (read) Its arrow keys do: the focus starts in the field and moves over the keys, the same
-  on 14 and 16. (tried by hand) So Input Control could enter typed digits that way and show how many there were.
+- The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner types the digits on his
+  keyboard, and a small window of the phone shows how many there were. (used on 14 and 16 from Linux, also before the first
+  unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
+  has the same layout from 13 to 17. (read) Pads that a maker has built differently, and patterns, need taps without seeing.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
@@ -744,23 +757,24 @@ measured.
 - Each package has the licences of everything in it, in Rust, Dart, C, C++, Java and Kotlin, in one compressed file, and the About page
   shows them. The build collects them from the sources that it compiles, and stops when a library has none.
 - Package versions grow with each release, so updates install and older ones are refused.
+- `scripts/release` makes a draft on GitHub from the finished packages, with their checksums and an honest text. It refuses a package that
+  was not built from a commit on master, or not twice where that is promised. (tested with a stand-in for GitHub, never used)
 
 **Open.**
 
 - The Windows packages are built in a virtual machine by hand, once. `scripts/build` cannot do it yet.
-- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
-  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
+- No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
+  That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place
-  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
+  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`), and because the images with the compilers are not published. Others can make
+  images of their own, but nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two
-  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)).
+  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)). `scripts/release` leaves out an app that is signed with the test key.
 - The VM launcher is still larger than what it does.
-- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
-  packages that exist, with their checksums.
 
 ## Functions that are missing
 

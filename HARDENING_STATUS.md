@@ -513,6 +513,10 @@ lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
 `fc3d40987ffbc03c0aa675d990852264c126e67a358a4a78797c2ee6d6d5d931`.
+That cache cannot be derived again: it holds `file_selector_linux`, which `96295b57`
+vendored. The pin is now `762b722d1c885f5f893314480d02bcbf377261b63058f27c847e32a769a8595a`,
+the 271-package cache of the current lock. A rebuild from the seed and the lock's archives gives
+the old pin with that package and the new one without it; the acquisition itself is still **OPEN**.
 All 31,327 seed entries and hardlink groups survive. Publication at `6133c546`
 and no-network enforced-lock replay at `7719eed1` preserve the manifest, lock,
 SDK and both cache digests, with five kernel-checked read-only input mounts.
@@ -12318,6 +12322,50 @@ sandbox implementation and checker-repair history remain in Git.
   absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
   Rust test profile.
 
+- **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
+  `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
+  wrong `background_mode` or a refused engine flag in its extras ended the process, and the unattended
+  service with it. An app could also start any number of instances, each with its own engine. The first of
+  them ended every running viewer session.
+  - `LaunchActivity` is now the only exported component. It has no window and no Flutter code, takes a
+    `rustdesk://` link of at most 512 characters, and opens `MainActivity` with an Intent and options of our own.
+  - `LaunchActivity` runs in the process `:launch`, without the service, the storage key and the Rust library.
+    Android reads the caller's extras in the receiving process, on 12 and later even before `onCreate`, so
+    malformed ones can still end that process.
+  - `MainActivity` is not exported, is `singleTask`, and is started without a result, so it has one instance.
+    `singleTask` alone would not do: Android puts an Activity that is started for a result into the caller's
+    task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
+    way to stop one without capture. The Share page now has a Stop button whenever the service runs.
+  - `MainService.onTaskRemoved` ends viewer sessions only when the task of `MainActivity` was removed. The
+    capture prompt now has a task of its own, and Android removes that one when the person leaves it.
+
+  Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
+  2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
+  restricted standby bucket, unless it has the battery exemption; on Android 11 and 12 an old Recents card can
+  survive if the app is opened within seconds of a quick switch between apps, and tapping it would then start a
+  second instance; and a service that keeps running only because its cleanup failed is not reported as running,
+  so it has no Stop button.
+  Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
+  and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
+  session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
+  all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
+  `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
+  icon leaves one Recents card; leaving or refusing the capture prompt keeps service, listener and viewer
+  sessions; Stop works without capture; and a cold start through the second process is fast enough.
+
+- **Android unattended access after a crash — OPEN.** Nothing starts `MainService` again after its process
+  ended (`START_NOT_STICKY`, R-D7a). Only a person or a reboot restores the listener, and nobody is told. The
+  argument that a restarted service may not enter the foreground holds only without the battery exemption, which
+  the app asks for. The remaining reasons are that capture cannot return without a person and that a hostile
+  input would be offered again.
+  Proposal, to be decided with the Android status work: record durably that the service runs, clear the record on
+  Stop, and at the next start of the process post a notification if the record is still set and
+  `getHistoricalProcessExitReasons` reports a crash or a kill. With input control enabled, Android restarts the
+  process for the accessibility service at once, so the notice appears without anyone opening the app. It
+  reaches a person at the phone, not the remote owner.
+
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
@@ -13361,6 +13409,17 @@ sandbox implementation and checker-repair history remain in Git.
   Unix-only Docker daemon, private bridge/firewall/NAT, and sealed Git runtime. The exact admitted UID:GID
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
+
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
+  an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
+  UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
+  after it ends. Own means a descendant of the launcher or a holder of its inherited exclusive run lock. Limits:
+  a socket that opens and closes between two samples, one that is only in transit in a message, an orphan that
+  has also closed the lock, and an orphan whose `/proc` entry cannot be read stay unseen. QEMU itself has no kernel rule against listening. The verifier
+  launcher needs no such check, because seccomp denies IP sockets to its whole process tree. New non-loopback
+  listeners of other programs are printed as a note. `smoke-flutter-presentation-windows.sh`, which is not
+  admitted to run, still fails on any new non-loopback TCP listener of the host.
 
   Acquisition serial retention passed native replay at source `2235b68a1d01a5b890dda5a5d3c5b654c51e65c1`.
   The existing archiver retains a bounded, no-clobber, fsynced 0600 serial copy outside disposable scratch;

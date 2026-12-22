@@ -112,17 +112,16 @@ class MainActivity : FlutterActivity() {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
         }
-        startActivityForResult(intent, REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION && resultCode == RES_FAILED) {
-            flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
-        }
+        startActivity(intent)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Android gives a recreated Activity its first Intent again. Its link was already offered.
+        if (savedInstanceState != null ||
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        ) {
+            intent = mainActivityIntent(this)
+        }
         // Invalidate the previous Flutter engine's native admission before super.onCreate can
         // attach and run this Activity's engine. Dart binds this generation to its isolate-wide
         // UUID before the UI starts; delayed calls from an older engine then fail closed.

@@ -826,6 +826,12 @@ class MainService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        // Android also reports the capture prompt's own task, which it removes as soon as the person
+        // leaves it. Only the task of MainActivity has outgoing sessions.
+        if (rootIntent?.component?.className != MainActivity::class.java.name) {
+            return
+        }
         // Removing the Android task does not stop this foreground service, and therefore does not
         // kill the process that owns librustdesk's static outgoing-session table. Consume only
         // owner pairs recorded by stopped Activities. Generation + isolate UUID binding makes this
@@ -839,7 +845,6 @@ class MainService : Service() {
                 Log.i(logTag, "Retired $retiredSessions outgoing client peer session(s) for removed task owner ${owner.generation}")
             }
         }
-        super.onTaskRemoved(rootIntent)
     }
 
     private var isHalfScale: Boolean? = null;
@@ -1337,12 +1342,7 @@ class MainService : Service() {
 
     @SuppressLint("UnspecifiedImmutableFlag")
     private fun createForegroundNotification() {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-            action = Intent.ACTION_MAIN
-            addCategory(Intent.CATEGORY_LAUNCHER)
-            putExtra("type", type)
-        }
+        val intent = mainActivityIntent(this)
         val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
         } else {

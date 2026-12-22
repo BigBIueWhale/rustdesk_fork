@@ -95,7 +95,7 @@ for command in \
     python3 sha256sum systemctl systemd-analyze systemd-run update-rc.d useradd xargs; do
     command -v "$command" >/dev/null || fail "required guest command is absent: $command"
 done
-mountpoints=("$ROOT" "$RUNTIME_LIBS" "$ARTIFACT")
+mountpoints=("$ROOT" "$ARTIFACT")
 for mountpoint in "${mountpoints[@]}"; do
     mount_options=$(findmnt -n -o OPTIONS --target "$mountpoint") \
         || fail "fixture mount is absent: $mountpoint"
@@ -145,15 +145,12 @@ useradd -m -u "$PORTABLE_UID" -U -s /bin/sh rdportable
 install -d -o rdseat -g rdseat -m 0700 /run/user/4001
 install -o root -g root -m 0755 "$LOGINCTL_SOURCE" /usr/bin/loginctl
 
-# The real debug executable is dynamically linked against the already-pinned
-# Debian devcheck image. Install that read-only bundle into an isolated loader
-# directory inside the disposable guest, then rebuild only the guest's loader
-# cache. This keeps the production unit byte-exact and also serves the non-root
-# child after production code rebuilds its environment without LD_LIBRARY_PATH.
+# The libraries that the package depends on and this guest lacks. Those that it has must stay its own.
 install -d -o root -g root -m 0755 /usr/local/lib/rustdesk-systemd-smoke
-find "$RUNTIME_LIBS" -mindepth 1 -maxdepth 1 -type f -print0 \
-    | xargs -0 -r install -o root -g root -m 0644 \
-        -t /usr/local/lib/rustdesk-systemd-smoke
+for library in "$RUNTIME_LIBS"/*; do
+    [ -e "/usr/lib/x86_64-linux-gnu/${library##*/}" ] \
+        || install -o root -g root -m 0644 -t /usr/local/lib/rustdesk-systemd-smoke "$library"
+done
 printf '%s\n' '/usr/local/lib/rustdesk-systemd-smoke' \
     >/etc/ld.so.conf.d/rustdesk-systemd-smoke.conf
 chmod 0644 /etc/ld.so.conf.d/rustdesk-systemd-smoke.conf
@@ -307,8 +304,7 @@ capture_unit() {
 }
 
 start_portable() {
-    install -d -o root -g root -m 0755 /opt/rustdesk-portable-smoke
-    install -o root -g root -m 0755 "$BINARY" /opt/rustdesk-portable-smoke/rustdesk
+    cp -a "${BINARY%/*}" /opt/rustdesk-portable-smoke
     systemd-run --unit="$PORTABLE_UNIT" \
         --property=Type=simple \
         --property=User=rdportable \

@@ -177,7 +177,7 @@ A new test needs only the mark, and its name in [native-tests.py](./native-tests
 ### The package and a real systemd
 
 `bash scripts/smoke-verifier-vm-authority.sh --debian-systemd-lifecycle` installs the package of the present commit, which
-`scripts/build deb` has made, on Debian in a VM. It starts, restarts, kills, removes and purges the service, looks as whom each
+`scripts/build deb` has made, or the one that you name behind it, on Debian in a VM. It starts, restarts, kills, removes and purges the service, looks as whom each
 process runs, and a portable RustDesk beside it has to survive all that.
 
 ### Type check of the Windows code

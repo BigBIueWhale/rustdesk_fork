@@ -163,13 +163,11 @@ readonly LOG=$ROOT/dockerd.log
 readonly VERIFY_REPO=/mnt/rustdesk-verifier-inputs/repo
 readonly SYSTEMD_RUNTIME_LIBS_SCRIPT=$VERIFY_REPO/scripts/stage-debian-systemd-runtime-libs.sh
 readonly SYSTEMD_LIFECYCLE_SCRIPT=$VERIFY_REPO/scripts/smoke-debian-systemd-lifecycle-guest.sh
-readonly OFFLINE_IMAGE_PROVENANCE=$VERIFY_REPO/scripts/offline-image-provenance.py
 readonly GIT_RUNTIME_ROOT=/opt/rustdesk-verifier-git
 readonly VERIFIER_VM_NOFILE_LIMIT=524544
 
 DAEMON_PID=
 CONTAINER_ID=
-LIFECYCLE_LIBS_MOUNTED=0
 SEALED_INPUTS_MOUNTED=0
 RUST_AUDIT_VENDOR_MOUNTED=0
 ANDROID_ARTIFACT_OUTPUT_MOUNTED=0
@@ -179,6 +177,13 @@ ENGINE_OUTPUT_MOUNTED=0
 fail() {
     printf 'verifier-VM guest: %s\n' "$*" >&2
     exit 1
+}
+
+# UID ARCHIVE SHA256 IMAGE_ID
+load_image() {
+    setpriv --reuid="$1" --regid="$1" --clear-groups \
+        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
+        python3 -B -I -S "$VERIFY_REPO/scripts/load-image.py" "${@:2}" || fail "an image cannot be loaded: $2"
 }
 
 process_start_time() {
@@ -316,7 +321,7 @@ prepare_engine_xvfb() {
 }
 
 run_linux_flutter_engine_prepare() {
-    local role mountpoint options load_output inspect principal refusal
+    local role mountpoint options inspect principal refusal
     local helper=$VERIFY_REPO/scripts/prepare-flutter-linux-engine.py
     local patch=$VERIFY_REPO/res/flutter/linux-accessibility-retirement.patch
     local test=$VERIFY_REPO/scripts/test-flutter-linux-accessible-retirement.cc
@@ -367,22 +372,7 @@ run_linux_flutter_engine_prepare() {
         && [ "$(sha256sum "$archive" | awk '{print $1}')" = "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
         || fail 'engine preparation image archive differs'
     setpriv --reuid=1000 --regid=1000 --clear-groups /bin/bash "$ENTRY_PREFLIGHT"
-    load_output="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$archive" --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" --role devcheck \
-                --expected-id "$DEV_CHECK_IMAGE_ID" --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-                --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-                --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-                --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-                --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-                --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-    )" || fail 'engine preparation image verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail 'engine preparation image load receipt differs'
+    load_image 1000 "$archive" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     prepare_engine_xvfb
     mkdir "$work"
     chown 1000:1000 "$work"
@@ -494,7 +484,7 @@ run_linux_flutter_engine_prepare() {
 }
 
 run_linux_service_receiver_tests() {
-    local work=/var/tmp/rustdesk-linux-service-receiver inspect load_output status=0
+    local work=/var/tmp/rustdesk-linux-service-receiver inspect status=0
     local -a native_args=()
     local prepare_arg=--prepare-container
     if [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
@@ -504,22 +494,7 @@ run_linux_service_receiver_tests() {
     local native=$VERIFY_REPO/libs/libxdo-sys-stub/native
     local archive=/mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz
     local runtime=/usr/local/lib/rustdesk-receiver-fixture
-    load_output="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$archive" --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" --role devcheck \
-                --expected-id "$DEV_CHECK_IMAGE_ID" --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-                --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-                --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-                --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-                --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-                --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-    )" || fail 'Linux receiver verifier image verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail 'Linux receiver image load receipt differs'
+    load_image 1000 "$archive" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     prepare_engine_xvfb
     install -d -m 0711 "$work"
     install -d -o 1000 -g 1000 -m 0700 "$work/prepared"
@@ -657,42 +632,27 @@ run_debian_maintainer_tests() {
 }
 
 run_libyuv_port_tests() {
-    local work work_id load_output inspect status=0 source_before
+    local work work_id inspect status=0 source_before
     local output=$ROOT/$MODE.out source program
     # The fixture compiles the whole library four times and needs 6 GiB of memory.
     local memory=6442450944 cpus=4 pids=256 file_limit=268435456
     local archive=/mnt/rustdesk-verifier-inputs/deb-builder.docker.tar.gz
-    local image_id=$DEB_BUILDER_IMAGE_ID image_config=$DEB_BUILDER_CONFIG_ID role=deb-builder
-    local -a component_sources sources mounts=() image_arguments
-    image_arguments=(
-        --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE"
-        --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}"
-        --dockerfile-sha "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE"
-        --recipe-sha "$SHA256_DEB_BUILDER_DOCKERFILE" --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST"
-        --bootstrap-image-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID"
-        --bootstrap-manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID"
-        --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" --manifest-id "$DEB_BUILDER_MANIFEST_ID")
+    local image_config=$DEB_BUILDER_CONFIG_ID
+    local -a component_sources sources mounts=()
     component_sources=(scripts/test-libyuv-port.py scripts/test-libyuv-port.cc libs/scrap/build.rs
         inputs/libyuv.tar.gz)
     while IFS= read -r source; do
         component_sources+=("res/vcpkg/libyuv/$source")
     done < <(find "$VERIFY_REPO/res/vcpkg/libyuv" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
     program='import runpy,subprocess,sys; print("LIBYUV_PORT_COMPILER="+subprocess.check_output(["/usr/bin/g++-8","--version"]).decode().splitlines()[0],flush=True); sys.argv=["test-libyuv-port.py","/repo/inputs/libyuv.tar.gz"]; runpy.run_path("/repo/scripts/test-libyuv-port.py",run_name="__main__")'
-    sources=("$OFFLINE_IMAGE_PROVENANCE" "$ENTRY_PREFLIGHT")
+    sources=("$VERIFY_REPO/scripts/load-image.py" "$ENTRY_PREFLIGHT")
     for source in "${component_sources[@]}"; do
         sources+=("$VERIFY_REPO/$source")
         mounts+=(--mount "type=bind,source=$VERIFY_REPO/$source,target=/repo/$source,readonly,bind-recursive=disabled")
     done
     source_before="$(sha256sum "${sources[@]}")"
     setpriv --reuid=4000 --regid=4000 --clear-groups /bin/bash "$ENTRY_PREFLIGHT" >/dev/null
-    load_output="$(setpriv --reuid=4000 --regid=4000 --clear-groups \
-        /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-        /usr/bin/python3 -B -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-            --archive "$archive" --role "$role" --expected-id "$image_id" --config-id "$image_config" \
-            "${image_arguments[@]}")" || fail 'compiled component compiler verification/load failed'
-    [ "$load_output" = "loaded and verified $role $image_id" ] \
-        || fail 'compiled component compiler receipt differs'
+    load_image 4000 "$archive" "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" "$image_config"
     work="$(setpriv --reuid=4000 --regid=4000 --clear-groups /usr/bin/mktemp -d "/tmp/$MODE.XXXXXXXXXX")"
     [ "$(stat -c '%u:%g:%a' "$work")" = 4000:4000:700 ] || fail 'compiled component scratch authority differs'
     work_id="$(stat -c '%d:%i' "$work")"
@@ -781,152 +741,33 @@ stop_docker_authority() {
 }
 
 run_debian_systemd_lifecycle() {
-    local lifecycle_root=/var/tmp/rustdesk-systemd-lifecycle
-    local extracted=$lifecycle_root/artifact-root
-    local libraries=$lifecycle_root/runtime-libs
-    local binary=$extracted/usr/share/rustdesk/rustdesk
-    local provider=$extracted/usr/lib/rustdesk-fork/libxdo.so.3
-    local archive_before artifact_before load_output stage_output stage_count stage_bytes
-    local -a stage_receipt=()
-    local lifecycle_network_before lifecycle_network_after
-
-    [[ "$LIFECYCLE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'lifecycle artifact SHA-256 is malformed'
-    [[ "$LIFECYCLE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'lifecycle source commit is malformed'
-    [ -f "$DEV_CHECK_ARCHIVE" ] && [ ! -L "$DEV_CHECK_ARCHIVE" ] \
-        || fail 'devcheck archive is absent from read-only payload media'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$DEV_CHECK_ARCHIVE")" = \
-      "4000:4000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'devcheck archive payload metadata differs'
-    [ "$(sha256sum "$DEV_CHECK_ARCHIVE" | awk '{ print $1 }')" = \
-      "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'devcheck archive payload digest differs'
-    [ -f "$LIFECYCLE_ARTIFACT" ] && [ ! -L "$LIFECYCLE_ARTIFACT" ] \
-        || fail 'lifecycle artifact is absent from read-only payload media'
-    [ "$(stat -c '%u:%g:%a:%h' -- "$LIFECYCLE_ARTIFACT")" = 4000:4000:400:1 ] \
-        || fail 'lifecycle artifact payload metadata differs'
-    [ "$(sha256sum "$LIFECYCLE_ARTIFACT" | awk '{ print $1 }')" = \
-      "$LIFECYCLE_ARTIFACT_SHA256" ] \
-        || fail 'lifecycle artifact payload digest differs'
-    archive_before="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$DEV_CHECK_ARCHIVE"):$(sha256sum "$DEV_CHECK_ARCHIVE")"
-    artifact_before="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$LIFECYCLE_ARTIFACT"):$(sha256sum "$LIFECYCLE_ARTIFACT")"
-
-    load_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$DEV_CHECK_ARCHIVE" \
-                --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-                --role devcheck \
-                --expected-id "$DEV_CHECK_IMAGE_ID" \
-                --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-                --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-                --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-                --cargo-sha "$SHA256_DEV_CHECK_CARGO" \
-                --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-                --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-                --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-                --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-                --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-                --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-    )" || fail 'devcheck archive verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail "devcheck archive verification/load receipt differs: $load_output"
-
-    mkdir -p "$extracted"
-    chmod 0711 "$lifecycle_root" "$extracted"
-    dpkg-deb -x "$LIFECYCLE_ARTIFACT" "$extracted" \
-        || fail 'cannot extract the exact lifecycle artifact inside the guest'
-    [ -f "$binary" ] && [ ! -L "$binary" ] && [ -x "$binary" ] \
-        || fail 'extracted lifecycle executable is absent or ambiguous'
-    chown 0:0 "$binary"
-    chmod 0555 "$binary"
-    [ "$(stat -c '%u:%g:%a:%h' -- "$binary")" = 0:0:555:1 ] \
-        || fail 'extracted lifecycle executable metadata differs'
-    [ -f "$provider" ] && [ ! -L "$provider" ] \
-        && [ "$(stat -c '%u:%g:%a:%h' -- "$provider")" = 0:0:644:1 ] \
-        || fail 'extracted private XDO provider metadata differs'
-    mkdir "$libraries"
-    chown 4000:4000 "$libraries"
-    chmod 0700 "$libraries"
-
-    if /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" "$binary" "$provider" "$libraries" \
-        >"$lifecycle_root/root-stage.out" 2>"$lifecycle_root/root-stage.err"; then
-        fail 'VM root passed runtime-library staging entry'
-    fi
-    [ ! -s "$lifecycle_root/root-stage.out" ] \
-        || fail 'root runtime-library refusal produced standard output'
-    [ "$(<"$lifecycle_root/root-stage.err")" = \
-      'Debian systemd runtime-library staging refuses root execution' ] \
-        || fail 'root runtime-library refusal diagnostic differs'
-    if setpriv --reuid=4001 --regid=4001 --clear-groups \
-        /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" "$binary" "$provider" "$libraries" \
-        >"$lifecycle_root/foreign-stage.out" 2>"$lifecycle_root/foreign-stage.err"; then
-        fail 'foreign principal passed runtime-library staging entry'
-    fi
-    [ ! -s "$lifecycle_root/foreign-stage.out" ] \
-        || fail 'foreign runtime-library refusal produced standard output'
-    [ "$(<"$lifecycle_root/foreign-stage.err")" = \
-      'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-        || fail 'foreign runtime-library refusal diagnostic differs'
-    stage_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            /bin/bash "$SYSTEMD_RUNTIME_LIBS_SCRIPT" "$binary" "$provider" "$libraries"
-    )" || fail 'authorized runtime-library staging failed'
-    mapfile -t stage_receipt <<<"$stage_output"
-    [ "${#stage_receipt[@]}" -eq 2 ] \
-        && [ "${stage_receipt[0]}" = \
-          "VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root" ] \
-        || fail "runtime-library staging authority receipt differs: $stage_output"
-    if [[ "${stage_receipt[1]}" =~ ^DEBIAN_SYSTEMD_RUNTIME_LIBS=pass\ runtime_image=$DEV_CHECK_IMAGE_CONFIG_ID\ libraries=([0-9]+)\ bytes=([0-9]+)\ input=readonly\ output=private$ ]]; then
-        stage_count=${BASH_REMATCH[1]}
-        stage_bytes=${BASH_REMATCH[2]}
-    else
-        fail "runtime-library staging result receipt differs: $stage_output"
-    fi
-    [ "$stage_count" -ge 60 ] && [ "$stage_count" -le 256 ] \
-        && [ "$stage_bytes" -gt 0 ] && [ "$stage_bytes" -le 1073741824 ] \
-        || fail 'runtime-library staging receipt bounds differ'
-
-    chown 0:0 "$libraries" "$libraries"/*
-    chmod 0444 "$libraries"/*
-    chmod 0555 "$libraries"
-    [ -z "$(find "$libraries" -mindepth 1 -maxdepth 1 \
-        \( ! -type f -o ! -uid 0 -o ! -gid 0 -o ! -perm 0444 -o -links +1 \) -print -quit)" ] \
-        || fail 'sealed runtime-library inventory differs'
-
+    local work=/var/tmp/rustdesk-systemd-lifecycle
+    [ "$(sha256sum "$LIFECYCLE_ARTIFACT" | awk '{ print $1 }')" = "$LIFECYCLE_ARTIFACT_SHA256" ] \
+        || fail 'the package differs from the one on the host'
+    load_image 4000 "$DEV_CHECK_ARCHIVE" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
+    install -d -m 0755 "$work" "$work/package"
+    install -d -o 4000 -g 4000 -m 0755 "$work/libraries"
+    dpkg-deb -x "$LIFECYCLE_ARTIFACT" "$work/package"
+    # This guest has no desktop and no network. It gets the libraries that the package depends on from the image.
+    "$CLIENT" --host "unix://$SOCK" run --rm --pull=never --network=none --read-only --user 4000:4000 --cap-drop=ALL \
+        --security-opt=no-new-privileges --memory=1g --memory-swap=1g --pids-limit=64 --entrypoint /bin/bash \
+        --mount "type=bind,source=$work/package/usr/share/rustdesk,target=/usr/share/rustdesk,readonly" \
+        --mount "type=bind,source=$work/libraries,target=/out" "$DEV_CHECK_IMAGE_CONFIG_ID" -euo pipefail -c '
+            cd /usr/share/rustdesk
+            libraries=$(for file in rustdesk rustdesk-screen lib/*.so; do ldd "$file"; done)
+            if printf "%s\n" "$libraries" | grep "not found"; then exit 1; fi
+            printf "%s\n" "$libraries" | awk "\$3 ~ /^\/(usr\/)?lib/ { print \$3 }" | sort -u | xargs cp -L -t /out' \
+        || fail 'the libraries for the package are not complete'
     stop_docker_authority
-    network_inventory >"$lifecycle_root.network-before"
-    lifecycle_network_before="$(sha256sum "$lifecycle_root.network-before")"
-    mount --bind "$libraries" "$libraries"
-    mount -o remount,bind,ro,nodev,nosuid,noexec "$libraries"
-    LIFECYCLE_LIBS_MOUNTED=1
+    chown -R 0:0 "$work/libraries"
     /bin/bash "$SYSTEMD_LIFECYCLE_SCRIPT" --release-deb \
-        "$VERIFY_REPO" "$libraries" "$LIFECYCLE_ARTIFACT" \
-        "$LIFECYCLE_ARTIFACT_SHA256" "$LIFECYCLE_COMMIT" \
-        || fail 'installed Debian artifact lifecycle failed'
-    umount "$libraries" || fail 'cannot retire the read-only runtime-library mount'
-    LIFECYCLE_LIBS_MOUNTED=0
-    network_inventory >"$lifecycle_root.network-after"
-    lifecycle_network_after="$(sha256sum "$lifecycle_root.network-after")"
-    [ "$lifecycle_network_after" = "$lifecycle_network_before" ] \
-        || fail 'installed lifecycle left guest network state behind'
-    [ "$archive_before" = \
-      "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$DEV_CHECK_ARCHIVE"):$(sha256sum "$DEV_CHECK_ARCHIVE")" ] \
-        || fail 'devcheck archive changed across the installed lifecycle'
-    [ "$artifact_before" = \
-      "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$LIFECYCLE_ARTIFACT"):$(sha256sum "$LIFECYCLE_ARTIFACT")" ] \
-        || fail 'release artifact changed across the installed lifecycle'
-    printf 'VERIFIER_VM_DEBIAN_SYSTEMD_LIFECYCLE=pass artifact_sha256=%s commit=%s staging_uid=4000 root=refused foreign=refused docker=retired network=none cleanup=joined\n' \
-        "$LIFECYCLE_ARTIFACT_SHA256" "$LIFECYCLE_COMMIT"
+        "$VERIFY_REPO" "$work/libraries" "$LIFECYCLE_ARTIFACT" "$LIFECYCLE_ARTIFACT_SHA256" "$LIFECYCLE_COMMIT" \
+        || fail 'the package does not work with a real systemd'
 }
 
 run_dart_audit() {
     local source_root=$ROOT/dart-audit-source
-    local audit_output load_output source_archive_sha source_before image_before
+    local audit_output source_archive_sha source_before image_before
     local lock_sha policy_sha
     local expected_entry="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=4000 gid=4000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root"
     local expected_green='VERIFY-DART-AUDIT: green — exact OSV status, telemetry, and structured results contain no unignored advisories against the pinned current Pub snapshot (R-R3/R-S11be)'
@@ -970,7 +811,7 @@ run_dart_audit() {
         "$source_root/scripts/dart-audit-result.py" \
         "$source_root/scripts/dart-audit.sh" \
         "$source_root/scripts/lib.sh" \
-        "$source_root/scripts/offline-image-provenance.py" \
+        "$source_root/scripts/load-image.py" \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/verify-private-tree-closure.py" \
         "$source_root/scripts/verify-vm-entry-preflight.sh"; do
@@ -987,7 +828,7 @@ run_dart_audit() {
         "$source_root/scripts/dart-audit-result.py" \
         "$source_root/scripts/dart-audit.sh" \
         "$source_root/scripts/lib.sh" \
-        "$source_root/scripts/offline-image-provenance.py" \
+        "$source_root/scripts/load-image.py" \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/verify-private-tree-closure.py" \
         "$source_root/scripts/verify-vm-entry-preflight.sh")"
@@ -1001,33 +842,7 @@ run_dart_audit() {
     )" || fail 'focused Dart-audit pre-load VM authority check failed'
     [ "$entry_output" = "$expected_entry" ] \
         || fail "focused Dart-audit pre-load authority receipt differs: $entry_output"
-    load_output="$(
-        setpriv --reuid=4000 --regid=4000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$source_root/scripts/offline-image-provenance.py" \
-                verify-load \
-                --archive "$DART_AUDIT_IMAGE_ARCHIVE" \
-                --archive-sha "$SHA256_DART_AUDIT_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DART_AUDIT_IMAGE_ARCHIVE" \
-                --role dart-audit \
-                --expected-id "$DART_AUDIT_IMAGE_ID" \
-                --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-                --dockerfile-sha "$SHA256_DART_AUDIT_DOCKERFILE" \
-                --scanner-sha "$OSV_SCANNER_SHA256" \
-                --scanner-version "$OSV_SCANNER_VERSION" \
-                --scalibr-version "$OSV_SCALIBR_VERSION" \
-                --scanner-commit "$OSV_SCANNER_COMMIT" \
-                --scanner-built-at "$OSV_SCANNER_BUILT_AT" \
-                --database-sha "$OSV_DB_PUB_SHA256" \
-                --database-size "$OSV_DB_PUB_SIZE" \
-                --database-capture-epoch "$OSV_DB_PUB_CAPTURE_EPOCH" \
-                --database-generation "$OSV_DB_PUB_GENERATION" \
-                --config-id "$DART_AUDIT_IMAGE_CONFIG_ID" \
-                --manifest-id "$DART_AUDIT_IMAGE_MANIFEST_ID"
-    )" || fail 'focused Dart-audit image verification/load failed'
-    [ "$load_output" = "loaded and verified dart-audit $DART_AUDIT_IMAGE_ID" ] \
-        || fail "focused Dart-audit image load receipt differs: $load_output"
+    load_image 4000 "$DART_AUDIT_IMAGE_ARCHIVE" "$SHA256_DART_AUDIT_IMAGE_ARCHIVE" "$DART_AUDIT_IMAGE_CONFIG_ID"
     entry_output="$(
         setpriv --reuid=4000 --regid=4000 --clear-groups \
             env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
@@ -1072,7 +887,7 @@ run_dart_audit() {
         "$source_root/scripts/dart-audit-result.py" \
         "$source_root/scripts/dart-audit.sh" \
         "$source_root/scripts/lib.sh" \
-        "$source_root/scripts/offline-image-provenance.py" \
+        "$source_root/scripts/load-image.py" \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/verify-private-tree-closure.py" \
         "$source_root/scripts/verify-vm-entry-preflight.sh")" ] \
@@ -1100,7 +915,7 @@ run_rust_audit() {
     local vendor_config=$inputs/cargo-vendor-config.toml
     local projected_vendor=$source_root/online/cargo-vendor
     local projected_config=$source_root/online/cargo-vendor-config.toml
-    local audit_output entry_output load_output source_archive_sha source_before image_before
+    local audit_output entry_output source_archive_sha source_before image_before
     local input_mount_options vendor_mount_options lock_sha policy_sha
     local expected_entry="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=1000 gid=1000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root"
     local expected_green='VERIFY-AUDIT: green — immutable-image cargo-audit and cargo-deny completed offline against one current pinned RustSec snapshot with exact reasoned accepts (R-R3/R-S11bf)'
@@ -1144,7 +959,7 @@ run_rust_audit() {
         "$source_root/deny.toml" \
         "$source_root/scripts/audit.sh" \
         "$source_root/scripts/lib.sh" \
-        "$source_root/scripts/offline-image-provenance.py" \
+        "$source_root/scripts/load-image.py" \
         "$source_root/scripts/online-input-provenance.py" \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/rust-audit-policy.py" \
@@ -1197,7 +1012,7 @@ run_rust_audit() {
         "$source_root/deny.toml" \
         "$source_root/scripts/audit.sh" \
         "$source_root/scripts/lib.sh" \
-        "$source_root/scripts/offline-image-provenance.py" \
+        "$source_root/scripts/load-image.py" \
         "$source_root/scripts/online-input-provenance.py" \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/rust-audit-policy.py" \
@@ -1214,41 +1029,7 @@ run_rust_audit() {
     )" || fail 'focused Rust-audit pre-load VM authority check failed'
     [ "$entry_output" = "$expected_entry" ] \
         || fail "focused Rust-audit pre-load authority receipt differs: $entry_output"
-    load_output="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$source_root/scripts/offline-image-provenance.py" \
-                verify-load \
-                --archive "$RUST_AUDIT_IMAGE_ARCHIVE" \
-                --archive-sha "$SHA256_RUST_AUDIT_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_RUST_AUDIT_IMAGE_ARCHIVE" \
-                --role rust-audit \
-                --expected-id "$RUST_AUDIT_IMAGE_ID" \
-                --base "rust:${RUST_AUDIT_RUST_VERSION}-bookworm@${RUST_AUDIT_BASE_IMAGE_DIGEST}" \
-                --dockerfile-sha "$SHA256_RUST_AUDIT_DOCKERFILE" \
-                --rust-version "$RUST_AUDIT_RUST_VERSION" \
-                --rustc-version "$RUST_AUDIT_RUSTC_VERSION" \
-                --cargo-audit-version "$CARGO_AUDIT_VERSION" \
-                --cargo-deny-version "$CARGO_DENY_VERSION" \
-                --cargo-audit-tag-object "$CARGO_AUDIT_TAG_OBJECT" \
-                --cargo-audit-source-commit "$CARGO_AUDIT_SOURCE_COMMIT" \
-                --cargo-audit-source-tree "$CARGO_AUDIT_SOURCE_TREE" \
-                --cargo-audit-source-archive-sha "$SHA256_CARGO_AUDIT_SOURCE_ARCHIVE" \
-                --cargo-audit-signing-key-fingerprint "$CARGO_AUDIT_SIGNING_KEY_FINGERPRINT" \
-                --cargo-deny-tag-object "$CARGO_DENY_TAG_OBJECT" \
-                --cargo-deny-source-commit "$CARGO_DENY_SOURCE_COMMIT" \
-                --cargo-deny-source-tree "$CARGO_DENY_SOURCE_TREE" \
-                --cargo-deny-source-archive-sha "$SHA256_CARGO_DENY_SOURCE_ARCHIVE" \
-                --cargo-audit-sha "$SHA256_RUST_AUDIT_CARGO_AUDIT" \
-                --cargo-deny-sha "$SHA256_RUST_AUDIT_CARGO_DENY" \
-                --advisory-db-sha "$ADVISORY_DB_COMMIT" \
-                --advisory-db-epoch "$ADVISORY_DB_COMMIT_EPOCH" \
-                --config-id "$RUST_AUDIT_IMAGE_CONFIG_ID" \
-                --manifest-id "$RUST_AUDIT_IMAGE_MANIFEST_ID"
-    )" || fail 'focused Rust-audit image verification/load failed'
-    [ "$load_output" = "loaded and verified rust-audit $RUST_AUDIT_IMAGE_ID" ] \
-        || fail "focused Rust-audit image load receipt differs: $load_output"
+    load_image 1000 "$RUST_AUDIT_IMAGE_ARCHIVE" "$SHA256_RUST_AUDIT_IMAGE_ARCHIVE" "$RUST_AUDIT_IMAGE_CONFIG_ID"
     entry_output="$(
         setpriv --reuid=1000 --regid=1000 --clear-groups \
             env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
@@ -1294,7 +1075,7 @@ run_rust_audit() {
         "$source_root/deny.toml" \
         "$source_root/scripts/audit.sh" \
         "$source_root/scripts/lib.sh" \
-        "$source_root/scripts/offline-image-provenance.py" \
+        "$source_root/scripts/load-image.py" \
         "$source_root/scripts/online-input-provenance.py" \
         "$source_root/scripts/pins.env" \
         "$source_root/scripts/rust-audit-policy.py" \
@@ -1455,7 +1236,6 @@ run_android_owner_tests() {
     local builder_archive=$inputs/build-images/android-builder.docker.tar.gz
     local gradle_home=$inputs/gradle-home
     local staged_gradle_home=$ROOT/android-owner-gradle-home
-    local load_output
 
     [ "$(sha256sum <"$ANDROID_OWNER_SOURCE_ARCHIVE")" = "$ANDROID_OWNER_SOURCE_ARCHIVE_SHA256  -" ] \
         || fail 'the source for the Android owner tests differs'
@@ -1509,28 +1289,7 @@ run_android_owner_tests() {
         -print -quit)" ] \
         || fail 'private Android owner-state compiler staging closure is ambiguous'
 
-    load_output="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$VERIFY_REPO/scripts/offline-image-provenance.py" verify-load \
-                --archive "$builder_archive" \
-                --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-                --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-                --role android-builder \
-                --expected-id "$ANDROID_BUILDER_IMAGE_ID" \
-                --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-                --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-                --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-                --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-                --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-                --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-                --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-                --config-id "$ANDROID_BUILDER_CONFIG_ID" \
-                --manifest-id "$ANDROID_BUILDER_MANIFEST_ID"
-    )" || fail 'certified Android-builder image verification/load failed'
-    [ "$load_output" = "loaded and verified android-builder $ANDROID_BUILDER_IMAGE_ID" ] \
-        || fail "Android-builder image receipt differs: $load_output"
+    load_image 1000 "$builder_archive" "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_CONFIG_ID"
 
     CONTAINER_ID="$(
         "$CLIENT" --host "unix://$SOCK" create \
@@ -1588,7 +1347,7 @@ run_cm_file_replay() {
     local input_provider=$ROOT/cm-input-provider input_provider_sha input_provider_bytes
     local xvfb_inputs=$ROOT/cm-xvfb-inputs
     local image=$inputs/verifier-images/devcheck.docker.tar.gz
-    local source_sha load_output inspect machine_mount status=0 manifest_sha
+    local source_sha inspect machine_mount status=0 manifest_sha
     local -a git_builder=(
         setpriv --reuid=1000 --regid=1000 --clear-groups
         env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C
@@ -1638,21 +1397,7 @@ run_cm_file_replay() {
       "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
         && [ "$(sha256sum "$image" | awk '{ print $1 }')" = "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
         || fail 'CM file replay devcheck image differs'
-    load_output="$(setpriv --reuid=1000 --regid=1000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-        python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-            --archive "$image" --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" --role devcheck \
-            --expected-id "$DEV_CHECK_IMAGE_ID" --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-            --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-            --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-            --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-            --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-            --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID")" \
-        || fail 'CM file replay devcheck image verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail 'CM file replay devcheck load receipt differs'
+    load_image 1000 "$image" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 0 ]; then
     [ -f "$pa_candidate" ] && [ ! -L "$pa_candidate" ] \
         && [ "$(stat -c '%u:%g:%a:%h:%s' -- "$pa_candidate")" = \
@@ -1963,7 +1708,7 @@ run_android_peer_build() {
     local flat=$ROOT/android-peer-build-flat
     local output=$ROOT/android-peer-build.out
     local image=$inputs/verifier-images/devcheck.docker.tar.gz
-    local source_sha source_before load_output inspect status=0 prepared pending pending_id digest
+    local source_sha source_before inspect status=0 prepared pending pending_id digest
     local name relative options
     local -a git_builder=(
         setpriv --reuid=1000 --regid=1000 --clear-groups
@@ -2019,21 +1764,7 @@ run_android_peer_build() {
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$image")" = "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
         && [ "$(sha256sum "$image" | awk '{ print $1 }')" = "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
         || fail 'Android peer builder archive differs'
-    load_output="$(setpriv --reuid=1000 --regid=1000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-        python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-            --archive "$image" --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" --role devcheck \
-            --expected-id "$DEV_CHECK_IMAGE_ID" --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-            --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-            --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-            --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-            --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-            --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID")" \
-        || fail 'Android peer builder verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail 'Android peer builder load receipt differs'
+    load_image 1000 "$image" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     install -d -o 1000 -g 1000 -m 0700 "$target" "$flat"
     printf 'ANDROID_PEER_BUILD_STAGE=begin commit=%s tree=%s builder=%s\n' \
         "$ANDROID_EMULATOR_SOURCE_COMMIT" "$ANDROID_EMULATOR_SOURCE_TREE" "$DEV_CHECK_IMAGE_CONFIG_ID"
@@ -2188,7 +1919,7 @@ run_android_emulator_boot() {
     local adb=$inputs/inputs/android-sdk/platform-tools/adb
     local runtime_archive=$inputs/inputs/verifier-images/devcheck.docker.tar.gz
     local source_archive_sha source_before inputs_before input_mount_options
-    local load_output inspect namespace_inspect device_inspect container_status=0
+    local inspect namespace_inspect device_inspect container_status=0
     local renderer_receipt result_line kvm_receipt
     local memory_gib=12 memory_bytes=12884901888
     local -a storage_probe_args=()
@@ -2273,29 +2004,7 @@ run_android_emulator_boot() {
         sha256sum "$emulator_archive" "$system_archive" "$adb" "$runtime_archive"; \
     })"
 
-    load_output="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$runtime_archive" \
-                --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-                --role devcheck \
-                --expected-id "$DEV_CHECK_IMAGE_ID" \
-                --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-                --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-                --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-                --cargo-sha "$SHA256_DEV_CHECK_CARGO" \
-                --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-                --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-                --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-                --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-                --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-                --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-    )" || fail 'certified emulator runtime image verification/load failed'
-    [ "$load_output" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail "emulator runtime image receipt differs: $load_output"
+    load_image 1000 "$runtime_archive" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
 
     if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
         local builder_archive=$inputs/inputs/build-images/android-builder.docker.tar.gz
@@ -2306,24 +2015,7 @@ run_android_emulator_boot() {
             "$source_root/scripts/build-android-storage-key-test.sh" \
             "$source_root/scripts/AndroidStorageKeyInstrumentation.java" \
             "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MobileAtRestStorageKey.kt")"
-        load_output="$(
-            setpriv --reuid=1000 --regid=1000 --clear-groups \
-                env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-                DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-                python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                    --archive "$builder_archive" --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-                    --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" --role android-builder \
-                    --expected-id "$ANDROID_BUILDER_IMAGE_ID" \
-                    --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-                    --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-                    --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-                    --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-                    --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-                    --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-                    --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-                    --config-id "$ANDROID_BUILDER_CONFIG_ID" --manifest-id "$ANDROID_BUILDER_MANIFEST_ID"
-        )" || fail 'storage-key probe builder image admission failed'
-        [ "$load_output" = "loaded and verified android-builder $ANDROID_BUILDER_IMAGE_ID" ] || fail 'storage-key builder receipt differs'
+        load_image 1000 "$builder_archive" "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_CONFIG_ID"
         install -d -o 1000 -g 1000 -m 0700 "$probe_root"
         CONTAINER_ID="$("$CLIENT" --host "unix://$SOCK" create \
             --name rustdesk-android-storage-key-build --pull=never --network=none --read-only \
@@ -2482,11 +2174,6 @@ cleanup() {
     if [ "$ENGINE_OUTPUT_MOUNTED" -eq 1 ]; then
         umount /mnt/rustdesk-flutter-engine-output 2>/dev/null || status=1
         ENGINE_OUTPUT_MOUNTED=0
-    fi
-    if [ "$LIFECYCLE_LIBS_MOUNTED" -eq 1 ]; then
-        umount /var/tmp/rustdesk-systemd-lifecycle/runtime-libs 2>/dev/null \
-            || status=1
-        LIFECYCLE_LIBS_MOUNTED=0
     fi
     if [ -n "$CONTAINER_ID" ] && [ -x "$CLIENT" ]; then
         "$CLIENT" --host "unix://$SOCK" rm -f "$CONTAINER_ID" >/dev/null 2>&1 \

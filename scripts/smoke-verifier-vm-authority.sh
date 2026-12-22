@@ -175,8 +175,9 @@ case "$#:${1:-}" in
     1:--rust-audit)
         MODE=rust-audit
         ;;
-    1:--debian-systemd-lifecycle)
+    1:--debian-systemd-lifecycle|2:--debian-systemd-lifecycle)
         MODE=debian-systemd-lifecycle
+        LIFECYCLE_PACKAGE=${2:-}
         ;;
     *)
         echo 'usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS]; scripts/README.md explains the modes:' >&2
@@ -1180,8 +1181,8 @@ if [ -n "$ANDROID_RUNTIME_PEER_COMMIT" ]; then vm_artifact_hold "$ANDROID_PEER_S
 if [ "$MODE" = debian-systemd-lifecycle ]; then
     package_version=$(<"$REPO_ROOT/FORK_VERSION")
     package_commit=$(git_closed -C "$REPO_ROOT" rev-parse HEAD)
-    readonly LIFECYCLE_PACKAGE="$PROJECT_STORAGE/build/packages/$package_version-${package_commit:0:12}/rustdesk-$package_version.deb"
-    [ -f "$LIFECYCLE_PACKAGE" ] || fail "there is no package of this commit; scripts/build deb makes it: $LIFECYCLE_PACKAGE"
+    readonly LIFECYCLE_PACKAGE="${LIFECYCLE_PACKAGE:-$PROJECT_STORAGE/build/packages/$package_version-${package_commit:0:12}/rustdesk-$package_version.deb}"
+    [ -f "$LIFECYCLE_PACKAGE" ] || fail "there is no such package; scripts/build deb makes that of this commit: $LIFECYCLE_PACKAGE"
 fi
 # Refuse a wrong source before the wait for the slot, and one that changed during it.
 # Every later check of sources and inputs then runs after the wait.
@@ -1957,7 +1958,7 @@ if nokhwa:
                       *((f'probe/{name}',scripts/'camera-native-probe'/name)
                         for name in ('Cargo.toml','Cargo.lock','build.rs','src/main.rs')),
                       *((f'../repo/scripts/{name}',scripts/name) for name in
-                        ('verify-vm-entry-preflight.sh','offline-image-provenance.py','online-input-provenance.py'))]:
+                        ('verify-vm-entry-preflight.sh','load-image.py','online-input-provenance.py'))]:
         data=path.read_bytes()
         sources[name]={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
     selected=('DEV_CHECK_', 'SHA256_DEV_CHECK_', 'SIZE_DEV_CHECK_',

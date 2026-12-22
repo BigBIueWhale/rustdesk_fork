@@ -992,13 +992,9 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
-    /// The files of a transferred item whose names the receiving system does not allow, and why.
-    pub fn refused_files(&self, files: &[FileEntry], is_remote: bool) -> ResultType<Vec<(usize, String)>> {
-        path_style::refused_files(
-            files,
-            self.path_style(is_remote),
-            self.path_style(!is_remote),
-        )
+    /// The systems from which and to which files are transferred.
+    pub fn path_styles(&self, is_remote: bool) -> (PathStyle, PathStyle) {
+        (self.path_style(is_remote), self.path_style(!is_remote))
     }
 
     pub fn get_path_sep(&self, is_remote: bool) -> &'static str {
@@ -2147,8 +2143,11 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
         entries: &Vec<FileEntry>,
         path: String,
         is_local: bool,
-        only_count: bool,
+        // There are more files than these.
+        more: bool,
     );
+    /// The number and the size of the files of a transfer, as far as they are `complete`.
+    fn update_job_totals(&self, id: i32, files: usize, size: u64, complete: bool);
     fn confirm_delete_files(&self, id: i32, i: i32, name: String);
     fn override_file_confirm(
         &self,

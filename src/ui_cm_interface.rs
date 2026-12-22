@@ -874,7 +874,18 @@ fn cm_file_directory(directory: FileDirectory) -> Result<ipc::CmFileDirectory, S
         id: directory.id,
         path: directory.path,
         entries,
+        piece: directory.piece.into_option().map(Into::into),
     })
+}
+
+#[cfg(not(any(target_os = "ios")))]
+fn received_files(files: Vec<ipc::CmReceiveFile>) -> Vec<FileEntry> {
+    files.into_iter().map(|file| FileEntry {
+        name: file.name,
+        size: file.size,
+        modified_time: file.modified_time,
+        ..Default::default()
+    }).collect()
 }
 
 #[cfg(not(any(target_os = "ios")))]
@@ -2658,6 +2669,7 @@ async fn handle_fs(
             id,
             file_num,
             files,
+            piece,
             overwrite_detection,
             total_size,
             conn_id,
@@ -2698,17 +2710,6 @@ async fn handle_fs(
                 )?;
                 return Ok(None);
             }
-            // Convert files to FileEntry
-            let file_entries: Vec<FileEntry> = files
-                .into_iter()
-                .map(|f| FileEntry {
-                    name: f.name,
-                    size: f.size,
-                    modified_time: f.modified_time,
-                    ..Default::default()
-                })
-                .collect();
-
             // cm has no show_hidden context
             // dummy remote, show_hidden, is_remote
             let mut job = fs::TransferJob::new_write(
@@ -2721,9 +2722,9 @@ async fn handle_fs(
                 false,
                 overwrite_detection,
             );
-            if let Err(e) = job.set_files(file_entries) {
-                log::warn!("Reject unsafe transfer file list for {}: {}", path, e);
-                reject_write_job(responder, id, generation, file_num, e.to_string())?;
+            if let Err(e) = job.take_list(received_files(files), piece.map(Into::into)).await {
+                log::warn!("Reject the transfer file list for {}: {}", path, e);
+                reject_write_job(responder, id, generation, file_num, fs::explain(&e, fs::Task::Write))?;
                 return Ok(None);
             }
             if job.total_size() != total_size {
@@ -2856,6 +2857,16 @@ async fn handle_fs(
                 generation,
                 result,
             })?;
+        }
+        ipc::FS::WriteList { id, files, piece, conn_id, generation } => {
+            let (file_num, taken) = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
+                Some(job) => (job.job.file_num(), job.job.take_list(received_files(files), piece.map(Into::into)).await
+                    .map_err(|error| fs::explain(&error, fs::Task::Write))),
+                None => (0, Err(format!("unknown write job id {id} generation {generation}"))),
+            };
+            if let Err(error) = taken {
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
+            }
         }
         ipc::FS::SkipWrite { id, file_num, conn_id, reason, generation } => {
             let skipped = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
@@ -3006,6 +3017,7 @@ async fn handle_fs(
             include_hidden,
             conn_id,
             overwrite_detection,
+            pieces,
             generation,
         } => {
             start_read_job(
@@ -3016,6 +3028,7 @@ async fn handle_fs(
                 conn_id,
                 generation,
                 overwrite_detection,
+                pieces,
                 read_jobs,
                 responder,
             )
@@ -3091,10 +3104,11 @@ async fn handle_fs(
             path,
             id,
             include_hidden,
+            piece,
             request_id,
             ..
         } => {
-            read_all_files(path, include_hidden, id, request_id, responder).await?;
+            read_all_files(path, include_hidden, piece, id, request_id, responder).await?;
         }
     }
     Ok(job_log)
@@ -3118,6 +3132,7 @@ async fn start_read_job(
     conn_id: i32,
     generation: u64,
     overwrite_detection: bool,
+    pieces: bool,
     read_jobs: &mut Vec<CmTransferJob>,
     responder: CmFileResponder<'_>,
 ) -> Result<(), CmEgressAdmissionError> {
@@ -3152,32 +3167,22 @@ async fn start_read_job(
             return Ok(());
         }
     };
-    let path_clone = path.clone();
     let result = spawn_blocking(move || -> ResultType<fs::TransferJob> {
         let source_path = PathBuf::from(&path);
-        fs::TransferJob::new_read(
-            id,
-            fs::JobType::Generic,
-            "".to_string(),
-            source_path,
-            file_num,
-            include_hidden,
-            true,
-            overwrite_detection,
-        )
+        let generic = fs::JobType::Generic;
+        if pieces {
+            fs::TransferJob::new_read_in_pieces(id, generic, String::new(), source_path, file_num, include_hidden,
+                true, overwrite_detection, None)
+        } else {
+            fs::TransferJob::new_read(id, generic, String::new(), source_path, file_num, include_hidden, true,
+                overwrite_detection)
+        }
     })
     .await;
 
     match result {
         Ok(Ok(mut job)) => {
-            // Build FileDirectory from the job's file list and serialize
-            let files = job.files().to_owned();
-            let mut dir = FileDirectory::new();
-            dir.id = id;
-            dir.path = path_clone.clone();
-            dir.entries = files.clone().into();
-
-            let directory = match cm_file_directory(dir) {
+            let directory = match cm_file_directory(job.list_for_receiver()) {
                 Ok(directory) => directory,
                 Err(error) => {
                     respond(Err(error))?;
@@ -3228,16 +3233,25 @@ async fn handle_read_jobs_tick(
         return Ok(None);
     }
 
-    match init_read_job_for_cm(job, generation).await {
+    let started = match job.next_list().await {
+        Ok(Some(list)) => {
+            let (id, result) = (job.id, cm_file_directory(list));
+            responder.send(ipc::CmFileResponseKind::ReadList { id, generation, result })?;
+            return Ok(None);
+        }
+        Ok(None) => init_read_job_for_cm(job, generation).await,
+        Err(error) => Err(error),
+    };
+    match started {
         Ok(Some(response)) => {
             responder.send(response)?;
             return Ok(None);
         }
         Ok(None) => {}
         Err(err) => {
-            let error = fs::explain(&err, fs::Task::Read);
             let file_num = job.file_num();
             let continues = job.skip_sent_file();
+            let error = if continues { fs::explain_skipped(&err) } else { fs::explain(&err, fs::Task::Read) };
             let log = serialize_transfer_job(job, false, false, &error);
             responder.send(ipc::CmFileResponseKind::ReadError {
                 id: job.id,
@@ -3256,9 +3270,9 @@ async fn handle_read_jobs_tick(
     pause_cm_test_read_tick_before_block(job.id, job.conn_id).await;
     let (response, job_log) = match job.read().await {
         Err(err) => {
-            let error = fs::explain(&err, fs::Task::Read);
             let file_num = job.file_num();
             let continues = job.skip_sent_file();
+            let error = if continues { fs::explain_skipped(&err) } else { fs::explain(&err, fs::Task::Read) };
             let log = serialize_transfer_job(job, false, false, &error);
             (
                 Some(ipc::CmFileResponseKind::ReadError {
@@ -3345,6 +3359,7 @@ async fn init_read_job_for_cm(
 async fn read_all_files(
     path: String,
     include_hidden: bool,
+    piece: bool,
     id: i32,
     request_id: u64,
     responder: CmFileResponder<'_>,
@@ -3358,17 +3373,10 @@ async fn read_all_files(
             });
         }
     };
-    let path_clone = path.clone();
-    let result = spawn_blocking(move || fs::get_recursive_files(&path, include_hidden)).await;
+    let result = spawn_blocking(move || fs::list_to_remove(id, path, include_hidden, piece)).await;
 
     let result = match result {
-        Ok(Ok(files)) => {
-            let mut fd = FileDirectory::new();
-            fd.id = id;
-            fd.path = path_clone.clone();
-            fd.entries = files.into();
-            cm_file_directory(fd)
-        }
+        Ok(Ok(directory)) => cm_file_directory(directory),
         Ok(Err(e)) => Err(fs::explain(&e, fs::Task::Read)),
         Err(e) => Err(format!("task failed: {}", e)),
     };
@@ -4040,7 +4048,7 @@ mod tests {
                 cm_auth_token: "test-token".to_owned(),
                 fs: ipc::FS::ReadFile {
                     path: source.to_string_lossy().into_owned(), id: 17, file_num: 0,
-                    include_hidden: true, conn_id: id, overwrite_detection: false,
+                    include_hidden: true, conn_id: id, pieces: false, overwrite_detection: false,
                     generation: 4,
                 },
             }).await.unwrap();
@@ -4422,7 +4430,7 @@ mod tests {
         let request = Data::AuthorizedFS {
             cm_auth_token: "test-token".to_owned(),
             fs: ipc::FS::ReadFile { path: get_string(&source), id: 17, file_num: 0,
-                include_hidden: true, conn_id: id, overwrite_detection: false, generation: 4 },
+                include_hidden: true, conn_id: id, pieces: false, overwrite_detection: false, generation: 4 },
         };
         let (task, mut peer, observer, ui) = admitted_cm_native_output_test(id).await;
         let generation = CLIENTS.read().unwrap().clients[&id].registry_generation;
@@ -4741,7 +4749,7 @@ mod tests {
                 file_num: 0,
                 include_hidden: false,
                 conn_id: id,
-                overwrite_detection: false,
+                pieces: false, overwrite_detection: false,
                 generation: 1,
             },
         })
@@ -6249,7 +6257,7 @@ mod tests {
                     size: 0,
                     modified_time: 0,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 0,
                 conn_id: 41,
                 generation: 7,
@@ -6325,7 +6333,7 @@ mod tests {
                     size: 0,
                     modified_time: 0,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 0,
                 conn_id: 42,
                 generation: 8,
@@ -6380,7 +6388,7 @@ mod tests {
                     size: 32,
                     modified_time: 0,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 32,
                 conn_id: 57,
                 generation: 16,
@@ -6442,7 +6450,7 @@ mod tests {
                     size: payload.len() as u64,
                     modified_time: 1_600_000_000,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: payload.len() as u64,
                 conn_id: 51,
                 generation: 9,
@@ -6571,7 +6579,7 @@ mod tests {
                         modified_time: 0,
                     })
                     .collect(),
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 2,
                 conn_id: 58,
                 generation: 17,
@@ -6661,7 +6669,7 @@ mod tests {
                     size: 1,
                     modified_time: 0,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 1,
                 conn_id: 52,
                 generation: 11,
@@ -6720,7 +6728,7 @@ mod tests {
                     size: 8,
                     modified_time: 0,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 9,
                 conn_id: 58,
                 generation: 17,
@@ -6765,7 +6773,7 @@ mod tests {
                     size: 7,
                     modified_time: 0,
                 }],
-                overwrite_detection: false,
+                piece: None, overwrite_detection: false,
                 total_size: 7,
                 conn_id: 53,
                 generation: 13,
@@ -6821,6 +6829,67 @@ mod tests {
 
     #[cfg(not(target_os = "ios"))]
     #[tokio::test(flavor = "current_thread")]
+    async fn cm_transfers_a_large_folder_in_pieces() {
+        const FILES: usize = 10_050;
+        let temp = CmFileTestDir::new("pieces");
+        let (from, to) = (temp.join("from"), temp.join("to"));
+        fs::create_dir_all(from.join("empty")).unwrap();
+        for index in 0..FILES { fs::write(from.join(format!("{index:05}")), index.to_string()).unwrap(); }
+        let (tx, mut rx) = cm_egress_channel();
+        let responder = CmFileResponder { tx: &tx, conn_id: 56, cm_auth_token: "token-56" };
+        let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
+        // One connection manager sends to another. Between them is what the server and the viewer do.
+        handle_fs(ipc::FS::ReadFile { path: get_string(&from), id: 80, file_num: 0, include_hidden: true, conn_id: 56,
+            overwrite_detection: false, pieces: true, generation: 16 }, &mut write_jobs, &mut read_jobs, responder, false)
+            .await.unwrap();
+        let mut lists = Vec::new();
+        loop {
+            let response = loop {
+                match rx.take_next().unwrap() {
+                    Some(CmEgressItem::Data(Data::CmFileResponse(response))) => break *response.response,
+                    None => { handle_read_jobs_tick(&mut read_jobs, responder).await.unwrap(); }
+                    _ => panic!("unexpected item"),
+                }
+            };
+            let command = match response {
+                ipc::CmFileResponseKind::ReadJobInit { result, .. } | ipc::CmFileResponseKind::ReadList { result, .. } => {
+                    let list = result.unwrap();
+                    let piece = list.piece.clone().unwrap();
+                    let files: Vec<_> = list.entries.into_iter().map(|file| ipc::CmReceiveFile { name: file.name,
+                        size: file.size, modified_time: file.modified_time }).collect();
+                    let is_first = lists.is_empty();
+                    lists.push((piece.first, files.len(), piece.more, piece.empty_dirs.clone()));
+                    let total_size = piece.size_before + files.iter().map(|file| file.size).sum::<u64>();
+                    if is_first {
+                        ipc::FS::NewWrite { path: get_string(&to), id: 81, file_num: 0, files, piece: Some(piece),
+                            overwrite_detection: false, total_size, conn_id: 56, generation: 17 }
+                    } else {
+                        ipc::FS::WriteList { id: 81, files, piece: Some(piece), conn_id: 56, generation: 17 }
+                    }
+                }
+                ipc::CmFileResponseKind::ReadBlock { file_num, data, compressed, .. } =>
+                    ipc::FS::WriteBlock { id: 81, file_num, conn_id: 56, data, compressed, generation: 17 },
+                ipc::CmFileResponseKind::ReadDone { file_num, .. } =>
+                    ipc::FS::WriteDone { id: 81, file_num, conn_id: 56, generation: 17 },
+                ipc::CmFileResponseKind::WriteFinalized { result, .. } => { result.unwrap(); break; }
+                response => panic!("{response:?}"),
+            };
+            handle_fs(command, &mut write_jobs, &mut read_jobs, responder, false).await.unwrap();
+        }
+        // A slow machine lists less in the time that a piece may take.
+        assert!(lists.len() > 1 && lists.iter().all(|(_, files, _, _)| *files <= 10_000));
+        assert_eq!(lists.iter().map(|(_, files, _, _)| files).sum::<usize>(), FILES);
+        assert_eq!(lists.iter().filter(|(_, _, more, _)| !more).count(), 1);
+        assert_eq!(lists.iter().flat_map(|list| &list.3).collect::<Vec<_>>(), ["empty"]);
+        assert!(to.join("empty").is_dir() && write_jobs.is_empty() && read_jobs.is_empty());
+        assert_eq!(fs::read_dir(&to).unwrap().count(), FILES + 1);
+        for index in [0, 9_999, 10_000, FILES - 1] {
+            assert_eq!(fs::read_to_string(to.join(format!("{index:05}"))).unwrap(), index.to_string());
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test(flavor = "current_thread")]
     async fn r_s11c_4d_cm_new_file_is_confirmed_and_another_is_not_replaced() {
         let temp = CmFileTestDir::new("unconfirmed");
         fs::write(temp.join("mine"), b"mine").unwrap();
@@ -6833,7 +6902,7 @@ mod tests {
             for command in [
                 ipc::FS::NewWrite { path: get_string(&temp.path), id, file_num: 0,
                     files: vec![ipc::CmReceiveFile { name: name.to_owned(), size: 6, modified_time: 19 }],
-                    overwrite_detection: true, total_size: 6, conn_id: 55, generation: 15 },
+                    piece: None, overwrite_detection: true, total_size: 6, conn_id: 55, generation: 15 },
                 ipc::FS::CheckDigest { id, file_num: 0, conn_id: 55, file_size: 6, last_modified: 19,
                     is_upload: true, is_resume: true, generation: 15, request_id: id as u64 },
                 block,
@@ -6886,7 +6955,7 @@ mod tests {
                     size: 7,
                     modified_time: 0,
                 }],
-                overwrite_detection: true,
+                piece: None, overwrite_detection: true,
                 total_size: 7,
                 conn_id: 54,
                 generation: 14,
@@ -6993,6 +7062,7 @@ mod tests {
             12,
             44,
             10,
+            false,
             false,
             &mut read_jobs,
             CmFileResponder {
@@ -7560,6 +7630,7 @@ mod tests {
             let path_str = dir.to_string_lossy().to_string();
             super::read_all_files(
                 path_str,
+                false,
                 false,
                 1,
                 2,

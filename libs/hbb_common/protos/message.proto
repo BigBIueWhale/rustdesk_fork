@@ -109,6 +109,8 @@ message ChatMessage { string text = 1; }
 message Features {
   bool privacy_mode = 1;
   bool terminal = 2;
+  // Takes and sends the list of the files of a transfer in pieces, with `FileListPiece`.
+  bool file_list_pieces = 3;
 }
 
 message CodecAbility {
@@ -382,6 +384,18 @@ message FileDirectory {
   int32 id = 1;
   string path = 2;
   repeated FileEntry entries = 3;
+  FileListPiece piece = 4;
+}
+
+// The entries beside this are a piece of a list. The sender of the files announces the next piece, in a
+// FileResponse with a FileDirectory, when it has sent the files of this one.
+message FileListPiece {
+  // The number of the first entry in the whole list, and the size of all files before it.
+  int32 first = 1;
+  uint64 size_before = 2;
+  bool more = 3;
+  // Directories in which there is nothing, relative to the path of the transfer.
+  repeated string empty_dirs = 4;
 }
 
 message ReadDir {
@@ -403,6 +417,8 @@ message ReadAllFiles {
   int32 id = 1;
   string path = 2;
   bool include_hidden = 3;
+  // Only the first piece is wanted.
+  bool piece = 4;
 }
 
 message FileRename {
@@ -485,6 +501,8 @@ message FileTransferSendRequest {
     reserved 1;
   }
   FileType file_type = 5;
+  // The receiver takes the list in pieces.
+  bool pieces = 6;
 }
 
 message FileTransferSendConfirmRequest {
@@ -515,6 +533,7 @@ message FileTransferReceiveRequest {
   repeated FileEntry files = 3;
   int32 file_num = 4;
   uint64 total_size = 5;
+  FileListPiece piece = 6;
 }
 
 message FileRemoveDir {

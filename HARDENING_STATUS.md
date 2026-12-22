@@ -19995,7 +19995,7 @@ path works.
 
 *Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
 Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a
-folder of 10,101 files with 200 levels, a folder with nine kinds of failure, resume after a lost
+folder of 10,101 files with 200 levels, a folder in pieces that changes meanwhile, a folder with nine kinds of failure, resume after a lost
 connection, exchanged and planted parts, links, and data without a confirmation. So do the viewer, connection-manager and server
 tests.
 Not run yet: the root receiver against another account and the FAT volumes
@@ -20006,8 +20006,18 @@ A folder with more than 10,000 entries or 64 levels could not be listed, sent, r
 one file that was unreadable, locked, growing, or not allowed by its name ended the whole transfer. On
 the viewer, a local error such as a full disk even closed the connection.
 
-- The only limit of a list is the message that carries it: 31 MiB, about 325,000 files with names of
-  60 characters. The session frame bounds what a hostile peer can send.
+- The files of a transfer are listed in pieces while it runs (`fs/walk.rs`, `FileListPiece`): at most
+  10,000 files, 4 MiB or one second. Both sides keep the current piece only. A piece also names the
+  empty folders. The names of a directory are sorted, so that an interrupted transfer finds its place.
+  While pieces follow, the display shows "10000+" and no percentage. A deletion lists, deletes and
+  lists again. Both computers have to know this; with an older one a list is one message as before,
+  of at most 31 MiB or about 325,000 files. The content of one directory for people is one message, too.
+- A file that disappears after it was listed is left out without an error. Whether a file that appears
+  meanwhile is found depends on whether its directory was opened already.
+- An interrupted upload starts at the last file whose arrival was not confirmed. It started one file
+  later, and that file could be missing without notice. A file that had arrived is recognized by size
+  and time and is skipped.
+- A name that the receiving system does not allow leaves out its file, not the whole list.
 - A listing shows sockets, pipes, entries that cannot be examined, and names that are not valid
   Unicode. They do not end it.
 - A file that the sender cannot read, or that became shorter, is reported with

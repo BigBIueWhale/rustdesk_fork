@@ -177,7 +177,30 @@ struct CmReadAuthority {
     phase: CmReadPhase,
     path: String,
     first_file_num: i32,
+    // How many files the lists have had so far, and whether another list follows.
     file_count: Option<usize>,
+    list_goes_on: bool,
+}
+
+impl CmReadAuthority {
+    /// Admits the first list of this job or the next one.
+    fn admit_list(&mut self, list: &FileDirectory) -> bool {
+        let first = usize::try_from(list.piece.first).ok();
+        let continues = match (&self.phase, self.file_count) {
+            (CmReadPhase::Initializing, None) => true,
+            // All files before it are done with.
+            (CmReadPhase::Reading { file_num }, Some(count)) => self.list_goes_on && first == Some(count)
+                && usize::try_from(*file_num).map_or(false, |file_num| file_num == count || file_num + 1 == count),
+            _ => false,
+        };
+        let Some(count) = first.and_then(|first| first.checked_add(list.entries.len())) else { return false };
+        if !continues || list.path != self.path || usize::try_from(self.first_file_num).map_or(true, |file| file > count) {
+            return false;
+        }
+        self.file_count = Some(count);
+        self.list_goes_on = list.piece.more;
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -1128,6 +1151,14 @@ fn cm_file_request_session_authorized(
     authorized && is_file_transfer && file_capability && cm_file_login_published
 }
 
+fn cm_receive_files(files: Vec<FileEntry>) -> Vec<ipc::CmReceiveFile> {
+    files.into_iter().map(|file| ipc::CmReceiveFile {
+        name: file.name,
+        size: file.size,
+        modified_time: file.modified_time,
+    }).collect()
+}
+
 fn cm_read_file_num_authorized(
     authority: &CmReadAuthority,
     file_num: i32,
@@ -1165,7 +1196,7 @@ fn cm_read_terminal_authorized(authority: &CmReadAuthority, file_num: i32, done:
     match authority.phase {
         CmReadPhase::Reading {
             file_num: _current_file_num,
-        } if done => authority.file_count == usize::try_from(file_num).ok(),
+        } if done => !authority.list_goes_on && authority.file_count == usize::try_from(file_num).ok(),
         CmReadPhase::Reading {
             file_num: current_file_num,
         } => file_num == current_file_num || current_file_num.checked_add(1) == Some(file_num),
@@ -7764,6 +7795,7 @@ impl Connection {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal,
+            file_list_pieces: true,
             ..Default::default()
         })
         .into();
@@ -9451,6 +9483,7 @@ impl Connection {
                                         path: f.path,
                                         id: f.id,
                                         include_hidden: f.include_hidden,
+                                        piece: f.piece,
                                         conn_id: self.inner.id(),
                                         request_id,
                                     })
@@ -9470,7 +9503,7 @@ impl Connection {
                                                 return true;
                                             }
                                         };
-                                    match fs::get_recursive_files(&f.path, f.include_hidden) {
+                                    match fs::list_to_remove(f.id, f.path.clone(), f.include_hidden, f.piece) {
                                         Err(err) => {
                                             log::error!(
                                                 "Failed to get recursive files for {}: {}",
@@ -9479,8 +9512,8 @@ impl Connection {
                                             );
                                             self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
                                         }
-                                        Ok(files) => {
-                                            self.send(fs::new_dir(f.id, f.path, files)).await;
+                                        Ok(list) => {
+                                            self.send(fs::new_list(list)).await;
                                         }
                                     }
                                 }
@@ -9526,6 +9559,7 @@ impl Connection {
                                                 include_hidden: s.include_hidden,
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
+                                                pieces: s.pieces,
                                                 generation,
                                             })
                                             .await
@@ -9545,7 +9579,7 @@ impl Connection {
                                                 s.file_num,
                                                 s.include_hidden,
                                                 od,
-                                                path,
+                                                s.pieces,
                                             )
                                             .await;
                                         }
@@ -9560,11 +9594,6 @@ impl Connection {
                                 let od = can_enable_overwrite_detection(get_version_number(
                                     &self.lr.version,
                                 ));
-                                let files = r.files.to_vec();
-                                if let Err(err) = fs::validate_transfer_file_list(&files) {
-                                    self.send(fs::new_error(r.id, err, r.file_num)).await;
-                                    return true;
-                                }
                                 let generation = match self.reserve_write_job(r.id) {
                                     Ok(generation) => generation,
                                     Err(msg) => {
@@ -9576,14 +9605,8 @@ impl Connection {
                                     path: r.path.clone(),
                                     id: r.id,
                                     file_num: r.file_num,
-                                    files: files
-                                        .into_iter()
-                                        .map(|f| ipc::CmReceiveFile {
-                                            name: f.name,
-                                            size: f.size,
-                                            modified_time: f.modified_time,
-                                        })
-                                        .collect(),
+                                    files: cm_receive_files(r.files),
+                                    piece: r.piece.into_option().map(Into::into),
                                     overwrite_detection: od,
                                     total_size: r.total_size,
                                     conn_id: self.inner.id(),
@@ -9923,6 +9946,23 @@ impl Connection {
                         {
                             self.cm_write_jobs.remove(&d.id);
                             self.send(fs::new_error(d.id, error, d.file_num)).await;
+                        }
+                    }
+                    Some(file_response::Union::Dir(list)) => {
+                        let Some(generation) = self.active_cm_write_generation(list.id, "Dir") else {
+                            return true;
+                        };
+                        if let Err(error) = self.send_fs(ipc::FS::WriteList {
+                            id: list.id,
+                            files: cm_receive_files(list.entries),
+                            piece: list.piece.into_option().map(Into::into),
+                            conn_id: self.inner.id(),
+                            generation,
+                        })
+                        .await
+                        {
+                            self.cm_write_jobs.remove(&list.id);
+                            self.send(fs::new_error(list.id, error, -1)).await;
                         }
                     }
                     Some(file_response::Union::Error(e)) if e.transfer_continues => {
@@ -11748,6 +11788,7 @@ impl Connection {
             id: directory.id,
             path: directory.path,
             entries,
+            piece: directory.piece.map(Into::into).into(),
             ..Default::default()
         };
         let serialized_len = directory.compute_size();
@@ -12049,19 +12090,11 @@ impl Connection {
                 match result
                     .and_then(|directory| Self::cm_file_directory_to_proto(directory, false))
                 {
-                    Ok(directory)
-                        if directory.id == id
-                            && directory.path == authority.path
-                            && usize::try_from(authority.first_file_num)
-                                .map(|file_num| file_num <= directory.entries.len())
-                                .unwrap_or(false) =>
-                    {
-                        authority.file_count = Some(directory.entries.len());
+                    Ok(directory) if directory.id == id && authority.admit_list(&directory) => {
                         authority.phase = CmReadPhase::Reading {
                             file_num: authority.first_file_num,
                         };
-                        self.send(fs::new_dir(id, directory.path, directory.entries))
-                            .await;
+                        self.send(fs::new_list(directory)).await;
                         self.file_transferred = true;
                     }
                     Ok(_) => {
@@ -12077,6 +12110,22 @@ impl Connection {
                         self.cm_read_jobs.remove(&id);
                         self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0))
                             .await;
+                    }
+                }
+            }
+            ipc::CmFileResponseKind::ReadList { id, generation, result } => {
+                let Some(authority) = self.cm_read_jobs.get_mut(&id).filter(|job| job.generation == generation) else {
+                    return;
+                };
+                let admitted = result.and_then(|list| Self::cm_file_directory_to_proto(list, false)).and_then(|list| {
+                    if list.id == id && authority.admit_list(&list) { Ok(list) }
+                    else { Err("connection manager read job metadata mismatch".to_owned()) }
+                });
+                match admitted {
+                    Ok(list) => self.send(fs::new_list(list)).await,
+                    Err(error) => {
+                        self.cm_read_jobs.remove(&id);
+                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0)).await;
                     }
                 }
             }
@@ -12453,6 +12502,7 @@ impl Connection {
                     path,
                     first_file_num,
                     file_count: None,
+                    list_goes_on: false,
                 },
             )
             .is_some()
@@ -12495,10 +12545,8 @@ impl Connection {
         Ok(generation)
     }
 
-    async fn process_new_read_job(&mut self, mut job: fs::TransferJob, path: String) {
-        let files = job.files().to_owned();
-        self.send(fs::new_dir(job.id, path.clone(), files.clone()))
-            .await;
+    async fn process_new_read_job(&mut self, mut job: fs::TransferJob) {
+        self.send(fs::new_list(job.list_for_receiver())).await;
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
@@ -12568,7 +12616,7 @@ impl Connection {
         file_num: i32,
         include_hidden: bool,
         overwrite_detection: bool,
-        path: String,
+        pieces: bool,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -12581,21 +12629,19 @@ impl Connection {
                 return;
             }
         };
-        match fs::TransferJob::new_read(
-            id,
-            job_type,
-            "".to_string(),
-            source_path,
-            file_num,
-            include_hidden,
-            false,
-            overwrite_detection,
-        ) {
+        let listed = tokio::task::spawn_blocking(move || if pieces {
+            fs::TransferJob::new_read_in_pieces(id, job_type, String::new(), source_path, file_num, include_hidden,
+                false, overwrite_detection, None)
+        } else {
+            fs::TransferJob::new_read(id, job_type, String::new(), source_path, file_num, include_hidden, false,
+                overwrite_detection)
+        }).await;
+        match listed.map_err(Into::into).and_then(|job| job) {
             Err(err) => {
                 self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
             Ok(job) => {
-                self.process_new_read_job(job, path).await;
+                self.process_new_read_job(job).await;
             }
         }
     }
@@ -13021,6 +13067,7 @@ mod cm_file_response_authority_tests {
             path: "/source".to_owned(),
             first_file_num: 1,
             file_count: Some(3),
+            list_goes_on: false,
         };
         assert!(!cm_read_progress_authorized(&authority, 1));
 
@@ -13038,6 +13085,38 @@ mod cm_file_response_authority_tests {
         assert!(!cm_read_terminal_authorized(&authority, 3, true));
         assert!(cm_read_terminal_authorized(&authority, 1, false));
         assert!(!cm_read_terminal_authorized(&authority, 2, false));
+    }
+
+    #[test]
+    fn read_lists_continue_only_after_their_files() {
+        let list = |first, files, more, path: &str| FileDirectory {
+            path: path.to_owned(),
+            entries: vec![FileEntry::default(); files],
+            piece: Some(FileListPiece { first, more, ..Default::default() }).into(),
+            ..Default::default()
+        };
+        let mut authority = CmReadAuthority {
+            generation: 1,
+            phase: CmReadPhase::Initializing,
+            path: "/a".to_owned(),
+            first_file_num: 4,
+            file_count: None,
+            list_goes_on: false,
+        };
+        // A transfer that goes on starts in the piece in which it stopped.
+        assert!(!authority.admit_list(&list(0, 3, true, "/a")) && !authority.admit_list(&list(-1, 9, true, "/a")));
+        assert!(authority.admit_list(&list(3, 2, true, "/a")));
+        authority.phase = CmReadPhase::Reading { file_num: 4 };
+        assert!(cm_read_progress_authorized(&authority, 4) && !cm_read_progress_authorized(&authority, 5));
+        // Not finished, although all known files are sent.
+        assert!(!cm_read_terminal_authorized(&authority, 5, true));
+        for wrong in [list(4, 2, true, "/a"), list(6, 2, true, "/a"), list(5, 2, true, "/b")] {
+            assert!(!authority.admit_list(&wrong));
+        }
+        assert!(authority.admit_list(&list(5, 0, true, "/a")) && authority.admit_list(&list(5, 3, false, "/a")));
+        assert!(cm_read_progress_authorized(&authority, 5) && !authority.admit_list(&list(8, 1, false, "/a")));
+        authority.phase = CmReadPhase::Reading { file_num: 7 };
+        assert!(cm_read_terminal_authorized(&authority, 8, true) && !authority.admit_list(&list(8, 1, false, "/a")));
     }
 
     #[test]

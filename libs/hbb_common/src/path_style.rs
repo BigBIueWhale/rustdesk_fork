@@ -190,17 +190,21 @@ pub fn refused_files(
     }
     for (index, file) in files.iter().enumerate() {
         for name in file.name.split(from.separators()) {
-            PathStyle::Unix.check_name(name).map_err(|error| PathError::Listed {
-                path: reported(&file.name),
-                error: Box::new(error),
-            })?;
+            let error = match name {
+                "" | "." => PathError::Unnamed,
+                ".." => PathError::Outside,
+                _ => continue,
+            };
+            return Err(PathError::Listed { path: reported(&file.name), error: Box::new(error) }.into());
         }
-        let refusal = file.name.split(from.separators()).find_map(|name| to.check_name(name).err());
-        if let Some(error) = refusal {
-            refused.push((index, error.to_string()));
-        }
+        if let Some(reason) = refusal(&file.name, from, to) { refused.push((index, reason)); }
     }
     Ok(refused)
+}
+
+/// Why the receiving system does not allow a relative path from the sender.
+pub fn refusal(path: &str, from: PathStyle, to: PathStyle) -> Option<String> {
+    path.split(from.separators()).find_map(|name| to.check_name(name).err()).map(|error| error.to_string())
 }
 
 #[cfg(test)]

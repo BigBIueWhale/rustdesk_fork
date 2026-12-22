@@ -1600,6 +1600,7 @@ class FfiModel with ChangeNotifier {
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
+      _pi.features.fileListPieces = features['file_list_pieces'] == true;
       if (!isCache) {
         _pi.setResolutions(evt['resolutions']);
       }
@@ -6373,6 +6374,8 @@ class Resolution {
 
 class Features {
   bool privacyMode = false;
+  // Transfers list their files in pieces, which also have the empty folders.
+  bool fileListPieces = false;
 }
 
 const kInvalidDisplayIndex = -1;

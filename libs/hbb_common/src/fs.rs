@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::{anyhow::anyhow, bail, get_version_number, message_proto::*, ResultType, Stream};
 // https://doc.rust-lang.org/std/os/windows/fs/trait.MetadataExt.html
-use crate::{compress::compress, config::Config};
+use crate::{compress::compress, config::Config, path_style::{self, PathStyle}};
 
 mod file_block;
 #[cfg(test)]
@@ -29,18 +29,20 @@ mod confirmation;
 pub use confirmation::{Completion as FileConfirmationCompletion, FileConfirmations};
 mod folder;
 mod receive;
+mod walk;
 #[cfg(any(windows, test))]
 mod windows_links;
 mod words;
 pub use words::{explain, explain_io, Task};
 use folder::Folder;
 use receive::{Incoming, Target};
+use walk::{Found, Limits, Walk};
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
 
 static NEXT_JOB_ID: AtomicI32 = AtomicI32::new(1);
 
-/// A list of files has to fit into one message. Nothing else limits a folder. A session message can have
-/// 32 MiB, and the JSON of the connection manager 128 MiB.
+/// A list of files has to fit into one message, unless both computers take it in pieces. A session message
+/// can have 32 MiB, and the JSON of the connection manager 128 MiB.
 pub const MAX_FILE_ENUM_SERIALIZED_BYTES: usize = 31 * 1024 * 1024;
 pub const MAX_ACTIVE_FILE_TRANSFER_READ_JOBS_PER_CONN: usize = 32;
 pub const MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN: usize = 32;
@@ -122,13 +124,14 @@ pub fn read_dir(path: &Path, include_hidden: bool) -> ResultType<FileDirectory> 
         }).collect();
         return Ok(FileDirectory { path: directory_path.to_owned(), entries, ..Default::default() });
     }
-    let mut size = ListSize::default();
-    let entries = Directory::open(path)?.list(Path::new(""), include_hidden, &mut size, None)?;
+    let (directory, mut size, mut entries) = (Directory::open(path)?, ListSize::default(), Vec::new());
+    for (name, is_directory) in directory.names()? {
+        let Some((entry, _)) = directory.examine(&name, is_directory, include_hidden) else { continue };
+        size.add(&entry.name)?;
+        entries.push(entry);
+    }
     Ok(FileDirectory { path: directory_path.to_owned(), entries, ..Default::default() })
 }
-
-/// A name in a folder, and why it cannot be sent.
-type NotSent = (String, String);
 
 struct Directory {
     path: PathBuf,
@@ -176,64 +179,53 @@ impl Directory {
         self.path.join(name)
     }
 
-    /// `prefix` is the path of this directory as the list shows it. With `not_sent`, the list is of files
-    /// to send, and what cannot be sent goes there.
-    fn list(&self, prefix: &Path, include_hidden: bool, size: &mut ListSize,
-        mut not_sent: Option<&mut Vec<NotSent>>) -> ResultType<Vec<FileEntry>> {
-        let mut entries = Vec::new();
+    /// The names in this directory in a fixed order, and which are directories.
+    fn names(&self) -> std::io::Result<Vec<(std::ffi::OsString, bool)>> {
+        let mut names = Vec::new();
         for entry in self.reach(std::ffi::OsStr::new("")).read_dir()? {
             let entry = entry?;
-            let file_name = entry.file_name();
-            let path = self.reach(&file_name);
-            let name = file_name.to_string_lossy();
-            // Windows would return what it noted when it opened the directory.
-            #[cfg(unix)]
-            let metadata = entry.metadata();
-            #[cfg(not(unix))]
-            let metadata = std::fs::symlink_metadata(&path);
-            if metadata.as_ref().err().map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) {
-                // It has just been removed.
-                continue;
-            }
-            // docs.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
-            #[cfg(windows)]
-            let is_hidden = metadata.as_ref().map_or(false, |found| found.file_attributes() & 0x2 != 0);
-            #[cfg(not(windows))]
-            let is_hidden = name.starts_with('.');
-            if is_hidden && !include_hidden {
-                continue;
-            }
-            let (entry_type, problem) = match &metadata {
-                Ok(found) if found.file_type().is_symlink() => (link_type(&path), None),
-                Ok(found) if found.is_dir() => (FileType::Dir, None),
-                Ok(found) if found.is_file() => (FileType::File, None),
-                Ok(_) => (FileType::File, Some("it is a device, a pipe or a socket".to_owned())),
-                Err(error) => (
-                    if entry.file_type().map_or(false, |kind| kind.is_dir()) { FileType::Dir }
-                    else { FileType::File },
-                    Some(explain_io(error, Task::Read)),
-                ),
-            };
-            let problem = if file_name.to_str().is_none() {
-                Some("its name is not valid Unicode".to_owned())
-            } else {
-                problem
-            };
-            if let (Some(problem), Some(not_sent)) = (problem, not_sent.as_deref_mut()) {
-                not_sent.push((prefix.join(&*name).to_string_lossy().into_owned(), problem));
-                continue;
-            }
-            size.add(&prefix.join(&*name).to_string_lossy())?;
-            entries.push(FileEntry {
-                name: name.into_owned(),
-                entry_type: entry_type.into(),
-                is_hidden,
-                size: metadata.as_ref().map_or(0, |found| if found.is_file() { found.len() } else { 0 }),
-                modified_time: metadata.as_ref().map_or(0, seconds_since_epoch),
-                ..Default::default()
-            });
+            names.push((entry.file_name(), entry.file_type().map_or(false, |kind| kind.is_dir())));
         }
-        Ok(entries)
+        names.sort_unstable();
+        Ok(names)
+    }
+
+    /// What has this name now, and why it could not be sent. Nothing if it is gone or hidden.
+    fn examine(&self, file_name: &std::ffi::OsStr, is_directory: bool, include_hidden: bool)
+        -> Option<(FileEntry, Option<String>)> {
+        let path = self.reach(file_name);
+        let name = file_name.to_string_lossy();
+        let metadata = std::fs::symlink_metadata(&path);
+        if metadata.as_ref().err().map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) {
+            // It has just been removed.
+            return None;
+        }
+        // docs.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
+        #[cfg(windows)]
+        let is_hidden = metadata.as_ref().map_or(false, |found| found.file_attributes() & 0x2 != 0);
+        #[cfg(not(windows))]
+        let is_hidden = name.starts_with('.');
+        if is_hidden && !include_hidden { return None; }
+        let (entry_type, problem) = match &metadata {
+            Ok(found) if found.file_type().is_symlink() => (link_type(&path), None),
+            Ok(found) if found.is_dir() => (FileType::Dir, None),
+            Ok(found) if found.is_file() => (FileType::File, None),
+            Ok(_) => (FileType::File, Some("it is a device, a pipe or a socket".to_owned())),
+            Err(error) => (if is_directory { FileType::Dir } else { FileType::File }, Some(explain_io(error, Task::Read))),
+        };
+        let problem = if file_name.to_str().is_none() {
+            Some("its name is not valid Unicode".to_owned())
+        } else {
+            problem
+        };
+        Some((FileEntry {
+            name: name.into_owned(),
+            entry_type: entry_type.into(),
+            is_hidden,
+            size: metadata.as_ref().map_or(0, |found| if found.is_file() { found.len() } else { 0 }),
+            modified_time: metadata.as_ref().map_or(0, seconds_since_epoch),
+            ..Default::default()
+        }, problem))
     }
 }
 
@@ -269,89 +261,35 @@ pub fn get_home_as_string() -> String {
     get_string(&Config::get_home())
 }
 
-/// What is below a path, without following links.
-#[derive(Default)]
-struct Tree {
-    /// Their names are relative to the path. A single file has none.
-    files: Vec<FileEntry>,
-    /// Complete paths.
-    empty_directories: Vec<String>,
-    not_sent: Vec<NotSent>,
-}
-
-struct TreeLevel {
-    directory: Directory,
-    prefix: PathBuf,
-    entries: std::vec::IntoIter<FileEntry>,
-}
-
-impl Tree {
-    /// With `to_send`, what cannot be sent is left out of the files.
-    fn read(path: &Path, include_hidden: bool, to_send: bool, size: &mut ListSize) -> ResultType<Self> {
-        let mut tree = Self::default();
-        let found = std::fs::metadata(path)?;
-        if found.is_file() {
-            tree.files.push(FileEntry {
-                entry_type: FileType::File.into(),
-                size: found.len(),
-                modified_time: seconds_since_epoch(&found),
-                ..Default::default()
-            });
-            return Ok(tree);
-        }
-        let mut levels = vec![tree.enter(Directory::open(path)?, PathBuf::new(), include_hidden, to_send, size)?];
-        while let Some(level) = levels.last_mut() {
-            let Some(mut entry) = level.entries.next() else {
-                levels.pop();
-                continue;
-            };
-            let name = level.prefix.join(&entry.name);
-            match entry.entry_type.enum_value() {
-                Ok(FileType::File) => {
-                    entry.name = get_string(&name);
-                    tree.files.push(entry);
-                }
-                Ok(FileType::Dir) => {
-                    let child = level.directory.open_child(&entry.name).map_err(Into::into)
-                        .and_then(|child| tree.enter(child, name.clone(), include_hidden, to_send, size));
-                    match child {
-                        Ok(child) => levels.push(child),
-                        Err(error) if size.is_exceeded() => return Err(error),
-                        Err(error) if error.downcast_ref::<std::io::Error>()
-                            .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => {}
-                        Err(error) => tree.not_sent.push((get_string(&name), explain(&error, Task::Read))),
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(tree)
-    }
-
-    fn enter(&mut self, directory: Directory, prefix: PathBuf, include_hidden: bool, to_send: bool,
-        size: &mut ListSize) -> ResultType<TreeLevel> {
-        let not_sent = if to_send { Some(&mut self.not_sent) } else { None };
-        let entries = directory.list(&prefix, include_hidden, size, not_sent)?;
-        if entries.is_empty() {
-            let path = get_string(&directory.path);
-            size.add(&path)?;
-            self.empty_directories.push(path);
-        }
-        Ok(TreeLevel { directory, prefix, entries: entries.into_iter() })
-    }
-}
-
 /// The files below a path, or the file itself.
 pub fn get_recursive_files(path: &str, include_hidden: bool) -> ResultType<Vec<FileEntry>> {
-    let tree = Tree::read(&get_path(path), include_hidden, false, &mut ListSize::default())?;
-    for (name, reason) in &tree.not_sent { log::warn!("cannot list {name} in {path}: {reason}"); }
-    Ok(tree.files)
+    files_to_remove(path, include_hidden, Limits::all()).map(|(files, _)| files)
+}
+
+/// The files below a path, for their removal. With `piece` these are the first ones only, if there are many.
+/// When they are removed, the next call finds the next ones.
+pub fn list_to_remove(id: i32, path: String, include_hidden: bool, piece: bool) -> ResultType<FileDirectory> {
+    let limits = if piece { Limits::first_piece() } else { Limits::all() };
+    let (entries, more) = files_to_remove(&path, include_hidden, limits)?;
+    let piece = piece.then(|| FileListPiece { more, ..Default::default() }).into();
+    Ok(FileDirectory { id, path, entries, piece, ..Default::default() })
+}
+
+fn files_to_remove(path: &str, include_hidden: bool, limits: Limits) -> ResultType<(Vec<FileEntry>, bool)> {
+    Walk::new(&get_path(path), include_hidden, false)?.files(limits, |other| {
+        if let Found::NotSent(name, reason) = other { log::warn!("cannot list {name} in {path}: {reason}"); }
+    })
 }
 
 pub fn get_empty_dirs_recursive(path: &str, include_hidden: bool) -> ResultType<Vec<FileDirectory>> {
-    let tree = Tree::read(&get_path(path), include_hidden, true, &mut ListSize::default())?;
-    Ok(tree.empty_directories.into_iter()
-        .map(|path| FileDirectory { path, ..Default::default() }).collect())
+    let (path, mut size, mut directories) = (get_path(path), ListSize::default(), Vec::new());
+    for found in Walk::new(&path, include_hidden, true)? {
+        let Found::EmptyDirectory(name) = found else { continue };
+        let path = get_string(&TransferJob::join(&path, &name));
+        size.add(&path)?;
+        directories.push(FileDirectory { path, ..Default::default() });
+    }
+    Ok(directories)
 }
 
 #[inline]
@@ -442,10 +380,40 @@ impl NotTransferred {
         self.text.push_str(&short(reason));
     }
 
+    fn append(&mut self, others: Self) {
+        if others.text.is_empty() { return; }
+        if self.text.len() > 2048 { self.more += 1; }
+        else {
+            if !self.text.is_empty() { self.text.push_str("; "); }
+            self.text.push_str(&others.text);
+        }
+        self.more += others.more;
+    }
+
     fn message(&self) -> Option<String> {
         if self.text.is_empty() { return None; }
         let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
         Some(format!("not transferred: {}{more}", self.text))
+    }
+}
+
+/// What was found for one message with a list.
+struct ListedPiece {
+    files: Vec<FileEntry>,
+    empty_dirs: Vec<String>,
+    not_sent: NotTransferred,
+    more: bool,
+}
+
+impl ListedPiece {
+    fn read(walk: &mut Walk, limits: Limits) -> ResultType<Self> {
+        let (mut empty_dirs, mut not_sent) = (Vec::new(), NotTransferred::default());
+        let (files, more) = walk.files(limits, |other| match other {
+            Found::EmptyDirectory(name) => empty_dirs.push(name),
+            Found::NotSent(name, reason) => not_sent.add(&name, &reason),
+            Found::File(_) => {}
+        })?;
+        Ok(Self { files, empty_dirs, not_sent, more })
     }
 }
 
@@ -475,10 +443,32 @@ pub struct TransferJob {
     pub is_last_job: bool,
     pub is_resume: bool,
     pub file_num: i32,
+    // The current piece of the list. The files before it are done with.
     #[serde(skip_serializing)]
     files: Vec<FileEntry>,
     #[serde(skip_serializing)]
     files_admitted: bool,
+    // The number of the first file in `files`.
+    #[serde(skip_serializing)]
+    first_file: usize,
+    #[serde(skip_serializing)]
+    size_before: u64,
+    #[serde(skip_serializing)]
+    in_pieces: bool,
+    // Whether the list goes on after `files`, so that the total is not known yet.
+    list_goes_on: bool,
+    // The last piece has not been counted for the user yet.
+    #[serde(skip_serializing)]
+    totals_changed: bool,
+    // What finds the next piece, in a send job.
+    #[serde(skip_serializing)]
+    walk: Option<Walk>,
+    // Directories without files, for the next message with a list.
+    #[serde(skip_serializing)]
+    empty_dirs: Vec<String>,
+    // The systems of the sender and of the receiver, if the names have to be checked here.
+    #[serde(skip_serializing)]
+    path_styles: Option<(PathStyle, PathStyle)>,
     pub conn_id: i32, // server only
 
     #[serde(skip_serializing)]
@@ -495,7 +485,7 @@ pub struct TransferJob {
     receive_failed: bool,
     #[serde(skip_serializing)]
     not_transferred: NotTransferred,
-    // Files whose names this system does not allow, and why.
+    // Files in `files` whose names the receiving system does not allow, and why.
     #[serde(skip_serializing)]
     refused_names: std::collections::HashMap<usize, String>,
     #[serde(skip_serializing)]
@@ -628,7 +618,17 @@ pub fn validate_transfer_file_list(files: &[FileEntry]) -> ResultType<()> {
         if file.name.is_empty() {
             bail!("empty file name in multi-file transfer");
         }
-        validate_file_name_no_traversal(&file.name)?;
+        validate_listed_name(&file.name)?;
+    }
+    Ok(())
+}
+
+/// Refuses a name that no honest computer lists. A name that only this system does not allow fails later,
+/// and only its own file.
+fn validate_listed_name(name: &str) -> ResultType<()> {
+    let is_separator = |c: char| c == '/' || cfg!(windows) && c == '\\';
+    if name.contains('\0') || name.starts_with(is_separator) || name.split(is_separator).any(|part| part == "..") {
+        bail!("the other computer listed a file outside of the folder");
     }
     Ok(())
 }
@@ -2455,38 +2455,76 @@ impl TransferJob {
         is_remote: bool,
         enable_overwrite_detection: bool,
     ) -> ResultType<Self> {
+        Self::new_read_with(id, r#type, remote, path, file_num, show_hidden, is_remote, enable_overwrite_detection,
+            None, false)
+    }
+
+    /// Like `new_read`, for a receiver that takes the list in pieces. With `path_styles`, the names are
+    /// checked here, see `check_names`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_read_in_pieces(
+        id: i32,
+        r#type: JobType,
+        remote: String,
+        path: PathBuf,
+        file_num: i32,
+        show_hidden: bool,
+        is_remote: bool,
+        enable_overwrite_detection: bool,
+        path_styles: Option<(PathStyle, PathStyle)>,
+    ) -> ResultType<Self> {
+        Self::new_read_with(id, r#type, remote, path, file_num, show_hidden, is_remote, enable_overwrite_detection,
+            path_styles, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_read_with(
+        id: i32,
+        r#type: JobType,
+        remote: String,
+        path: PathBuf,
+        file_num: i32,
+        show_hidden: bool,
+        is_remote: bool,
+        enable_overwrite_detection: bool,
+        path_styles: Option<(PathStyle, PathStyle)>,
+        in_pieces: bool,
+    ) -> ResultType<Self> {
         log::info!("new read File: {}", path.display());
         let source = path.to_str().ok_or(anyhow!("Invalid path"))?;
-        let tree = Tree::read(Path::new(source), show_hidden, true, &mut ListSize::default())?;
-        let mut not_transferred = NotTransferred::default();
-        for (name, reason) in &tree.not_sent { not_transferred.add(name, reason); }
-        let files = tree.files;
-        if file_num < 0 || file_num as usize > files.len() {
-            bail!(
-                "initial file number {} is outside the admitted file list ({} files)",
-                file_num,
-                files.len()
-            );
-        }
-        let total_size = checked_file_total_size(&files)?;
-        Ok(Self {
+        let mut job = Self {
             id,
             r#type,
             remote,
-            path,
             file_num,
             show_hidden,
             is_remote,
-            files,
             files_admitted: true,
-            total_size,
             enable_overwrite_detection,
-            not_transferred,
             role: TransferRole::Send,
+            in_pieces,
+            list_goes_on: true,
+            walk: Some(Walk::new(Path::new(source), show_hidden, true)?),
+            path_styles,
             ..Default::default()
-        })
+        };
+        job.path = path;
+        // A transfer that is resumed goes on in the piece in which it stopped.
+        loop {
+            job.list_next_piece(if in_pieces { Limits::first_piece() } else { Limits::all() })?;
+            if !job.list_goes_on || file_num <= 0 || job.end_of_files() > file_num as usize { break; }
+        }
+        if job.file_num < 0 || job.file_num as usize > job.end_of_files() {
+            bail!(
+                "initial file number {} is outside the admitted file list ({} files)",
+                file_num,
+                job.end_of_files()
+            );
+        }
+        Ok(job)
     }
 
+    /// The files of the current piece of the list.
     #[inline]
     pub fn files(&self) -> &Vec<FileEntry> {
         &self.files
@@ -2497,41 +2535,196 @@ impl TransferJob {
         &self.path
     }
 
+    /// The entry of a file, if it is in the current piece of the list.
+    pub fn file(&self, file_num: i32) -> Option<&FileEntry> {
+        self.files.get(usize::try_from(file_num).ok()?.checked_sub(self.first_file)?)
+    }
+
+    /// How many files are known so far.
+    pub fn end_of_files(&self) -> usize { self.first_file + self.files.len() }
+
+    /// Whether the job knows of other files than at the last call.
+    pub fn take_new_totals(&mut self) -> bool { std::mem::take(&mut self.totals_changed) }
+
+    /// Whether more files can follow, so that their number and size are not known yet.
+    pub fn list_goes_on(&self) -> bool { self.list_goes_on }
+
+    fn has_one_file(&self) -> bool { self.end_of_files() == 1 && !self.list_goes_on }
+
     #[inline]
     pub fn set_files(&mut self, files: Vec<FileEntry>) -> ResultType<()> {
         if self.files_admitted {
             bail!("file list has already been admitted");
         }
+        self.admit_files(files, &FileListPiece::default())
+    }
+
+    fn admit_files(&mut self, files: Vec<FileEntry>, piece: &FileListPiece) -> ResultType<()> {
         validate_transfer_file_list(&files)?;
-        if self.file_num < 0 || self.file_num as usize > files.len() {
+        let first = usize::try_from(piece.first).map_err(|_| anyhow!("negative number of the first file"))?;
+        let end = first.checked_add(files.len()).filter(|end| i32::try_from(*end).is_ok())
+            .ok_or_else(|| anyhow!("too many files"))?;
+        if matches!(files.as_slice(), [file] if file.name.is_empty()) && (first > 0 || piece.more) {
+            bail!("a file of a folder has no name");
+        }
+        if self.file_num < 0 || (self.file_num as usize) < first || self.file_num as usize > end {
             bail!(
                 "initial file number {} is outside the admitted file list ({} files)",
                 self.file_num,
-                files.len()
+                end
             );
         }
-        self.total_size = checked_file_total_size(&files)?;
+        self.total_size = checked_file_total_size(&files)?.checked_add(piece.size_before)
+            .ok_or_else(|| anyhow!("file-transfer total size overflow"))?;
         self.files = files;
+        self.first_file = first;
+        self.size_before = piece.size_before;
+        self.list_goes_on = piece.more;
         self.files_admitted = true;
         Ok(())
     }
 
-    /// Leaves files out because the receiving system does not allow their names. A send job must not have
-    /// told the receiver about them yet.
-    pub fn refuse_names(&mut self, refused: Vec<(usize, String)>) -> ResultType<()> {
-        if self.role == TransferRole::Receive {
-            self.refused_names = refused.into_iter().collect();
-            return Ok(());
-        }
-        let refused: std::collections::HashMap<_, _> = refused.into_iter().collect();
+    /// The names of the files are checked in this job. Each piece of the list needs that.
+    pub fn check_names(&mut self, sender: PathStyle, receiver: PathStyle) -> ResultType<()> {
+        self.path_styles = Some((sender, receiver));
+        if self.role == TransferRole::Send { self.leave_out_refused_names()?; }
+        Ok(())
+    }
+
+    /// Leaves files out because the receiving system does not allow their names. The receiver must not
+    /// know them yet.
+    fn leave_out_refused_names(&mut self) -> ResultType<()> {
+        let Some((sender, receiver)) = self.path_styles else { return Ok(()) };
+        let refused: std::collections::HashMap<_, _> =
+            path_style::refused_files(&self.files, sender, receiver)?.into_iter().collect();
         for (index, file) in std::mem::take(&mut self.files).into_iter().enumerate() {
             match refused.get(&index) {
                 Some(reason) => self.not_transferred.add(&file.name, reason),
                 None => self.files.push(file),
             }
         }
-        self.total_size = checked_file_total_size(&self.files)?;
-        self.file_num = self.file_num.min(self.files.len() as i32);
+        self.total_size = checked_file_total_size(&self.files)?.checked_add(self.size_before)
+            .ok_or_else(|| anyhow!("file-transfer total size overflow"))?;
+        if !self.list_goes_on { self.file_num = self.file_num.min(self.end_of_files() as i32); }
+        Ok(())
+    }
+
+    fn list_next_piece(&mut self, limits: Limits) -> ResultType<()> {
+        let mut walk = self.walk.take().ok_or_else(|| anyhow!("the folder is not being listed"))?;
+        let piece = ListedPiece::read(&mut walk, limits);
+        self.take_listed_piece(walk, piece?)
+    }
+
+    fn take_listed_piece(&mut self, walk: Walk, piece: ListedPiece) -> ResultType<()> {
+        self.first_file = self.end_of_files();
+        self.size_before = self.total_size;
+        self.files = piece.files;
+        self.empty_dirs = piece.empty_dirs;
+        self.not_transferred.append(piece.not_sent);
+        self.list_goes_on = piece.more;
+        self.totals_changed = true;
+        self.walk = if self.list_goes_on { Some(walk) } else { None };
+        if i32::try_from(self.end_of_files()).is_err() { bail!("too many files"); }
+        self.total_size = checked_file_total_size(&self.files)?.checked_add(self.size_before)
+            .ok_or_else(|| anyhow!("file-transfer total size overflow"))?;
+        self.leave_out_refused_names()
+    }
+
+    /// The next piece of the list, when all files of the current one are sent.
+    pub async fn next_list(&mut self) -> ResultType<Option<FileDirectory>> {
+        if self.role != TransferRole::Send || !self.list_goes_on || self.resume_preparing
+            || usize::try_from(self.file_num).ok() != Some(self.end_of_files()) {
+            return Ok(None);
+        }
+        let mut walk = self.walk.take().ok_or_else(|| anyhow!("the folder is not being listed"))?;
+        let (walk, piece) = tokio::task::spawn_blocking(move || {
+            let piece = ListedPiece::read(&mut walk, Limits::next_piece());
+            (walk, piece)
+        }).await?;
+        self.take_listed_piece(walk, piece?)?;
+        Ok(Some(self.list_for_receiver()))
+    }
+
+    /// The current piece of the list as the receiver has to get it.
+    pub fn list_for_receiver(&mut self) -> FileDirectory {
+        let mut entries = self.files.clone();
+        let mut empty_dirs = std::mem::take(&mut self.empty_dirs);
+        if self.path_styles == Some((PathStyle::Windows, PathStyle::Unix)) {
+            transform_windows_path(&mut entries);
+            for name in &mut empty_dirs { *name = name.replace('\\', "/"); }
+        }
+        FileDirectory {
+            id: self.id,
+            path: get_string(&self.path),
+            entries,
+            piece: self.in_pieces.then(|| FileListPiece {
+                first: self.first_file as i32,
+                size_before: self.size_before,
+                more: self.list_goes_on,
+                empty_dirs,
+                ..Default::default()
+            }).into(),
+            ..Default::default()
+        }
+    }
+
+    /// Takes the list of the files that will come, or its next piece. This completes the file before it.
+    pub async fn take_list(&mut self, files: Vec<FileEntry>, piece: Option<FileListPiece>) -> ResultType<()> {
+        if self.role != TransferRole::Receive { bail!("a send job takes no file list"); }
+        let piece = piece.unwrap_or_default();
+        if self.files_admitted {
+            if !self.list_goes_on { bail!("file list has already been admitted"); }
+            if self.resume_preparing { bail!("previous resume preparation did not complete"); }
+            if self.data_stream.is_some() || self.receive_failed {
+                self.finish_current_write_file().await?;
+                self.file_num += 1;
+                self.set_file_confirmed(false);
+                self.set_file_is_waiting(false);
+            }
+            if usize::try_from(self.file_num).ok() != Some(self.end_of_files())
+                || usize::try_from(piece.first).ok() != Some(self.end_of_files()) || piece.size_before != self.total_size {
+                bail!("the file list goes on before its files have arrived");
+            }
+        }
+        self.refused_names.clear();
+        let resumes = !self.files_admitted;
+        self.admit_files(files, &piece)?;
+        if resumes {
+            let before = self.files.iter().take(self.file_num as usize - self.first_file);
+            self.finished_size = self.size_before + before.map(|file| file.size).sum::<u64>();
+        }
+        if let Some((sender, receiver)) = self.path_styles {
+            self.refused_names = path_style::refused_files(&self.files, sender, receiver)?.into_iter().collect();
+        }
+        self.create_empty_directories(piece.empty_dirs).await
+    }
+
+    async fn create_empty_directories(&mut self, names: Vec<String>) -> ResultType<()> {
+        if names.is_empty() { return Ok(()); }
+        let mut wanted = Vec::new();
+        for name in names {
+            // The folder itself can be the empty one.
+            if !name.is_empty() {
+                validate_listed_name(&name)?;
+                let refusal = self.path_styles.and_then(|(sender, receiver)| path_style::refusal(&name, sender, receiver));
+                if let Some(reason) = refusal {
+                    self.not_transferred.add(&name, &reason);
+                    continue;
+                }
+            }
+            wanted.push(name);
+        }
+        let base = self.path.clone();
+        let failed = tokio::task::spawn_blocking(move || {
+            wanted.into_iter().filter_map(|name| match Folder::open(&base, Path::new(&name), true) {
+                Ok(_) => None,
+                Err(error) => Some((name, crate::anyhow::Error::from(error))),
+            }).collect::<Vec<_>>()
+        }).await?;
+        for (name, error) in failed {
+            if concerns_all_files(&error) { return Err(error); }
+            self.not_transferred.add(&name, &explain(&error, Task::Write));
+        }
         Ok(())
     }
 
@@ -2557,9 +2750,7 @@ impl TransferJob {
         if self.role != TransferRole::Receive {
             bail!("cannot admit an incoming digest into a send job");
         }
-        let file = usize::try_from(digest.file_num)
-            .ok()
-            .and_then(|index| self.files.get(index))
+        let file = self.file(digest.file_num)
             .ok_or_else(|| anyhow!("invalid digest file number {}", digest.file_num))?;
         if size != file.size {
             bail!(
@@ -2631,10 +2822,9 @@ impl TransferJob {
 
     /// Where the current file goes.
     fn target(&self) -> ResultType<Target> {
-        let entry = usize::try_from(self.file_num).ok().and_then(|index| self.files.get(index))
-            .ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
+        let entry = self.file(self.file_num).ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
+        if let Some(reason) = self.refused_names.get(&(self.file_num as usize - self.first_file)) { bail!("{reason}"); }
         validate_file_name_no_traversal(&entry.name)?;
-        if let Some(reason) = self.refused_names.get(&(self.file_num as usize)) { bail!("{reason}"); }
         Ok(Target { base: self.path.clone(), name: entry.name.clone() })
     }
 
@@ -2660,16 +2850,16 @@ impl TransferJob {
 
     /// Goes on without the current file, unless it is the only one or the others would fail, too.
     fn give_up_received_file(&mut self, error: crate::anyhow::Error) -> ResultType<()> {
-        if self.files.len() < 2 || self.is_cancelled() || concerns_all_files(&error) { return Err(error); }
+        if self.has_one_file() || self.is_cancelled() || concerns_all_files(&error) { return Err(error); }
         let mut reason = explain(&error, Task::Write);
         if let Err(error) = self.retire_current_file_state() {
             reason.push_str(&format!("; the incomplete file could not be removed: {}", explain(&error, Task::Write)));
         }
         self.resume_preparing = false;
         self.receive_failed = true;
-        let name = self.files.get(self.file_num as usize).map_or("", |file| file.name.as_str());
+        let name = self.file(self.file_num).map(|file| file.name.clone()).unwrap_or_default();
         log::warn!("cannot receive {name}: {reason}");
-        self.not_transferred.add(name, &reason);
+        self.not_transferred.add(&name, &reason);
         Ok(())
     }
 
@@ -2695,7 +2885,7 @@ impl TransferJob {
             self.not_transferred.add("", reason);
             return Ok(());
         }
-        if file_num as usize >= self.files.len() { bail!("Wrong file number"); }
+        if self.file(file_num).is_none() { bail!("Wrong file number"); }
         if file_num != self.file_num {
             if self.file_num.checked_add(1) != Some(file_num) {
                 bail!("unexpected file transition from {} to {file_num}", self.file_num);
@@ -2704,7 +2894,11 @@ impl TransferJob {
             self.file_num = file_num;
         }
         self.retire_current_file_state()?;
-        self.not_transferred.add(&self.files[file_num as usize].name, reason);
+        // Without a reason, the file has disappeared since it was listed. Then there is nothing to tell.
+        if let Some(file) = self.file(file_num).filter(|_| !reason.is_empty()) {
+            let name = file.name.clone();
+            self.not_transferred.add(&name, reason);
+        }
         self.leave_received_file();
         Ok(())
     }
@@ -2714,10 +2908,8 @@ impl TransferJob {
             self.receive_failed = false;
             return Ok(());
         }
-        if self.file_num < 0 || self.file_num as usize >= self.files.len() {
-            bail!("invalid active write file number {}", self.file_num);
-        }
-        let entry = &self.files[self.file_num as usize];
+        let entry = self.file(self.file_num)
+            .ok_or_else(|| anyhow!("invalid active write file number {}", self.file_num))?;
         if self.receive_file_offset != entry.size {
             bail!(
                 "received file {} has {} bytes, expected {}",
@@ -2780,11 +2972,11 @@ impl TransferJob {
                     self.file_num
                 );
             }
-            if done_file_num as usize != self.files.len() {
+            if done_file_num as usize != self.end_of_files() || self.list_goes_on {
                 bail!(
                     "terminal file number {} does not complete the admitted list of {} files",
                     done_file_num,
-                    self.files.len()
+                    self.end_of_files()
                 );
             }
             self.finish_current_write_file().await?;
@@ -2793,13 +2985,14 @@ impl TransferJob {
         }
 
         if self.file_num < 0
-            || self.file_num as usize != self.files.len()
+            || self.file_num as usize != self.end_of_files()
+            || self.list_goes_on
             || done_file_num != self.file_num
         {
             bail!(
                 "write job is incomplete at file {} of {} (terminal file {})",
                 self.file_num,
-                self.files.len(),
+                self.end_of_files(),
                 done_file_num
             );
         }
@@ -2849,10 +3042,10 @@ impl TransferJob {
             let finished_size: u64 = self
                 .files
                 .iter()
-                .take(self.file_num as usize)
+                .take((self.file_num as usize).saturating_sub(self.first_file))
                 .map(|file| file.size)
                 .sum();
-            self.finished_size = finished_size;
+            self.finished_size = self.size_before + finished_size;
         }
     }
 
@@ -2866,9 +3059,7 @@ impl TransferJob {
         if block.id != self.id {
             bail!("Wrong id");
         }
-        if block.file_num < 0 || block.file_num as usize >= self.files.len() {
-            bail!("Wrong file number");
-        }
+        let expected_size = self.file(block.file_num).ok_or_else(|| anyhow!("Wrong file number"))?.size;
         if block.file_num != self.file_num {
             let expected = self
                 .file_num
@@ -2891,7 +3082,6 @@ impl TransferJob {
         let receive_file_offset = receive_file_offset
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| anyhow!("received file byte counter overflow"))?;
-        let expected_size = self.files[block.file_num as usize].size;
         if receive_file_offset > expected_size {
             bail!(
                 "received file {} exceeds declared size {}",
@@ -3031,13 +3221,12 @@ impl TransferJob {
             bail!("cannot initialize a send source for a receive job");
         }
         if let Some(content) = &self.send_resume_content { content.ensure_active()?; }
-        let file_num = self.file_num as usize;
-        if file_num >= self.files.len() {
+        let Some(entry) = self.file(self.file_num) else {
             self.data_stream.take();
             return Ok(true);
-        }
+        };
         if self.data_stream.is_none() {
-            let path = Self::join(&self.path, &self.files[file_num].name);
+            let path = Self::join(&self.path, &entry.name);
             let file = Self::open_send_file(path).await?;
             self.data_stream = Some(file);
             self.send_file_offset = 0;
@@ -3050,8 +3239,7 @@ impl TransferJob {
     /// Get current file's digest (last_modified, file_size) for overwrite detection.
     async fn get_current_digest(&self) -> ResultType<(u64, u64)> {
         let entry = self
-            .files
-            .get(self.file_num as usize)
+            .file(self.file_num)
             .ok_or_else(|| anyhow!("invalid digest file number {}", self.file_num))?;
         let meta = self
             .data_stream
@@ -3120,20 +3308,21 @@ impl TransferJob {
             }
         }
 
-        let file_num = self.file_num as usize;
-        if file_num >= self.files.len() {
+        let file_num = self.file_num;
+        let Some(entry) = self.file(file_num) else {
             self.data_stream.take();
             return Ok(None);
-        }
-        let name = if self.files.len() == 1 && self.files[file_num].name.is_empty() {
+        };
+        let name = if entry.name.is_empty() {
             self.path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("")
         } else {
-            &self.files[file_num].name
+            &entry.name
         };
-        let expected_size = self.files[file_num].size;
+        let is_compressed = is_compressed_file(name);
+        let expected_size = entry.size;
         let remaining = expected_size
             .checked_sub(self.send_file_offset)
             .ok_or_else(|| anyhow!("send position exceeds declared file size"))?;
@@ -3192,7 +3381,7 @@ impl TransferJob {
                 .finished_size
                 .checked_add(offset as u64)
                 .ok_or_else(|| anyhow!("finished byte counter overflow"))?;
-            if !is_compressed_file(name) {
+            if !is_compressed {
                 let tmp = compress(&buf)?;
                 if tmp.len() < buf.len() {
                     buf = tmp;
@@ -3218,8 +3407,8 @@ impl TransferJob {
 
     /// After an error of the current file, goes on with the next one if there are several.
     pub fn skip_sent_file(&mut self) -> bool {
-        if self.role != TransferRole::Send || self.resume_preparing || self.files.len() < 2
-            || self.file_num as usize >= self.files.len() {
+        if self.role != TransferRole::Send || self.resume_preparing || self.has_one_file()
+            || self.file(self.file_num).is_none() {
             return false;
         }
         self.data_stream = None;
@@ -3310,7 +3499,7 @@ impl TransferJob {
     /// Indicating whether the whole task is skipped
     #[inline]
     pub fn job_skipped(&self) -> bool {
-        self.file_skipped() && self.files.len() == 1
+        self.file_skipped() && self.has_one_file()
     }
 
     /// Check whether the job is completed after `read` returns `None`
@@ -3351,10 +3540,8 @@ impl TransferJob {
         offset: u64,
         expected_prefix: Option<[u8; 32]>,
     ) -> ResultType<[u8; 32]> {
-        if file_num >= self.files.len() {
-            bail!("confirmation file number {} is out of range", file_num);
-        }
-        let entry = &self.files[file_num];
+        let entry = i32::try_from(file_num).ok().and_then(|file_num| self.file(file_num))
+            .ok_or_else(|| anyhow!("confirmation file number {} is out of range", file_num))?;
         if offset > entry.size {
             bail!(
                 "confirmed offset {} exceeds declared file size {}",
@@ -3511,7 +3698,7 @@ impl TransferJob {
                 self.file_num()
             );
         }
-        if file_num < 0 || self.files.get(file_num as usize).is_none() {
+        if self.file(file_num).is_none() {
             bail!("confirmation file number {} is out of range", file_num);
         }
         if self.file_confirmed() {
@@ -3563,13 +3750,20 @@ impl TransferJob {
         Ok(())
     }
 
+    /// Where a later attempt has to start. The sender learns that a file has arrived only from the answer to
+    /// the next one. What arrived nevertheless is recognized then.
+    fn file_to_resume(&self) -> i32 {
+        let is_known = self.role == TransferRole::Receive || self.file_confirmed || !self.enable_overwrite_detection;
+        if is_known { self.file_num } else { (self.file_num - 1).max(0) }
+    }
+
     #[inline]
     pub fn gen_meta(&self) -> TransferJobMeta {
         TransferJobMeta {
             id: self.id,
             remote: self.remote.to_string(),
             to: self.path.to_string_lossy().into_owned(),
-            file_num: self.file_num,
+            file_num: self.file_to_resume(),
             show_hidden: self.show_hidden,
             is_remote: self.is_remote,
         }
@@ -3630,20 +3824,15 @@ pub fn new_send_confirm(r: FileTransferSendConfirmRequest) -> Message {
 }
 
 #[inline]
-pub fn new_receive(
-    id: i32,
-    path: String,
-    file_num: i32,
-    files: Vec<FileEntry>,
-    total_size: u64,
-) -> Message {
+pub fn new_receive(id: i32, path: String, file_num: i32, list: FileDirectory, total_size: u64) -> Message {
     let mut action = FileAction::new();
     action.set_receive(FileTransferReceiveRequest {
         id,
         path,
-        files,
+        files: list.entries,
         file_num,
         total_size,
+        piece: list.piece,
         ..Default::default()
     });
     let mut msg_out = Message::new();
@@ -3668,6 +3857,7 @@ pub fn new_send(
         include_hidden,
         file_num,
         file_type: t.into(),
+        pieces: true,
         ..Default::default()
     });
     let mut msg_out = Message::new();
@@ -3705,6 +3895,23 @@ pub fn get_job_immutable(id: i32, jobs: &[TransferJob]) -> Option<&TransferJob> 
     jobs.iter().find(|x| x.id() == id)
 }
 
+/// Why the sender leaves out a file of a folder. A file that has disappeared since it was listed needs no
+/// reason: the copy is like the folder without it.
+pub fn explain_skipped(error: &crate::anyhow::Error) -> String {
+    match error.downcast_ref::<std::io::Error>() {
+        Some(gone) if gone.kind() == std::io::ErrorKind::NotFound => String::new(),
+        _ => explain(error, Task::Read),
+    }
+}
+
+pub fn new_list(list: FileDirectory) -> Message {
+    let mut response = FileResponse::new();
+    response.set_dir(list);
+    let mut message = Message::new();
+    message.set_file_response(response);
+    message
+}
+
 pub async fn handle_read_jobs(
     jobs: &mut Vec<TransferJob>,
     stream: &mut crate::Stream,
@@ -3718,18 +3925,28 @@ pub async fn handle_read_jobs(
         let receipt = stream.send_with_receipt(&new_file_error(job.id(), not_sent, -1)).await?;
         return Ok((String::new(), Some(receipt)));
     }
-    match job.init_data_stream(stream).await {
+    let started = match job.next_list().await {
+        Ok(Some(list)) => {
+            let receipt = stream.send_with_receipt(&new_list(list)).await?;
+            jobs[index..].rotate_left(1);
+            return Ok((String::new(), Some(receipt)));
+        }
+        Ok(None) => job.init_data_stream(stream).await,
+        Err(error) => Err(error),
+    };
+    match started {
         Ok(Some(receipt)) => {
             jobs[index..].rotate_left(1);
             return Ok((String::new(), Some(receipt)));
         }
         Ok(None) => {}
         Err(err) => {
+            let reason = explain_skipped(&err);
             let err = explain(&err, Task::Read);
             let id = job.id();
             let file_num = job.file_num();
             if job.skip_sent_file() {
-                let receipt = stream.send_with_receipt(&new_file_error(id, err, file_num)).await?;
+                let receipt = stream.send_with_receipt(&new_file_error(id, reason, file_num)).await?;
                 jobs[index..].rotate_left(1);
                 return Ok((String::new(), Some(receipt)));
             }
@@ -3744,10 +3961,10 @@ pub async fn handle_read_jobs(
 
     let (job_log, message, finished) = match job.read().await {
         Err(err) => {
-            let err = explain(&err, Task::Read);
+            let (reason, err) = (explain_skipped(&err), explain(&err, Task::Read));
             let (id, file_num) = (job.id(), job.file_num());
             if job.skip_sent_file() {
-                (String::new(), Some(new_file_error(id, err, file_num)), false)
+                (String::new(), Some(new_file_error(id, reason, file_num)), false)
             } else {
                 (serialize_transfer_job(job, false, false, &err),
                     Some(new_error(id, err, file_num)), true)
@@ -6111,9 +6328,8 @@ mod tests {
         assert_eq!(read_dir(&tmp.path, false).unwrap().entries.len(), 10_101);
         let files = get_recursive_files(&get_string(&tmp.path), false).unwrap();
         assert_eq!(files.len(), 10_101);
-        let mut size = ListSize { used: 0, limit: 10_100 * 45 };
-        let error = Tree::read(&tmp.path, false, true, &mut size).err().unwrap();
-        assert_err_contains(error, "choose a smaller folder");
+        let mut walk = Walk::new(&tmp.path, false, true).unwrap();
+        assert_err_contains(walk.files(Limits::of_size(10_000 * 44), |_| {}).unwrap_err(), "choose a smaller folder");
         let mut job = TransferJob::new_write(5, JobType::Generic, String::new(), tmp.join("other"), 0, false, false, true);
         job.set_files(files).unwrap();
         std::fs::remove_file(deep.join("file")).unwrap();
@@ -6140,13 +6356,12 @@ mod tests {
         let tmp = TestTempDir::new("rustdesk_listing_swap");
         for name in ["item/inner", "outside"] { std::fs::create_dir_all(tmp.join(name)).unwrap(); }
         std::fs::write(tmp.join("outside/secret"), b"").unwrap();
-        let mut size = ListSize::default();
         let opened = Directory::open(&tmp.join("item")).unwrap();
-        assert_eq!(opened.list(Path::new(""), true, &mut size, None).unwrap().len(), 1);
+        assert_eq!(opened.names().unwrap().len(), 1);
         std::fs::rename(tmp.join("item"), tmp.join("moved")).unwrap();
         std::os::unix::fs::symlink("outside", tmp.join("item")).unwrap();
         #[cfg(target_os = "linux")]
-        assert_eq!(opened.list(Path::new(""), true, &mut size, None).unwrap()[0].name, "inner");
+        assert_eq!(opened.names().unwrap()[0].0, "inner");
         std::fs::remove_dir(tmp.join("moved/inner")).unwrap();
         std::os::unix::fs::symlink("../outside", tmp.join("moved/inner")).unwrap();
         assert!(Directory::open(&tmp.join("moved")).unwrap().open_child("inner").is_err());
@@ -6178,7 +6393,7 @@ mod tests {
                 Ok(None) => return receiver.finalize_write(sender.file_num()).await,
                 Err(error) => {
                     if !sender.skip_sent_file() { return Err(error); }
-                    receiver.skip_received_file(file_num, &explain(&error, Task::Read)).await?;
+                    receiver.skip_received_file(file_num, &explain_skipped(&error)).await?;
                 }
             }
         }
@@ -6191,7 +6406,7 @@ mod tests {
 
         let tmp = TestTempDir::new("rustdesk_partial_folder");
         std::fs::create_dir_all(tmp.join("from/sub")).unwrap();
-        for name in ["1 good", "2 unreadable", "3 shorter", "4 longer", "5 gone", "6 directory", "7 name", "sub/8 good", "9 last"] {
+        for name in ["1 good", "2 unreadable", "3 shorter", "4 longer", "5 gone", "6 directory", "7 na:me", "sub/8 good", "9 last"] {
             std::fs::write(tmp.join("from").join(name), b"abcdef").unwrap();
         }
         let _socket = std::os::unix::net::UnixDatagram::bind(tmp.join("from/socket")).unwrap();
@@ -6205,12 +6420,17 @@ mod tests {
         std::fs::remove_file(tmp.join("from/5 gone")).unwrap();
         let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, false, false, true)
             .with_files(sender.files().clone()).unwrap();
-        receiver.refuse_names(vec![(index(&receiver, "7 name"), "it is not allowed here".to_owned())]).unwrap();
+        // A name that stops nothing but its own file.
+        receiver.check_names(PathStyle::Unix, PathStyle::Windows).unwrap();
+        receiver.refused_names = path_style::refused_files(&receiver.files, PathStyle::Unix, PathStyle::Windows).unwrap()
+            .into_iter().collect();
         let result = transfer(&mut sender, &mut receiver).await.unwrap_err().to_string();
         for part in ["socket: it is a device", "2 unreadable: no permission to read this", "3 shorter: it became shorter",
-            "5 gone: it no longer exists", "6 directory: a directory has the name", "7 name: it is not allowed here"] {
+            "6 directory: a directory has the name", "7 na:me: \"7 na:me\" is not a valid file name on Windows"] {
             assert!(result.contains(part), "{result}");
         }
+        // Without it, the folder is the same now.
+        assert!(!result.contains("5 gone"), "{result}");
         for name in ["1 good", "4 longer", "sub/8 good", "9 last"] {
             assert_eq!(std::fs::read(tmp.join("to").join(name)).unwrap(), b"abcdef", "{name}");
         }
@@ -6222,6 +6442,156 @@ mod tests {
         assert!(sender.init_data_stream_for_cm().await.is_err() && !sender.skip_sent_file());
         let mut receiver = receive_job(&tmp.path, &[("to", 6)]);
         assert!(receiver.inspect_receive_digest(&receive_digest(0, 6), false).await.is_err());
+    }
+
+    /// Both sides as they are after a list has been exchanged.
+    #[cfg(unix)]
+    async fn start_in_pieces(from: &Path, to: &Path, file_num: i32, files: usize) -> (TransferJob, TransferJob) {
+        let mut sender = TransferJob::new_read_in_pieces(9, JobType::Generic, String::new(), from.to_owned(), file_num,
+            true, false, true, None).unwrap();
+        // Smaller pieces than the usual ones.
+        sender.walk = Some(Walk::new(from, true, true).unwrap());
+        (sender.files, sender.first_file, sender.size_before, sender.total_size) = (Vec::new(), 0, 0, 0);
+        (sender.not_transferred, sender.list_goes_on) = (NotTransferred::default(), true);
+        while sender.list_goes_on && sender.end_of_files() <= file_num as usize {
+            sender.list_next_piece(Limits::for_test(files)).unwrap();
+        }
+        let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), to.to_owned(), file_num, true,
+            false, true);
+        let list = sender.list_for_receiver();
+        receiver.take_list(list.entries, list.piece.into_option()).await.unwrap();
+        (sender, receiver)
+    }
+
+    /// Like `transfer`, with a new piece whenever one is due. Returns the largest piece.
+    #[cfg(unix)]
+    async fn transfer_in_pieces(sender: &mut TransferJob, receiver: &mut TransferJob, files: usize, stop_at: i32,
+        mut before_list: impl FnMut()) -> ResultType<usize> {
+        let mut largest = sender.files.len();
+        while sender.file_num() != stop_at {
+            if sender.list_goes_on && sender.file_num() as usize == sender.end_of_files() {
+                before_list();
+                sender.list_next_piece(Limits::for_test(files))?;
+                let list = sender.list_for_receiver();
+                largest = largest.max(list.entries.len());
+                receiver.take_list(list.entries, list.piece.into_option()).await?;
+                continue;
+            }
+            let file_num = sender.file_num();
+            let step = match sender.init_data_stream_for_cm().await {
+                Ok(Some((last_modified, file_size))) => {
+                    let digest = FileTransferDigest { id: 9, file_num, last_modified, file_size, ..Default::default() };
+                    receiver.inspect_receive_digest(&digest, false).await?;
+                    sender.confirm(&receiver.confirm_with_offset(file_num, 0).await?).await?;
+                    continue;
+                }
+                Ok(None) => sender.read().await,
+                Err(error) => Err(error),
+            };
+            match step {
+                Ok(Some(block)) => receiver.write(block).await?,
+                Ok(None) => break,
+                Err(error) => {
+                    assert!(sender.skip_sent_file());
+                    receiver.skip_received_file(file_num, &explain_skipped(&error)).await?;
+                }
+            }
+        }
+        Ok(largest)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_a_folder_in_pieces() {
+        let tmp = TestTempDir::new("rustdesk_pieces");
+        let (from, to) = (tmp.join("from"), tmp.join("to"));
+        for name in ["a/empty/deeper", "b", "y", "z"] { std::fs::create_dir_all(from.join(name)).unwrap(); }
+        for index in 0..23 { std::fs::write(from.join(format!("b/{index:02}")), vec![b'x'; index]).unwrap(); }
+        std::fs::write(from.join("c"), b"last").unwrap();
+        let (mut sender, mut receiver) = start_in_pieces(&from, &to, 0, 5).await;
+        assert!(receiver.list_goes_on() && receiver.end_of_files() == 5);
+        assert!(to.join("a/empty/deeper").is_dir() && !to.join("z").exists());
+        // The list goes on only when its files are here, and at the right place.
+        for first in [0, 5, 6] {
+            let piece = FileListPiece { first, size_before: receiver.total_size(), ..Default::default() };
+            assert!(receiver.take_list(Vec::new(), Some(piece)).await.is_err(), "{first}");
+        }
+        assert!(receiver.finalize_write(5).await.is_err());
+        let mut lists = 0;
+        let largest = transfer_in_pieces(&mut sender, &mut receiver, 5, -1, || {
+            lists += 1;
+            if lists == 1 {
+                // A file and a directory disappear and two files appear while the folder is copied. One of them is in a
+                // place that has been listed already.
+                std::fs::remove_file(from.join("b/11")).unwrap();
+                std::fs::remove_dir(from.join("z")).unwrap();
+                std::fs::write(from.join("a/late"), b"").unwrap();
+                std::fs::write(from.join("y/new"), b"new").unwrap();
+            }
+        }).await.unwrap();
+        assert_eq!((largest, sender.file_num(), receiver.end_of_files()), (5, 24, 24));
+        receiver.finalize_write(24).await.unwrap();
+        assert!(!receiver.list_goes_on() && receiver.finished_size() == receiver.total_size());
+        for index in (0..23).filter(|index| *index != 11) {
+            assert_eq!(std::fs::read(to.join(format!("b/{index:02}"))).unwrap().len(), index);
+        }
+        assert_eq!((std::fs::read(to.join("c")).unwrap(), std::fs::read(to.join("y/new")).unwrap()), (b"last".to_vec(), b"new".to_vec()));
+        assert!(!to.join("z").exists() && !to.join("a/late").exists());
+        assert_eq!(std::fs::read_dir(to.join("b")).unwrap().count(), 22);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_goes_on_in_the_piece_in_which_it_stopped() {
+        let tmp = TestTempDir::new("rustdesk_pieces_resume");
+        let (from, to) = (tmp.join("from"), tmp.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        for index in 0..20 { std::fs::write(from.join(format!("{index:02}")), vec![b'x'; index]).unwrap(); }
+        for stop_at in [0, 3, 7, 14, 15, 20] {
+            let (mut sender, mut receiver) = start_in_pieces(&from, &to, 0, 7).await;
+            transfer_in_pieces(&mut sender, &mut receiver, 7, stop_at, || {}).await.unwrap();
+            // The last file has been sent, but nobody knows whether it has arrived.
+            let start = sender.gen_meta().file_num;
+            assert_eq!(start, (stop_at - 1).max(0));
+            drop((sender, receiver));
+            let (mut sender, mut receiver) = start_in_pieces(&from, &to, start, 7).await;
+            let before = (0..start as u64).sum::<u64>();
+            assert_eq!((receiver.file_num(), receiver.finished_size()), (start, before));
+            transfer_in_pieces(&mut sender, &mut receiver, 7, -1, || {}).await.unwrap();
+            receiver.finalize_write(20).await.unwrap();
+            assert_eq!((receiver.finished_size(), receiver.total_size()), (190, 190));
+            for index in 0..20 { assert_eq!(std::fs::read(to.join(format!("{index:02}"))).unwrap().len(), index); }
+            std::fs::remove_dir_all(&to).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_list_refuses_what_leaves_the_folder() {
+        let tmp = TestTempDir::new("rustdesk_pieces_hostile");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        let entry = |name: &str| FileEntry { name: name.to_owned(), ..Default::default() };
+        let job = || TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, false, false, true);
+        for name in ["../a", "/a", "a/../../b", "", "a\0"] {
+            assert!(job().take_list(vec![entry(name), entry("b")], None).await.is_err(), "{name:?}");
+            if name.is_empty() { continue; }
+            let piece = FileListPiece { empty_dirs: vec![name.to_owned()], ..Default::default() };
+            assert!(job().take_list(vec![entry("b")], Some(piece)).await.is_err(), "{name:?}");
+        }
+        // Only a list with nothing else can have a file without a name, and numbers have to fit.
+        for (first, more) in [(0, true), (1, false), (-1, false), (i32::MAX, false)] {
+            let mut job = job();
+            job.file_num = first.max(0);
+            let piece = FileListPiece { first, more, ..Default::default() };
+            assert!(job.take_list(vec![entry("")], Some(piece)).await.is_err(), "{first} {more}");
+        }
+        assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 0);
+
+        // An empty folder arrives as one.
+        let mut job = job();
+        let piece = FileListPiece { empty_dirs: vec![String::new()], ..Default::default() };
+        job.take_list(Vec::new(), Some(piece)).await.unwrap();
+        job.finalize_write(0).await.unwrap();
+        assert!(tmp.join("to").is_dir());
     }
 
     #[cfg(unix)]
@@ -8380,7 +8750,7 @@ mod tests {
 
         let err = new_write_job(1, downloads, "../traversal_proof.txt")
             .expect_err("relative path traversal must be rejected");
-        assert_err_contains(err, "path traversal");
+        assert_err_contains(err, "outside of the folder");
         assert!(!tmp_root.join("traversal_proof.txt").exists());
     }
 
@@ -8393,7 +8763,7 @@ mod tests {
 
         let err = new_write_job(2, downloads, &absolute_target.to_string_lossy())
             .expect_err("absolute path must be rejected");
-        assert_err_contains(err, "absolute path");
+        assert_err_contains(err, "outside of the folder");
         assert!(!absolute_target.exists());
     }
 
@@ -8418,7 +8788,7 @@ mod tests {
         let err = job
             .set_files(vec![new_file_entry("bad\0name.txt")])
             .expect_err("null byte in file name must be rejected");
-        assert_err_contains(err, "null bytes");
+        assert_err_contains(err, "outside of the folder");
     }
 
     #[test]
@@ -8430,7 +8800,7 @@ mod tests {
                 new_file_entry("../../escape.txt"),
             ])
             .expect_err("any traversal entry must reject the full file list");
-        assert_err_contains(err, "path traversal");
+        assert_err_contains(err, "outside of the folder");
     }
 
     #[cfg(windows)]

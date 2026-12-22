@@ -2156,6 +2156,34 @@ pub struct CmFileDirectory {
     pub id: i32,
     pub path: String,
     pub entries: Vec<CmFileEntry>,
+    pub piece: Option<CmFileListPiece>,
+}
+
+/// The same as `FileListPiece` in the session protocol.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmFileListPiece {
+    pub first: i32,
+    pub size_before: u64,
+    pub more: bool,
+    pub empty_dirs: Vec<String>,
+}
+
+impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
+    fn from(piece: hbb_common::message_proto::FileListPiece) -> Self {
+        Self { first: piece.first, size_before: piece.size_before, more: piece.more, empty_dirs: piece.empty_dirs }
+    }
+}
+
+impl From<CmFileListPiece> for hbb_common::message_proto::FileListPiece {
+    fn from(piece: CmFileListPiece) -> Self {
+        Self {
+            first: piece.first,
+            size_before: piece.size_before,
+            more: piece.more,
+            empty_dirs: piece.empty_dirs,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
@@ -2242,6 +2270,12 @@ pub enum CmFileResponseKind {
         result: Result<(), String>,
     },
     ReadJobInit {
+        id: i32,
+        generation: u64,
+        result: Result<CmFileDirectory, String>,
+    },
+    /// The next piece of the list of a read job.
+    ReadList {
         id: i32,
         generation: u64,
         result: Result<CmFileDirectory, String>,
@@ -2354,8 +2388,17 @@ pub enum FS {
         id: i32,
         file_num: i32,
         files: Vec<CmReceiveFile>,
+        piece: Option<CmFileListPiece>,
         overwrite_detection: bool,
         total_size: u64,
+        conn_id: i32,
+        generation: u64,
+    },
+    /// The next piece of the list of a write job.
+    WriteList {
+        id: i32,
+        files: Vec<CmReceiveFile>,
+        piece: Option<CmFileListPiece>,
         conn_id: i32,
         generation: u64,
     },
@@ -2426,6 +2469,8 @@ pub enum FS {
         include_hidden: bool,
         conn_id: i32,
         overwrite_detection: bool,
+        // The viewer takes the list in pieces.
+        pieces: bool,
         generation: u64,
     },
     CancelRead {
@@ -2444,6 +2489,8 @@ pub enum FS {
         path: String,
         id: i32,
         include_hidden: bool,
+        // Only the first piece is wanted.
+        piece: bool,
         conn_id: i32,
         request_id: u64,
     },

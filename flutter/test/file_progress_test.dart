@@ -415,6 +415,31 @@ void main() {
     }
   });
 
+  test('totals are shown as open while more files are found', () {
+    final h = _ProgressHarness();
+    void summary(int files, int bytes, Object? more) =>
+        h.controller.updateFolderFiles({
+          'info': jsonEncode({
+            'id': 7,
+            'num_entries': files,
+            'total_size': bytes,
+            'more': more
+          })
+        }, h.session);
+    h.job.state = JobState.inProgress;
+    summary(10000, 4096, true);
+    expect(h.job.percent, 0);
+    expect(h.job.percentText, isEmpty);
+    expect(h.job.getStatus(), contains('/10000+ files'));
+    expect(h.job.getStatus(), endsWith('+'));
+    summary(10050, 40, 'yes');
+    expect(h.job.fileCount, 10000);
+    summary(10050, 40, false);
+    expect(h.job.percentText, '50%');
+    expect(h.job.getStatus(), contains('/10050 files'));
+    expect(h.job.getStatus(), isNot(contains('+')));
+  });
+
   test('folder summary refuses malformed shapes and oversized input', () {
     final h = _ProgressHarness();
     h.job.fileCount = 2;

@@ -4075,6 +4075,9 @@ run_focused_rust_tests() {
                 fs::receive::tests::nothing_that_has_the_name_of_the_part_is_written_or_removed
                 fs::receive::tests::old_parts_disappear_and_other_files_stay
                 fs::receive::tests::whatever_the_directory_allows_is_enough
+                fs::tests::receive_a_folder_in_pieces
+                fs::tests::receive_goes_on_in_the_piece_in_which_it_stopped
+                fs::tests::receive_list_refuses_what_leaves_the_folder
                 fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output
                 fs::tests::receive_done_needs_the_whole_admitted_list
                 fs::tests::receive_file_list_replacement_cannot_authorize_early_done

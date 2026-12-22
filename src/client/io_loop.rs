@@ -1675,6 +1675,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                         break;
                                     }
                                 }
+                                for job in &mut self.read_jobs {
+                                    if job.take_new_totals() { Self::show_totals(&self.handler, job); }
+                                }
                                 self.update_jobs_status();
                             } else {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
@@ -2174,7 +2177,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if is_remote {
                     log::debug!("New job {}, write to {} from remote {}", id, to, path);
                     let to = PathBuf::from(&to);
-                    let job = fs::TransferJob::new_write(
+                    let mut job = fs::TransferJob::new_write(
                         id,
                         r#type,
                         path.clone(),
@@ -2184,57 +2187,19 @@ impl<T: InvokeUiSession> Remote<T> {
                         is_remote,
                         od,
                     );
+                    self.check_received_names(&mut job);
                     let message = fs::new_send(id, r#type, path, file_num, include_hidden);
                     if !self.send_tracked_file_action(peer, &message).await {
                         return false;
                     }
                     self.write_jobs.push(job);
                 } else {
-                    match fs::TransferJob::new_read(
-                        id,
-                        r#type,
-                        to.clone(),
-                        PathBuf::from(&path),
-                        file_num,
-                        include_hidden,
-                        is_remote,
-                        od,
-                    ) {
+                    match self.new_upload(id, r#type, to.clone(), PathBuf::from(&path), file_num, include_hidden).await {
                         Err(err) => {
                             self.handle_job_status(id, -1, Some(fs::explain(&err, fs::Task::Read)));
                         }
                         Ok(mut job) => {
-                            if let Err(err) = self.handler.refused_files(job.files(), false)
-                                .and_then(|refused| job.refuse_names(refused))
-                            {
-                                self.handle_job_status(id, -1, Some(err.to_string()));
-                                return true;
-                            }
-                            log::debug!(
-                                "New job {}, read {} to remote {}, {} files",
-                                id,
-                                path,
-                                to,
-                                job.files().len()
-                            );
-                            self.handler.update_folder_files(
-                                job.id(),
-                                job.files(),
-                                path,
-                                !is_remote,
-                                true,
-                            );
-                            #[cfg(not(windows))]
-                            let files = job.files().clone();
-                            #[cfg(windows)]
-                            let mut files = job.files().clone();
-                            #[cfg(windows)]
-                            if self.handler.peer_platform() != "Windows" {
-                                // peer is not windows, need transform \ to /
-                                fs::transform_windows_path(&mut files);
-                            }
-                            let total_size = job.total_size();
-                            let message = fs::new_receive(id, to, file_num, files, total_size);
+                            let message = fs::new_receive(id, to, job.file_num(), job.list_for_receiver(), job.total_size());
                             if !self.send_tracked_file_action(peer, &message).await {
                                 return false;
                             }
@@ -2266,43 +2231,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         is_remote,
                         od,
                     );
+                    self.check_received_names(&mut job);
                     job.is_last_job = true;
                     self.write_jobs.push(job);
                 } else {
-                    match fs::TransferJob::new_read(
-                        id,
-                        r#type,
-                        to.clone(),
-                        PathBuf::from(&path),
-                        file_num,
-                        include_hidden,
-                        is_remote,
-                        od,
-                    ) {
+                    match self.new_upload(id, r#type, to.clone(), PathBuf::from(&path), file_num, include_hidden).await {
                         Err(err) => {
                             self.handle_job_status(id, -1, Some(fs::explain(&err, fs::Task::Read)));
                         }
                         Ok(mut job) => {
-                            if let Err(err) = self.handler.refused_files(job.files(), false)
-                                .and_then(|refused| job.refuse_names(refused))
-                            {
-                                self.handle_job_status(id, -1, Some(err.to_string()));
-                                return true;
-                            }
-                            log::debug!(
-                                "new read waiting job {}, read {} to remote {}, {} files",
-                                id,
-                                path,
-                                to,
-                                job.files().len()
-                            );
-                            self.handler.update_folder_files(
-                                job.id(),
-                                job.files(),
-                                path,
-                                !is_remote,
-                                true,
-                            );
                             job.is_last_job = true;
                             self.read_jobs.push(job);
                             self.timer = crate::rustdesk_interval(time::interval(MILLI1));
@@ -2333,23 +2270,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         if !job.resume() {
                             return true;
                         }
-                        #[cfg(not(windows))]
-                        let files = job.files().clone();
-                        #[cfg(windows)]
-                        let mut files = job.files().clone();
-                        #[cfg(windows)]
-                        if self.handler.peer_platform() != "Windows" {
-                            // peer is not windows, need transform \ to /
-                            fs::transform_windows_path(&mut files);
-                        }
-                        let file_num = job.file_num;
-                        let message = fs::new_receive(
-                            id,
-                            job.remote.clone(),
-                            file_num,
-                            files,
-                            job.total_size(),
-                        );
+                        let list = job.list_for_receiver();
+                        let message = fs::new_receive(id, job.remote.clone(), job.file_num(), list, job.total_size());
                         if !self.send_tracked_file_action(peer, &message).await {
                             return false;
                         }
@@ -2450,6 +2372,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         id,
                         path: path.clone(),
                         include_hidden,
+                        piece: true,
                         ..Default::default()
                     });
                     msg_out.set_file_action(file_action);
@@ -2459,15 +2382,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.remove_jobs
                         .insert(id, RemoveJob::new(Vec::new(), path, sep, is_remote));
                 } else {
-                    match fs::get_recursive_files(&path, include_hidden) {
-                        Ok(entries) => {
-                            self.handler.update_folder_files(
-                                id,
-                                &entries,
-                                path.clone(),
-                                !is_remote,
-                                false,
-                            );
+                    match fs::list_to_remove(id, path.clone(), include_hidden, true) {
+                        Ok(list) => {
+                            let (entries, more) = (list.entries, list.piece.more);
+                            self.handler.update_folder_files(id, &entries, path.clone(), !is_remote, more);
                             self.remove_jobs
                                 .insert(id, RemoveJob::new(entries, path, sep, is_remote));
                         }
@@ -2686,6 +2604,38 @@ impl<T: InvokeUiSession> Remote<T> {
         let speed = (transferred - last_transferred) as f64 / (elapsed as f64 / 1000.);
         let file_num = job.file_num() - 1;
         handler.job_progress(job.id(), file_num, speed, job.finished_size() as f64);
+    }
+
+    /// A peer chooses the names of the files that it sends. This system does not allow all of them.
+    fn check_received_names(&self, job: &mut fs::TransferJob) {
+        let (sender, receiver) = self.handler.path_styles(true);
+        job.check_names(sender, receiver).ok();
+    }
+
+    /// Lists what the user sends, or only the first files if there are many and the peer takes the others later.
+    async fn new_upload(&self, id: i32, r#type: fs::JobType, to: String, path: PathBuf, file_num: i32,
+        include_hidden: bool) -> hbb_common::ResultType<fs::TransferJob> {
+        let (in_pieces, od) = {
+            let lc = self.handler.lc.read().unwrap();
+            (lc.takes_file_lists_in_pieces(), can_enable_overwrite_detection(lc.version))
+        };
+        let styles = self.handler.path_styles(false);
+        let job = tokio::task::spawn_blocking(move || {
+            if in_pieces {
+                return fs::TransferJob::new_read_in_pieces(id, r#type, to, path, file_num, include_hidden, false, od,
+                    Some(styles));
+            }
+            let mut job = fs::TransferJob::new_read(id, r#type, to, path, file_num, include_hidden, false, od)?;
+            job.check_names(styles.0, styles.1)?;
+            Ok(job)
+        }).await??;
+        log::debug!("transfer {id} starts with {} files", job.files().len());
+        Self::show_totals(&self.handler, &job);
+        Ok(job)
+    }
+
+    fn show_totals(handler: &Session<T>, job: &fs::TransferJob) {
+        handler.update_job_totals(job.id(), job.end_of_files(), job.total_size(), !job.list_goes_on());
     }
 
     fn update_jobs_status(&mut self) {
@@ -3461,39 +3411,29 @@ impl<T: InvokeUiSession> Remote<T> {
                                 );
                             }
                             #[cfg(windows)]
-                            let entries = fd.entries.to_vec();
+                            let (entries, piece) = (fd.entries, fd.piece.into_option());
                             #[cfg(not(windows))]
-                            let mut entries = fd.entries.to_vec();
+                            let (mut entries, mut piece) = (fd.entries, fd.piece.into_option());
                             #[cfg(not(windows))]
                             {
                                 if self.handler.peer_platform() == "Windows" {
                                     fs::transform_windows_path(&mut entries);
+                                    for name in piece.iter_mut().flat_map(|piece| &mut piece.empty_dirs) {
+                                        *name = name.replace('\\', "/");
+                                    }
                                 }
                             }
+                            let more = piece.as_ref().map_or(false, |piece| piece.more);
                             // We cannot call cancel_transfer_job/handle_job_status while holding
                             // a mutable borrow from fs::get_job(&mut self.write_jobs), so defer
                             // the error handling until after the borrow scope ends.
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
                                 log::info!("job {} has {} files", fd.id, entries.len());
-                                if let Err(err) = self
-                                    .handler
-                                    .refused_files(&entries, true)
-                                    .and_then(|refused| {
-                                        job.set_files(entries)?;
-                                        job.refuse_names(refused)
-                                    })
-                                {
-                                    set_files_err = Some(err.to_string());
-                                } else {
-                                    job.set_finished_size_on_resume();
-                                    self.handler.update_folder_files(
-                                        fd.id,
-                                        job.files(),
-                                        fd.path,
-                                        false,
-                                        false,
-                                    );
+                                match job.take_list(entries, piece).await {
+                                    Err(err) => set_files_err = Some(fs::explain(&err, fs::Task::Write)),
+                                    Ok(()) => self.handler.update_job_totals(
+                                        fd.id, job.end_of_files(), job.total_size(), !job.list_goes_on()),
                                 }
                             } else if let Some(job) = self.remove_jobs.get_mut(&fd.id) {
                                 if !job.is_remote {
@@ -3508,10 +3448,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // The peer performs these deletions, so its names stay as sent.
                                 job.files = entries;
                                 self.handler
-                                    .update_folder_files(fd.id, &job.files, fd.path, false, false);
+                                    .update_folder_files(fd.id, &job.files, fd.path, false, more);
                             } else {
                                 self.handler
-                                    .update_folder_files(fd.id, &entries, fd.path, false, false);
+                                    .update_folder_files(fd.id, &entries, fd.path, false, more);
                             }
                             if let Some(err) = set_files_err {
                                 log::warn!(
@@ -3536,17 +3476,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             if digest.is_upload {
                                 if let Some(job) = fs::get_job(digest.id, &mut self.read_jobs) {
-                                    if let Some(file) = job.files().get(digest.file_num as usize) {
+                                    if let Some(file) = job.file(digest.file_num) {
                                         let read_path =
                                             get_string(&fs::TransferJob::join(job.path(), &file.name));
                                         let mut overwrite_strategy =
                                             job.default_overwrite_strategy();
                                         let mut offset = 0;
                                         if digest.is_identical && job.is_resume {
-                                            if digest.transferred_size > 0 {
-                                                overwrite_strategy = Some(true);
-                                                offset = digest.transferred_size;
-                                            }
+                                            // Without an offset, the whole file had arrived before.
+                                            overwrite_strategy = Some(digest.transferred_size > 0);
+                                            offset = digest.transferred_size;
                                         }
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {
@@ -3628,11 +3567,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                         let mut overwrite_strategy =
                                             job.default_overwrite_strategy();
                                         let mut offset = 0;
-                                        if digest.is_identical
-                                            && job.is_resume
-                                            && digest.transferred_size > 0
-                                        {
-                                            overwrite_strategy = Some(true);
+                                        if digest.is_identical && job.is_resume {
+                                            // Without an offset, the whole file had arrived before.
+                                            overwrite_strategy = Some(digest.transferred_size > 0);
                                             offset = digest.transferred_size;
                                         }
                                         if let Some(overwrite) = overwrite_strategy {

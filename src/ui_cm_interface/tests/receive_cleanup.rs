@@ -184,7 +184,7 @@ fn stalled_retirement_retains_owner_and_keeps_other_connection_responsive() {
             let (mut other_task, mut other_peer, _other_socket, other_ui) = admitted_cm_native_output_test(id + 10).await;
             command(&mut peer, ipc::FS::NewWrite { path: get_string(&temp.path), id: 17,
                 file_num: 0, files: vec![ipc::CmReceiveFile { name: "incoming".to_owned(), size: 8, modified_time: 19 }],
-                overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
+                piece: None, overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
             command(&mut peer, ipc::FS::SendConfirm { id: 17, file_num: 0, conn_id: id,
                 confirmation: Some(ipc::CmFileConfirmation::Offset(0)), generation: 4 }).await;
             command(&mut peer, ipc::FS::WriteBlock { id: 17, file_num: 0, conn_id: id,
@@ -293,7 +293,7 @@ async fn saturated_pool_preserves_admitted_transfer_and_teardown() {
         let (mut task, mut peer, _socket, ui) = admitted_cm_native_output_test(id).await;
         command(&mut peer, ipc::FS::NewWrite { path: get_string(&temp.path), id: 17,
             file_num: 0, files: vec![ipc::CmReceiveFile { name: "incoming".to_owned(), size: 8, modified_time: 19 }],
-            overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
+            piece: None, overwrite_detection: false, total_size: 8, conn_id: id, generation: 4 }).await;
         command(&mut peer, ipc::FS::SendConfirm { id: 17, file_num: 0, conn_id: id,
             confirmation: Some(ipc::CmFileConfirmation::Offset(0)), generation: 4 }).await;
         command(&mut peer, ipc::FS::WriteBlock { id: 17, file_num: 0, conn_id: id,

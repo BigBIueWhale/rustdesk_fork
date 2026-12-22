@@ -2146,6 +2146,11 @@ impl LoginConfigHandler {
         self.config.privacy_mode.v && !self.privacy_mode_ended_by_host
     }
 
+    /// Whether the peer takes and sends the list of the files of a transfer in pieces.
+    pub fn takes_file_lists_in_pieces(&self) -> bool {
+        self.features.as_ref().map_or(false, |features| features.file_list_pieces)
+    }
+
     pub fn is_privacy_mode_supported(&self) -> bool {
         if let Some(features) = &self.features {
             features.privacy_mode

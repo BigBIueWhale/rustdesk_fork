@@ -50,6 +50,9 @@ original, because Windows Installer finds another product only by that, and has 
 
 To go back on purpose, uninstall first. On Debian and Windows the password stays, on Android everything is deleted.
 
+Releases before `hardened.7` know no [port of your own](DEPLOYMENT.md#another-port). They listen on 21118 again, so let that in at the
+firewall before you go back from afar.
+
 Two builds with the same `FORK_VERSION` are the same release for every package manager. On Windows the second one fails with error 1638, so
 uninstall the first when you try builds.
 

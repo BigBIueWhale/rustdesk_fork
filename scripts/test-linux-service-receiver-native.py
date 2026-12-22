@@ -2719,7 +2719,7 @@ def owner_changes_the_port(record, probe):
     # The other program has ended. The service does not take its port.
     time.sleep(7)
     expect("a port that was refused opened later", not is_open(5555))
-    expect("the port changed", choose(None).strip() == "4443")
+    expect("the port changed", choose(None).strip() == "Port 4443 is open.")
     probe("login", address="127.0.0.1:4443")
 
     choose(21118)

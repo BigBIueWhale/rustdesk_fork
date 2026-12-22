@@ -37,19 +37,31 @@ fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
     }
 }
 
+/// What the owner should know about the ports, one thing in each line.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn explain_former_port(report: &crate::ipc::public_port::Report) {
-    let chosen = report.ports[0];
-    if report.open.as_ref().is_some_and(|open| !open.contains(&chosen)) {
-        eprintln!("Port {chosen} is not open.");
-    }
-    if let Some(former) = report.ports.get(1) {
-        eprintln!(
+fn describe_ports(report: &crate::ipc::public_port::Report) -> String {
+    let Some((chosen, others)) = report.ports.split_first() else {
+        return String::new();
+    };
+    let is_open = |port| report.open.as_ref().map(|open| open.contains(port));
+    let mut lines = vec![match is_open(chosen) {
+        Some(true) => format!("Port {chosen} is open."),
+        Some(false) => format!(
+            "Port {chosen} is not open: there is no password, or another program has the port."
+        ),
+        None => format!("The port is {chosen}."),
+    }];
+    for former in others {
+        lines.push(format!(
             "Port {former} stays open too until somebody has logged in on port {chosen} from another \
-             computer, because a firewall or a router may block that. To close port {former} now, \
-             enter once more: rustdesk --port {chosen}"
-        );
+             computer, because a firewall or a router may block that."
+        ));
+        let administrator = if cfg!(windows) { "" } else { "sudo " };
+        lines.push(format!(
+            "To close port {former} now: {administrator}rustdesk --port {chosen}"
+        ));
     }
+    lines.join("\n")
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -67,8 +79,7 @@ fn run_port_cli(args: &[String]) -> i32 {
     let Some(port) = port else {
         return match public_port::current() {
             Ok(report) => {
-                println!("{}", report.ports[0]);
-                explain_former_port(&report);
+                println!("{}", describe_ports(&report));
                 0
             }
             Err(err) => {
@@ -81,44 +92,45 @@ fn run_port_cli(args: &[String]) -> i32 {
         eprintln!("Settings are disabled!");
         return 1;
     }
-    match public_port::change(port) {
+    let show = || match public_port::current() {
+        Ok(report) => println!("{}", describe_ports(&report)),
+        Err(err) => eprintln!("How it stands now is not known: {err}"),
+    };
+    let refused = match public_port::change(port) {
         Ok(PublicPortChange::Open) => {
-            println!("Done! Port {port} is open.");
-            if let Ok(report) = public_port::current() {
-                explain_former_port(&report);
+            show();
+            let usual = i32::from(port) == config::DIRECT_PORT;
+            if !usual {
+                println!("Viewers need it in the address now, as in 203.0.113.7:{port}");
             }
+            return 0;
         }
-        Ok(PublicPortChange::NoPassword) => println!(
-            "Saved. Port {port} opens as soon as a password is set. Without one nothing listens."
-        ),
         Ok(PublicPortChange::Saved) => {
-            println!("Saved. Port {port} opens within a few seconds.");
-            if let Ok(report) = public_port::current() {
-                explain_former_port(&report);
-            }
+            println!("Saved. It opens within a few seconds.");
+            show();
+            return 0;
         }
-        Ok(PublicPortChange::Taken) => {
-            eprintln!("Not changed: another program uses port {port}.");
-            return 1;
+        Ok(PublicPortChange::NoPassword) => {
+            println!("Saved. Port {port} opens as soon as a password is set.");
+            return 0;
         }
+        Ok(PublicPortChange::Taken) => format!("another program uses port {port}."),
         Ok(PublicPortChange::Refused) => {
-            eprintln!("Not changed: the system does not open port {port}. The log says why.");
-            return 1;
+            format!("the system does not open port {port}. The log says why.")
         }
-        Ok(PublicPortChange::Denied) => {
-            eprintln!("Only an administrator can change the port.");
-            return 1;
+        Ok(PublicPortChange::Denied) if cfg!(windows) => {
+            "only an administrator can do this. Open the terminal as an administrator.".to_owned()
         }
-        Ok(PublicPortChange::Failed) => {
-            eprintln!("The port could not be saved.");
-            return 1;
-        }
+        Ok(PublicPortChange::Denied) => "only an administrator can do this. Use sudo.".to_owned(),
+        Ok(PublicPortChange::Failed) => "it could not be stored. The log says why.".to_owned(),
         Err(err) => {
-            eprintln!("The port was not changed: {err}");
+            eprintln!("No answer came: {err}");
+            show();
             return 1;
         }
-    }
-    0
+    };
+    eprintln!("Not changed: {refused}");
+    1
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -949,6 +961,24 @@ mod tests {
         ] {
             assert!(port_cli_input(&args(wrong)).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn port_says_what_an_owner_far_away_has_to_know() {
+        let says = |ports: &[u16], open: Option<&[u16]>| {
+            describe_ports(&crate::ipc::public_port::Report {
+                ports: ports.to_vec(),
+                open: open.map(<[u16]>::to_vec),
+            })
+        };
+        assert_eq!(says(&[4443], Some(&[4443])), "Port 4443 is open.");
+        assert!(says(&[4443], Some(&[])).starts_with("Port 4443 is not open:"));
+        assert_eq!(says(&[4443], None), "The port is 4443.");
+        let both = says(&[4443, 21118], Some(&[4443, 21118]));
+        let lines: Vec<_> = both.lines().collect();
+        assert_eq!((lines.len(), lines[0]), (3, "Port 4443 is open."));
+        assert!(lines[1].starts_with("Port 21118 stays open too until"));
+        assert!(lines[2].ends_with("rustdesk --port 4443"));
     }
 
     #[test]

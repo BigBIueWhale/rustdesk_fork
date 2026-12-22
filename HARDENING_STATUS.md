@@ -384,6 +384,8 @@ sessions take no keys.
   (tested on Linux; the part in C is only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
+- On Wayland, no program can end ours or hold up the clipboard: not by adding a type to its copy while that is read, not by asking for ours without
+  reading it, and not by copying without end. A desktop that has stopped is given up after five seconds. (tested with a small compositor of our own)
 
 **Open.**
 
@@ -395,9 +397,6 @@ sessions take no keys.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
   Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.
-- On Linux the listener for changes follows `WAYLAND_DISPLAY`, although a controlled computer is served through X11. In a
-  server process both `libs/arboard/src/platform/linux/mod.rs` and `src/clipboard.rs` should choose X11, by one switch. Do not
-  remove the variable itself: the owner's terminal inherits it.
 - No test has two processes exchange a clip through a real X server. `src/clipboard/write_native_tests.rs` reads what its own
   process owns.
 - On Windows, two sessions of remote control share one stop flag. Files copied on the host while one of them has file copying
@@ -584,6 +583,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
+- KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
+  with its refresh rate. Another monitor, or one that somebody has set since, is left alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
   screen, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays there. (used with Plasma 6.6)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the

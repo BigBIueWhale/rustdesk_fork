@@ -4151,6 +4151,11 @@ pub fn clear_gnome_shortcuts_inhibitor_permission() -> ResultType<()> {
     }
 }
 
+/// Only KWin keeps a changed resolution when it ends. GNOME and the X server forget it.
+pub fn recover_resolutions() {
+    plasma::recover_resolutions();
+}
+
 /// Plasma closes every window before it ends the desktop. Other desktops leave them alone.
 pub fn is_desktop_ending() -> bool {
     plasma::is_ending()

@@ -1,9 +1,7 @@
 //! Helper functions.
 
 use std::ffi::OsString;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::{env, io};
+use std::io;
 
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -13,6 +11,7 @@ use wayland_client::{
 use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1;
 use wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1;
 
+use crate::common;
 use crate::data_control::{
     impl_dispatch_device, impl_dispatch_manager, impl_dispatch_offer, Manager,
 };
@@ -185,26 +184,14 @@ pub(crate) fn is_primary_selection_supported_internal(
     socket_name: Option<OsString>,
 ) -> Result<bool, PrimarySelectionCheckError> {
     // Connect to the Wayland compositor.
-    let conn = match socket_name {
-        Some(name) => {
-            let mut socket_path = env::var_os("XDG_RUNTIME_DIR")
-                .map(Into::<PathBuf>::into)
-                .ok_or(ConnectError::NoCompositor)
-                .map_err(PrimarySelectionCheckError::WaylandConnection)?;
-            if !socket_path.is_absolute() {
-                return Err(PrimarySelectionCheckError::WaylandConnection(
-                    ConnectError::NoCompositor,
-                ));
-            }
-            socket_path.push(name);
-
-            let stream = UnixStream::connect(socket_path)
-                .map_err(PrimarySelectionCheckError::SocketOpenError)?;
-            Connection::from_socket(stream)
+    let (conn, _limit) = common::connect(socket_name).map_err(|err| match err {
+        common::Error::SocketOpenError(err) => PrimarySelectionCheckError::SocketOpenError(err),
+        common::Error::WaylandConnection(err) => PrimarySelectionCheckError::WaylandConnection(err),
+        common::Error::WaylandCommunication(err) => {
+            PrimarySelectionCheckError::WaylandCommunication(err.into())
         }
-        None => Connection::connect_to_env(),
-    }
-    .map_err(PrimarySelectionCheckError::WaylandConnection)?;
+        common::Error::MissingProtocol { .. } => PrimarySelectionCheckError::MissingProtocol,
+    })?;
     let display = conn.display();
 
     let mut queue = conn.new_event_queue();

@@ -331,7 +331,6 @@ mod tests {
 
 	#[test]
 	fn all_tests() {
-		let _ = env_logger::builder().is_test(true).try_init();
 		{
 			let mut ctx = Clipboard::new().unwrap();
 			let text = "some string";
@@ -530,7 +529,6 @@ mod tests {
 
 	#[test]
 	fn get_set_special() {
-		env_logger::init();
 		let mut ctx = Clipboard::new().unwrap();
 
 		let special_format = "dyn.arboard.pecial.format";

@@ -11,6 +11,7 @@ inventory before local changes is retained in
 `.harness-state/verifier-vm/xterm-source-import-baeef78c.json` at the repository
 root. Our changes since then:
 
+- `zmodem.dart`, which receives files that a program sends through the terminal, is gone with its package. Nothing used it.
 - `Terminal` has one parser and `resetOutputParser()`, which discards an
   unfinished sequence without touching the screen.
 - `core/escape/parser.dart` reads the output once, one character after the other,

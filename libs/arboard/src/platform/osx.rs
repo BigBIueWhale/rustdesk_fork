@@ -278,22 +278,14 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	fn image_tiff(&self, room: Room) -> Result<ImageData<'static>, Error> {
-		use image::{codecs::tiff::TiffDecoder, ImageDecoder};
 		use objc2_app_kit::NSPasteboardTypeTIFF;
-		use std::io::Cursor;
 
 		// XXX: There does not appear to be an alternative for obtaining images without the need for
 		// autorelease behavior.
 		autoreleasepool(|_| {
 			let image_data = unsafe { self.clipboard.pasteboard.dataForType(NSPasteboardTypeTIFF) }
 				.ok_or(Error::ContentNotAvailable)?;
-
-			let mut decoder = TiffDecoder::new(Cursor::new(image_data.bytes()))
-				.map_err(|e| into_unknown("failed to decode tiff", e))?;
-			let mut limits = image::io::Limits::default();
-			limits.max_alloc = Some(room.raw_bytes() as u64);
-			decoder.set_limits(limits).map_err(|e| into_unknown("failed to decode tiff", e))?;
-			pixels::rgba(decoder, room).map(ImageData::Rgba)
+			pixels::from_tiff(image_data.bytes(), room).map(ImageData::Rgba)
 		})
 	}
 

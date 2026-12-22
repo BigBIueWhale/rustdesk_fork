@@ -325,8 +325,8 @@ Version: %s
 Architecture: %s
 Maintainer: rustdesk <info@rustdesk.com>
 Homepage: https://rustdesk.com
-Depends: init-system-helpers, polkitd, zenity | kdialog, libgtk-3-0t64 | libgtk-3-0, libxcb-randr0, libx11-6, libxtst6, libxinerama1, libxkbcommon0, libxkbcommon-x11-0, libxfixes3, libxcb-shape0, libxcb-xfixes0, libasound2t64 | libasound2, libsystemd0, curl, fuse3 | fuse, libgstreamer-plugins-base1.0-0, gstreamer1.0-pipewire%s
-Recommends: libayatana-appindicator3-1
+Depends: init-system-helpers, polkitd, fuse3 | fuse, libdbus-1-3, libgtk-3-0t64 | libgtk-3-0, libpulse0, libx11-6, libx11-xcb1, libxcb-randr0, libxcb-shm0, libxfixes3, libxkbcommon0, libxkbcommon-x11-0, libxtst6%s
+Recommends: libayatana-appindicator3-1, x11-xserver-utils
 Description: A remote control software.
 
 """ % (version, get_deb_arch(), get_deb_extra_depends())

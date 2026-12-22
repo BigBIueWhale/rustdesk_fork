@@ -7928,7 +7928,10 @@ impl Connection {
             res.set_peer_info(pi);
             let mut msg_out = Message::new();
             msg_out.set_login_response(res);
-            self.send(msg_out).await;
+            if let Err(error) = self.send_login_response(msg_out, auth_conn_type).await {
+                log::warn!("#{}: a tunnel gets no login response: {error}", self.inner.id());
+                return None;
+            }
             return Some(CmLoginFollowup::NoAction);
         }
         if self.file_transfer.is_some() || self.terminal {
@@ -11776,22 +11779,30 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn restart_computer(&self) {
-        const LIMIT: Duration = Duration::from_secs(90);
-        crate::platform::restart_computer();
+        let mut limit = Duration::from_secs(90);
         let mut inner = self.inner.clone();
-        tokio::spawn(async move {
-            // After a restart, nobody is here any more.
-            time::sleep(LIMIT).await;
-            #[cfg(target_os = "linux")]
-            crate::platform::linux::forget_restart();
+        let mut tell = move |text: &str| {
             let mut msg_out = Message::new();
             msg_out.set_message_box(MessageBox {
                 msgtype: "nook-nocancel-hasclose".to_owned(),
                 title: "Restart remote device".to_owned(),
-                text: "The remote computer has not restarted.".to_owned(),
+                text: text.to_owned(),
                 ..Default::default()
             });
             inner.send(Arc::new(msg_out));
+        };
+        #[cfg(target_os = "linux")]
+        if crate::platform::linux::is_updating() {
+            limit += crate::platform::linux::LIMIT_OF_UPDATE;
+            tell("The remote computer is installing an update. It restarts afterwards.");
+        }
+        crate::platform::restart_computer();
+        tokio::spawn(async move {
+            // After a restart, nobody is here any more.
+            time::sleep(limit).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
+            tell("The remote computer has not restarted.");
         });
     }
 

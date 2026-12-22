@@ -30,10 +30,10 @@ lazy_static::lazy_static! {
     static ref VOICE_CALL_INPUT_STATE: Arc<Mutex<VoiceCallInputState>> = Default::default();
     /// Sends the microphone. It belongs to no `Server`, which would subscribe every new session to it:
     /// only the lease of an accepted call can add a listener.
-    static ref MICROPHONE: GenericService = start("voice-call", |_| Recording::Microphone);
+    static ref MICROPHONE: GenericService = start("voice-call", Recording::Microphone);
 }
 
-/// What an audio service records.
+/// What an audio service records, from its creation to its end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Recording {
     /// What the computer plays, or the input that its owner selected instead.
@@ -43,17 +43,6 @@ enum Recording {
 }
 
 impl Recording {
-    /// Sessions hear the system sound. The audio service of a viewer has no sessions; it sends the
-    /// microphone of the viewer's own calls.
-    fn for_subscribers_of(service: &GenericService) -> Self {
-        let subscribers = service.subscriber_ids();
-        if subscribers.is_empty() || subscribers.into_iter().any(super::connection::is_session) {
-            Self::SystemSound
-        } else {
-            Self::Microphone
-        }
-    }
-
     fn device(self) -> String {
         let for_calls = match self {
             Self::SystemSound => None,
@@ -121,8 +110,8 @@ impl VoiceCallInputState {
         self.owners > 0
     }
 
-    /// The connection manager switches the recorder back after the call has ended here, and does not
-    /// report when.
+    /// The connection manager switches the recorder back after it has heard of the end of the call, and
+    /// does not report when. A lease is therefore kept until the connection manager has been told.
     #[cfg(target_os = "android")]
     fn holds_recorder(&self) -> bool {
         self.owners > 0
@@ -147,11 +136,11 @@ impl VoiceCallInputLease {
             self.listener = Some(peer.id());
             MICROPHONE.on_subscribe(peer);
         } else {
-            self.remove_listener();
+            self.stop_listening();
         }
     }
 
-    fn remove_listener(&mut self) {
+    pub(super) fn stop_listening(&mut self) {
         if let Some(id) = self.listener.take() {
             MICROPHONE.on_unsubscribe(id);
         }
@@ -160,7 +149,7 @@ impl VoiceCallInputLease {
 
 impl Drop for VoiceCallInputLease {
     fn drop(&mut self) {
-        self.remove_listener();
+        self.stop_listening();
         let restart_required = match VOICE_CALL_INPUT_STATE.lock().unwrap().release() {
             Ok(restart_required) => restart_required,
             Err(err) => {
@@ -375,31 +364,40 @@ where
     Some(conn_ids)
 }
 
+/// The audio of a host, for its sessions.
 pub fn new() -> GenericService {
-    start(NAME, Recording::for_subscribers_of)
+    start(NAME, Recording::SystemSound)
 }
 
-type SelectRecording = fn(&GenericService) -> Recording;
+/// The audio of a viewer, for the calls that it makes itself.
+pub fn new_for_viewer() -> GenericService {
+    start(NAME, Recording::Microphone)
+}
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn start(name: &str, select: SelectRecording) -> GenericService {
+fn start(name: &str, recording: Recording) -> GenericService {
     let svc = EmptyExtraFieldService::new(name.to_owned(), true);
     GenericService::repeat::<cpal_impl::State, _, _>(&svc.clone(), 33, move |sp, state| {
-        cpal_impl::run(sp, state, select)
+        cpal_impl::run(sp, state, recording)
     });
     svc.sp
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn start(name: &str, select: SelectRecording) -> GenericService {
+fn start(name: &str, recording: Recording) -> GenericService {
     let svc = EmptyExtraFieldService::new(name.to_owned(), true);
-    GenericService::run(&svc.clone(), move |sp| pa_impl::run(sp, select));
+    GenericService::run(&svc.clone(), move |sp| pa_impl::run(sp, recording));
     svc.sp
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(super) fn microphone_listeners() -> Vec<i32> {
     MICROPHONE.subscriber_ids()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn system_sound_is_paused() -> bool {
+    Recording::SystemSound.is_paused()
 }
 
 #[inline]
@@ -445,9 +443,8 @@ mod pa_impl {
     use super::*;
 
     #[tokio::main(flavor = "current_thread")]
-    pub async fn run(sp: EmptyExtraFieldService, select: SelectRecording) -> ResultType<()> {
+    pub async fn run(sp: EmptyExtraFieldService, recording: Recording) -> ResultType<()> {
         hbb_common::sleep(0.1).await; // one moment to wait for _pa ipc
-        let recording = select(&sp.sp);
         while recording.is_paused() {
             if !sp.ok() {
                 return Ok(());
@@ -549,7 +546,7 @@ mod cpal_impl {
     pub struct State {
         stream: Option<(Box<dyn StreamTrait>, Arc<Message>)>,
         revision: u64,
-        source: Option<(Recording, String)>,
+        device: Option<String>,
     }
 
     impl super::service::Reset for State {
@@ -561,25 +558,24 @@ mod cpal_impl {
     pub fn run(
         sp: EmptyExtraFieldService,
         state: &mut State,
-        select: SelectRecording,
+        recording: Recording,
     ) -> ResultType<()> {
         // Read before the device, so that a change in between is seen the next time.
         let revision = DEVICE_REVISION.load(Ordering::SeqCst);
         if state.revision != revision {
-            let recording = select(&sp.sp);
-            let source = (recording, recording.device());
-            if state.source.as_ref() != Some(&source) {
-                state.source = None;
+            let device = recording.device();
+            if state.device.as_ref() != Some(&device) {
+                state.device = None;
                 state.stream = None;
                 sp.snapshot(|_sps: ServiceSwap<_>| Ok(()))?;
-                match play(&sp, &source) {
+                match play(&sp, recording, &device) {
                     Ok(stream) => state.stream = stream,
                     // The next call of this function tries again. The system sound waits for another
                     // listener or device instead: many computers have no sound device at all.
-                    Err(err) if source.0 == Recording::Microphone => return Err(err),
+                    Err(err) if recording == Recording::Microphone => return Err(err),
                     Err(err) => log::error!("The system sound is not recorded: {err}"),
                 }
-                state.source = Some(source);
+                state.device = Some(device);
                 if let Some((_, format)) = &state.stream {
                     sp.send_shared(format.clone());
                 }
@@ -588,8 +584,8 @@ mod cpal_impl {
         }
         sp.snapshot(|sps| {
             if state.stream.is_none() {
-                if let Some(source) = &state.source {
-                    state.stream = play(&sp, source)?;
+                if let Some(device) = &state.device {
+                    state.stream = play(&sp, recording, device)?;
                 }
             }
             if let Some((_, format)) = &state.stream {
@@ -690,7 +686,8 @@ mod cpal_impl {
     }
 
     fn get_device(
-        (recording, name): &(Recording, String),
+        recording: Recording,
+        name: &str,
     ) -> ResultType<Option<(Device, SupportedStreamConfig)>> {
         let named = if name.is_empty() {
             None
@@ -716,10 +713,11 @@ mod cpal_impl {
 
     fn play(
         sp: &GenericService,
-        source: &(Recording, String),
+        recording: Recording,
+        device: &str,
     ) -> ResultType<Option<(Box<dyn StreamTrait>, Arc<Message>)>> {
         use cpal::SampleFormat::*;
-        let Some((device, config)) = get_device(source)? else {
+        let Some((device, config)) = get_device(recording, device)? else {
             log::warn!("This computer cannot record its own sound");
             return Ok(None);
         };
@@ -939,20 +937,33 @@ mod test {
         assert!(install_pa_capture_authority(&service).is_err());
     }
 
-    #[test]
-    fn only_the_audio_service_of_a_viewer_sends_the_microphone() {
-        let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
-        let recording = || Recording::for_subscribers_of(&service);
-        assert_eq!(recording(), Recording::SystemSound);
+    /// Asks both kinds of service for a recording and reads which device each requests from the
+    /// capture process. The subscriber is no session, and that must not matter.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_host_records_the_system_sound_and_a_viewer_the_microphone() {
+        use hbb_common::tokio::time::timeout;
 
-        // The viewer's own call is not a session of this host.
-        service.on_subscribe(ConnInner::new(6_000_001, None, None));
-        assert_eq!(recording(), Recording::Microphone);
-        service.on_unsubscribe(6_000_001);
-
-        let _session = super::super::connection::published_session_for_test(6_000_002);
-        service.on_subscribe(ConnInner::new(6_000_002, None, None));
-        assert_eq!(recording(), Recording::SystemSound);
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
+        let mut capture_process = crate::ipc::new_listener("_pa").await.unwrap();
+        let system_sound = Config::get_option("audio-input");
+        set_voice_call_input_device("a microphone".to_owned());
+        for (service, device) in [
+            (new(), system_sound.as_str()),
+            (new_for_viewer(), "a microphone"),
+        ] {
+            service.on_subscribe(ConnInner::new(42, None, None));
+            let request = timeout(std::time::Duration::from_secs(5), async {
+                let stream = capture_process.next().await.unwrap().unwrap();
+                let mut stream = crate::ipc::Connection::new_pulse_audio(stream);
+                stream.next_pulse_audio_request_timeout(1_000).await
+            });
+            let crate::ipc::LinuxPulseAudioIpcRequest::StartCapture { source, .. } =
+                request.await.unwrap().unwrap().unwrap();
+            assert_eq!(source, device);
+            service.on_unsubscribe(42);
+            service.join();
+        }
+        VOICE_CALL_INPUT_STATE.lock().unwrap().device = None;
     }
 
     #[test]

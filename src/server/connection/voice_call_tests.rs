@@ -84,3 +84,24 @@ async fn only_the_peer_of_an_accepted_call_hears_the_microphone() {
     drop(camera);
     assert_eq!(microphone(), nobody);
 }
+
+/// On Android the recorder keeps the microphone until the connection manager has been told.
+#[tokio::test]
+async fn a_call_gives_up_the_recorder_only_after_its_end_was_announced() {
+    let server = server();
+    let id = 6_200_001;
+    let mut caller = session(&server, id, AuthConnType::Remote).await;
+    answer_call(&mut caller, true).await;
+    assert!(hears_the_microphone(id) && audio_service::system_sound_is_paused());
+
+    // The queue holds the start of the call and now one more message, so the end has to wait.
+    caller.tx_to_cm.try_send(ipc::Data::Close).unwrap();
+    let waiting = time::timeout(Duration::from_millis(50), caller.close_voice_call()).await;
+    assert!(waiting.is_err());
+    assert!(!hears_the_microphone(id));
+    assert!(audio_service::system_sound_is_paused());
+
+    caller.on_close("test", false).await;
+    assert!(!audio_service::system_sound_is_paused());
+    assert!(!hears_the_microphone(id) && !hears_system_sound(&server, id));
+}

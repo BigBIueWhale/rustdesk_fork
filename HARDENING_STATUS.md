@@ -3290,25 +3290,30 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
 - *Password change.* `src/server/connection/host_end.rs` compares the credential that a session authenticated
   with against the one in force in the serving process, which `Config` publishes. Another one, or none, ends
   the session: every type, tunnels during their relay, and sessions that are still logging in. The same
-  password stored again, a lease renewal, a silent root service and a Windows change that is not stored end
-  nothing. The credential reaches the serving process as before, so this does not depend on how the Linux
-  child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
+  password stored again, a lease renewal and a Windows change that is not stored end nothing. A macOS server
+  whose user left the console is refused by the root service and ends its sessions within about a second; if
+  the root service is silent, they end 60 seconds after the lease. launchd restarts that service within
+  seconds, and the clock (`CLOCK_UPTIME_RAW`) stops while the Mac sleeps. The credential reaches the serving
+  process as before, so this does not depend on how the Linux child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
   its automatic reconnect. A persistent terminal keeps running and needs the new password to be reached.
 - *Privacy mode.* The host ends every other `Remote` session and waits until each has stopped, for at most
   5 seconds, before it reports privacy mode as on. If one does not stop, privacy mode is turned off again and
   reported as failed. A login in progress looks at privacy mode again after it has entered the registry.
-- *Voice call.* The microphone has its own recording. Only the lease of an accepted call adds a listener. The
-  system sound no longer follows the call's device, and the default input no longer replaces a system sound
-  that cannot be recorded; on macOS without ScreenCaptureKit every session used to get the microphone that way.
+- *Voice call.* The microphone has its own recording. Only the lease of an accepted call adds a listener. Each
+  audio service is created for a host or for a viewer and keeps that role. The system sound no longer follows
+  the call's device, and the default input no longer replaces a system sound that cannot be recorded; on macOS
+  without ScreenCaptureKit every session used to get the microphone that way. That no other session hears the
+  microphone is tested on Linux only. On Windows and macOS it rests on reading the code. On Android it does
+  not hold yet, see below.
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
-At `f7faec96` the library compiled for Linux with the file clipboard and without Flutter, and 51 tests of
-this area passed in the verifier VM, ten of them new. Those run the session loop and a tunnel's relay over
-loopback sockets with changed, repeated and removed passwords, a peer that never leaves, privacy mode with
-every session type next to it, and the subscriptions of a call. Another run at the same commit passed four
-`config_it` tests, one of them new: a lease that ends and returns, and a repeated, replaced or removed
-password. The tests do not log in through the connection manager, turn on a real privacy mode, record sound,
-or run a terminal.
+At `ec92003d` the library compiled for Linux with the file clipboard and without Flutter, and 56 tests of
+this area passed in the verifier VM; four `config_it` tests passed at `f7faec96`. They run the session loop
+and a tunnel's relay over loopback sockets with changed, repeated and removed passwords, a peer that never
+leaves, privacy mode with every session type next to it, and the subscriptions of a call. The corrections of
+the independent review came after these runs: the user switch, the end of the silence, the role of each audio
+service and the late release of a call's lease. They have tests, which have not run yet. No test logs in
+through the connection manager, turns on a real privacy mode, records sound, or runs a terminal.
 
 **Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
 the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode
@@ -3319,10 +3324,8 @@ the macOS login window. **Open defects of this area:**
   serves one capture at a time, and `AudioRecordHandle.kt` has one recorder. Both have to record twice at once
   before R-S11bq is met there; `Recording::is_paused` then goes away.
 - On Android the recorder leaves the microphone only when the connection manager has handled the end of the
-  call. The system sound therefore stays paused for one second after a call, which is a guess and not a proof.
-  The Kotlin side has to label its samples.
-- While the macOS replica cannot be renewed, the server cannot learn of a new password, and its sessions
-  continue. Ending them would cut off the owner whenever the root service fails.
+  call. The system sound stays paused until that message is on its way and for one second more. The second is a
+  guess and not a proof. The Kotlin side has to label its samples.
 - Persistent terminals that an intruder left behind keep their processes, and their places among the
   `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
   owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell

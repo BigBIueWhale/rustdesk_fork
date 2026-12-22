@@ -155132,13 +155132,25 @@ under the lock that orders the changes. A session keeps the digest of the genera
 | Another password stored, or its replica installed | another digest | ends |
 | Password removed | empty | ends |
 | Same password stored again, lease renewed | unchanged | continues |
-| macOS replica withdrawn, or its lease ended | unknown | continues until its owner answers |
+| macOS root service silent, lease ended | unknown | continues for 60 s after the lease, then ends |
+| macOS user no longer at the console | the service refuses this process | ends |
 | Windows change being stored | empty, with the transition flag set | continues; then as above |
 
 On Windows the flag is set before the replica is emptied and cleared after it is filled, and the session
 reads the flag while its read of the published value holds back the next publication. An empty value without
 the flag is therefore a removed password. The end of a transition to an empty credential is not published,
 so sessions look again every second.
+
+*macOS, when the server cannot learn of a change.* The first version let sessions continue whenever the lease
+had ended. The independent review found the case that defeats this: with user switching, the server of the
+former console user keeps running without a right to the credential, so a password changed by the new user never
+reached it, although the change was reported. The lease now says why it ended. A server whose user is not at
+the console revokes it, and its sessions end at the next renewal, about a second later. A silent service only
+lets the lease run out. Its end stays fixed however often the server asks again, and the sessions end 60
+seconds after it. An unreadable `/dev/console` counts as silence, because it does not show another user. The
+root service has `KeepAlive` and a `ThrottleInterval` of one second (`daemon.plist`). Rust 1.75 reads
+`CLOCK_UPTIME_RAW` for `Instant` on macOS, which stops during sleep, so neither the lease nor the 60 seconds
+run then. The viewer may reconnect by itself after these two endings.
 
 The session takes no further message from its peer. Its terminal, input, files and call are released before
 the host writes the reason, so a peer that stops reading delays its own socket only, for at most 5 seconds.
@@ -155155,7 +155167,13 @@ by it (`:603-606`). So a session could hear the room without any call.
 Now two recordings exist. `Server::add_connection` subscribes a new session to every service that is not
 excluded by name (`server.rs:1011-1028`), so the microphone is not among them; only a call's lease can add
 the peer, and its drop removes it. The viewer's own calls still use the `audio` service of `CLIENT_SERVER`,
-which recognizes them because their subscriber is no session of this host.
+which is created for the microphone; the one of a host is created for the system sound. The first version
+derived this from the subscribers. If the last session left between two reads, a host on Windows or macOS
+could have chosen the default input and kept it, as the independent review found.
+
+On Android one recorder serves both, and the connection manager switches it. The lease of a call is therefore
+released only after the message about its end is queued, and the system sound waits one more second. That is
+not a proof; the samples have to say what they are.
 
 **3. Privacy mode relied on the other viewers (MEDIUM, confirmed).** The capture loop sent them a notice
 (`video_service.rs:1834-1842`), only to subscribers whose video had started (`service.rs:254-262`), and only
@@ -155173,10 +155191,11 @@ longer than 5 seconds, privacy mode is turned off and reported as failed.
 loads there as root (`agent.plist:10-15`) and a terminal got the process owner's shell
 (`connection.rs:10727-10731`). It is refused at login and again where the launch authority is chosen.
 
-**Tests.** `--named-tests` ran at `f7faec96` in the verifier VM: the library compiled with Rust 1.75 and
-`linux-pkg-config,unix-file-copy-paste`, and 51 tests passed, ten of them new (`host_end_tests`,
-`voice_call_tests`, and two in `audio_service`). A second run passed four `config_it` tests, among them the
-new `credential_in_force`. The logs are in `evidence/session-policy/` on the SSD. Not compiled: Windows,
-macOS, Android and the Flutter feature. The Windows and macOS recorder, the macOS terminal refusal, and the
-reading of the Windows transition flag outside a test are therefore supported by reasoning only, and so is
-privacy mode itself, which Linux does not have.
+**Tests.** In the verifier VM, `--named-tests` compiled the library at `ec92003d` with Rust 1.75 and
+`linux-pkg-config,unix-file-copy-paste`, and 56 tests passed; four `config_it` tests passed at `f7faec96`. The
+logs are in `evidence/session-policy/` on the SSD. The corrections of the review came later, and their tests
+have not run yet: the user switch and the silent service through the code that macOS runs, the end of the
+silence in the session loop, the device that each audio service requests, and the release of a call's lease.
+Not compiled: Windows, macOS, Android and the Flutter feature. The Windows and macOS recorder, the macOS
+terminal refusal, and the reading of the Windows transition flag outside a test are therefore supported by
+reasoning only, and so is privacy mode itself, which Linux does not have.

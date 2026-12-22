@@ -1,6 +1,6 @@
 use super::host_end::{
-    end_other_screen_viewers, HostEnd, HostEndWatch, PASSWORD_CHANGED,
-    PASSWORD_CHANGED_DURING_LOGIN, PRIVACY_MODE_IS_ON,
+    end_other_screen_viewers, HostEnd, HostEndWatch, OWNER_SILENCE_LIMIT, PASSWORD_CHANGED,
+    PASSWORD_CHANGED_DURING_LOGIN, PASSWORD_UNCONFIRMED, PRIVACY_MODE_IS_ON, USER_SWITCHED,
 };
 use super::session_type_tests::{connection, next_message};
 use super::*;
@@ -20,6 +20,12 @@ static CREDENTIAL_TEST: Mutex<()> = Mutex::new(());
 fn put_in_force(password: u8) {
     let prs = base64::encode([password; 32], base64::Variant::Original);
     Config::set_permanent_password_prs_for_runtime(&prs).unwrap();
+}
+
+/// Once a process has a lease, it keeps one. This one outlives every other test.
+fn renew_lease() {
+    let day = Duration::from_secs(24 * 60 * 60);
+    Config::set_runtime_permanent_password_lease_end(std::time::Instant::now() + day);
 }
 
 fn watch() -> HostEndWatch {
@@ -92,15 +98,106 @@ async fn a_new_password_ends_exactly_the_sessions_of_the_former_one() {
 }
 
 #[test]
-fn the_viewer_does_not_reconnect_with_the_former_password() {
-    for before_first_message in [false, true] {
-        assert!(!crate::client::check_if_retry(
-            "error",
-            "Connection Error",
-            PASSWORD_CHANGED,
-            before_first_message,
-        ));
+fn the_viewer_reconnects_only_while_its_password_may_be_right() {
+    for (reason, reconnects) in [
+        (PASSWORD_CHANGED, false),
+        (USER_SWITCHED, true),
+        (PASSWORD_UNCONFIRMED, true),
+    ] {
+        for before_first_message in [false, true] {
+            assert_eq!(
+                crate::client::check_if_retry(
+                    "error",
+                    "Connection Error",
+                    reason,
+                    before_first_message,
+                ),
+                reconnects,
+                "{reason}"
+            );
+        }
     }
+}
+
+/// The server of a macOS user keeps running when another user takes the console, and the root
+/// service refuses it from then on.
+#[tokio::test]
+async fn a_user_switch_ends_every_session_at_once() {
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    put_in_force(1);
+    renew_lease();
+    let (mut viewer, open) = serve(5_300_001, true).await;
+    let (mut newcomer, authorizing) = serve(5_300_002, false).await;
+    let tunnel = watch();
+    assert_eq!(tunnel.due(), None);
+
+    Config::revoke_runtime_permanent_password_lease();
+    Config::set_permanent_password_prs_for_runtime("").unwrap();
+    assert_eq!(tunnel.due(), Some(HostEnd::UserSwitched));
+    let reason = USER_SWITCHED.to_owned();
+    assert_eq!(farewell(&mut viewer).await, (reason.clone(), false));
+    assert_eq!(farewell(&mut newcomer).await, (reason, true));
+    drop((viewer, newcomer));
+    assert!(is_over(open).await && is_over(authorizing).await);
+    renew_lease();
+}
+
+#[tokio::test]
+async fn a_silent_owner_ends_the_sessions_after_a_fixed_time() {
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    put_in_force(1);
+    renew_lease();
+    let session = watch();
+
+    let end = std::time::Instant::now();
+    Config::set_runtime_permanent_password_lease_end(end);
+    let moment = Duration::from_millis(1);
+    assert_eq!(session.due(), None);
+    assert_eq!(session.due_at(end + OWNER_SILENCE_LIMIT - moment), None);
+    // The server erases the replica that it may not use any more. That does not restart the time.
+    Config::set_permanent_password_prs_for_runtime("").unwrap();
+    assert_eq!(session.due_at(end + OWNER_SILENCE_LIMIT - moment), None);
+    assert_eq!(
+        session.due_at(end + OWNER_SILENCE_LIMIT),
+        Some(HostEnd::PasswordUnconfirmed)
+    );
+
+    // A restarted owner confirms the password, or brings another one.
+    put_in_force(1);
+    renew_lease();
+    assert_eq!(session.due(), None);
+    let (mut viewer, open) = serve(5_300_003, true).await;
+    Config::set_runtime_permanent_password_lease_end(std::time::Instant::now());
+    put_in_force(2);
+    assert_eq!(session.due(), None, "not in use before its lease");
+    put_in_force(1);
+    time::sleep(Duration::from_millis(50)).await;
+    assert!(!open.is_finished());
+
+    // The session loop finds the end by itself.
+    Config::set_runtime_permanent_password_lease_end(
+        std::time::Instant::now() - OWNER_SILENCE_LIMIT + Duration::from_millis(500),
+    );
+    let reason = (PASSWORD_UNCONFIRMED.to_owned(), false);
+    let told = time::timeout(Duration::from_secs(3), async {
+        loop {
+            // `farewell` would give up before the time is over.
+            if let Some(message) = next_message(&mut viewer).await {
+                if let Some(message::Union::Misc(misc)) = message.union {
+                    if let Some(misc::Union::CloseReason(text)) = misc.union {
+                        break (text, false);
+                    }
+                }
+            }
+        }
+    });
+    assert_eq!(told.await.unwrap(), reason);
+    drop(viewer);
+    assert!(is_over(open).await);
+
+    put_in_force(2);
+    renew_lease();
+    assert_eq!(session.due(), Some(HostEnd::PasswordChanged));
 }
 
 #[tokio::test]

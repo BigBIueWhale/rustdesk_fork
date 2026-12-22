@@ -53,7 +53,11 @@ use video_peer::VideoPeer;
 use hbb_common::{
     config::{self, keys, Config},
     fs::{self, can_enable_overwrite_detection, JobType},
-    futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, SinkExt, StreamExt},
+    futures::{
+        future::{BoxFuture, OptionFuture},
+        stream::FuturesUnordered,
+        FutureExt, SinkExt, StreamExt,
+    },
     get_time, get_version_number,
     message_proto::{option_message::BoolOption, permission_info::Permission},
     sleep, timeout,
@@ -1302,20 +1306,6 @@ lazy_static::lazy_static! {
 lazy_static::lazy_static! {
     static ref FINAL_REMOTE_CLEANUP_COORDINATOR: Arc<FinalRemoteCleanupCoordinator> =
         Arc::new(FinalRemoteCleanupCoordinator::new());
-}
-
-/// Whether `conn_id` belongs to a session of this host and not to a call that this process makes.
-pub(super) fn is_session(conn_id: i32) -> bool {
-    AUTHED_CONNS
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|conn| conn.conn_id == conn_id)
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(super) fn published_session_for_test(conn_id: i32) -> impl Sized {
-    raii::AuthedConnID::published_for_test(conn_id, AuthConnType::Remote)
 }
 
 // Admission and shutdown count every unpublished, live, and retiring reservation.
@@ -6952,6 +6942,14 @@ impl Connection {
         loop {
             if let Some(end) = conn.host_end.due() {
                 conn.end(end).await;
+                // The connection manager does not wait for the peer. On Android it still has to take
+                // the microphone away from the recorder.
+                let retire_cm = async {
+                    if let Some(Err(error)) = OptionFuture::from(cm_channel.take()).await {
+                        log::error!("#{id}: connection-manager cleanup failed: {error}");
+                    }
+                };
+                tokio::join!(conn.explain_end(end), retire_cm);
                 break;
             }
             if let Some(error) = conn.cm_command_failure.take() {
@@ -11510,13 +11508,20 @@ impl Connection {
         {
             return false;
         }
-        drop(self.voice_call_input.take());
+        if let Some(call) = self.voice_call_input.as_mut() {
+            call.stop_listening();
+        }
         self.voice_call_request_timestamp = None;
         let call_id = std::mem::replace(&mut self.voice_call_id, 0);
-        self.send_to_cm(Data::VoiceCallEvent(
+        // The lease ends only once the connection manager will learn that the call is over, because on
+        // Android that is what switches the recorder back. If it cannot be told, this connection ends,
+        // and `on_close` releases the lease.
+        if self.send_to_cm(Data::VoiceCallEvent(
             ipc::CmVoiceCallEvent::Closed { call_id, reason: String::new() },
-        )).await;
-        self.update_audio_subscriptions();
+        )).await {
+            drop(self.voice_call_input.take());
+            self.update_audio_subscriptions();
+        }
         self.stop_controlled_audio().await;
         true
     }
@@ -11815,9 +11820,10 @@ impl Connection {
                 self.cm_auth_token.clone(),
             )
             .await;
-            // Keep this order. First take the backend's name, because a failure below ends privacy mode
-            // and the name with it. Then check the capture. Only after that may anything happen to the
-            // other viewers, because a failed check takes privacy mode back. The report comes last.
+            // Keep this order. First take the backend's name, which every answer below carries: once a
+            // failure has ended this privacy mode, another session can replace the backend. Then check
+            // the capture. Only after that may anything happen to the other viewers, because a failed
+            // check takes privacy mode back. The report comes last.
             let impl_key = privacy_mode::chosen_impl_key(impl_key);
             match turn_on_res {
                 Some(Ok(res)) => {
@@ -12046,7 +12052,9 @@ impl Connection {
         if let Err(error) = self.clipboard_writes.close_and_wait().await {
             log::error!("Controlled clipboard write retirement failed: {error}");
         }
-        drop(self.voice_call_input.take());
+        if let Some(call) = self.voice_call_input.as_mut() {
+            call.stop_listening();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if let Some(work) = self.resolution_work.as_mut() {
             work.cancel_pending();
@@ -12060,7 +12068,6 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.stop_input_worker().await;
         self.stop_controlled_audio().await;
-        log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock && self.lock_after_session_end && self.keyboard {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::lock_screen_after_session().await;
@@ -12074,9 +12081,12 @@ impl Connection {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let terminal = crate::ui_cm_interface::CmConnectionTerminal::Close;
         self.publish_cm_terminal(terminal);
+        // As in `close_voice_call`, the connection manager learns of the end first.
+        drop(self.voice_call_input.take());
         // Set this only after the synchronous terminal publication. If this future
         // is cancelled while waiting for a worker above, Drop still publishes Close.
         self.closed = true;
+        log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         // R-F1/R-S5: drop the dialed LOCAL target socket promptly on close (try_port_forward_loop
         // already took it for a running tunnel; this covers a tunnel that closed BEFORE relaying).
         self.port_forward_socket.take();

@@ -12,11 +12,16 @@
 //! lease after storing it. Both processes read the same monotonic clock, so at that point
 //! - every replica of the former password has ended, because it was requested before the change;
 //! - a replica that is still live was requested after the change and is the new password.
+//!
+//! Sessions that are already open need the replica only to learn of a change. A server whose user
+//! left the console will not learn of one, so it revokes the lease, which ends them at once. A silent
+//! root service may return with the same password, so its lease just runs out, and the sessions
+//! decide how long they wait (`server::connection::host_end`).
 
+#[cfg(any(target_os = "macos", test))]
+use hbb_common::{config::Config, log};
 #[cfg(target_os = "macos")]
 use hbb_common::{
-    config::Config,
-    log,
     tokio::{self, task::JoinHandle},
     tokio_util::sync::CancellationToken,
 };
@@ -41,7 +46,9 @@ enum Renewal {
 enum LeaseChange {
     ExtendTo(Instant),
     Keep,
-    End,
+    /// The lease has run out. Only the replica is left to erase.
+    RanOut,
+    Revoke,
 }
 
 /// What one renewal attempt means for the lease that ends at `lease_end`, and how long to wait
@@ -58,7 +65,20 @@ fn settle(
             RENEW_INTERVAL,
         ),
         Renewal::Failed if now < lease_end => (LeaseChange::Keep, RETRY_INTERVAL),
-        Renewal::Failed | Renewal::NotEntitled => (LeaseChange::End, RENEW_INTERVAL),
+        Renewal::Failed => (LeaseChange::RanOut, RENEW_INTERVAL),
+        Renewal::NotEntitled => (LeaseChange::Revoke, RENEW_INTERVAL),
+    }
+}
+
+/// Why a server of `uid` does not ask for a replica, if it does not. The root service applies the
+/// same rule to its socket. An unreadable console says nothing about who owns it.
+fn refusal(uid: u32, console_owner: Option<u32>) -> Option<Renewal> {
+    if super::uid_policy::is_allowed_service_peer_uid(uid, console_owner) {
+        None
+    } else if console_owner.is_some() {
+        Some(Renewal::NotEntitled)
+    } else {
+        Some(Renewal::Failed)
     }
 }
 
@@ -78,7 +98,7 @@ pub(crate) async fn start_macos_credential_replica_owner(
     Some(tokio::spawn(owner.run(renew_after, cancellation)))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 struct CredentialReplicaOwner {
     lease_end: Instant,
 }
@@ -96,7 +116,9 @@ impl CredentialReplicaOwner {
             // the exchange has its own deadline.
             renew_after = self.renew().await;
         }
-        self.end_lease();
+        self.lease_end = Instant::now();
+        Config::set_runtime_permanent_password_lease_end(self.lease_end);
+        self.erase();
     }
 
     /// Make one renewal attempt and return how long to wait before the next.
@@ -104,22 +126,33 @@ impl CredentialReplicaOwner {
         let requested_at = Instant::now();
         let renewal = request_replica().await;
         let (change, renew_after) = settle(renewal, requested_at, self.lease_end, Instant::now());
+        self.apply(change);
+        renew_after
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl CredentialReplicaOwner {
+    fn apply(&mut self, change: LeaseChange) {
         match change {
             LeaseChange::ExtendTo(end) => {
                 self.lease_end = end;
                 Config::set_runtime_permanent_password_lease_end(end);
             }
             LeaseChange::Keep => {}
-            LeaseChange::End => self.end_lease(),
+            // The end stays where it is: sessions count from it.
+            LeaseChange::RanOut => self.erase(),
+            LeaseChange::Revoke => {
+                self.lease_end = Instant::now();
+                Config::revoke_runtime_permanent_password_lease();
+                self.erase();
+            }
         }
-        renew_after
     }
 
-    fn end_lease(&mut self) {
-        self.lease_end = Instant::now();
-        Config::set_runtime_permanent_password_lease_end(self.lease_end);
-        // The ended lease already withholds the replica. This removes it from memory and retires
-        // the generation of any handshake that used it.
+    /// The ended lease already withholds the replica. This removes it from memory and retires the
+    /// generation of any handshake that used it.
+    fn erase(&self) {
         match Config::set_permanent_password_prs_for_runtime("") {
             Ok(true) => log::warn!("macOS service-owned credential replica was withdrawn"),
             Ok(false) => {}
@@ -132,12 +165,12 @@ impl CredentialReplicaOwner {
 
 #[cfg(target_os = "macos")]
 async fn request_replica() -> Renewal {
-    // The root service applies the same rule to this process's socket. Asking here first lets a
-    // server whose user left the console close its listener within one interval instead of one
-    // lease, and keeps background sessions out of the service's credential budget.
+    // Asking here first lets a server whose user left the console close its listener within one
+    // interval instead of one lease, and keeps background sessions out of the service's credential
+    // budget.
     let uid = unsafe { hbb_common::libc::geteuid() };
-    if !super::uid_policy::is_allowed_service_peer_uid(uid, super::ipc_auth::active_uid()) {
-        return Renewal::NotEntitled;
+    if let Some(refusal) = refusal(uid, super::ipc_auth::active_uid()) {
+        return refusal;
     }
     let timeout_ms = RENEW_TIMEOUT.as_millis() as u64;
     match super::refresh_macos_service_owned_permanent_password_snapshot(timeout_ms).await {
@@ -200,17 +233,74 @@ mod tests {
         );
         assert_eq!(
             settle(Renewal::Failed, last, end, end),
-            (LeaseChange::End, RENEW_INTERVAL)
+            (LeaseChange::RanOut, RENEW_INTERVAL)
         );
     }
 
     #[test]
-    fn leaving_the_console_ends_a_live_lease() {
-        let requested = Instant::now();
-        let end = requested + REPLICA_LEASE;
+    fn only_a_known_other_console_owner_costs_the_entitlement() {
+        let (user, other, login_window) = (501, 502, 0);
+        assert_eq!(refusal(user, Some(user)), None);
+        assert_eq!(refusal(user, Some(other)), Some(Renewal::NotEntitled));
         assert_eq!(
-            settle(Renewal::NotEntitled, requested, end, requested).0,
-            LeaseChange::End
+            refusal(user, Some(login_window)),
+            Some(Renewal::NotEntitled)
+        );
+        assert_eq!(refusal(user, None), Some(Renewal::Failed));
+        // The agent of the login window runs as root.
+        assert_eq!(refusal(0, Some(other)), None);
+    }
+
+    /// The state that sessions see, through the owner that macOS runs.
+    #[test]
+    fn a_user_switch_is_told_from_a_silent_service() {
+        use hbb_common::config::PermanentPasswordInForce::{self, *};
+
+        let state = Config::watch_permanent_password_state();
+        let seen = |now| -> PermanentPasswordInForce { state.borrow().at(now) };
+        let install = |owner: &mut CredentialReplicaOwner, byte: u8| {
+            use hbb_common::sodiumoxide::base64;
+            let prs = base64::encode([byte; 32], base64::Variant::Original);
+            Config::set_permanent_password_prs_for_runtime(&prs).unwrap();
+            let now = Instant::now();
+            owner.apply(settle(Renewal::Installed, now, now, now).0);
+        };
+        let mut owner = CredentialReplicaOwner {
+            lease_end: Instant::now(),
+        };
+        install(&mut owner, 1);
+        let password = seen(Instant::now());
+        assert!(matches!(password, Set(_)));
+
+        // The service is silent. However often the server asks, the silence began with the end of
+        // the lease.
+        let end = owner.lease_end;
+        for later in 1..4 {
+            let now = end + RENEW_INTERVAL * later;
+            assert!(seen(now) == OwnerSilent(end));
+            owner.apply(settle(Renewal::Failed, now, owner.lease_end, now).0);
+            assert!(seen(now) == OwnerSilent(end));
+        }
+        install(&mut owner, 1);
+        assert!(seen(Instant::now()) == password);
+
+        // Another user takes the console. A failure after that does not make it a silence.
+        let now = Instant::now();
+        let switched = refusal(501, Some(502)).unwrap();
+        owner.apply(settle(switched, now, owner.lease_end, now).0);
+        assert!(seen(now) == NotEntitled);
+        let now = Instant::now();
+        owner.apply(settle(Renewal::Failed, now, owner.lease_end, now).0);
+        assert!(seen(now) == NotEntitled);
+
+        // The user is back.
+        install(&mut owner, 1);
+        assert!(seen(Instant::now()) == password);
+
+        // Leave this process with a lease that no other test outlives, and without a password.
+        Config::set_permanent_password_prs_for_runtime("").unwrap();
+        Config::set_runtime_permanent_password_lease_end(
+            Instant::now() + Duration::from_secs(24 * 60 * 60),
         );
     }
 

@@ -28,9 +28,7 @@ flock -w 60 9
 [ -e "$state" ] || exit 0
 
 state_of_package() { dpkg-query -W -f='${db:Status-Status}' rustdesk; }
-# Whether dpkg is changing the files of this package. It can be busy with others for hours.
-is_being_changed() {
-    [ "$(state_of_package)" != installed ] || return 1
+dpkg_is_at_work() {
     for lock in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock; do
         inode=$(stat -c %i "$lock" 2>/dev/null) || continue
         if grep -q ":$inode 0 EOF" /proc/locks; then return 0; fi
@@ -49,7 +47,8 @@ delete() {
 go_back() {
     if [ ! -e "$state/back" ]; then
         [ -x "$former/rustdesk" ] || exit 0
-        if is_being_changed; then exit 1; fi
+        # Another update is just putting its files in place. With other packages, dpkg can be busy for hours.
+        if [ "$(state_of_package)" = half-installed ] && dpkg_is_at_work; then exit 1; fi
         mv "$state/version" "$state/back" || : >"$state/back"
         sync -f "$state"
         echo "The update to $(cat "$state/back") did not work. The former version takes its place."
@@ -89,7 +88,7 @@ go_back() {
 case "$1" in
     start)
         # Halfway through the new files, some are missing or belong to the former version, even if it seems to run.
-        if [ -e "$state/back" ] || [ ! -e "$program/rustdesk" ] || { [ "$(state_of_package)" = half-installed ] && ! is_being_changed; }; then
+        if [ -e "$state/back" ] || [ ! -e "$program/rustdesk" ] || { [ "$(state_of_package)" = half-installed ] && ! dpkg_is_at_work; }; then
             go_back
         fi
         ;;
@@ -114,7 +113,7 @@ case "$1" in
                 rm -f "$failures"
                 ;;
             half-configured | unpacked | triggers-*)
-                if ! is_being_changed; then
+                if ! dpkg_is_at_work; then
                     # The scripts of the package may start the service, which calls this script and would wait for the lock.
                     exec 9>&-
                     DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure rustdesk

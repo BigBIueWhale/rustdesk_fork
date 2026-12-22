@@ -252,11 +252,10 @@ trackers.
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
 **Rebuild.** The trees in `online/` predate this set. The commands that build a tree stop when one with another key is there, so
-the old ones go first. Their destination is another filesystem and the trees are read-only, so `mv` would copy a tree and then
-fail to delete it.
+the old ones go first. `online/` is on the SSD, in `/media/user/EDK8/rustdesk_fork/`, and the trees are read-only, so `mv` cannot
+move one to another directory.
 
-1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads `online/` of the main checkout, whatever commit
-   it tests.
+1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads this one `online/`, whatever commit it tests.
    - Ask the lanes to start nothing new, and stop scripts that still have runs to start. The checks below cannot see those.
    - `bash scripts/smoke-verifier-vm-authority.sh --queue` must show no run and none that waits.
    - `pgrep -af -- '--norc -p -s -- .*/scripts'` must print no launcher. It runs under that command line, not under its file name.

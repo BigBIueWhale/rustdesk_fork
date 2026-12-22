@@ -136,8 +136,8 @@ fn note_listener_closed(because: &str) {
     because.clone_into(&mut *LISTENER_CLOSED_BECAUSE.lock().unwrap());
 }
 
-/// In the server child on Linux: whether its password is one of an older version, which opens only
-/// this desktop.
+/// In the server child on Linux: whether the password of an older version counts, which opens only
+/// this desktop. See `former_passwords` in `hbb_common`.
 static FORMER_PASSWORD: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "linux")]
@@ -1229,6 +1229,18 @@ const PASSWORD_SEARCH_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// How often a server without a service looks whether its port is still the right one.
 const PORT_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Closes whatever connects while there is no password. A service that does not know whether the account
+/// has one of an older version holds the port open, and it replaces a child that takes no connections.
+async fn turn_away() {
+    #[cfg(target_os = "linux")]
+    if FORMER_PASSWORD.load(Ordering::Relaxed) {
+        if let Ok(Some(port)) = PublicPort::from_service().await {
+            while port.accept().await.is_ok() {}
+        }
+    }
+    std::future::pending().await
+}
+
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 async fn direct_server(
     server: ServerPtr,
@@ -1372,9 +1384,11 @@ async fn direct_server(
             if let Some(ports) = ports_to_open().filter(|_| !gets_port_from_service()) {
                 door.keep(false, &ports, std::time::Instant::now(), open_public_port);
             }
-            // The child of a service gets its password from there and never uses one of its own.
+            // The child of a service gets its password from there and never uses one of its own,
+            // except for one of an older version.
             if tokio::time::Instant::now() >= next_password_search
-                && !crate::common::is_service_owned_server_process()
+                && (!crate::common::is_service_owned_server_process()
+                    || FORMER_PASSWORD.load(Ordering::Relaxed))
             {
                 tokio::task::spawn_blocking(Config::find_missing_password).await.ok();
                 next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
@@ -1391,7 +1405,7 @@ async fn direct_server(
                         report_direct_connection_task(completed);
                     }
                 }
-                _ = sleep(1.) => {}
+                _ = hbb_common::timeout(1000, turn_away()) => {}
             }
             continue;
         }

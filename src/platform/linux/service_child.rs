@@ -45,7 +45,8 @@ const STATE_BYTES: usize = 2 + PRS_BYTES;
 pub(crate) struct ServiceChildState {
     pub(crate) prs: SensitivePassword,
     pub(crate) record_incoming: bool,
-    /// The password comes from hardened.6 or older. See `former_passwords` in `hbb_common`.
+    /// The passwords of an older version count. Without a `prs`, the child uses the settings of its
+    /// account. See `former_passwords` in `hbb_common`.
     pub(crate) is_former: bool,
 }
 
@@ -116,7 +117,9 @@ impl Link {
 /// The child that root started. Its exit is observed and its signals are sent under one lock, so a
 /// signal never reaches another process that got the same PID.
 pub(super) struct ServiceChild {
-    pub(super) account: libc::uid_t,
+    account: libc::uid_t,
+    /// Up to hardened.6, root itself served this desktop.
+    was_of_root: bool,
     process: Mutex<Child>,
     link: Mutex<Link>,
     stopped_since: Mutex<Option<Instant>>,
@@ -135,15 +138,16 @@ impl ServiceChild {
     pub(super) fn launch(
         command: &mut Command,
         account: libc::uid_t,
+        was_of_root: bool,
         ticket_secret: &[u8; SECRET_BYTES],
         door: DoorState,
-        stored_state: impl FnOnce(libc::uid_t) -> ResultType<ServiceChildState>,
+        stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
     ) -> ResultType<Arc<Self>> {
         let (socket, inherited) = UnixStream::pair()?;
         // See `descriptors`.
         socket.shutdown(Shutdown::Read)?;
         let mut current = locked(&CURRENT);
-        let state = stored_state(account)?;
+        let state = stored_state(was_of_root)?;
         command.stdin(Stdio::from(OwnedFd::from(inherited)));
         let mut process = command.spawn()?;
         // Nobody but the child holds the other end now, so its exit closes the link.
@@ -167,6 +171,7 @@ impl ServiceChild {
         };
         let child = Arc::new(Self {
             account,
+            was_of_root,
             process: Mutex::new(process),
             link: Mutex::new(link),
             stopped_since: Mutex::new(None),
@@ -222,10 +227,10 @@ impl ServiceChild {
     fn update(
         &self,
         door: Option<DoorState>,
-        stored_state: impl FnOnce(libc::uid_t) -> ResultType<ServiceChildState>,
+        stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
     ) -> ResultType<()> {
         let mut link = locked(&self.link);
-        link.send(&stored_state(self.account)?, door)?;
+        link.send(&stored_state(self.was_of_root)?, door)?;
         Ok(link.wait_until_used()?)
     }
 
@@ -234,7 +239,7 @@ impl ServiceChild {
     pub(super) fn bring_in_line(
         &self,
         door: Option<DoorState>,
-        stored_state: impl FnOnce(libc::uid_t) -> ResultType<ServiceChildState>,
+        stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
     ) -> ResultType<()> {
         let Err(err) = self.update(door, stored_state) else {
             return Ok(());
@@ -250,7 +255,7 @@ impl ServiceChild {
 
 /// Bring the child that is in use in line with what root has stored.
 pub(crate) fn update_service_child(
-    stored_state: impl FnOnce(libc::uid_t) -> ResultType<ServiceChildState>,
+    stored_state: impl FnOnce(bool) -> ResultType<ServiceChildState>,
 ) -> ResultType<()> {
     match locked(&CURRENT).clone() {
         Some(child) => child.bring_in_line(None, stored_state),
@@ -375,6 +380,7 @@ mod tests {
         ServiceChild::launch(
             Command::new("/bin/sh").args(["-c", script]),
             4001,
+            false,
             &[7; SECRET_BYTES],
             DoorState::Open,
             |_| Ok(state(PRS, true)),
@@ -561,10 +567,11 @@ mod tests {
         let mut missing = Command::new("/no-such-server-child");
         let state = |_| Ok(state(PRS, true));
         let door = DoorState::Open;
-        assert!(ServiceChild::launch(&mut missing, 0, &[7; SECRET_BYTES], door, state).is_err());
+        assert!(ServiceChild::launch(&mut missing, 0, false, &[7; SECRET_BYTES], door, state).is_err());
         assert!(ServiceChild::launch(
             &mut Command::new("/bin/true"),
             0,
+            false,
             &[7; SECRET_BYTES],
             door,
             |_| bail!("damaged")

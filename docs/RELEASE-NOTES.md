@@ -20,8 +20,7 @@ shows what the update has said. `dpkg` would die halfway, and nobody could conne
 configuration because `apt-utils` is not installed, stop it with Ctrl+C and install that first.
 
 **Then set a new password:** `sudo rustdesk --password`, or in the window. Until then, the passwords of the former release open what they have opened
-there: each only the desktop of its own account. At the login screen, use the one of the administrator who has set it last. The new one opens the
-whole computer.
+there: each only the desktop of its own account. The new one opens the whole computer, with the login screen.
 
 ## Windows
 

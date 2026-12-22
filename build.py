@@ -31,7 +31,10 @@ else:
 flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
 
-DEBIAN_MAINTAINER_SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
+DEBIAN_CONTROL_SOURCES = {
+    **{name: 0o755 for name in ("config", "preinst", "postinst", "prerm", "postrm")},
+    "templates": 0o644,
+}
 DEBIAN_CONFFILES = (
     "etc/init.d/rustdesk",
 )
@@ -39,7 +42,7 @@ DEBIAN_CONTROL_MODES = {
     "control": 0o644,
     "conffiles": 0o644,
     "md5sums": 0o644,
-    **{name: 0o755 for name in DEBIAN_MAINTAINER_SCRIPTS},
+    **DEBIAN_CONTROL_SOURCES,
 }
 DEBIAN_DATA_EXECUTABLES = {
     "etc/init.d/rustdesk",
@@ -344,7 +347,7 @@ def stage_debian_control_files(version, source_dir, control_dir):
     if not stat.S_ISDIR(source_dir_info.st_mode):
         raise RuntimeError(f"Debian maintainer-script source is not a directory: {source_dir}")
     source_entries = {entry.name for entry in os.scandir(source_dir)}
-    expected_sources = set(DEBIAN_MAINTAINER_SCRIPTS)
+    expected_sources = set(DEBIAN_CONTROL_SOURCES)
     if source_entries != expected_sources:
         raise RuntimeError(
             f"Debian maintainer-script inventory differs: {sorted(source_entries)}"
@@ -357,18 +360,18 @@ def stage_debian_control_files(version, source_dir, control_dir):
         for name in DEBIAN_CONFFILES:
             output.write(f"/{name}\n")
     os.chmod(conffiles, 0o644)
-    for name in DEBIAN_MAINTAINER_SCRIPTS:
+    for name, mode in DEBIAN_CONTROL_SOURCES.items():
         source = source_dir / name
         source_info = os.lstat(source)
         if not stat.S_ISREG(source_info.st_mode) or source_info.st_nlink != 1:
             raise RuntimeError(f"Debian maintainer script is not a non-hardlinked regular file: {source}")
         destination = control_dir / name
         shutil.copyfile(source, destination)
-        os.chmod(destination, 0o755)
+        os.chmod(destination, mode)
         destination_info = os.lstat(destination)
         if (not stat.S_ISREG(destination_info.st_mode)
                 or destination_info.st_nlink != 1
-                or stat.S_IMODE(destination_info.st_mode) != 0o755
+                or stat.S_IMODE(destination_info.st_mode) != mode
                 or source.read_bytes() != destination.read_bytes()):
             raise RuntimeError(f"Debian maintainer script staging failed: {name}")
 

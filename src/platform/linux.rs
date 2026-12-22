@@ -850,6 +850,7 @@ fn try_start_server_(
     let child = ServiceChild::launch(
         &mut command,
         uid,
+        desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
         crate::direct_service::guesses::server_secret(),
         public_port.door.state(),
         crate::ipc::read_linux_service_child_state,
@@ -863,14 +864,6 @@ fn try_start_server_(
         }
     }
     child
-}
-
-/// See `former_passwords` in `hbb_common`.
-pub(crate) fn former_password_for(account: hbb_common::libc::uid_t) -> Option<String> {
-    Config::former_password(account, || {
-        hbb_common::users::get_user_by_uid(account)
-            .is_some_and(|user| is_non_login_shell(user.shell()))
-    })
 }
 
 /// Whether this is the child that the service starts when there is no desktop.
@@ -1132,6 +1125,12 @@ pub fn start_os_service() -> ResultType<()> {
     .map_err(|err| anyhow!("Failed to install Linux service shutdown handlers: {err}"))?;
 
     let _lease = acquire_service_lease()?;
+    if Config::has_former_passwords() {
+        log::warn!(
+            "The passwords of the older version go on, each only for the desktop of its account. \
+             Nobody can connect where there was none. Set a new one: sudo rustdesk --password"
+        );
+    }
     // Before any program is started, which would inherit it.
     let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
         log::warn!("The public port that systemd has kept is of no use: {err}");

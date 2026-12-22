@@ -86,14 +86,13 @@ sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; ap
 ```
 
 The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
-on like that: at the desktop of an account, connect with its password. At the login screen, use the password of the administrator (group
-`sudo`, `admin` or `wheel`) who has set one last. Set a new password as soon as you can:
+on like that: at the desktop of an account, connect with its password. Set a new one as soon as you can:
 
 ```sh
 sudo rustdesk --password
 ```
 
-It opens the whole computer, also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
+It opens the whole computer, with the login screen and also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
 settings, and only a new password makes that useless.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to

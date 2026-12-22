@@ -1006,8 +1006,9 @@ struct ParsedPeerInfo {
     announced_displays: usize,
 }
 
-/// Up to hardened.6, an update on Linux ends everything in the terminal of RustDesk, `apt` too, and the
-/// computer can be reached again only after a restart. Nobody can see that coming, so it is said there.
+/// Up to hardened.6, an update on Linux ends everything in the terminal of RustDesk, and the computer can
+/// be reached again only after a restart. The new package prevents that if `apt` installs it, but not
+/// with `dpkg`. Nobody can see that coming, so it is said there.
 fn ends_its_own_update(pi: &PeerInfo) -> bool {
     pi.platform == "Linux" && pi.clipboard_parts_version == 0
 }
@@ -1015,11 +1016,9 @@ fn ends_its_own_update(pi: &PeerInfo) -> bool {
 fn update_hint(terminal_id: i32) -> hbb_common::message_proto::TerminalResponse {
     use hbb_common::message_proto::TerminalData;
 
-    const HINT: &str = "\x1b[1;33mThis computer has an older version of RustDesk. An update with `apt install` in \
-        this terminal would end itself, and nobody could connect until a restart. Use this instead, with the \
-        full path of the file:\x1b[0m\r\n\r\n\
-        sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes \
-        /home/me/rustdesk-x86_64.deb'\r\n\r\n";
+    const HINT: &str = "\x1b[1;33mThis computer has an older version of RustDesk. Update it with \
+        `sudo apt install ./FILE.deb` only. In this terminal, `dpkg -i` ends itself halfway, and then nobody \
+        can connect until a restart.\x1b[0m\r\n";
     let mut response = hbb_common::message_proto::TerminalResponse::new();
     response.set_data(TerminalData {
         terminal_id,
@@ -6206,8 +6205,6 @@ mod tests {
             };
             assert_eq!(ends_its_own_update(&pi), expected);
         }
-        let hint = String::from_utf8(update_hint(1).take_data().data.to_vec()).unwrap();
-        assert!(hint.contains("\r\nsudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-x86_64.deb'\r\n"));
     }
 
     #[test]

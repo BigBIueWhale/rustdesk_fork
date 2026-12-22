@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     direct_service::door::{self, Door},
-    platform::{linux::former_password_for, restarts::Silence},
+    platform::restarts::Silence,
 };
 use hbb_common::{
     config::{self, Config},
@@ -43,13 +43,9 @@ pub(super) struct PublicPort {
     next_search: Instant,
 }
 
-/// With the passwords of an older version, it depends on whose desktop it is.
-fn is_wanted(child: Option<&ServiceChild>) -> bool {
-    match child.and_then(|child| former_password_for(child.account)) {
-        Some(prs) => !prs.is_empty() && !config::is_outgoing_only(),
-        // Between two children, connections wait for the next one.
-        None => door::is_wanted() || Config::has_former_passwords() && !config::is_outgoing_only(),
-    }
+/// Only the child knows whether its account has a password of an older version.
+fn is_wanted() -> bool {
+    door::is_wanted() || Config::has_former_passwords() && !config::is_outgoing_only()
 }
 
 impl PublicPort {
@@ -90,7 +86,7 @@ impl PublicPort {
         }
         let state = self.door.state();
         let ports = Config::public_ports();
-        if self.door.keep(is_wanted(child), &ports, now, door::open_public_port) {
+        if self.door.keep(is_wanted(), &ports, now, door::open_public_port) {
             self.pass_on();
         }
         if self.kept != Kept::Yes {

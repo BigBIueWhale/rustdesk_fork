@@ -253,7 +253,7 @@ pub(super) mod tests {
         read().map(|needed| needed.prs)
     }
 
-    pub(in crate::config) fn prs(password: &str) -> Option<String> {
+    fn prs(password: &str) -> Option<String> {
         permanent_password::derive_cpace_prs(password)
     }
 

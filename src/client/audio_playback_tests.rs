@@ -93,6 +93,15 @@ fn assert_retired(handler: &AudioHandler) {
     assert_eq!(handler.audio_format, Some((48000, 2)), "failure must preserve the first format pin");
 }
 
+/// The sound goes on by itself, but the server is not asked for each packet.
+fn assert_comes_back(handler: &mut AudioHandler) {
+    handler.handle_frame(frame());
+    assert!(handler.simple.is_none(), "the sound server is asked again too soon");
+    std::thread::sleep(AudioHandler::OUTPUT_PAUSE);
+    handler.handle_frame(frame());
+    handler.simple.as_ref().expect("the sound must come back").drain().unwrap();
+}
+
 fn assert_no_recreation(handler: &mut AudioHandler) {
     handler.handle_format(format());
     let mut changed = format();
@@ -127,8 +136,11 @@ fn real_write_and_decode_failures_retire_audio_resources() {
         std::thread::sleep(Duration::from_millis(5));
     }
     handler.handle_frame(frame());
-    assert_retired(&handler);
-    assert_no_recreation(&mut handler);
+    assert!(handler.simple.is_none(), "failed playback must release its native connection");
+    assert_eq!(sink_inputs(), before_inputs);
+    assert_tasks_retired(&before_tasks);
+    assert_comes_back(&mut handler);
+    drop(handler);
     assert_eq!(sink_inputs(), before_inputs);
     assert_tasks_retired(&before_tasks);
 
@@ -153,12 +165,12 @@ fn real_write_and_decode_failures_retire_audio_resources() {
     drop(recovered);
     assert_eq!(sink_inputs(), before_inputs);
     assert_tasks_retired(&before_tasks);
-    println!("PA_PLAYBACK_FINALITY=pass native_write=failed decoder=retired output=retired replay=refused decode_failure=retired fresh_owner=recovered threads=retired");
+    println!("PA_PLAYBACK_FINALITY=pass native_write=failed output=retired playback=returned decode_failure=retired fresh_owner=recovered threads=retired");
 }
 
 #[test]
 #[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
-fn real_setup_failure_is_terminal_and_a_fresh_owner_recovers() {
+fn the_sound_begins_when_the_server_comes_later() {
     let server = {
         require_private_server();
         std::env::var_os("PULSE_SERVER").unwrap()
@@ -174,18 +186,11 @@ fn real_setup_failure_is_terminal_and_a_fresh_owner_recovers() {
     let mut handler = AudioHandler::default();
     handler.handle_format(format());
     drop(restore);
-    assert_retired(&handler);
-    assert_no_recreation(&mut handler);
+    assert!(handler.simple.is_none() && handler.audio_decoder.is_some());
+    assert_eq!(sink_inputs(), before_inputs);
+    assert_comes_back(&mut handler);
+    drop(handler);
     assert_eq!(sink_inputs(), before_inputs);
     assert_tasks_retired(&before_tasks);
-
-    let mut fresh = AudioHandler::default();
-    fresh.handle_format(format());
-    assert!(fresh.simple.is_some() && fresh.audio_decoder.is_some());
-    fresh.handle_frame(frame());
-    fresh.simple.as_ref().unwrap().drain().unwrap();
-    drop(fresh);
-    assert_eq!(sink_inputs(), before_inputs);
-    assert_tasks_retired(&before_tasks);
-    println!("PA_PLAYBACK_SETUP_FINALITY=pass native_open=failed decoder=retired replay=refused fresh_owner=recovered threads=retired");
+    println!("PA_PLAYBACK_SETUP_FINALITY=pass native_open=failed playback=returned threads=retired");
 }

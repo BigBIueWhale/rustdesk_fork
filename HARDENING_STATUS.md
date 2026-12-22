@@ -656,6 +656,16 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop,
   right after a start, and in the middle of a change of the password: the former password was never valid again, a stopped phone
   stayed stopped, and a started one stayed reachable)
+- *A key store that fails.* The app asks it for about three seconds, then starts anew after growing pauses, and after six times stays
+  open for a person and looks every ten minutes. Only settings that say that there is no password delete the value for the time
+  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN)
+- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. A folder with 1 GB went on
+  after 0 to 60 seconds without any network, and at the new address, if the viewer uses an address that leads to it, as with a VPN.
+  (used on Android 14 as host)
+- *Mouse wheel.* One step moves a list by about a fifth of the shorter side. Android gets a swipe, because Input Control can only touch.
+  (used on Android 14 from Linux; to the side only tested)
+- *The question about the screen capture* comes for each viewer, also after somebody has closed it with Home. Without Input Control a
+  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -674,12 +684,14 @@ paste in both directions, and receiving a folder and a file. Installing it over 
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
 **Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
-from one network to another, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
+from one network to another as the viewer or during remote control, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, seen in the emulator:**
 
-- A tap on the notification of a call opens the page "Connection". The question whether to accept is on "Share screen".
+- The picture of a phone is higher than the window of a viewer on a small screen, and moves with the pointer. Whoever points at a button
+  and does not look again presses beside it. A click beside Android's question about the capture closes it.
+- If a phone loses the key of its key store for good, no new password can be set before the data of the app is deleted. (read)
 - Android shows private content on the lock screen unless its owner turned that off. Then the permanent notification shows the
   name and the address there, too.
 

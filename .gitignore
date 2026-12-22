@@ -45,7 +45,8 @@ flutter/lib/generated_plugin_registrant.dart
 libsciter.dylib
 flutter/web/
 # === Hardened-fork additions ===
-# The SHA-256-verified online fetch cache — pinned, NOT vendored; re-made by
+# Where a guest mounts the SHA-256-verified online fetch cache; on the host it is on the
+# SSD and never in a checkout. It is pinned, NOT vendored; re-made by
 # scripts/online-fetch.sh (R-B10, §16). Pinning != vendoring (R-R1). The big
 # operator-supplied artifacts live here (e.g. online/inputs/win11.iso, the VS Build
 # Tools layout); they are SHA-pinned in pins.env, never committed.

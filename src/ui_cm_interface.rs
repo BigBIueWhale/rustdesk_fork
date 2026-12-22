@@ -1618,10 +1618,12 @@ where
                                         file,
                                         connection_authority,
                                     );
+                                    // R-S19: no other session type exchanges files with the
+                                    // clipboard, so none hears of the files that are copied here.
                                     #[cfg(target_os = "windows")]
-                                    let (controlled_clip_receiver, controlled_clip_route) =
+                                    let controlled_clip = if conn_type.allows_clipboard_authority() {
                                         match clipboard::register_cliprdr_controlled(id) {
-                                            Ok(route) => route,
+                                            Ok(route) => Some(route),
                                             Err(error) => {
                                                 log::error!(
                                                     "failed to register exact CM file-clipboard route for {}: {}",
@@ -1630,9 +1632,12 @@ where
                                                 );
                                                 break;
                                             }
-                                        };
+                                        }
+                                    } else {
+                                        None
+                                    };
                                     #[cfg(target_os = "windows")]
-                                    if _clipboard_context_enabled() {
+                                    if controlled_clip.is_some() && _clipboard_context_enabled() {
                                         log::debug!("Clipboard is enabled");
                                         if let Err(error) = self
                                             .stream
@@ -1676,22 +1681,21 @@ where
                                         }
                                     };
                                     self.conn_id = id;
-                                    let client_owner = CmClientTaskOwner::new(self.cm.clone(), client_owner);
-                                    #[cfg(target_os = "windows")]
-                                    let client_owner = {
-                                        let mut client_owner = client_owner;
-                                        client_owner.cliprdr_route = Some(controlled_clip_route);
-                                        client_owner
-                                    };
-                                    self.client_owner = Some(client_owner);
-                                    self.file_authority = file_authority;
-                                    self.cm_auth_token = cm_auth_token;
+                                    #[allow(unused_mut)]
+                                    let mut client_owner =
+                                        CmClientTaskOwner::new(self.cm.clone(), client_owner);
                                     #[cfg(target_os = "windows")]
                                     {
                                         self.file_transfer_enabled = _file_transfer_enabled;
-                                        _idle_clip_sender = None;
-                                        rx_clip = controlled_clip_receiver;
+                                        if let Some((receiver, route)) = controlled_clip {
+                                            client_owner.cliprdr_route = Some(route);
+                                            _idle_clip_sender = None;
+                                            rx_clip = receiver;
+                                        }
                                     }
+                                    self.client_owner = Some(client_owner);
+                                    self.file_authority = file_authority;
+                                    self.cm_auth_token = cm_auth_token;
                                     continue;
                                 }
                                 Data::Close => {
@@ -5235,6 +5239,42 @@ mod tests {
         );
         assert!(!CLIENTS.read().unwrap().clients.contains_key(&id));
         assert_controlled_route_vacant(id);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn only_a_remote_session_has_a_file_clipboard_route() {
+        for (offset, conn_type) in [
+            ipc::CmAuthConnType::FileTransfer,
+            ipc::CmAuthConnType::ViewCamera,
+            ipc::CmAuthConnType::Terminal,
+            ipc::CmAuthConnType::PortForward,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = 2_000_100_010 + offset as i32;
+            let ui = CmRouteTestUi::default();
+            let (runner, mut peer) = cm_route_test_runner(ui.clone());
+            peer.send(&cm_test_login_with_conn_type(id, conn_type))
+                .await
+                .unwrap();
+            let task = tokio::spawn(run_cm_route_test_runner(runner, Default::default(), true));
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while lock_cm_egress_test(&ui.added).is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the session must be admitted without a route");
+
+            assert_controlled_route_vacant(id);
+            peer.send(&Data::Close).await.unwrap();
+            // The session was told nothing about the clipboard, and it lasted until this end.
+            assert!(!matches!(peer.next().await, Ok(Some(_))));
+            join_cm_route_test_runner(task).await;
+            assert_eq!(lock_cm_egress_test(&ui.removed).len(), 1);
+        }
     }
 
     #[cfg(target_os = "windows")]

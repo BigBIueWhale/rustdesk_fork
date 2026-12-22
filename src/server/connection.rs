@@ -39,9 +39,17 @@ mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
 mod host_end;
-use host_end::{HostEndRequest, HostEndRequests, HostEndWatch};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) use host_end::settled_password;
+use host_end::{HostEnd, HostEndRequest, HostEndRequests, HostEndWatch};
+mod session_place;
+use session_place::SessionPlace;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_end_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod peer_display_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod session_place_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1071,6 +1079,7 @@ mod final_remote_cleanup_state_tests {
             registry_generation,
             published: true,
             retiring: false,
+            silent: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             cm_auth_token: "token".to_owned(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1297,7 +1306,6 @@ static FINAL_REMOTE_CLEANUP_DISPATCHER: OnceLock<Result<FinalRemoteCleanupDispat
 lazy_static::lazy_static! {
     // R-T15(b)/R-S10: the inherited LOGIN_FAILURES limiter is excised (see update/check_failure) —
     // an unbounded/never-decaying/full-IPv6-keyed map on dead paths; CPace's GUESS_FAILURES is live.
-    static ref ALIVE_CONNS: Arc::<Mutex<Vec<i32>>> = Default::default();
     static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
@@ -1697,6 +1705,7 @@ mod cm_peer_identity_registry_tests {
             registry_generation: 1,
             published: true,
             retiring: false,
+            silent: false,
             cm_auth_token: "predecessor".to_owned(),
             cm_file: false,
             cm_clipboard: false,
@@ -2440,6 +2449,8 @@ pub(crate) struct VideoEgressFrame {
     message: Arc<Message>,
     identity: VideoFrameIdentity,
     independent: bool,
+    /// The capture that was running when the frame was queued.
+    capture: Option<u64>,
 }
 
 impl VideoEgressFrame {
@@ -2595,11 +2606,56 @@ impl Default for VideoDisplayEgress {
     }
 }
 
+/// Tells which capture of the screen is running, if one is. Only on Android can one end, and another
+/// begin, while sessions continue.
+struct ScreenCapture(Box<dyn Fn() -> Option<u64> + Send>);
+
+impl Default for ScreenCapture {
+    fn default() -> Self {
+        Self(Box::new(|| Some(0)))
+    }
+}
+
 #[derive(Default)]
 struct VideoEgressState {
     switch_display: Option<(Instant, Arc<Message>)>,
     displays: HashMap<usize, VideoDisplayEgress>,
     ready_displays: VecDeque<usize>,
+    screen_capture: ScreenCapture,
+}
+
+impl VideoEgressState {
+    /// Leaves out every frame whose capture has ended and adds it to `ended`.
+    fn take_next(&mut self, ended: &mut Vec<VideoFrameIdentity>) -> Option<VideoEgressItem> {
+        if let Some(switch) = self.switch_display.take() {
+            return Some(VideoEgressItem::SwitchDisplay(switch));
+        }
+        while let Some(display) = self.ready_displays.pop_front() {
+            let Some(slot) = self.displays.get_mut(&display) else {
+                continue;
+            };
+            slot.ready = false;
+            match slot.pending.take() {
+                Some(PendingVideoEgress::Frame(frame)) => {
+                    let running = (self.screen_capture.0)();
+                    if frame.identity.source.is_monitor()
+                        && (running.is_none() || running != frame.capture)
+                    {
+                        // The viewer misses this frame, so the next one must not depend on it.
+                        slot.awaiting_independent = true;
+                        ended.push(frame.identity());
+                        continue;
+                    }
+                    return Some(VideoEgressItem::Frame(frame));
+                }
+                Some(PendingVideoEgress::RefreshRequired) => {
+                    return Some(VideoEgressItem::RefreshRequired { display });
+                }
+                None => {}
+            }
+        }
+        None
+    }
 }
 
 #[derive(Clone)]
@@ -2643,6 +2699,11 @@ fn lock_video_egress_state(
 }
 
 impl VideoEgressSender {
+    #[cfg(any(target_os = "android", test))]
+    fn follow_capture(&self, running: impl Fn() -> Option<u64> + Send + 'static) {
+        lock_video_egress_state(&self.state).screen_capture = ScreenCapture(Box::new(running));
+    }
+
     fn trace_occupancy(&self, connection_id: i32, offered_generation: u64) {
         if !video_service::presentation_trace_enabled() {
             return;
@@ -2721,15 +2782,16 @@ impl VideoEgressSender {
             return vec![identity];
         }
         let independent = crate::client::io_loop::starts_video_sequence(frame);
-        let queued = VideoEgressFrame {
-            queued_at: Instant::now(),
-            message,
-            identity,
-            independent,
-        };
         let mut retired = Vec::new();
         {
             let mut state = lock_video_egress_state(&self.state);
+            let queued = VideoEgressFrame {
+                queued_at: Instant::now(),
+                message,
+                identity,
+                independent,
+                capture: (state.screen_capture.0)(),
+            };
             if !state.displays.contains_key(&display)
                 && state.displays.len() >= VIDEO_EGRESS_MAX_DISPLAYS
             {
@@ -2799,26 +2861,19 @@ impl VideoEgressReceiver {
     }
 
     fn take_next(&mut self) -> Option<VideoEgressItem> {
-        let mut state = lock_video_egress_state(&self.state);
-        if let Some(switch) = state.switch_display.take() {
-            return Some(VideoEgressItem::SwitchDisplay(switch));
-        }
-        while let Some(display) = state.ready_displays.pop_front() {
-            let Some(slot) = state.displays.get_mut(&display) else {
-                continue;
-            };
-            slot.ready = false;
-            match slot.pending.take() {
-                Some(PendingVideoEgress::Frame(frame)) => {
-                    return Some(VideoEgressItem::Frame(frame));
-                }
-                Some(PendingVideoEgress::RefreshRequired) => {
-                    return Some(VideoEgressItem::RefreshRequired { display });
-                }
-                None => {}
+        let mut ended = Vec::new();
+        let item = lock_video_egress_state(&self.state).take_next(&mut ended);
+        if let Some(connection_id) = self.connection_id {
+            for frame in ended {
+                video_service::retire_video_frame_round(
+                    frame.source,
+                    frame.display,
+                    frame.generation,
+                    connection_id,
+                );
             }
         }
-        None
+        item
     }
 
     pub(crate) async fn recv(&mut self) -> Option<VideoEgressItem> {
@@ -5189,6 +5244,16 @@ impl AuthConnType {
     fn sees_screen(self) -> bool {
         self == Self::Remote
     }
+
+    fn requested_by(login: &LoginRequest) -> Self {
+        match login.union {
+            Some(login_request::Union::FileTransfer(_)) => Self::FileTransfer,
+            Some(login_request::Union::PortForward(_)) => Self::PortForward,
+            Some(login_request::Union::ViewCamera(_)) => Self::ViewCamera,
+            Some(login_request::Union::Terminal(_)) => Self::Terminal,
+            _ => Self::Remote,
+        }
+    }
 }
 
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
@@ -5366,6 +5431,10 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     terminal_service_lease: Option<terminal_service::TerminalServiceLease>,
     display_control_reject_log: DisplayControlRejectLog,
+    /// The largest number of displays that the peer was told about.
+    displays_announced: usize,
+    /// The last field, so that everything above is gone when the place becomes free.
+    session_place: Option<SessionPlace>,
 }
 
 impl ConnInner {
@@ -6542,6 +6611,50 @@ mod video_egress_tests {
     }
 
     #[test]
+    fn a_frame_of_an_ended_capture_is_not_handed_out() {
+        const REFRESH: u64 = u64::MAX;
+        fn take(receiver: &mut VideoEgressReceiver) -> Option<u64> {
+            Some(match receiver.take_next()? {
+                VideoEgressItem::Frame(frame) => frame.test_wire_generation().unwrap(),
+                VideoEgressItem::RefreshRequired { .. } => REFRESH,
+                VideoEgressItem::SwitchDisplay(_) => panic!("nobody switches"),
+            })
+        }
+        let (sender, receiver) = video_egress_channel();
+        let mut receiver = receiver.with_connection_owner(5_600_001);
+        // Zero while nothing is captured.
+        let running = Arc::new(AtomicU64::new(1));
+        sender.follow_capture({
+            let running = Arc::clone(&running);
+            move || Some(running.load(Ordering::SeqCst)).filter(|capture| *capture != 0)
+        });
+        let send = |source, key, generation| {
+            let message = encoded_video(0, key, b"screen", generation);
+            sender.send_video_frame(message, source, 0, generation);
+        };
+        let monitor = VideoSource::Monitor;
+
+        send(monitor, true, 1);
+        assert_eq!(take(&mut receiver), Some(1));
+        send(monitor, true, 2);
+        running.store(0, Ordering::SeqCst);
+        assert_eq!(take(&mut receiver), None);
+        // The sharing begins again while the last frame of the former one still waits.
+        running.store(1, Ordering::SeqCst);
+        send(monitor, true, 3);
+        running.store(2, Ordering::SeqCst);
+        assert_eq!(take(&mut receiver), None);
+
+        send(monitor, false, 4);
+        assert_eq!(take(&mut receiver), Some(REFRESH), "it depends on a lost one");
+        send(monitor, true, 5);
+        assert_eq!(take(&mut receiver), Some(5));
+        running.store(0, Ordering::SeqCst);
+        send(VideoSource::Camera(0), true, 6);
+        assert_eq!(take(&mut receiver), Some(6), "a camera is not the screen");
+    }
+
+    #[test]
     fn r_s11fb_switch_display_precedes_new_video_and_retires_old_video() {
         let (sender, mut receiver) = video_egress_channel();
         assert!(sender
@@ -6647,15 +6760,16 @@ const SEC30: Duration = Duration::from_secs(30);
 const MILLI1: Duration = Duration::from_millis(1);
 
 /// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
-/// peer that has not logged in gets no more time than a silent one.
+/// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
+/// has.
 fn expiry_reason(
-    authorized: bool,
+    login_limit: Option<Duration>,
     open_for: Duration,
     silent_for: Duration,
 ) -> Option<&'static str> {
     if silent_for >= SEC30 {
         Some("Timeout")
-    } else if !authorized && open_for >= SEC30 {
+    } else if login_limit.map_or(false, |limit| open_for >= limit) {
         Some("No login request")
     } else {
         None
@@ -6669,25 +6783,14 @@ mod session_admission_tests {
     #[test]
     fn talking_without_a_login_does_not_extend_a_session() {
         let second = Duration::from_secs(1);
-        assert_eq!(expiry_reason(false, SEC30 - second, Duration::ZERO), None);
+        let login = Some(SEC30);
+        assert_eq!(expiry_reason(login, SEC30 - second, Duration::ZERO), None);
         assert_eq!(
-            expiry_reason(false, SEC30, Duration::ZERO),
+            expiry_reason(login, SEC30, Duration::ZERO),
             Some("No login request")
         );
-        assert_eq!(expiry_reason(true, SEC30 * 100, SEC30 - second), None);
-        assert_eq!(expiry_reason(true, SEC30, SEC30), Some("Timeout"));
-    }
-
-    #[test]
-    fn a_keyed_session_holds_its_place_until_it_ends() {
-        let mut places: Vec<_> = (1..=MAX_AUTHED_SESSIONS as i32)
-            .map(|id| raii::ConnectionID::reserve(id).unwrap())
-            .collect();
-        assert!(raii::ConnectionID::reserve(100).is_none());
-        places.pop();
-        let next = raii::ConnectionID::reserve(100);
-        assert!(next.is_some());
-        assert!(raii::ConnectionID::reserve(101).is_none());
+        assert_eq!(expiry_reason(None, SEC30 * 100, SEC30 - second), None);
+        assert_eq!(expiry_reason(None, SEC30, SEC30), Some("Timeout"));
     }
 }
 
@@ -6725,6 +6828,10 @@ impl Connection {
         let (cm_terminal, cm_terminal_rx) = oneshot::channel();
         let (tx, rx) = control_egress_channel();
         let (tx_video, rx_video) = video_egress_channel();
+        #[cfg(target_os = "android")]
+        tx_video.follow_capture(move || {
+            scrap::android::video_capture_for_generation(android_generation?)
+        });
         let (tx_audio, rx_audio) = audio_egress_channel();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let (tx_input, rx_input) = std_mpsc::sync_channel(INPUT_QUEUE_CAPACITY);
@@ -6870,6 +6977,8 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             terminal_service_lease: None,
             display_control_reject_log: Default::default(),
+            displays_announced: 0,
+            session_place: None,
         };
         let mailboxes = ConnectionMailboxes {
             tx_from_cm_holder,
@@ -6900,10 +7009,9 @@ impl Connection {
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
         let control_permissions = None;
-        let session_place = raii::ConnectionID::reserve(id);
         let _raii_control_permissions_id =
             raii::ControlPermissionsID::new(id, &control_permissions);
-        let (conn, mailboxes) = Self::new(
+        let (mut conn, mailboxes) = Self::new(
             stream,
             id,
             server,
@@ -6911,14 +7019,14 @@ impl Connection {
             credential_generation,
             android_generation,
         );
-        conn.serve(mailboxes, addr, session_place.is_some(), cancellation).await;
+        conn.session_place = SessionPlace::reserve(id);
+        conn.serve(mailboxes, addr, cancellation).await;
     }
 
     async fn serve(
         self,
         mailboxes: ConnectionMailboxes,
         addr: SocketAddr,
-        has_session_place: bool,
         cancellation: hbb_common::tokio_util::sync::CancellationToken,
     ) {
         let ConnectionMailboxes {
@@ -6939,7 +7047,7 @@ impl Connection {
         let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
-        if !conn.on_open(addr, has_session_place).await {
+        if !conn.on_open(addr).await {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
@@ -7203,6 +7311,9 @@ impl Connection {
                                     continue;
                                 }
                                 last_recv_time = Instant::now();
+                                if conn.latency_probe.peer_was_heard() {
+                                    conn.publish_silence(false);
+                                }
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
                                     Err(err) => {
@@ -7408,13 +7519,14 @@ impl Connection {
                                 _ => {},
                             }
                         }
-                        Some(message::Union::PeerInfo(_pi)) => {
+                        Some(message::Union::PeerInfo(pi)) => {
+                            conn.note_announced_displays(pi.displays.len());
                             if !conn.refresh_video_display(None) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
                             #[cfg(target_os = "macos")]
-                            conn.retina.set_displays(&_pi.displays);
+                            conn.retina.set_displays(&pi.displays);
                         }
                         Some(message::Union::CursorPosition(pos)) => {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7502,9 +7614,10 @@ impl Connection {
                     }
                 }
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
-                    if let Some(reason) =
-                        expiry_reason(conn.authorized, keyed_at.elapsed(), last_recv_time.elapsed())
-                    {
+                    let reason = expiry_reason(
+                        conn.login_limit(), keyed_at.elapsed(), last_recv_time.elapsed(),
+                    );
+                    if let Some(reason) = reason {
                         conn.on_close(reason, true).await;
                         break;
                     }
@@ -7527,6 +7640,9 @@ impl Connection {
                             conn.on_close(&format!("Latency probe send failed: {error}"), false).await;
                             break;
                         }
+                    }
+                    if conn.latency_probe.peer_is_silent() {
+                        conn.publish_silence(true);
                     }
                     if let Some(video) = conn.video_peer() {
                         if let Some(age) = conn.latency_probe.pending_age(Instant::now()) {
@@ -7912,19 +8028,21 @@ impl Connection {
 
     async fn check_privacy_mode_on(&mut self) -> bool {
         // Turning privacy mode on or off can hold its lock for seconds.
-        let on = tokio::task::spawn_blocking(privacy_mode::is_in_privacy_mode).await;
-        if on.unwrap_or(true) {
-            self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await;
-            false
-        } else {
-            true
+        let holder = tokio::task::spawn_blocking(privacy_mode::get_privacy_mode_conn_id).await;
+        match holder {
+            Ok(None) => return true,
+            Ok(Some(holder)) if session_place::may_make_way(holder, &self.session_key()) => {
+                self.ask_to_retry(session_place::EARLIER_SESSION).await
+            }
+            _ => self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await,
         }
+        false
     }
 
-    async fn on_open(&mut self, addr: SocketAddr, has_session_place: bool) -> bool {
+    async fn on_open(&mut self, addr: SocketAddr) -> bool {
         log::debug!("#{} Connection opened from {}.", self.inner.id, addr);
-        if !has_session_place {
-            self.send_login_error("Too many active sessions").await;
+        if self.session_place.is_none() {
+            self.ask_to_retry(session_place::NO_PLACE).await;
             return false;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7938,6 +8056,50 @@ impl Connection {
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
         // login proactively (Client::start) the moment the stream is keyed.
         true
+    }
+
+    /// How long the peer may take to log in, or `None` if it has.
+    fn login_limit(&self) -> Option<Duration> {
+        if self.authorized {
+            None
+        } else if self.session_place.as_ref().map_or(false, SessionPlace::is_waiting) {
+            Some(session_place::WAITING_LOGIN_LIMIT)
+        } else {
+            Some(SEC30)
+        }
+    }
+
+    /// Refuses the login if every place is taken and none passes to this viewer.
+    async fn settle_session_place(&mut self) -> bool {
+        let conn_type = AuthConnType::requested_by(&self.lr);
+        let viewer = self.session_key();
+        let admitted = match self.session_place.as_ref() {
+            Some(place) => place.admits(conn_type, &viewer).await,
+            None => false,
+        };
+        if !admitted {
+            self.ask_to_retry(session_place::NO_PLACE).await;
+        }
+        admitted
+    }
+
+    /// Refuses a login that can succeed a little later. `client::check_if_retry` knows `reason`.
+    async fn ask_to_retry(&mut self, reason: &str) {
+        // The viewer closes at the first message and tries again. A tunnel's viewer reads nothing but
+        // the answer to its login, which is the second one.
+        self.send_close_reason_no_retry(reason).await;
+        self.send_login_error(reason).await;
+        self.let_peer_leave().await;
+    }
+
+    /// Tells everything that may count on this session whether its peer still answers.
+    fn publish_silence(&self, silent: bool) {
+        if let Some(session) = self.authed_conn_id.as_ref() {
+            session.set_silent(silent);
+        }
+        if let Some(video) = self.video_peer() {
+            video.update_qos(|qos, id| qos.user_silent(id, silent));
+        }
     }
 
     // Authorizes the connection and returns the action that may run only after the CM login has
@@ -8318,6 +8480,7 @@ impl Connection {
             }
             #[cfg(not(target_os = "linux"))]
             { pi.displays = camera::Cameras::all_info().unwrap_or(Vec::new()); }
+            self.note_announced_displays(pi.displays.len());
             pi.current_display = camera::PRIMARY_CAMERA_IDX as _;
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
@@ -8363,6 +8526,7 @@ impl Connection {
                     {
                         self.retina.set_displays(&displays);
                     }
+                    self.note_announced_displays(displays.len());
                     pi.displays = displays;
                     pi.current_display = self.display_idx as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -9205,6 +9369,10 @@ impl Connection {
             // uses the box's local desktop context only. (allow-linux-headless=N pins the headless
             // path off; the field deletion closes the peer-driven trigger by construction.)
             self.handle_login_request_without_validation(&lr).await;
+            // A dead session of the same viewer may also hold privacy mode or a persistent terminal.
+            if !self.settle_session_place().await {
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -10513,28 +10681,19 @@ impl Connection {
                         {
                             return false;
                         }
-                        let Some(display_count) = self.peer_display_count() else {
+                        let Some(add) =
+                            self.validate_peer_display_indexes(&displays.add, "capture add")
+                        else {
                             return false;
                         };
-                        let Some(add) = self.validate_peer_display_indexes(
-                            &displays.add,
-                            "capture add",
-                            display_count,
-                        ) else {
+                        let Some(sub) =
+                            self.validate_peer_display_indexes(&displays.sub, "capture sub")
+                        else {
                             return false;
                         };
-                        let Some(sub) = self.validate_peer_display_indexes(
-                            &displays.sub,
-                            "capture sub",
-                            display_count,
-                        ) else {
-                            return false;
-                        };
-                        let Some(set) = self.validate_peer_display_indexes(
-                            &displays.set,
-                            "capture set",
-                            display_count,
-                        ) else {
+                        let Some(set) =
+                            self.validate_peer_display_indexes(&displays.set, "capture set")
+                        else {
                             return false;
                         };
                         if !self.capture_displays(&add, &sub, &set).await {
@@ -10954,6 +11113,10 @@ impl Connection {
                 self.inner.id(),
                 err
             );
+            if terminal_service::is_attached(&self.terminal_service_id) {
+                self.ask_to_retry(session_place::EARLIER_SESSION).await;
+                return Some(false);
+            }
             self.send_login_error("Failed to establish terminal authority.")
                 .await;
             sleep(1.).await;
@@ -11078,12 +11241,17 @@ impl Connection {
         }
     }
 
-    fn peer_display_count(&mut self) -> Option<usize> {
+    fn note_announced_displays(&mut self, displays: usize) {
+        self.displays_announced = self.displays_announced.max(displays);
+    }
+
+    /// The number of displays now, or in the last list if they cannot be listed.
+    fn peer_display_count(&mut self) -> usize {
         if self.view_camera {
             #[cfg(target_os = "linux")]
-            { self.camera_catalog.as_ref().map(|_| 1) }
+            { self.camera_catalog.as_ref().map_or(0, |_| 1) }
             #[cfg(not(target_os = "linux"))]
-            { Some(camera::Cameras::get_sync_cameras().len()) }
+            { camera::Cameras::get_sync_cameras().len() }
         } else {
             #[cfg(target_os = "android")]
             let displays =
@@ -11091,25 +11259,32 @@ impl Connection {
             #[cfg(not(target_os = "android"))]
             let displays = display_service::try_get_displays();
             match displays {
-                Ok(displays) => Some(displays.len()),
+                Ok(displays) => displays.len(),
                 Err(err) => {
                     self.note_display_control_reject(format_args!(
                         "failed to enumerate displays: {err}"
                     ));
-                    None
+                    display_service::get_sync_displays().len()
                 }
             }
         }
     }
 
+    /// Admits a display that this host has announced to the peer, or that has appeared since. The peer
+    /// can ask only once and cannot know yet that a display is gone. So its request takes effect as if
+    /// it had come before that: the service of the display goes on trying to capture it.
     fn validate_peer_display_index(&mut self, raw_display: i32, context: &str) -> Option<usize> {
         if !self.validate_peer_display_index_syntax(raw_display, context) {
             return None;
         }
-        let Some(display_count) = self.peer_display_count() else {
-            return None;
-        };
-        self.validate_peer_display_index_against_count(raw_display, context, display_count)
+        let display = usize::try_from(raw_display).ok()?;
+        if display < self.displays_announced || display < self.peer_display_count() {
+            return Some(display);
+        }
+        self.note_display_control_reject(format_args!(
+            "{context}: display index {display} was never announced"
+        ));
+        None
     }
 
     fn validate_peer_display_index_syntax(&mut self, raw_display: i32, context: &str) -> bool {
@@ -11152,78 +11327,16 @@ impl Connection {
         true
     }
 
-    fn validate_peer_display_index_against_count(
-        &mut self,
-        raw_display: i32,
-        context: &str,
-        display_count: usize,
-    ) -> Option<usize> {
-        let display = match usize::try_from(raw_display) {
-            Ok(display) => display,
-            Err(_) => {
-                self.note_display_control_reject(format_args!(
-                    "{context}: negative display index {raw_display}"
-                ));
-                return None;
-            }
-        };
-        if display >= display_count {
-            self.note_display_control_reject(format_args!(
-                "{context}: display index {display} outside display_count={display_count}"
-            ));
-            return None;
-        }
-        Some(display)
-    }
-
+    /// Returns `None` if one of `displays` is not admitted. The caller has checked the syntax.
     fn validate_peer_display_indexes(
         &mut self,
         displays: &[i32],
         context: &str,
-        display_count: usize,
     ) -> Option<Vec<usize>> {
-        if displays.len() > MAX_PEER_CAPTURE_DISPLAY_ENTRIES {
-            self.note_display_control_reject(format_args!(
-                "{context}: {} display entries exceeds cap {}",
-                displays.len(),
-                MAX_PEER_CAPTURE_DISPLAY_ENTRIES
-            ));
-            return None;
-        }
-        if displays.len() > display_count {
-            self.note_display_control_reject(format_args!(
-                "{context}: {} display entries exceeds display_count={display_count}",
-                displays.len()
-            ));
-            return None;
-        }
-        let mut out = Vec::with_capacity(displays.len());
-        let mut seen = HashSet::with_capacity(displays.len());
-        for raw in displays {
-            let display = match usize::try_from(*raw) {
-                Ok(display) => display,
-                Err(_) => {
-                    self.note_display_control_reject(format_args!(
-                        "{context}: negative display index {raw}"
-                    ));
-                    return None;
-                }
-            };
-            if display >= display_count {
-                self.note_display_control_reject(format_args!(
-                    "{context}: display index {display} outside display_count={display_count}"
-                ));
-                return None;
-            }
-            if !seen.insert(display) {
-                self.note_display_control_reject(format_args!(
-                    "{context}: duplicate display index {display}"
-                ));
-                return None;
-            }
-            out.push(display);
-        }
-        Some(out)
+        displays
+            .iter()
+            .map(|raw| self.validate_peer_display_index(*raw, context))
+            .collect()
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -11604,13 +11717,15 @@ impl Connection {
         // The lease ends only once the connection manager will learn that the call is over, because on
         // Android that is what switches the recorder back. If it cannot be told, this connection ends,
         // and `on_close` releases the lease.
-        if self.send_to_cm(Data::VoiceCallEvent(
+        let told = self.send_to_cm(Data::VoiceCallEvent(
             ipc::CmVoiceCallEvent::Closed { call_id, reason: String::new() },
-        )).await {
+        )).await;
+        // The connection manager of Android runs in this task, so it acts only after this wait.
+        self.stop_controlled_audio().await;
+        if told {
             drop(self.voice_call_input.take());
             self.update_audio_subscriptions();
         }
-        self.stop_controlled_audio().await;
         true
     }
 
@@ -13203,8 +13318,8 @@ impl Connection {
         self.stream.send(&msg).await
     }
 
-    pub fn alive_conns() -> Vec<i32> {
-        ALIVE_CONNS.lock().unwrap().clone()
+    pub fn keyed_connections() -> usize {
+        session_place::keyed_connections()
     }
 
     // R-X9 (slices 2-4): the portable-service running-state half of this check is excised.
@@ -13462,6 +13577,7 @@ impl Connection {
             self.terminal_service_id.clone(),
             self.terminal_persistent,
             launch_authority,
+            self.host_end.credential(),
         )?;
         self.terminal_service_id = lease.service_id().to_owned();
         self.terminal_service_lease = Some(lease);
@@ -15105,6 +15221,8 @@ struct AuthedConn {
     registry_generation: u64,
     published: bool,
     retiring: bool,
+    /// The peer has not answered for a while (`LatencyProbe::peer_is_silent`).
+    silent: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub cm_auth_token: String,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15232,33 +15350,10 @@ pub(crate) fn validate_cm_connection_authority(
 }
 
 mod raii {
-    // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: exact authenticated-admission reservations, including live and retiring entries
     // CONTROL_PERMISSIONS_ARRAY: all non-None control permissions
 
     use super::*;
-    pub struct ConnectionID(i32);
-
-    impl ConnectionID {
-        /// Takes one of the `MAX_AUTHED_SESSIONS` places, which a peer holds from keying until its
-        /// connection ends, whether or not it logs in.
-        pub fn reserve(id: i32) -> Option<Self> {
-            let mut alive_conns = ALIVE_CONNS.lock().unwrap();
-            if alive_conns.len() >= MAX_AUTHED_SESSIONS {
-                return None;
-            }
-            alive_conns.push(id);
-            Some(Self(id))
-        }
-    }
-
-    impl Drop for ConnectionID {
-        fn drop(&mut self) {
-            let mut active_conns_lock = ALIVE_CONNS.lock().unwrap();
-            active_conns_lock.retain(|&c| c != self.0);
-        }
-    }
-
     pub struct AuthedConnID {
         conn_id: i32,
         conn_type: AuthConnType,
@@ -15298,6 +15393,7 @@ mod raii {
                     registry_generation,
                     published: false,
                     retiring: false,
+                    silent: false,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     cm_auth_token,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15342,6 +15438,7 @@ mod raii {
                 registry_generation,
                 published: true,
                 retiring: false,
+                silent: false,
                 cm_auth_token: format!("test-{conn_id}"),
                 cm_file: false,
                 cm_clipboard: false,
@@ -15386,6 +15483,16 @@ mod raii {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
             Ok(())
+        }
+
+        pub(super) fn set_silent(&self, silent: bool) {
+            let mut authed_conns = AUTHED_CONNS.lock().unwrap();
+            if let Some(conn) = authed_conns.iter_mut().find(|conn| {
+                conn.conn_id == self.conn_id
+                    && conn.registry_generation == self.registry_generation
+            }) {
+                conn.silent = silent;
+            }
         }
 
         pub(super) fn take_end_requests(&mut self) -> Option<HostEndRequests> {

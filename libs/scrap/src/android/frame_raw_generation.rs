@@ -120,6 +120,8 @@ pub(crate) enum VideoFrameRefusal {
 pub(crate) struct GenerationOwnedVideoFrame {
     owner: FrameRawGenerationOwner,
     enabled: bool,
+    /// How often capture was started. It tells one capture from the next.
+    captures: u64,
     size: (u16, u16),
     /// Shared only with a reader that is comparing or copying it.
     pixels: Arc<Vec<u8>>,
@@ -164,6 +166,11 @@ impl GenerationOwnedVideoFrame {
 
     pub(crate) fn is_enabled(&self, generation: u64) -> bool {
         self.owner.admits(generation) && self.enabled
+    }
+
+    /// The number of the capture that is running, if one is.
+    pub(crate) fn current_capture(&self, generation: u64) -> Option<u64> {
+        self.is_enabled(generation).then_some(self.captures)
     }
 
     /// Replaces the current screen with RGBA `pixels` whose rows may end in padding.
@@ -222,6 +229,7 @@ impl GenerationOwnedVideoFrame {
     /// that outlives the restart cannot mistake the first new frame for one it has seen.
     fn restart(&mut self, enabled: bool) {
         self.enabled = enabled;
+        self.captures += u64::from(enabled);
         self.pixels = Arc::default();
     }
 }
@@ -480,7 +488,17 @@ mod tests {
         publish(&slot, 7, PORTRAIT, &[3; FRAME_BYTES]).unwrap();
         assert_eq!(reader.read(&slot, 7, PORTRAIT), Some(3));
 
+        // The capture itself tells such a restart, and it ends with its generation.
+        let capture = lock(&slot).current_capture(7);
+        assert!(capture.is_some());
+        assert_eq!(lock(&slot).current_capture(7), capture);
+        assert!(lock(&slot).set_enable(7, false));
+        assert_eq!(lock(&slot).current_capture(7), None);
+        assert!(lock(&slot).set_enable(7, true));
+        assert!(lock(&slot).current_capture(7) > capture);
+
         assert!(lock(&slot).retire_generation(7));
+        assert_eq!(lock(&slot).current_capture(7), None);
         assert_eq!(lock(&slot).pixels.capacity(), 0);
         assert_eq!(Reader::default().read(&slot, 7, PORTRAIT), None);
         assert!(!lock(&slot).set_enable(7, true));

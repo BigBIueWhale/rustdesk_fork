@@ -81,7 +81,7 @@ elif [ "$REQUEST" = --flutter-peer-archives ] \
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --fixed-archives ] || [ "$REQUEST" = --vcpkg-distfiles ] \
+elif [ "$REQUEST" = --fixed-archives ] || [ "$REQUEST" = --vcpkg-distfiles ] || [ "$REQUEST" = --wix-nuget-packages ] \
      || [ "$REQUEST" = --maintenance-stage-android-emulator-inputs ]; then
     readonly VM_TIMEOUT_SECONDS=1800
     readonly OVERLAY_SIZE=8G
@@ -106,6 +106,12 @@ elif [ "$REQUEST" = --rust-test-inputs ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=4096
     ONLINE_GROWTH_GIB=3
+elif [[ "$REQUEST" =~ ^--(build-.*|devcheck|apple-check)-image$ ]]; then
+    # An installation of packages, unpacked and stored once more; the largest archive has 1 GB.
+    readonly VM_TIMEOUT_SECONDS=3600
+    readonly OVERLAY_SIZE=16G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=1
 elif [ "$REQUEST" = --next-rust ]; then
     readonly VM_TIMEOUT_SECONDS=1800
     readonly OVERLAY_SIZE=8G

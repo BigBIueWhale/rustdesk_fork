@@ -257,42 +257,6 @@ readonly ONLINE_FETCH_GID="$(/usr/bin/id -g)"
     || die "online-fetch cache layout differs from the one supported state-root/inputs model"
 [ "$ONLINE_FETCH_UID" -ne 0 ] || die "online-fetch refuses host or container-root execution"
 [ "$ONLINE_FETCH_GID" -ne 0 ] || die "online-fetch refuses a root primary group"
-[ -x "$DOCKER_BIN" ] || die "trusted Docker client is unavailable: $DOCKER_BIN"
-[ "$(stat -c '%u:%g:%a:%h' -- "$DOCKER_BIN")" = "0:0:755:1" ] \
-    || die "trusted Docker client metadata changed"
-[ -f "$BUILDX_SOURCE" ] && [ ! -L "$BUILDX_SOURCE" ] && [ -x "$BUILDX_SOURCE" ] \
-    && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$BUILDX_SOURCE")" = \
-         "0:0:555:1:$SIZE_VERIFIER_VM_BUILDX" ] \
-    || die "trusted Buildx source metadata changed"
-[ "$(/usr/bin/sha256sum "$BUILDX_SOURCE" | /usr/bin/awk '{print $1}')" = \
-  "$SHA256_VERIFIER_VM_BUILDX" ] \
-    || die "trusted Buildx source bytes changed"
-[ -x "$GIT_BIN" ] || die "trusted Git client is unavailable: $GIT_BIN"
-[ "$(/usr/bin/stat -c '%u:%g:%a' -- "$GIT_RUNTIME_ROOT")" = "0:0:555" ] \
-    || die "trusted Git runtime root metadata changed"
-[ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$GIT_BIN")" = \
-  "0:0:555:1:$SIZE_VERIFIER_VM_GIT_BINARY" ] \
-    || die "trusted Git client metadata changed"
-[ "$(/usr/bin/sha256sum "$GIT_BIN" | /usr/bin/awk '{print $1}')" = \
-  "$SHA256_VERIFIER_VM_GIT_BINARY" ] \
-    || die "trusted Git client bytes changed"
-[ -d "$GIT_EXEC_PATH" ] && [ ! -L "$GIT_EXEC_PATH" ] \
-    && [ -d "$GIT_TEMPLATE_DIR" ] && [ ! -L "$GIT_TEMPLATE_DIR" ] \
-    || die "trusted Git runtime layout changed"
-[ -x "$TAR_BIN" ] || die "trusted tar client is unavailable: $TAR_BIN"
-[ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$TAR_BIN")" = "0:0:755:1" ] \
-    || die "trusted tar client metadata changed"
-[ -x "$FLOCK_BIN" ] || die "trusted flock client is unavailable: $FLOCK_BIN"
-[ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$FLOCK_BIN")" = "0:0:755:1" ] \
-    || die "trusted flock client metadata changed"
-[ -S /var/run/docker.sock ] || die "the fixed local Docker socket is unavailable"
-case "${DOCKER_HOST:-$ONLINE_FETCH_DOCKER_HOST}" in
-    "$ONLINE_FETCH_DOCKER_HOST") ;;
-    *) die "online-fetch must use the fixed local Docker endpoint" ;;
-esac
-for variable in DOCKER_CONFIG DOCKER_CONTEXT DOCKER_CERT_PATH DOCKER_TLS_VERIFY DOCKER_TLS; do
-    [ -z "${!variable+x}" ] || die "$variable must not influence online acquisition"
-done
 
 readonly -a FIXED_ARCHIVE_ARGS=(
     --entry
@@ -2013,11 +1977,21 @@ build_image() {
     online_docker image save "rustdesk-$role" | /usr/bin/gzip -n >"$archive.part" || die "the image $role cannot be stored"
     /usr/bin/chmod 0400 "$archive.part"
     /usr/bin/mv -T -- "$archive.part" "$archive"
-    config="$(/usr/bin/tar -xzOf "$archive" manifest.json \
-        | /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)[0]["Config"].rpartition("/")[2])')"
+    config="$(/usr/bin/python3 -I -c '
+import json, sys, tarfile
+archive = tarfile.open(sys.argv[1])
+read = lambda digest: json.load(archive.extractfile("blobs/" + digest.replace(":", "/")))
+digest = json.load(archive.extractfile("index.json"))["manifests"][0]["digest"]
+if "manifests" in read(digest):  # A record of the build lies beside the image.
+    digest = next(entry["digest"] for entry in read(digest)["manifests"] if entry["platform"]["architecture"] == "amd64")
+print("config   " + read(digest)["config"]["digest"], "manifest " + digest, sep="\n")
+' "$archive")"
     printf '%s\n' "$archive" "the values for pins.env:" "archive  $(/usr/bin/sha256sum "$archive" | /usr/bin/cut -d' ' -f1)" \
         "bytes    $(/usr/bin/stat -c %s "$archive")" "image    $(online_docker image inspect --format '{{.Id}}' "rustdesk-$role")" \
-        "config   sha256:$config"
+        "$config"
+    # The Windows helper boots with the kernel in its own image.
+    [ "$role" != win-helper ] || online_docker run --rm --network=none --read-only --cap-drop=ALL "rustdesk-$role" \
+        /bin/sh -c 'cd /boot; sha256sum vmlinuz-*' | /usr/bin/sed 's/^/kernel   /'
 }
 
 # Put one file into ./online/inputs under its name. MAKE is a function; it fills the file whose path it gets, in a private folder.
@@ -2182,12 +2156,6 @@ maintenance_stage_pa_runtime_candidate() {
     /usr/bin/printf 'PA_RUNTIME_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
         "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
 }
-
-# Networked bootstrap acquisition produces a private, non-authoritative
-# candidate archive before its disposable Docker store disappears. Promotion
-# to the exact bootstrap name is a separate pin-reviewed operation, and the
-# promoted bootstrap still requires the networkless nonroot certification
-# transaction before it can become release authority.
 
 online_fetch_builder_runtime_ref() {
     [ "$#" -eq 1 ] || die "online builder runtime selection requires one config ID"

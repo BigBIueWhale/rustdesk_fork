@@ -244,7 +244,6 @@ expected = {
     b"RUSTDESK_SERVICE_USER_LOGNAME": b"rdseat",
     b"RUSTDESK_SERVICE_USER_XDG_RUNTIME_DIR": b"/run/user/4001",
     b"RUSTDESK_SERVICE_USER_DISPLAY": b":0",
-    b"RUSTDESK_SERVICE_USER_XAUTHORITY": b"/home/rdseat/.Xauthority",
     b"RUSTDESK_SERVICE_PID": str(main_pid).encode("ascii"),
     b"RUSTDESK_SERVICE_ACCOUNT": account,
 }

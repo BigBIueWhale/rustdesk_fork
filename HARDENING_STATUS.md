@@ -16843,34 +16843,14 @@ sandbox implementation and checker-repair history remain in Git.
   R-S11b/R-S11c above. Any future IPC audit must distinguish transport admission from
   message authority and must treat the process that enforces a credential/action as
   the owner of that credential/action.
-- **Protobuf parser — length correction verified; full resource/release acceptance OPEN.**
-  Cargo patches runtime 3.7.2 to `libs/protobuf`; `UPSTREAM.md` records its
-  authenticated registry origin and two decoder changes. Physical EOF before a
-  declared boundary is an error; slices/shared `Bytes` carry their actual extent,
-  and byte/packed-field allocation follows length validation. Valid boundary EOF,
-  wire format and shared-byte slicing remain intact.
-  `recv_cpace` in `libs/hbb_common/src/cpace.rs` parses the bounded pre-key
-  `Cpace`; `src/server/connection.rs` and `src/client/io_loop.rs` use the static
-  `Message::parse_from_bytes` entry for post-key messages. Framing precedes those
-  calls. R-S7's 4 KiB pre-key and 32 MiB post-key frame limits remain mandatory.
-  At `d699b02a`, TUF `zU5o4rKTOn` passes eight generated-schema tests and all
-  62 upstream runtime unit tests. Coverage includes 24 truncated-region refusals
-  and 36 valid controls across slice/shared/reader/buffered input, plus 96 tiny
-  inflated-length cases requesting at most 4 KiB each. The baseline `sgbSMQjyjI`
-  accepted all 24 malformed regions; the EOF-only candidate additionally exposed
-  allocation before refusal. Recursion fixtures now reflect the existing first
-  unknown group's uncharged level; the configured budget remains 100.
-  `protobuf-length-accepted-d699b02a.json` binds exact artifacts, outcomes and
-  joined cleanup; the audit retains baseline/intermediate evidence. The same
-  source graph passes isolated dependency inventory in `6MO8DQqf2p` at `37bab9d1`.
-  `scripts/verify.sh` checks only the locked runtime version against 3.7.2;
-  fresh R-A7/R-R3 advisory checks remain required. These component results do not
-  establish transport/authentication authority or total decoded/process memory,
-  CPU and concurrent-peer bounds. Unbounded-reader resource behavior, dynamic
-  parsing (whose `merge_message_dyn` lacks the static recursion guard), complete
-  malformed-input coverage, final-artifact cross-platform integration and
-  independent reproduction remain OPEN. The 10,000,000-byte reserve threshold
-  is not a total memory bound; no complete DoS-defense or immunity claim follows.
+- **Protobuf parser.** `libs/protobuf` is our copy of runtime 3.7.2; its `UPSTREAM.md` lists the changes.
+  Frames are limited to 4 KiB before and 32 MiB after the key exchange (R-S7). A length beyond the end of
+  the input is refused before anything is allocated. Unknown fields are skipped, and all nested messages of
+  one parse may take 128 MiB in memory; the largest hostile frames tried held 313 MiB until they were
+  refused, against about 2 GiB before, and a listing of a million files, a 32 MiB picture and 16 MiB of
+  copied file names pass (`libs/protobuf_it/tests/message_memory.rs`). A refused message ends its session,
+  on both sides, and nothing else. OPEN: `merge_message_dyn` has no recursion guard (nothing here calls it),
+  and damaged input under a fuzzer.
 - **Apple artifacts** — macOS/iOS are source-conformed (R-R2 retain-and-check),
   not built; full artifacts need the Apple SDK/toolchain path.
 - **Apple R-R2 release gate integration — ✅ CLOSED 2026-07-11.** `scripts/apple-conform-check.sh`

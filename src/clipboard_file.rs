@@ -3,7 +3,11 @@ use hbb_common::{log, message_proto::*};
 
 pub(crate) const MAX_NATIVE_CLIPRDR_FORMATS: usize = 32;
 pub(crate) const MAX_NATIVE_CLIPRDR_FORMAT_NAME_BYTES: usize = 256;
-pub(crate) const MAX_NATIVE_CLIPRDR_FORMAT_DATA_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(target_os = "windows")]
+const MAX_FILE_LIST_BYTES: usize = clipboard::MAX_NATIVE_FILE_LIST_BYTES;
+/// All that a peer can send.
+#[cfg(not(target_os = "windows"))]
+const MAX_FILE_LIST_BYTES: usize = usize::MAX;
 pub(crate) const MAX_NATIVE_CLIPRDR_FILE_CONTENTS_BYTES: usize = 8 * 1024 * 1024;
 
 pub(crate) fn cliprdr_format_list_within_native_limit(formats: &[CliprdrFormat]) -> bool {
@@ -12,6 +16,8 @@ pub(crate) fn cliprdr_format_list_within_native_limit(formats: &[CliprdrFormat])
             .iter()
             .all(|f| f.format.len() <= MAX_NATIVE_CLIPRDR_FORMAT_NAME_BYTES)
 }
+
+const RESPONSE_FAIL: i32 = 0x2;
 
 #[inline]
 fn cliprdr_payload_within_native_limit(label: &str, len: usize, max: usize) -> bool {
@@ -30,7 +36,6 @@ pub(crate) fn cliprdr_file_request_within_native_limit(cb_requested: i32) -> boo
 /// Ends the wait of a peer whose request this computer will not serve.
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 pub(crate) fn refusal_msg(clip: &ClipboardFile) -> Option<Message> {
-    const RESPONSE_FAIL: i32 = 0x2;
     let refusal = match clip {
         ClipboardFile::FormatDataRequest { .. } => ClipboardFile::FormatDataResponse {
             msg_flags: RESPONSE_FAIL,
@@ -247,18 +252,20 @@ pub fn msg_2_clip(msg: Cliprdr) -> Option<ClipboardFile> {
         Some(cliprdr::Union::FormatDataRequest(data)) => Some(ClipboardFile::FormatDataRequest {
             requested_format_id: data.requested_format_id,
         }),
-        Some(cliprdr::Union::FormatDataResponse(data)) => Some(ClipboardFile::FormatDataResponse {
-            msg_flags: data.msg_flags,
-            format_data: if cliprdr_payload_within_native_limit(
-                "format data",
-                data.format_data.len(),
-                MAX_NATIVE_CLIPRDR_FORMAT_DATA_BYTES,
-            ) {
-                data.format_data.into()
-            } else {
-                return None;
-            },
-        }),
+        Some(cliprdr::Union::FormatDataResponse(data)) => {
+            if data.format_data.len() > MAX_FILE_LIST_BYTES {
+                log::error!("too many files to paste: their list has {} bytes", data.format_data.len());
+                // The paste waits for an answer.
+                return Some(ClipboardFile::FormatDataResponse {
+                    msg_flags: RESPONSE_FAIL,
+                    format_data: vec![],
+                });
+            }
+            Some(ClipboardFile::FormatDataResponse {
+                msg_flags: data.msg_flags,
+                format_data: data.format_data.into(),
+            })
+        }
         Some(cliprdr::Union::FileContentsRequest(data)) => {
             if !cliprdr_file_request_within_native_limit(data.cb_requested) {
                 log::warn!(

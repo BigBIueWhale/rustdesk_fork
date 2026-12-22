@@ -32,20 +32,22 @@ use std::{
 };
 
 lazy_static::lazy_static! {
-    static ref FUSE_MOUNT_POINT_CLIENT: Arc<String> = {
-        let mnt_path = format!("/tmp/{}/{}", APP_NAME.read().unwrap(), "cliprdr-client");
-        // No need to run `canonicalize()` here.
-        Arc::new(mnt_path)
-    };
+    static ref FUSE_MOUNT_POINT_CLIENT: Arc<String> = Arc::new(mount_point_of("cliprdr-client"));
 
-    static ref FUSE_MOUNT_POINT_SERVER: Arc<String> = {
-        let mnt_path = format!("/tmp/{}/{}", APP_NAME.read().unwrap(), "cliprdr-server");
-        // No need to run `canonicalize()` here.
-        Arc::new(mnt_path)
-    };
+    static ref FUSE_MOUNT_POINT_SERVER: Arc<String> = Arc::new(mount_point_of("cliprdr-server"));
 
     static ref FUSE_CONTEXT_CLIENT: Arc<Mutex<Option<FuseContext>>> = Arc::new(Mutex::new(None));
     static ref FUSE_CONTEXT_SERVER: Arc<Mutex<Option<FuseContext>>> = Arc::new(Mutex::new(None));
+}
+
+/// Every account has a directory of its own, so none is in the way of another one. For root it is
+/// where no other account can create anything.
+fn mount_point_of(name: &str) -> String {
+    let app = APP_NAME.read().unwrap();
+    match unsafe { libc::geteuid() } {
+        0 => format!("/run/{app}/{name}"),
+        uid => format!("/tmp/{app}-{uid}/{name}"),
+    }
 }
 
 static FUSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -100,7 +102,6 @@ pub fn init_fuse_context(is_client: bool) -> Result<(), CliprdrError> {
     if fuse_context_lock.is_some() {
         return Ok(());
     }
-    require_unprivileged_linux_fuse()?;
     let mount_point = if is_client {
         FUSE_MOUNT_POINT_CLIENT.clone()
     } else {
@@ -129,26 +130,6 @@ pub fn init_fuse_context(is_client: bool) -> Result<(), CliprdrError> {
     };
     *fuse_context_lock = Some(ctx);
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn require_unprivileged_linux_fuse() -> Result<(), CliprdrError> {
-    let euid = unsafe { libc::geteuid() };
-    if linux_clipboard_fuse_euid_allowed(euid) {
-        return Ok(());
-    }
-    log::warn!("refusing Linux clipboard FUSE initialization in euid-0 process");
-    Err(CliprdrError::CliprdrInit)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn require_unprivileged_linux_fuse() -> Result<(), CliprdrError> {
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn linux_clipboard_fuse_euid_allowed(euid: libc::uid_t) -> bool {
-    euid != 0
 }
 
 pub fn uninit_fuse_context(is_client: bool) {
@@ -502,17 +483,18 @@ fn fuse_component_cstring(component: &OsStr, label: &str) -> Result<CString, Cli
     })
 }
 
-fn open_tmp_dir_no_follow() -> Result<FdGuard, CliprdrError> {
-    let tmp = CString::new("/tmp").map_err(|e| fuse_common_error(e.to_string()))?;
+fn open_base_dir_no_follow(base: &Path) -> Result<FdGuard, CliprdrError> {
+    let base_c = fuse_mount_path_cstring(base)?;
     let fd = unsafe {
         libc::open(
-            tmp.as_ptr(),
+            base_c.as_ptr(),
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
         )
     };
     if fd < 0 {
         return Err(fuse_common_error(format!(
-            "failed to open /tmp for FUSE mount setup: {}",
+            "failed to open {} for FUSE mount setup: {}",
+            base.display(),
             std::io::Error::last_os_error()
         )));
     }
@@ -679,13 +661,6 @@ fn prepare_fuse_mount_point(mount_point: &Path) -> Result<(), CliprdrError> {
             parent.display()
         ))
     })?;
-    if grandparent != Path::new("/tmp") {
-        return Err(fuse_common_error(format!(
-            "FUSE mount point must stay under /tmp/<app>: {}",
-            mount_point.display()
-        )));
-    }
-
     let app_component = parent.file_name().ok_or_else(|| {
         fuse_common_error(format!(
             "FUSE mount parent has no basename: {}",
@@ -701,8 +676,8 @@ fn prepare_fuse_mount_point(mount_point: &Path) -> Result<(), CliprdrError> {
     let app_c = fuse_component_cstring(app_component, "app")?;
     let mount_c = fuse_component_cstring(mount_component, "mount")?;
 
-    let tmp = open_tmp_dir_no_follow()?;
-    let app_dir = ensure_trusted_child_dir(tmp.0, &app_c, parent)?;
+    let base = open_base_dir_no_follow(grandparent)?;
+    let app_dir = ensure_trusted_child_dir(base.0, &app_c, parent)?;
     let mount_dir = ensure_trusted_child_dir(app_dir.0, &mount_c, mount_point)?;
     drop(mount_dir);
 
@@ -863,12 +838,5 @@ mod tests {
         let output = command.output().unwrap();
         assert!(output.status.success());
         assert!(output.stdout.is_empty());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_clipboard_fuse_rejects_euid_zero() {
-        assert!(!linux_clipboard_fuse_euid_allowed(0));
-        assert!(linux_clipboard_fuse_euid_allowed(1));
     }
 }

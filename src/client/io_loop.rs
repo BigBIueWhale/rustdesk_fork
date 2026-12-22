@@ -703,8 +703,8 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writer: Option<ClipboardWriter>,
     peer_takes_clip_parts: bool,
-    clips: wire::Outbox,
-    incoming_clip: wire::Incoming,
+    clips_out: wire::Outbox,
+    clips_in: wire::Inbox,
     // Stop sending local audio to remote client.
     voice_call_audio: Option<VoiceCallAudio>,
     voice_call_request_timestamp: Option<NonZeroI64>,
@@ -1121,8 +1121,8 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writer: None,
             peer_takes_clip_parts: false,
-            clips: Default::default(),
-            incoming_clip: Default::default(),
+            clips_out: Default::default(),
+            clips_in: Default::default(),
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
             read_confirmations: Default::default(),
@@ -1459,9 +1459,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     let file_clipboard_egress = std::future::pending::<Option<()>>();
 
                     tokio::select! {
-                        message = self.clips.next(), if !self.clips.is_empty() => {
+                        message = self.clips_out.next(), if !self.clips_out.is_empty() => {
                             if let Some(message) = message {
-                                if let Err(err) = self.clips.send(&message, &mut peer).await {
+                                if let Err(err) = self.clips_out.send(&message, &mut peer).await {
                                     log::error!("Failed to send a clip to the peer: {err}");
                                     break;
                                 }
@@ -1777,7 +1777,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-    async fn handle_local_clipboard_msg(&self, peer: &mut Stream, clip: clipboard::ClipboardFile) {
+    async fn handle_local_clipboard_msg(&mut self, peer: &mut Stream, clip: clipboard::ClipboardFile) {
         match clip {
             clipboard::ClipboardFile::NotifyCallback {
                 r#type,
@@ -1797,7 +1797,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     };
                     log::debug!("Send system clipboard message to remote");
                     let msg = crate::clipboard_file::clip_2_msg(clip);
-                    allow_err!(peer.send(&msg).await);
+                    allow_err!(self.send_clip(msg, peer).await);
                     return;
                 }
                 log::debug!("The file clipboard is closed; dropping a local clipboard message");
@@ -2054,43 +2054,19 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    /// Returns `false` if the connection has failed.
-    async fn send_clip(&mut self, clip: &MultiClipboards, peer: &mut Stream) -> bool {
-        let outgoing = wire::for_peer(clip, self.peer_takes_clip_parts, WHOLE_CLIP_BYTES);
-        if outgoing.incomplete {
+    /// Sends a clip or a list of copied files, or lets the parts of a large one follow between other
+    /// messages.
+    async fn send_clip(&mut self, message: Message, peer: &mut Stream) -> ResultType<()> {
+        let takes_parts = self.peer_takes_clip_parts;
+        let queued = self.clips_out.queue(message, takes_parts, WHOLE_CLIP_BYTES);
+        if let Some(notice) = queued.notice {
             self.handler
-                .msgbox("nook-nocancel-hasclose", "Clipboard", wire::INCOMPLETE, "");
+                .msgbox("nook-nocancel-hasclose", "Clipboard", notice, "");
         }
-        if let Some(message) = self.clips.put(outgoing.clip) {
-            if let Err(err) = self.clips.send(&message, peer).await {
-                log::error!("Failed to send a clip to the peer: {err}");
-                return false;
-            }
+        if let Some(message) = queued.now {
+            self.clips_out.send(&message, peer).await?;
         }
-        true
-    }
-
-    fn set_clipboard(&mut self, clips: MultiClipboards) {
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if let Some(writer) = self.clipboard_writer.as_ref() {
-            self.handler
-                .lc
-                .read()
-                .unwrap()
-                .queue_peer_clipboard(writer, clips.clipboards);
-        }
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        if self.handler.lc.read().unwrap().text_clipboard_allowed() {
-            #[cfg(target_os = "android")]
-            crate::clipboard::handle_msg_multi_clipboards(clips);
-            #[cfg(target_os = "ios")]
-            {
-                let _ = clips;
-                log::warn!(
-                    "refusing in-process mobile peer multi-clipboard SET until a platform worker/service boundary exists"
-                );
-            }
-        }
+        Ok(())
     }
 
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
@@ -2117,8 +2093,11 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.check_clipboard_file_context();
             }
             Data::LargeClip => {
-                if let Some(clips) = self.receiver.take_large_clip() {
-                    return self.send_clip(&clips, peer).await;
+                if let Some(clip) = self.receiver.take_large_clip() {
+                    if let Err(err) = self.send_clip(clip, peer).await {
+                        log::error!("failed to send a clip to the peer: {err}");
+                        return false;
+                    }
                 }
             }
             Data::Message(msg) => {
@@ -2138,8 +2117,12 @@ impl<T: InvokeUiSession> Remote<T> {
                         "file action bypassed the tracked file command path",
                     );
                 }
-                if let Some(clip) = wire::clip_of(&msg) {
-                    return self.send_clip(clip, peer).await;
+                if wire::is_clip(&msg) {
+                    if let Err(err) = self.send_clip(msg, peer).await {
+                        log::error!("failed to send a clip to the peer: {err}");
+                        return false;
+                    }
+                    return true;
                 }
                 match peer.send(&msg).await {
                     Ok(()) => {
@@ -3173,6 +3156,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
         };
+        let Some(msg_in) = self.clips_in.receive(msg_in) else {
+            return true;
+        };
         {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
@@ -3414,21 +3400,24 @@ impl<T: InvokeUiSession> Remote<T> {
                         #[cfg(target_os = "android")]
                         crate::clipboard::handle_msg_clipboard(cb);
                         #[cfg(target_os = "ios")]
-                        {
-                            let _ = cb;
-                            log::warn!(
-                                "refusing in-process mobile peer clipboard SET until a platform worker/service boundary exists"
-                            );
-                        }
+                        self.set_ios_clipboard(&[cb]);
                     }
                 }
-                Some(message::Union::MultiClipboards(clips)) => {
-                    self.incoming_clip = Default::default();
-                    self.set_clipboard(clips);
-                }
-                Some(message::Union::ClipboardPart(part)) => {
-                    if let Some(clips) = self.incoming_clip.add(part) {
-                        self.set_clipboard(clips);
+                Some(message::Union::MultiClipboards(_mcb)) => {
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    if let Some(writer) = self.clipboard_writer.as_ref() {
+                        self.handler
+                            .lc
+                            .read()
+                            .unwrap()
+                            .queue_peer_clipboard(writer, _mcb.clipboards);
+                    }
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    if self.handler.lc.read().unwrap().text_clipboard_allowed() {
+                        #[cfg(target_os = "android")]
+                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                        #[cfg(target_os = "ios")]
+                        self.set_ios_clipboard(&_mcb.clipboards);
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -4488,6 +4477,22 @@ impl<T: InvokeUiSession> Remote<T> {
         ContextSend::enable(enabled);
     }
 
+    /// iOS lets only the app itself set the clipboard. It takes text.
+    #[cfg(target_os = "ios")]
+    fn set_ios_clipboard(&self, clips: &[Clipboard]) {
+        let text = clips
+            .iter()
+            .find(|clip| clip.format.enum_value() == Ok(ClipboardFormat::Text));
+        let Some(text) = text else { return };
+        match crate::clipboard::limits::clipboard_content_for_native(text) {
+            Ok(text) => match String::from_utf8(text) {
+                Ok(text) => self.handler.clipboard(text),
+                Err(_) => log::warn!("ignoring a peer's clip that is no text"),
+            },
+            Err(error) => log::warn!("ignoring a peer's clip: {error}"),
+        }
+    }
+
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     async fn handle_cliprdr_msg(
         &mut self,
@@ -4575,7 +4580,7 @@ impl<T: InvokeUiSession> Remote<T> {
             }
 
             for msg in out_msgs.into_iter() {
-                allow_err!(peer.send(&msg).await);
+                allow_err!(self.send_clip(msg, peer).await);
             }
         }
     }

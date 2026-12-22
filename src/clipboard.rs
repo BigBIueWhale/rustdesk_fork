@@ -57,12 +57,6 @@ pub const CLIPBOARD_INTERVAL: u64 = 333;
 // This format is used to store the flag in the clipboard.
 const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
 
-#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
-pub(crate) const MAX_FILE_CLIPBOARD_URLS: usize = 1024;
-#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
-pub(crate) const MAX_FILE_CLIPBOARD_URL_BYTES: usize = 4096;
-#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
-pub(crate) const MAX_FILE_CLIPBOARD_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 #[cfg(not(target_os = "android"))]
 const CLIPBOARD_UPDATE_QUEUE_CAPACITY: usize = 1;
 
@@ -90,8 +84,7 @@ enum ClipboardUpdateRequest {
 
 #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
 fn is_linux_file_clipboard_url_for_side(file: &str, side: ClipboardSide) -> bool {
-    if file.is_empty() || file.len() > MAX_FILE_CLIPBOARD_URL_BYTES || file.as_bytes().contains(&0)
-    {
+    if file.as_bytes().contains(&0) {
         return false;
     }
     let exclude_path =
@@ -109,43 +102,6 @@ fn is_linux_file_clipboard_url_for_side(file: &str, side: ClipboardSide) -> bool
     !relative
         .split('/')
         .any(|component| component.is_empty() || component == "." || component == "..")
-}
-
-#[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
-pub(crate) fn sanitize_linux_file_clipboard_urls(
-    files: Vec<String>,
-    side: ClipboardSide,
-) -> ResultType<Vec<String>> {
-    if files.is_empty() {
-        bail!("Linux file clipboard SET had no FUSE URLs");
-    }
-    if files.len() > MAX_FILE_CLIPBOARD_URLS {
-        bail!(
-            "Linux file clipboard SET had too many URLs: {} > {}",
-            files.len(),
-            MAX_FILE_CLIPBOARD_URLS
-        );
-    }
-
-    let mut total = 0usize;
-    let mut sanitized = Vec::with_capacity(files.len());
-    for file in files {
-        total = total
-            .checked_add(file.len())
-            .ok_or_else(|| hbb_common::anyhow::anyhow!("Linux file clipboard URL size overflow"))?;
-        if total > MAX_FILE_CLIPBOARD_TOTAL_BYTES {
-            bail!(
-                "Linux file clipboard SET exceeded aggregate URL bytes: {} > {}",
-                total,
-                MAX_FILE_CLIPBOARD_TOTAL_BYTES
-            );
-        }
-        if !is_linux_file_clipboard_url_for_side(&file, side) {
-            bail!("Linux file clipboard SET contained a non-local RustDesk FUSE URL");
-        }
-        sanitized.push(file);
-    }
-    Ok(sanitized)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -899,15 +855,12 @@ fn handle_clipboard_update_request(request: ClipboardUpdateRequest) {
         }
         #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
         ClipboardUpdateRequest::SetFiles { files, side } => {
-            match sanitize_linux_file_clipboard_urls(files, side) {
-                Ok(files) => {
-                    if let Err(e) =
-                        set_native_clipboard_data(vec![ClipboardData::FileUrl(files)], side)
-                    {
-                        log::debug!("Failed to set file clipboard: {}", e);
-                    }
-                }
-                Err(e) => log::debug!("dropping invalid file clipboard URLs: {}", e),
+            if !files.iter().all(|file| is_linux_file_clipboard_url_for_side(file, side)) {
+                log::warn!("refusing copied files that are not all from the peer");
+            } else if let Err(e) =
+                set_native_clipboard_data(vec![ClipboardData::FileUrl(files)], side)
+            {
+                log::warn!("Failed to set file clipboard: {}", e);
             }
         }
         #[cfg(all(feature = "unix-file-copy-paste", not(target_os = "windows")))]

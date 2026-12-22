@@ -11796,7 +11796,8 @@ Additional Linux command/provenance closures whose earlier entries were prose ra
 - R-S11c-10n closes the Linux headless CM uid lookup.
 - R-S11c-10o closes the Linux clipboard FUSE stale-unmount provenance path.
 - R-S11c-10p closes the Linux self-relaunch AppImage fallback.
-- R-S11c-10q closes the Linux clipboard FUSE root-process path.
+- R-S11c-10q refused the clipboard FUSE to root and is withdrawn: it stopped no attack, and a root desktop could not
+  paste files.
 - R-S11c-10r closes the Linux clipboard FUSE direct-mount/PATH-helper abstraction.
 - R-S11c-10s closes the Linux Flutter runner Rust core library load provenance.
 - R-S11c-10t closes the Linux Debian package tree authority.

@@ -369,6 +369,9 @@ message ClipboardPart {
   uint32 clip = 1; // Another value starts another clip, and the unfinished one is dropped.
   uint64 size = 2; // Of the whole clip.
   bytes data = 3;
+  // The parts make up the compressed format_data of a CliprdrServerFormatDataResponse instead of
+  // MultiClipboards.
+  bool file_list = 4;
 }
 
 enum FileType {

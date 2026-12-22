@@ -4233,7 +4233,7 @@ enum ViewerCommandTerminal {
 
 struct ViewerCommandControl {
     /// The newest clip that is too large for the queue, whose overflow ends the session.
-    large_clip: Mutex<Option<MultiClipboards>>,
+    large_clip: Mutex<Option<Message>>,
     keyboard_round: uuid::Uuid,
     restart_requested: AtomicBool,
     terminal: Mutex<ViewerCommandTerminal>,
@@ -4360,21 +4360,17 @@ impl ViewerCommandSender {
     }
 
     pub(crate) fn send(&self, data: Data) -> Result<(), ViewerCommandAdmissionError> {
-        if let Data::Message(message) = &data {
-            if matches!(message.union, Some(message::Union::Clipboard(_))) && !wire::fits(message) {
-                log::warn!("not sending a text that is too large for this peer");
-                return Ok(());
+        let data = match data {
+            Data::Message(clip)
+                if wire::is_clip(&clip) && clip.compute_size() > WHOLE_CLIP_BYTES as u64 =>
+            {
+                return self.send_with_commit(Data::LargeClip, || {
+                    *self.control.large_clip.lock().unwrap() = Some(clip);
+                    true
+                });
             }
-            if let Some(clip) = wire::clip_of(message) {
-                if wire::size(clip) > WHOLE_CLIP_BYTES {
-                    let clip = clip.clone();
-                    return self.send_with_commit(Data::LargeClip, || {
-                        *self.control.large_clip.lock().unwrap() = Some(clip);
-                        true
-                    });
-                }
-            }
-        }
+            data => data,
+        };
         self.send_with_commit(data, || true)
     }
 
@@ -4539,7 +4535,7 @@ impl ViewerCommandSender {
 }
 
 impl ViewerCommandReceiver {
-    pub(crate) fn take_large_clip(&self) -> Option<MultiClipboards> {
+    pub(crate) fn take_large_clip(&self) -> Option<Message> {
         self.control.large_clip.lock().unwrap().take()
     }
 

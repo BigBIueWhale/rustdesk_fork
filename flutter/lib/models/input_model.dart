@@ -1254,6 +1254,24 @@ class InputModel {
     _keyboardInput.backend.enterOrLeave(sessionId, enter);
   }
 
+  /// Tells the Linux keyboard grab that this pointer event was in the picture. A finger gets the
+  /// keyboard only this way, because Flutter reports no enter and no exit for it.
+  void pointerInPicture(PointerEvent event) {
+    if (!isLinux || _keyboardInput.backend.useFlutterInput) return;
+    bind.sessionPointerInPicture(
+        sessionId: sessionId,
+        timeUs: event.timeStamp.inMicroseconds,
+        isDrag: event is PointerMoveEvent);
+  }
+
+  /// The pointer may be in the picture already when another input source takes over.
+  /// Windows and macOS enter the session in Rust.
+  void inputSourceChanged() {
+    if (isLinux && _pointerInsideImage) {
+      _keyboardInput.backend.enterOrLeave(sessionId, true);
+    }
+  }
+
   /// Send mouse movement event with distance in [x] and [y].
   Future<void> moveMouse(double x, double y) async {
     if (!keyboardPerm) return;

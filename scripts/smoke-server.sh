@@ -2,7 +2,7 @@
 #
 # smoke-server.sh — R-B4 / R-A4 / R-T9 / R-T15(d) RUNTIME smoke-test for the controlled-side server.
 #
-# verify.sh proves the code COMPILES + the KATs pass; it cannot prove the binary BUILDS-and-LINKS,
+# scripts/fast proves the code COMPILES + the KATs pass; it cannot prove the binary BUILDS-and-LINKS,
 # nor the runtime startup/listen/shutdown behaviour. This builds the full server binary in the
 # pinned-toolchain container and exercises it headless over the guest-container loopback — what the spec's
 # R-B4 ("assume nothing builds until watched") and R-A8 (runtime exercise) call for.

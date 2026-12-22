@@ -12,7 +12,7 @@ case "$1" in
 	configure)
 		;;
 	abort-upgrade|abort-remove|abort-deconfigure)
-		# dpkg keeps this version after a failed upgrade or removal, and prerm has stopped its service.
+		# dpkg keeps this version after a failed upgrade or removal, and prerm stops its service for a removal.
 		# If prerm refused because a supervisor is still running, there is nothing to restart.
 		lease=/run/rustdesk/service-supervisor.lock
 		if [ -e "$lease" ] && ! flock -n "$lease" true; then

@@ -111,6 +111,7 @@ impl Handler {
                     }
                     Err(e) => {
                         log::error!("Failed to sync clipboard files: {}", e);
+                        clipboard::tell_unreadable_copy(false, &e);
                     }
                 }
             }

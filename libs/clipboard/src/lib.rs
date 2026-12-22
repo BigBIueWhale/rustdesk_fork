@@ -136,6 +136,47 @@ pub enum ClipboardFile {
     },
 }
 
+/// Copied files and folders that cannot be pasted.
+#[derive(Debug, Default)]
+pub struct LeftOut {
+    count: usize,
+    first: Vec<String>,
+}
+
+impl LeftOut {
+    pub fn add(&mut self, name: &str, reason: &str) {
+        const SHOWN: usize = 3;
+        self.count += 1;
+        if self.first.len() == SHOWN { return; }
+        let length = name.chars().count();
+        // The end of a path says more than its beginning. A name can hold characters that rearrange the text.
+        let start = if length > 80 { "\u{2026}" } else { "" };
+        let name: String = name.chars().skip(length.saturating_sub(80)).flat_map(char::escape_debug).collect();
+        self.first.push(format!("{start}{name} ({reason})"));
+    }
+
+    pub fn is_empty(&self) -> bool { self.count == 0 }
+
+    /// The person at the viewer sees this, whichever side has the files.
+    pub fn notice(&self) -> ClipboardFile {
+        ClipboardFile::NotifyCallback {
+            r#type: "custom-warn-nocancel-nook-hasclose".to_owned(),
+            title: "Clipboard".to_owned(),
+            text: self.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} of the copied files and folders cannot be pasted: {}", self.count, self.first.join(", "))?;
+        match self.count - self.first.len() {
+            0 => Ok(()),
+            more => write!(f, " and {more} more"),
+        }
+    }
+}
+
 /// The longest list of copied files that Windows sends or takes: about 159,000. As base64 it still
 /// fits into one IPC message of the connection manager. `wf_cliprdr.c` has the same number.
 pub const MAX_NATIVE_FILE_LIST_BYTES: usize = 90 * 1024 * 1024;
@@ -785,6 +826,22 @@ pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> 
         return Ok(());
     }
     send_data_to_channel(conn_id, data)
+}
+
+/// Nothing of what was just copied can be pasted. A paste would bring the copy before it.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn tell_unreadable_copy(to_viewers: bool, error: &CliprdrError) {
+    let notice = ClipboardFile::NotifyCallback {
+        r#type: "custom-warn-nocancel-nook-hasclose".to_owned(),
+        title: "Clipboard".to_owned(),
+        text: format!("The copied files cannot be pasted: {error}"),
+    };
+    let routes: Vec<_> = CLIPBOARD_FILE_ROUTES.read().unwrap().iter()
+        .filter(|route| matches!(route.owner, ClipboardFileRouteOwner::Viewer { .. }) == to_viewers)
+        .map(|route| route.sender.clone()).collect();
+    for sender in routes {
+        if let Err(error) = sender.send(notice.clone()) { log::error!("file-clipboard broadcast route retired: {error}"); }
+    }
 }
 
 /// Tells every viewer connection which files the local user just copied.

@@ -4,22 +4,28 @@ use crate::{
         FLAGS_FD_ATTRIBUTES, FLAGS_FD_LAST_WRITE, FLAGS_FD_PROGRESSUI, FLAGS_FD_SIZE,
         FLAGS_FD_UNIX_MODE,
     },
-    CliprdrError,
+    CliprdrError, LeftOut,
 };
 use hbb_common::{
     bytes::{BufMut, BytesMut},
-    log,
+    fs::{explain_io, Links, Task},
+    libc, log,
 };
 use std::{
     collections::HashSet,
     fs::File,
     io::{BufRead, BufReader, Read, Seek},
-    os::unix::{fs::MetadataExt, prelude::PermissionsExt},
+    os::unix::prelude::PermissionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
 };
 use utf16string::WString;
+
+/// How long the path of a pasted file can be in UTF-16. Windows has given the format, and so this limit, for
+/// the paste between all systems.
+const MAX_PATH_UNITS: usize = 259;
+const PATH_TOO_LONG: &str = "its path is too long for a paste, but not for the file transfer";
 
 #[derive(Debug)]
 pub(super) struct LocalFile {
@@ -151,13 +157,12 @@ impl LocalFile {
         buf.put_u32_le(size_high);
         // file size (low)
         buf.put_u32_le(size_low);
-        // put name into the fixed 520-byte field, padding the remainder. TRUNCATE an over-long
-        // UTF-16 name (a relative path > 260 chars): `520 - name.len()` would otherwise UNDERFLOW
-        // usize and over-allocate vec![0u8; ~u64::MAX], and an unbounded name would overrun the
-        // fixed-width field, corrupting the 592-byte FILEDESCRIPTOR layout.
-        let name_len = name.len().min(520);
-        buf.put(&name[..name_len]);
-        buf.put(&vec![0u8; 520 - name_len][..]);
+        // The field has a fixed size, and the name in it ends with a zero.
+        if name.len() > MAX_PATH_UNITS * 2 {
+            return Err(CliprdrError::InvalidRequest { description: PATH_TOO_LONG.to_owned() });
+        }
+        buf.put(name);
+        buf.put(&vec![0u8; 520 - name.len()][..]);
 
         Ok(buf.to_vec())
     }
@@ -216,9 +221,9 @@ impl LocalFile {
     }
 }
 
-/// The copied files, and folders with all that is in them. Links are followed. What cannot be read is
-/// left out, because one locked folder must not keep all the others from being pasted.
-pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<Vec<LocalFile>, CliprdrError> {
+/// The copied files, and folders with all that is in them. What cannot be pasted is left out, because one
+/// locked folder must not keep all the others from being pasted.
+pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<(Vec<LocalFile>, LeftOut), CliprdrError> {
     let relative_root = paths
         .first()
         .ok_or(CliprdrError::InvalidRequest {
@@ -232,50 +237,36 @@ pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<Vec<LocalFile>, C
         relative_root,
         files: Vec::new(),
         visited: HashSet::new(),
-        around: Vec::new(),
-        left_out: 0,
+        links: Links::new(paths.iter().map(PathBuf::as_path), true),
+        left_out: LeftOut::default(),
         first_error: None,
     };
     for path in paths {
-        listing.around = path
-            .ancestors()
-            .skip(1)
-            .filter_map(|folder| std::fs::metadata(folder).ok())
-            .map(|folder| identity(&folder))
-            .collect();
-        listing.add(path);
+        listing.add(path, true);
     }
     match listing.first_error {
         Some(error) if listing.files.is_empty() => Err(error),
-        Some(error) => {
-            log::warn!("{} copied items are left out, the first: {error}", listing.left_out);
-            Ok(listing.files)
-        }
-        None => Ok(listing.files),
+        _ => Ok((listing.files, listing.left_out)),
     }
-}
-
-fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
-    (metadata.dev(), metadata.ino())
 }
 
 struct Listing<'a> {
     relative_root: &'a Path,
     files: Vec<LocalFile>,
     visited: HashSet<PathBuf>,
-    /// The folders around the current item. A link back to one of them has no end.
-    around: Vec<(u64, u64)>,
-    left_out: usize,
+    links: Links,
+    left_out: LeftOut,
     first_error: Option<CliprdrError>,
 }
 
 impl Listing<'_> {
-    fn add(&mut self, path: &Path) {
+    fn add(&mut self, path: &Path, is_chosen: bool) {
         if !self.visited.insert(path.to_path_buf()) {
             return;
         }
-        if let Err(err) = self.try_add(path) {
-            self.left_out += 1;
+        if let Err(err) = self.try_add(path, is_chosen) {
+            let name = path.strip_prefix(self.relative_root).unwrap_or(path);
+            self.left_out.add(&name.to_string_lossy(), &explain_io(&err, Task::Read));
             self.first_error.get_or_insert_with(|| CliprdrError::FileError {
                 path: path.to_string_lossy().to_string(),
                 err,
@@ -283,13 +274,27 @@ impl Listing<'_> {
         }
     }
 
-    fn try_add(&mut self, path: &Path) -> std::io::Result<()> {
-        let metadata = std::fs::metadata(path)?;
+    fn try_add(&mut self, path: &Path, is_chosen: bool) -> std::io::Result<()> {
+        let refused = |reason: &str| std::io::Error::new(std::io::ErrorKind::Other, reason);
+        let is_link = !is_chosen && std::fs::symlink_metadata(path)?.file_type().is_symlink();
+        let metadata = if is_link {
+            let folder = path.parent().unwrap_or(self.relative_root);
+            self.links.follow(folder, path).map_err(|reason| refused(&reason))?
+        } else {
+            std::fs::metadata(path)?
+        };
+        let name = path.strip_prefix(self.relative_root).unwrap_or(path);
+        if name.to_string_lossy().encode_utf16().count() > MAX_PATH_UNITS {
+            return Err(refused(PATH_TOO_LONG));
+        }
         if metadata.is_file() {
+            // Nobody is asked for a file that cannot be read when it is pasted.
+            if unsafe { libc::access(cstring(path)?.as_ptr(), libc::R_OK) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             self.files.push(LocalFile::new(self.relative_root, path, &metadata)?);
             return Ok(());
         }
-        let refused = |reason: &str| std::io::Error::new(std::io::ErrorKind::Other, reason);
         if !metadata.is_dir() {
             // Reading a pipe would wait for somebody who writes to it.
             return Err(refused("it is a device, a pipe or a socket"));
@@ -297,19 +302,17 @@ impl Listing<'_> {
         if path.file_name().is_none() {
             return Err(refused("a whole file system has no name"));
         }
-        let folder = identity(&metadata);
-        if self.around.contains(&folder) {
-            return Err(refused("this link leads to a folder that it is in"));
-        }
         let entries = std::fs::read_dir(path)?;
         self.files.push(LocalFile::new(self.relative_root, path, &metadata)?);
-        self.around.push(folder);
         for entry in entries.flatten() {
-            self.add(&entry.path());
+            self.add(&entry.path(), false);
         }
-        self.around.pop();
         Ok(())
     }
+}
+
+fn cstring(path: &Path) -> std::io::Result<std::ffi::CString> {
+    Ok(std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))?)
 }
 
 #[cfg(test)]
@@ -493,11 +496,20 @@ mod file_list_test {
         let lock = |mode| std::fs::set_permissions(home.join("locked"), PermissionsExt::from_mode(mode)).unwrap();
         lock(0o000);
 
-        let list = |paths: &[PathBuf]| super::construct_file_list(paths).map(|files| {
+        symlink("open", home.join("open again")).unwrap();
+        // The longest path that can be pasted, and a longer one.
+        let deep = home.join(["d".repeat(100), "e".repeat(100)].join("/"));
+        std::fs::create_dir_all(&deep).unwrap();
+        for length in [259, 260] { std::fs::write(deep.join("f".repeat(length - "home".len() - 203)), b"").unwrap(); }
+        std::fs::write(home.join("secret"), b"").unwrap();
+        std::fs::set_permissions(home.join("secret"), PermissionsExt::from_mode(0)).unwrap();
+        let list = |paths: &[PathBuf]| super::construct_file_list(paths).map(|(files, left_out)| {
+            for file in &files { assert_eq!(file.as_bin().unwrap().len(), 592); }
             let mut names: Vec<_> = files.iter()
-                .map(|file| file.path.strip_prefix(&root).unwrap().to_str().unwrap().to_owned()).collect();
+                .map(|file| file.path.strip_prefix(&root).unwrap().to_str().unwrap().to_owned())
+                .filter(|name| !name.contains("ddd")).collect();
             names.sort();
-            names
+            (names, left_out.to_string(), files.len())
         });
         let whole = list(&[home.clone()]);
         let others = list(&["dangling", "locked", "a.txt"].map(|name| home.join(name)));
@@ -505,9 +517,17 @@ mod file_list_test {
         lock(0o700);
         std::fs::remove_dir_all(&root).unwrap();
 
-        assert_eq!(whole.unwrap(), ["home", "home/a.txt", "home/linked", "home/linked/d.txt", "home/open",
+        let (names, left_out, count) = whole.unwrap();
+        assert_eq!(names, ["home", "home/a.txt", "home/linked", "home/linked/d.txt", "home/open",
             "home/open/c.txt", "home/open/empty"]);
-        assert_eq!(others.unwrap(), ["home/a.txt"]);
+        // Two folders and the file with the longest path.
+        assert_eq!(count, names.len() + 3);
+        // Links that lead nowhere, up twice and to a copied folder, a pipe, a locked folder and file, a long path.
+        assert!(left_out.starts_with("8 of the copied files and folders cannot be pasted: ") && left_out.ends_with(" and 5 more"),
+            "{left_out}");
+        let (names, left_out, _) = others.unwrap();
+        assert_eq!((names, left_out.as_str()), (vec!["home/a.txt".to_owned()], "2 of the copied files and folders cannot be pasted: \
+            dangling (it no longer exists), locked (no permission to read this)"));
         assert!(nothing.is_err());
     }
 

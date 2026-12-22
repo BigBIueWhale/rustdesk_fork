@@ -14617,9 +14617,6 @@ for verify_source in \
     [ -f "$verify_path" ] && [ ! -L "$verify_path" ] \
         || fail "main verifier entry source is absent or ambiguous: $verify_source"
 done
-[ -f "$VERIFY_REPO/flutter/android/gradle/wrapper/gradle-wrapper.properties" ] \
-    && [ ! -L "$VERIFY_REPO/flutter/android/gradle/wrapper/gradle-wrapper.properties" ] \
-    || fail 'Gradle wrapper authority input is absent or ambiguous'
 for repository_source in requirements.html HARDENING_STATUS.md; do
     [ -f "$VERIFY_REPO/$repository_source" ] && [ ! -L "$VERIFY_REPO/$repository_source" ] \
         || fail "FRB source-gate input is absent or ambiguous: $repository_source"

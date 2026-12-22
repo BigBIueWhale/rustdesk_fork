@@ -377,6 +377,7 @@ impl Update {
         }
         end_tray_icon();
         self.msiexec(&format!("/x {FIRST_RELEASES}"))?;
+        remove_former_firewall_rules();
         self.msiexec(&format!("/i \"{}\"{property}", self.folder.join(INSTALLER_MSI_NAME).display()))
     }
 
@@ -410,8 +411,8 @@ impl Update {
         }
         if installed_folder().is_none() {
             register_self_installed(&former.folder)?;
-            allow_through_firewall(&program)?;
         }
+        add_former_firewall_rule(&program)?;
         let service = open_service(RUSTDESK_SERVICE).ok_or("the former service is not there")?;
         // It may run already.
         unsafe { StartServiceW(service.0, None) }.ok();

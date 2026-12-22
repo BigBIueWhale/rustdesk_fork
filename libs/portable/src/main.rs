@@ -671,7 +671,15 @@ mod win {
         Ok(())
     }
 
-    pub(crate) fn allow_through_firewall(program: &Path) -> Result<(), String> {
+    /// The former releases let the network reach the program on every port. The rule of the new package has the same
+    /// name and is for one port only.
+    pub(crate) fn remove_former_firewall_rules() {
+        // It fails if there is none.
+        run_system_program("netsh.exe", "advfirewall firewall delete rule name=\"RustDesk Service\"").ok();
+    }
+
+    pub(crate) fn add_former_firewall_rule(program: &Path) -> Result<(), String> {
+        remove_former_firewall_rules();
         let rule = "advfirewall firewall add rule name=\"RustDesk Service\" dir=in action=allow enable=yes";
         run_system_program("netsh.exe", &format!("{rule} program=\"{}\"", program.display()))
     }

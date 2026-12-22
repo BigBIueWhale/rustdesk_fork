@@ -660,9 +660,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the present one within ten seconds, the usual one is shown. (used beside Remote Desktop: the console chosen, and its server killed
   twice, once with a tunnel open; the ten seconds are only tested)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
-  computer has worked. Ctrl+P at the computer ends it. (used with two monitors: it lies over the desktop, the question for
+  computer has worked. Ctrl+P at the computer ends it, also on the sign-in page; typed by the viewer, it reaches the program there. (used with two monitors: it lies over the desktop, the question for
   administrator rights, the lock screen and the sign-in page, and the viewer sees all of them. It goes when the server is killed or the
   service restarts, and about 30 seconds after the network of the viewer is gone)
+- The wallpaper is hidden without changing the settings of the user. If the server is killed meanwhile, the next one shows it again. (compiled)
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
@@ -679,9 +680,6 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
-5. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
-   visible to everybody there, and the program does not get the keys.
-6. If the server process is killed while the wallpaper is hidden, the desktop stays black.
 
 Known limits:
 

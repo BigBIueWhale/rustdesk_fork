@@ -6,7 +6,7 @@ use crate::plan::{
     WayOut, HIGHEST_BAND, STANDING_DESKTOPS,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     io, mem,
     ptr::{null, null_mut},
     sync::{
@@ -85,8 +85,6 @@ extern "system" {
 static FIRST_THREAD_CHECKS: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    /// Whether Ctrl+P works on the desktop that this thread covers.
-    static ESCAPE_WORKS_HERE: Cell<bool> = const { Cell::new(false) };
     static WAY_OUT: RefCell<WayOut> = RefCell::default();
 }
 
@@ -112,7 +110,7 @@ enum Work {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum DesktopKind {
-    /// The logged-on user's own, the only one where Ctrl+P works.
+    /// The logged-on user's own.
     User,
     /// UAC prompts, the lock screen and the Ctrl+Alt+Del screen.
     Secure,
@@ -255,7 +253,6 @@ fn cover_desktop(
         }
         end(kind.reason(CoverExit::DesktopUnavailable));
     }
-    ESCAPE_WORKS_HERE.with(|works| works.set(kind == DesktopKind::User));
     if unsafe { SetTimer(null_mut(), 0, TICK_MS, None) } == 0 {
         end(CoverExit::StartFailed);
     }
@@ -743,17 +740,12 @@ unsafe extern "system" fn cover_proc(
 }
 
 unsafe fn paint(window: HWND) {
-    let way_out = if ESCAPE_WORKS_HERE.with(Cell::get) {
-        "Press Ctrl+P to show this screen"
-    } else {
-        "Press Esc or sign in, then press Ctrl+P to show this screen"
-    };
     // The remote user can block the keyboard. Windows lifts that block only for Ctrl+Alt+Del, so the
     // cover always names the keys that work then.
     let lines = [
         "Privacy mode",
         "This computer is being controlled remotely",
-        way_out,
+        "Press Ctrl+P to show this screen",
         "No response? Press Ctrl+Alt+Del, then Esc, then Ctrl+P",
     ];
 

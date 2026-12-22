@@ -50,7 +50,7 @@ LISTED_ERRORS = 180
 
 # The packages whose build scripts may ask for a C compiler. A new one must be added here by hand, so that
 # nobody takes its C code for checked.
-NATIVE_PACKAGES = {"clipboard", "dart-sys", "mozjpeg-sys", "ring", "rustdesk", "rustdesk-portable-packer",
+NATIVE_PACKAGES = {"clipboard", "dart-sys", "mozjpeg-sys", "rustdesk", "rustdesk-portable-packer",
                    "webm-sys", "zstd-sys"}
 # Our own native sources. A build script that decided by the building machine would not ask for them.
 OWN_NATIVE = {("clipboard", "src/windows/wf_cliprdr.c"), ("rustdesk", "src/platform/windows.cc"),
@@ -68,7 +68,7 @@ SHIPPED = (
         "libs/hbb_common/src/fs.rs", "libs/hbb_common/src/platform/windows.rs",
         "libs/scrap/src/common/dxgi.rs", "libs/scrap/src/dxgi/mod.rs",
         "libs/clipboard/src/platform/windows.rs", "libs/enigo/src/win/win_impl.rs",
-        "libs/portable_pty/src/win/conpty.rs")),
+        "libs/portable_pty/src/win/conpty.rs", "libs/arboard/src/platform/windows.rs", "libs/arboard/src/dib.rs")),
     ("setup", ".", ["--release", "--package", "rustdesk-portable-packer"], ("libs/portable/src/main.rs",)),
     ("privacy-cover", COVER, ["--release"], (f"{COVER}/src/main.rs", f"{COVER}/src/cover.rs")),
 )

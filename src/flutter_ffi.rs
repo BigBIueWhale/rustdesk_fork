@@ -1096,7 +1096,8 @@ pub fn session_read_local_empty_dirs_recursive_sync(
     path: String,
     include_hidden: bool,
 ) -> Result<String> {
-    let fds = fs::get_empty_dirs_recursive(&path, include_hidden)?;
+    let fds = fs::get_empty_dirs_recursive(&path, include_hidden)
+        .map_err(|error| anyhow!(fs::explain(&error, fs::Task::Read)))?;
     Ok(make_vec_fd_to_json(&fds))
 }
 

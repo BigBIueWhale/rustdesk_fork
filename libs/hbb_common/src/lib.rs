@@ -548,11 +548,13 @@ mod test {
 
     fn write_log_records(logger: &dyn log::Log, count: usize) {
         let payload = "x".repeat(16 * 1024);
-        for _ in 0..count {
+        for number in 0..count {
             logger.log(
                 &log::Record::builder()
                     .level(log::Level::Info)
                     .target("rotation_regression")
+                    // From many places in the source. Of a single one, most would be left out.
+                    .line(Some(number as u32))
                     .args(format_args!("{payload}"))
                     .build(),
             );

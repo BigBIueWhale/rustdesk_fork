@@ -70,7 +70,7 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 
 - picture, pointer and typing in both directions; the terminal, with an ordinary PowerShell of the user
 - copy and paste in both directions: 5,000 small files with a large one, names that Windows does not allow, pictures of 60 and 96 MB,
-  formatted text, 1.5 million lines, files from a search, and what was copied before the connection
+  formatted text, 1.5 million lines, files from a search, and what was copied at the viewer before the connection
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused

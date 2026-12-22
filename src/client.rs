@@ -44,7 +44,9 @@ use hbb_common::anyhow::anyhow;
 #[cfg(windows)]
 use hbb_common::tokio::sync::OnceCell;
 use hbb_common::{
-    allow_err, bail,
+    allow_err,
+    anyhow::Context as _,
+    bail,
     config::{
         self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
         DIRECT_PORT, READ_TIMEOUT,
@@ -85,6 +87,8 @@ pub mod helper;
 pub mod io_loop;
 pub mod recording;
 pub mod screenshot;
+mod silence;
+pub(crate) use silence::is_new_input;
 #[cfg(test)]
 mod video_handler_tests;
 
@@ -202,7 +206,7 @@ impl std::fmt::Display for ViewerKeyingError {
             Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => {
                 "The secure connection could not be established. Please try again."
             }
-            // `check_if_retry` lets the viewer try again after this. A weak link can cause it, and a
+            // The viewer tries again by itself after this. A weak link can cause it, and a
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
@@ -232,6 +236,16 @@ enum ConnectionErrorPresentation {
     Error,
 }
 
+/// No TCP connection to the address could be opened. The cause is below it.
+#[derive(Debug)]
+struct Unreachable;
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Failed to connect")
+    }
+}
+
 fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErrorPresentation {
     if let Some(keying_error) = error.downcast_ref::<ViewerKeyingError>() {
         return if keying_error.requests_credential_entry() {
@@ -241,14 +255,7 @@ fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErr
         };
     }
 
-    let text = error.to_string();
-    if text.contains("Failed to connect")
-        || text.contains("Connection refused")
-        || text.contains("No route to host")
-        || text.contains("Network is unreachable")
-        || text.contains("timed out")
-        || text.contains("timeout")
-    {
+    if error.is::<Unreachable>() {
         ConnectionErrorPresentation::DirectUnreachable
     } else {
         ConnectionErrorPresentation::Error
@@ -416,7 +423,6 @@ impl Client {
             bail!("connection type does not match the login configuration");
         }
         debug_assert!(peer == interface.get_id());
-        interface.update_received(false);
         let connection_attempt = Self::_start(peer, interface.clone());
         #[cfg(windows)]
         let connection_result = if windows_viewer_cpu_usage_seed_required(conn_type) {
@@ -429,14 +435,7 @@ impl Client {
         #[cfg(not(windows))]
         let connection_result = connection_attempt.await;
         match connection_result {
-            Err(err) => {
-                let err_str = err.to_string();
-                if err_str.starts_with("Failed") {
-                    bail!(err_str + ": Please try later");
-                } else {
-                    return Err(err);
-                }
-            }
+            Err(err) => Err(err),
             Ok((mut stream, stream_type)) => {
                 // R-A1 (initiator analog): `_start` must already have keyed the direct TCP stream.
                 // This handoff assert keeps the message loop from becoming a fallback keying site again.
@@ -478,13 +477,15 @@ impl Client {
     /// Start a new connection.
     async fn _start(peer: &str, interface: impl Interface) -> ResultType<(Stream, &'static str)> {
         if config::is_incoming_only() {
-            bail!("Incoming only mode");
+            return Err(NotPossible("Incoming only mode".to_owned()).into());
         }
         // Validate the direct-only target before doing the memory-hard credential work, but do not
         // acquire a socket yet. The responder starts its unauthenticated first-frame deadline when
         // accept(2) completes, so every local prerequisite for CPace step 1 must be ready first.
         if !hbb_common::is_direct_address(peer) {
-            bail!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
+            let reason =
+                format!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
+            return Err(NotPossible(reason).into());
         }
         let target = check_port(peer, DIRECT_PORT);
         interface.get_lch().write().unwrap().retry_unread_settings();
@@ -549,7 +550,9 @@ impl Client {
         }
 
         // to-do: remember the port for each peer, so that we can retry easier
-        let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
+        let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
+            .await
+            .context(Unreachable)?;
         let ticket = LocalConfig::get_ticket(&id);
         let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
         if matches!(keyed, Err(WRONG)) {
@@ -1541,7 +1544,6 @@ pub struct LoginConfigHandler {
     features: Option<Features>,
     pub session_id: u64, // used for local <-> server communication
     pub supported_encoding: SupportedEncoding,
-    pub received: bool,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
     pub last_auto_fps: Option<usize>,
     pub mark_unsupported: Vec<CodecFormat>,
@@ -1643,7 +1645,6 @@ impl LoginConfigHandler {
         }
         self.session_id = sid;
         self.supported_encoding = Default::default();
-        self.received = false;
         self.selected_windows_session_id = None;
         self.is_privacy_mode_on = false;
         self.privacy_mode_ended_by_host = false;
@@ -3071,27 +3072,73 @@ fn handoff_client_clipboard_worker(worker: ClientClipboardWorker) {
     });
 }
 
-/// Owns one decoder worker and the only sender that keeps its input channel open.
-/// Graceful teardown closes admission and joins the exact worker on the fixed
-/// completion pool. Hard-drop teardown transfers that same join authority to the
-/// pool without blocking the dropping thread.
+/// How long the end of a session waits for the thread that plays its sound.
+const SOUND_END_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How many threads may hang with the sound server after their sessions. Later sessions have no
+/// sound then.
+const MOST_HANGING_SOUND_THREADS: usize = 8;
+
+/// How many hang now. Whoever changes the state of a `SoundThread` holds this.
+static HANGING_SOUND_THREADS: Mutex<usize> = Mutex::new(0);
+
+#[derive(Default)]
+struct SoundThread {
+    has_ended: AtomicBool,
+    is_left: AtomicBool,
+}
+
+impl SoundThread {
+    fn end(&self) {
+        let mut hanging = HANGING_SOUND_THREADS.lock().unwrap();
+        self.has_ended.store(true, Ordering::Relaxed);
+        *hanging -= usize::from(self.is_left.load(Ordering::Relaxed));
+    }
+
+    fn leave(&self) {
+        let mut hanging = HANGING_SOUND_THREADS.lock().unwrap();
+        if !self.has_ended.load(Ordering::Relaxed) && !self.is_left.swap(true, Ordering::Relaxed) {
+            *hanging += 1;
+        }
+    }
+}
+
+/// Owns the thread that plays the sound of a session. It ends soon after its owner. If the sound
+/// server hangs, the thread hangs with it, and nobody waits for that.
 pub struct OwnedMediaThread {
-    role: &'static str,
     sender: Option<AudioMailboxSender>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Arc<SoundThread>,
+    ended: hbb_common::tokio::sync::oneshot::Receiver<()>,
 }
 
 impl OwnedMediaThread {
-    pub(crate) fn new(
-        role: &'static str,
-        sender: AudioMailboxSender,
-        thread: std::thread::JoinHandle<()>,
-    ) -> Self {
-        lazy_static::initialize(&MEDIA_WORKER_REAPER);
+    fn start(sender: AudioMailboxSender, play: impl FnOnce() + Send + 'static) -> Self {
+        struct End(Arc<SoundThread>, #[allow(dead_code)] hbb_common::tokio::sync::oneshot::Sender<()>);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.end();
+            }
+        }
+        let (running, ended) = hbb_common::tokio::sync::oneshot::channel();
+        let thread = Arc::<SoundThread>::default();
+        let end = End(thread.clone(), running);
+        if *HANGING_SOUND_THREADS.lock().unwrap() < MOST_HANGING_SOUND_THREADS {
+            let started = std::thread::Builder::new()
+                .name("audio decoder".to_owned())
+                .spawn(move || {
+                    let _end = end;
+                    play();
+                });
+            if let Err(error) = started {
+                log::error!("This session has no sound: {error}");
+            }
+        } else {
+            log::error!("This session has no sound, because the sound server does not answer");
+        }
         Self {
-            role,
             sender: Some(sender),
-            thread: Some(thread),
+            thread,
+            ended,
         }
     }
 
@@ -3109,23 +3156,25 @@ impl OwnedMediaThread {
         }
     }
 
-    pub(crate) fn close(&mut self) -> Option<(&'static str, std::thread::JoinHandle<()>)> {
-        drop(self.sender.take());
-        self.thread.take().map(|thread| (self.role, thread))
-    }
-
-    pub(crate) async fn close_and_join(mut self) {
-        let workers = self.close().into_iter().collect();
-        drop(self);
-        join_media_workers_off_runtime(workers).await;
+    /// Ends the sound. Returns when the thread has ended, or after a short time.
+    pub(crate) async fn stop(&mut self) {
+        if self.sender.take().is_none() {
+            return;
+        }
+        if hbb_common::tokio::time::timeout(SOUND_END_TIMEOUT, &mut self.ended)
+            .await
+            .is_err()
+        {
+            log::warn!("The sound of a session has not ended yet, because the sound server does not answer");
+        }
+        self.thread.leave();
     }
 }
 
 impl Drop for OwnedMediaThread {
     fn drop(&mut self) {
-        if let Some((role, worker)) = self.close() {
-            reap_media_worker(role, worker);
-        }
+        drop(self.sender.take());
+        self.thread.leave();
     }
 }
 
@@ -3404,9 +3453,10 @@ where
     })
 }
 
-fn new_audio_thread() -> (AudioMailboxSender, std::thread::JoinHandle<()>) {
+/// Start the thread that plays the sound of one session.
+pub fn start_audio_thread() -> OwnedMediaThread {
     let (audio_sender, audio_receiver) = audio_mailbox();
-    let thread = std::thread::spawn(move || {
+    OwnedMediaThread::start(audio_sender, move || {
         let mut audio_handler = AudioHandler::default();
         #[cfg(not(target_os = "linux"))]
         {
@@ -3430,14 +3480,7 @@ fn new_audio_thread() -> (AudioMailboxSender, std::thread::JoinHandle<()>) {
             }
         }
         log::info!("Audio decoder loop exits");
-    });
-    (audio_sender, thread)
-}
-
-/// Start an audio thread whose channel admission and exact worker have one owner.
-pub fn start_audio_thread() -> OwnedMediaThread {
-    let (audio_sender, thread) = new_audio_thread();
-    OwnedMediaThread::new("audio decoder", audio_sender, thread)
+    })
 }
 
 /// How many frames per second the decoder could do, measured over the last few frames.
@@ -3886,6 +3929,11 @@ pub trait Interface: Send + Clone + 'static + Sized {
     /// Implementations without reconnectable UI state must still make that absence explicit.
     fn require_credential_replacement(&self) -> Option<u64>;
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str);
+    /// The connection ended or did not begin. If that `passes`, the window tries again by itself.
+    fn connection_error(&self, text: &str, passes: bool) {
+        let _ = passes;
+        self.msgbox("error", "Connection Error", text, "");
+    }
     fn connect_password_prompt(&self, text: &str, prompt_round: u64) {
         let _ = prompt_round;
         self.msgbox("connect-password-prompt", "Password Required", text, "");
@@ -3917,17 +3965,13 @@ pub trait Interface: Send + Clone + 'static + Sized {
 
     fn swap_modifier_mouse(&self, _msg: &mut hbb_common::protos::message::MouseEvent) {}
 
-    fn update_received(&self, received: bool) {
-        self.get_lch().write().unwrap().received = received;
-    }
-
     fn on_establish_connection_error(
         &self,
         error: &hbb_common::anyhow::Error,
         credential_prompt_round: Option<u64>,
     ) {
-        let title = "Connection Error";
         let text = error.to_string();
+        let passes = connection_error_passes(error);
         let presentation = classify_connection_error(error);
         // R-S13/A3 / R-P14c: absent local credential material, a typed CPace
         // key-confirmation mismatch, or the exact initiator WAIT_4 ambiguity authorizes deliberate
@@ -3944,7 +3988,7 @@ pub trait Interface: Send + Clone + 'static + Sized {
                 log::error!(
                     "credential replacement was requested without exact prompt authority"
                 );
-                self.msgbox("error", title, &text, "");
+                self.connection_error(&text, false);
             }
             return;
         }
@@ -3959,9 +4003,9 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // unreachable, replace the raw "Failed to connect …" with the actionable guidance the spec
         // mandates — check the address and that the port is open/forwarded — instead of a bare error.
         if presentation == ConnectionErrorPresentation::DirectUnreachable {
-            self.msgbox("error", title, "direct_unreachable_tip", "");
+            self.connection_error("direct_unreachable_tip", passes);
         } else {
-            self.msgbox("error", title, &text, "");
+            self.connection_error(&text, passes);
         }
     }
 
@@ -4223,11 +4267,14 @@ pub struct KeyboardInputCommand {
 }
 
 impl KeyboardInputCommand {
-    pub(crate) async fn send_to_peer(self, peer: &mut Stream) -> ResultType<()> {
+    /// While the computer `is_away`, only the keys that were let go are sent.
+    pub(crate) async fn send_to_peer(self, peer: &mut Stream, is_away: bool) -> ResultType<()> {
         for event in self.events.into_vec() {
             let mut message = Message::new();
             message.set_key_event(event);
-            peer.send(&message).await?;
+            if !is_away || !silence::is_new_input(&message) {
+                peer.send(&message).await?;
+            }
         }
         Ok(())
     }
@@ -4901,42 +4948,48 @@ lazy_static::lazy_static! {
     ].iter().cloned().collect();
 }
 
-/// Check if the given message is an error and can be retried.
-///
-/// # Arguments
-///
-/// * `msgtype` - The message type.
-/// * `title` - The title of the message.
-/// * `text` - The text of the message.
-#[inline]
-pub fn check_if_retry(
-    msgtype: &str,
-    title: &str,
-    text: &str,
-    before_first_peer_message: bool,
-) -> bool {
-    use hbb_common::cpace::HandshakeError;
-    // These do not pass by themselves.
-    let lasting = [
-        ViewerKeyingError::CredentialDerivation,
-        ViewerKeyingError::UnsupportedTransport,
-        ViewerKeyingError::Handshake(HandshakeError::Protocol),
-        ViewerKeyingError::Handshake(HandshakeError::Pake),
-    ];
-    msgtype == "error"
-        && title == "Connection Error"
-        && lasting.iter().all(|error| text != error.to_string())
-        && ((text.contains("10054") || text.contains("104")) && before_first_peer_message
-            || (!text.to_lowercase().contains("offline")
-                && !text.to_lowercase().contains("not exist")
-                && !text.to_lowercase().contains("handshake")
-                && !text.to_lowercase().contains("failed")
-                && !text.to_lowercase().contains("resolve")
-                && !text.to_lowercase().contains("mismatch")
-                && !text.to_lowercase().contains("manually")
-                && !text.to_lowercase().contains("restricted")
-                && !text.to_lowercase().contains("not allowed")))
+/// Reasons of a host to end a session that do not pass by themselves. The host uses these constants.
+pub const CLOSED_BY_HOST: &str = "Closed manually by the peer";
+pub const CLOSED_FOR_INACTIVITY: &str = "Connection failed due to inactivity";
+pub const CAMERA_FAILED: &str = "Camera capture failed";
+pub const TERMINAL_REVOKED: &str = "Terminal authority is no longer valid";
+pub const PASSWORD_CHANGED: &str = "The password of the remote computer was changed. \
+     Connecting with the former password is not allowed.";
+
+/// Whether the viewer tries again by itself after a host has ended the session for `reason`.
+pub fn host_reason_passes(reason: &str) -> bool {
+    ![
+        CLOSED_BY_HOST,
+        CLOSED_FOR_INACTIVITY,
+        CAMERA_FAILED,
+        TERMINAL_REVOKED,
+        PASSWORD_CHANGED,
+    ]
+    .contains(&reason)
 }
+
+/// Whether it tries again after a connection could not begin or broke. Only what this computer or the
+/// other one would do in the same way next time does not pass.
+fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
+    use hbb_common::cpace::HandshakeError;
+    match error.downcast_ref::<ViewerKeyingError>() {
+        Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
+        Some(_) => false,
+        None => !error.is::<NotPossible>(),
+    }
+}
+
+/// A connection that this program never makes.
+#[derive(Debug)]
+struct NotPossible(String);
+
+impl std::fmt::Display for NotPossible {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotPossible {}
 
 // R-D4/R-SV/§8: the rendezvous HEALTH-CHECK heartbeat (`hc_connection`/`hc_connection_` —
 // a kept-alive TCP connection to the rendezvous server, secured with the legacy single-key
@@ -5162,8 +5215,7 @@ mod tests {
                     error,
                     ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
                 );
-                let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
-                assert_eq!(retries, passes, "{error:?}");
+                assert_eq!(connection_error_passes(&erased), passes, "{error:?}");
             }
         }
 
@@ -5176,7 +5228,7 @@ mod tests {
             "error text must not authorize credential collection"
         );
 
-        let connect_timeout = hbb_common::anyhow::anyhow!("Failed to connect: timed out");
+        let connect_timeout = hbb_common::anyhow::anyhow!("timed out").context(Unreachable);
         assert_eq!(
             classify_connection_error(&connect_timeout),
             ConnectionErrorPresentation::DirectUnreachable
@@ -5713,19 +5765,23 @@ mod tests {
     }
 
     #[test]
-    fn early_reset_retry_uses_first_peer_message_boundary() {
-        assert!(check_if_retry(
-            "error",
-            "Connection Error",
-            "Failed: 104",
-            true
-        ));
-        assert!(!check_if_retry(
-            "error",
-            "Connection Error",
-            "Failed: 104",
-            false
-        ));
+    fn the_viewer_tries_again_after_what_passes() {
+        use std::io::{Error, ErrorKind};
+        let lost = Error::new(ErrorKind::ConnectionReset, "Failed handshake (os error 104)");
+        let name = Error::new(ErrorKind::Other, "failed to lookup address information");
+        let refused = Error::from(ErrorKind::ConnectionRefused);
+        for error in [
+            lost.into(),
+            hbb_common::anyhow::Error::from(name).context(Unreachable),
+            hbb_common::anyhow::Error::from(refused).context(Unreachable),
+            hbb_common::anyhow::anyhow!("The writer has ended"),
+        ] {
+            assert!(connection_error_passes(&error), "{error:?}");
+        }
+        let never = NotPossible("This is no address".to_owned()).into();
+        assert!(!connection_error_passes(&never));
+        assert!(host_reason_passes("The server restarts. The handshake failed manually."));
+        assert!(!host_reason_passes(CLOSED_BY_HOST));
     }
 
     #[test]
@@ -6545,52 +6601,46 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn owned_media_thread_closes_admission_before_join() {
+    async fn a_hanging_sound_server_does_not_hold_up_the_end_of_a_session() {
+        fn hanging() -> (OwnedMediaThread, mpsc::Sender<()>) {
+            let (sender, receiver) = audio_mailbox();
+            let (release, released) = mpsc::channel();
+            let sound = OwnedMediaThread::start(sender, move || {
+                while receiver.recv().is_some() {}
+                let _ = released.recv();
+            });
+            (sound, release)
+        }
+        let hang = || *HANGING_SOUND_THREADS.lock().unwrap();
+
+        // Usually the end waits for the thread, and then nothing is left.
+        let (mut sound, release) = hanging();
+        drop(release);
+        sound.stop().await;
+        drop(sound);
+        assert_eq!(hang(), 0);
+
+        let started = std::time::Instant::now();
+        let (mut sound, first) = hanging();
+        sound.stop().await;
+        assert!(started.elapsed() < SOUND_END_TIMEOUT * 3);
+        drop(sound);
+        assert_eq!(hang(), 1);
+        let others: Vec<_> = (1..MOST_HANGING_SOUND_THREADS).map(|_| hanging().1).collect();
+        assert_eq!(hang(), MOST_HANGING_SOUND_THREADS);
+
+        // Now a session has no sound, but it begins and ends.
         let (sender, receiver) = audio_mailbox();
-        let finished = Arc::new(AtomicBool::new(false));
-        let finished_by_worker = finished.clone();
-        let worker = std::thread::spawn(move || {
-            while receiver.recv().is_some() {}
-            finished_by_worker.store(true, Ordering::Release);
-        });
-        let owner = OwnedMediaThread::new("test decoder", sender, worker);
+        let mut silent = OwnedMediaThread::start(sender, move || drop(receiver));
+        silent.stop().await;
+        assert_eq!(hang(), MOST_HANGING_SOUND_THREADS);
 
-        owner.close_and_join().await;
-        assert!(finished.load(Ordering::Acquire));
-    }
-
-    #[test]
-    fn owned_media_thread_hard_drop_never_joins_inline() {
-        let (sender, receiver) = audio_mailbox();
-        let (release_sender, release_receiver) = mpsc::channel();
-        let (finished_sender, finished_receiver) = mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            while receiver.recv().is_some() {}
-            let _ = release_receiver.recv();
-            let _ = finished_sender.send(());
-        });
-        let owner = OwnedMediaThread::new("test decoder", sender, worker);
-        let (dropped_sender, dropped_receiver) = mpsc::channel();
-        let dropper = std::thread::spawn(move || {
-            drop(owner);
-            let _ = dropped_sender.send(());
-        });
-
-        let dropped_without_join = dropped_receiver
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .is_ok();
-        let _ = release_sender.send(());
-        assert!(
-            finished_receiver
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .is_ok(),
-            "the reaper must retain the exact worker through completion"
-        );
-        dropper.join().unwrap();
-        assert!(
-            dropped_without_join,
-            "hard-drop teardown must hand the worker to the fixed reaper"
-        );
+        drop((first, others));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while hang() > 0 {
+            assert!(std::time::Instant::now() < deadline, "the threads end once the server answers");
+            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
     }
 
     fn login_port_forward_target(message: Message) -> (String, i32) {

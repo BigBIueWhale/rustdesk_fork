@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -182,31 +183,34 @@ class _TerminalPageState extends State<TerminalPage>
       body: LayoutBuilder(
         builder: (context, constraints) {
           final heightPx = constraints.maxHeight;
-          return TerminalView(
-            _terminalModel.terminal,
-            controller: _terminalModel.terminalController,
-            focusNode: _terminalFocusNode,
-            // Note: autofocus is not used here because focus is managed manually
-            // via _onTabStateChanged() to handle tab switching properly.
-            // Opaque background: this terminal owns the full surface, so translucency only
-            // bleeds the app theme through and drops text contrast below WCAG AA on light themes.
-            backgroundOpacity: 1.0,
-            padding: _calculatePadding(heightPx),
-            onSecondaryTapDown: (details, offset) async {
-              final selection = _terminalModel.terminalController.selection;
-              if (selection != null) {
-                final text = _terminalModel.terminal.buffer.getText(selection);
-                _terminalModel.terminalController.clearSelection();
-                await Clipboard.setData(ClipboardData(text: text));
-              } else {
-                final data = await Clipboard.getData('text/plain');
-                final text = data?.text;
-                if (text != null) {
-                  _terminalModel.terminal.paste(text);
+          return Stack(fit: StackFit.passthrough, children: [
+            TerminalView(
+              _terminalModel.terminal,
+              controller: _terminalModel.terminalController,
+              focusNode: _terminalFocusNode,
+              // Note: autofocus is not used here because focus is managed manually
+              // via _onTabStateChanged() to handle tab switching properly.
+              // Opaque background: this terminal owns the full surface, so translucency only
+              // bleeds the app theme through and drops text contrast below WCAG AA on light themes.
+              backgroundOpacity: 1.0,
+              padding: _calculatePadding(heightPx),
+              onSecondaryTapDown: (details, offset) async {
+                final selection = _terminalModel.terminalController.selection;
+                if (selection != null) {
+                  final text = _terminalModel.terminal.buffer.getText(selection);
+                  _terminalModel.terminalController.clearSelection();
+                  await Clipboard.setData(ClipboardData(text: text));
+                } else {
+                  final data = await Clipboard.getData('text/plain');
+                  final text = data?.text;
+                  if (text != null) {
+                    _terminalModel.terminal.paste(text);
+                  }
                 }
-              }
-            },
-          );
+              },
+            ),
+            SilenceNotice(_ffi),
+          ]);
         },
       ),
     );

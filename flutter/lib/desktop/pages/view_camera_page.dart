@@ -584,6 +584,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
             QualityMonitor(_ffi.qualityMonitorModel), null, null),
       ),
     );
+    paints.add(SilenceNotice(_ffi));
     return Stack(
       children: paints,
     );

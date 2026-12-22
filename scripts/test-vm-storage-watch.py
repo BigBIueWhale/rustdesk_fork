@@ -746,7 +746,10 @@ def run_queue_kill_cases(helper):
         assert not take(lock), 'the queue lock was not held'
         queue.runs['holder'].kill()
         queue.runs['holder'].wait(timeout=3)
-        assert take(lock), 'a dead helper kept the queue lock'
+        deadline = time.monotonic() + 3  # the waiting runs take it for a moment, too
+        while not take(lock):
+            assert time.monotonic() < deadline, 'a dead helper kept the queue lock'
+            time.sleep(0.01)
         os.close(lock)
         queue.runs['a'].kill()  # a running one keeps its reservation while a child is left
         queue.runs['a'].wait(timeout=3)

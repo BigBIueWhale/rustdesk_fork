@@ -88,16 +88,9 @@ pub mod screenshot;
 #[cfg(test)]
 mod video_handler_tests;
 
-#[cfg(all(test, feature = "flutter", target_os = "linux"))]
-#[path = "../scripts/fixtures/image-quality-preset-before-errors.rs"]
-pub(crate) mod image_quality_preset_before;
-
 mod audio_mailbox;
 #[cfg(all(test, target_os = "linux"))]
 mod audio_playback_tests;
-#[cfg(all(test, target_os = "linux"))]
-#[path = "../scripts/fixtures/audio-playback-before-finality.rs"]
-mod audio_playback_before;
 #[cfg(any(not(target_os = "linux"), test))]
 mod audio_buffer;
 #[cfg(not(target_os = "linux"))]

@@ -29,7 +29,6 @@ use std::{
 use uuid::Uuid;
 
 use crate::{
-    check_port,
     common::input::{MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_UP},
     ui_interface::{get_builtin_option, use_texture_render},
     ui_session_interface::{InvokeUiSession, Session},
@@ -477,10 +476,9 @@ impl Client {
         // accept(2) completes, so every local prerequisite for CPace step 1 must be ready first.
         if !hbb_common::is_direct_address(peer) {
             let reason =
-                format!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
+                format!("'{peer}' is not an address. Use an IPv4 or IPv6 address or a host name, with or without a port");
             return Err(NotPossible(reason).into());
         }
-        let target = check_port(peer, DIRECT_PORT);
         interface.get_lch().write().unwrap().retry_unread_settings();
 
         // R-S13 / R-P14 (initiator): completely prepare the single CPace credential BEFORE TCP
@@ -543,7 +541,7 @@ impl Client {
         }
 
         // to-do: remember the port for each peer, so that we can retry easier
-        let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
+        let mut stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
             .await
             .context(Unreachable)?;
         let ticket = LocalConfig::get_ticket(&id);

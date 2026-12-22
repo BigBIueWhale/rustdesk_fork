@@ -17,6 +17,8 @@ pub use tokio_util;
 /// acknowledged before decode or presentation.
 pub const VIDEO_FRAME_RECEIPT_VERSION: u32 = 1;
 pub mod cpace;
+pub mod direct_address;
+pub use direct_address::is_direct_address;
 pub mod socket_client;
 pub mod tcp;
 pub use env_logger;
@@ -348,56 +350,6 @@ pub fn get_time() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0) as _
-}
-
-#[inline]
-pub fn is_ipv4_str(id: &str) -> bool {
-    let host = match id.split_once(':') {
-        Some((host, port)) if is_direct_port(port) => host,
-        Some(_) => return false,
-        None => id,
-    };
-    host.parse::<Ipv4Addr>().is_ok()
-}
-
-#[inline]
-pub fn is_ipv6_str(id: &str) -> bool {
-    id.parse::<std::net::Ipv6Addr>().is_ok() || id.parse::<std::net::SocketAddrV6>().is_ok()
-}
-
-/// The direct peer grammar; socket-formatting support does not widen admission.
-#[inline]
-pub fn is_direct_address(address: &str) -> bool {
-    address.len() <= 260 && (is_ipv4_str(address) || is_domain_port_str(address))
-}
-
-fn is_direct_port(port: &str) -> bool {
-    !port.is_empty()
-        && port.len() <= 5
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port.parse::<u16>().is_ok_and(|port| port != 0)
-}
-
-#[inline]
-pub fn is_domain_port_str(id: &str) -> bool {
-    let Some((host, port)) = id.split_once(':') else {
-        return false;
-    };
-    let name = host.strip_suffix('.').unwrap_or(host);
-    if !is_direct_port(port) || name.len() > 253 || !name.contains('.') {
-        return false;
-    }
-    name.rsplit('.').next().is_some_and(|label| {
-        label.bytes().any(|byte| byte.is_ascii_alphabetic())
-    }) && name.split('.').all(|label| {
-        let bytes = label.as_bytes();
-        bytes.len() <= 63
-            && bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-            && bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-            && bytes
-                .iter()
-                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
-    })
 }
 
 #[cfg(any(test, not(debug_assertions)))]
@@ -889,94 +841,6 @@ mod test {
             "prompt {}",
             "failed"
         );
-    }
-
-    #[test]
-    fn direct_address_ipv6_formatting() {
-        assert!(!is_ipv6_str("1:2:3"));
-        assert!(!is_ipv6_str("[ab:2:3]:12"));
-        assert!(!is_ipv6_str("[ABEF:2a:3]:12"));
-        assert!(!is_ipv6_str("[ABEG:2a:3]:12"));
-        assert!(!is_ipv6_str("1[ab:2:3]:12"));
-        assert!(!is_ipv6_str("1.1.1.1"));
-        assert!(is_ipv6_str("::1"));
-        assert!(is_ipv6_str("[::1]:0"));
-        assert!(is_ipv6_str("2001:db8::1"));
-        assert!(!is_ipv6_str("[::1]:65536"));
-        assert!(!is_ipv6_str("1:2:"));
-        assert!(is_ipv6_str("1:2::0"));
-        assert!(is_ipv6_str("[1:2::0]:1"));
-        assert!(!is_ipv6_str("[1:2::0]:"));
-        assert!(!is_ipv6_str("1:2::0]:1"));
-    }
-
-    #[test]
-    fn direct_address_ipv4() {
-        assert!(is_ipv4_str("1.2.3.4"));
-        assert!(is_ipv4_str("1.2.3.4:90"));
-        assert!(is_ipv4_str("192.168.0.1"));
-        assert!(is_ipv4_str("0.0.0.0"));
-        assert!(is_ipv4_str("255.255.255.255"));
-        assert!(!is_ipv4_str("256.0.0.0"));
-        assert!(!is_ipv4_str("256.256.256.256"));
-        assert!(!is_ipv4_str("1:2:"));
-        assert!(!is_ipv4_str("192.168.0.256"));
-        assert!(!is_ipv4_str("192.168.0.1/24"));
-        assert!(!is_ipv4_str("192.168.0."));
-        assert!(!is_ipv4_str("192.168..1"));
-        assert!(!is_ipv4_str("010.0.0.1"));
-        assert!(!is_ipv4_str("127.1"));
-        assert!(is_ipv4_str("127.0.0.1:1"));
-        assert!(is_ipv4_str("127.0.0.1:65535"));
-        assert!(!is_ipv4_str("127.0.0.1:0"));
-        assert!(!is_ipv4_str("127.0.0.1:65536"));
-    }
-
-    #[test]
-    fn direct_address_hostname_port() {
-        assert!(!is_domain_port_str("a:12"));
-        assert!(is_domain_port_str("a.b.c:12"));
-        assert!(is_domain_port_str("test.com:12"));
-        assert!(is_domain_port_str("test-UPPER.com:12"));
-        assert!(is_domain_port_str("some-other.domain.com:12"));
-        assert!(!is_domain_port_str("under_score:12"));
-        assert!(!is_domain_port_str("a@bc:12"));
-        assert!(!is_domain_port_str("1.1.1.1:12"));
-        assert!(!is_domain_port_str("1.2.3:12"));
-        assert!(!is_domain_port_str("1.2.3.45:12"));
-        assert!(!is_domain_port_str("a.b.c:123456"));
-        assert!(!is_domain_port_str("---:12"));
-        assert!(!is_domain_port_str(".:12"));
-        assert!(!is_domain_port_str("test.com:0"));
-        assert!(!is_domain_port_str("test.com:98989"));
-        assert!(is_domain_port_str("test.com:65535"));
-        assert!(is_domain_port_str("3host.xn--p1ai.:1"));
-        assert!(!is_domain_port_str("test.123:12"));
-    }
-
-    #[test]
-    fn direct_address_hostname_bounds() {
-        let label = "a".repeat(63);
-        let name = format!("{label}.{label}.{label}.{}", "a".repeat(61));
-        assert_eq!(name.len(), 253);
-        assert!(is_direct_address(&format!("{name}:65535")));
-        assert!(is_direct_address(&format!("{name}.:65535")));
-        assert!(!is_direct_address(&format!("{name}a:65535")));
-        assert!(!is_direct_address(&format!("{}.example:1", "a".repeat(64))));
-    }
-
-    #[test]
-    fn direct_address_shared_vectors() {
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../flutter/test/fixtures/direct_address.json"
-        ))
-        .unwrap();
-        for (group, accepted) in [("accepted", true), ("rejected", false)] {
-            for value in vectors[group].as_array().unwrap() {
-                let address = value.as_str().unwrap();
-                assert_eq!(is_direct_address(address), accepted, "{address:?}");
-            }
-        }
     }
 
     #[test]

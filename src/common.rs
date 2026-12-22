@@ -725,11 +725,6 @@ pub fn get_sysinfo() -> serde_json::Value {
     out
 }
 
-#[inline]
-pub fn check_port<T: std::string::ToString>(host: T, port: i32) -> String {
-    hbb_common::socket_client::check_port(host, port)
-}
-
 pub const POSTFIX_SERVICE: &'static str = "_service";
 
 #[inline]

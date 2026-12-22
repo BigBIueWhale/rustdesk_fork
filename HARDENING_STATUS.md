@@ -188,11 +188,16 @@ control only. (tested on Linux; read elsewhere)
 
 The rule is R-F5: the picture is never behind for longer than a fixed time, whatever the network did.
 
-**Works.** At most one frame per display waits at each stage, and an obsolete one is dropped. The host sends the next frame
-when the last one has arrived. After a stall the viewer asks for a fresh start. A path that froze the picture for good
-while input still worked is corrected: it needed a slow viewer without texture rendering and a second viewer that joined.
-(tested; not yet seen on a phone)
+**Works.** At most one frame per display waits at each stage, and an obsolete one is dropped. After a stall the viewer asks for
+a fresh start. A path that froze the picture for good while input still worked is corrected: it needed a slow viewer without
+texture rendering and a second viewer that joined. (tested; not yet seen on a phone)
 
+- As many frames are under way as the way to the viewer holds without a queue, up to eight for each display, and displays do not
+  wait for each other. So a viewer that is 80 ms away gets the full frame rate; one frame in each round trip would be 12 in a
+  second for all displays together. On a slow line the pictures get smaller instead of older. (tested on a simulated line and with
+  the host's real loop over a delayed connection, not yet used)
+- After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
+  longer to notice that the network is back.
 - The viewer decodes only the displays that its windows show.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
   about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
@@ -212,6 +217,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
   that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
   seconds behind after losing the focus.
+- A part of a copied file or clip goes in one piece of up to 8 MiB through the same connection. On a slow line the picture stands
+  still for as long as that takes, 7 seconds at 10 Mbit/s, while input works. The parts have to be small and wait their turn.
 - A second, slower viewer makes the host start the shared encoder anew again and again, which disturbs the first one. It
   should ask the running encoder for a key frame.
 - On macOS a display stream that the system ends looks like a screen that does not change

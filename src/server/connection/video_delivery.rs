@@ -1,0 +1,181 @@
+//! The pictures of one session on their way from the mailbox to the viewer. When a picture may go, `FramePacer` decides.
+
+use super::*;
+use crate::server::frame_pacer::{FramePacer, Opening};
+
+/// Other messages up to this size between two looks are keys, probes, sound and the like.
+const SMALL: u64 = 4096;
+
+pub(super) struct VideoDelivery {
+    connection_id: i32,
+    pacer: FramePacer,
+    /// The pictures that the system has not taken yet, the oldest first.
+    writing: VecDeque<hbb_common::tcp::WriterReceipt>,
+    /// The last picture of each display whose capture waits until the next one may go.
+    captures: Vec<VideoFrameIdentity>,
+    /// A session has one source.
+    source: Option<VideoSource>,
+    /// The displays that this session sends, and when each of them sent last.
+    displays: Vec<(usize, Instant)>,
+    /// What the connection has sent for this delivery, and for others until the last look.
+    own_bytes: u64,
+    other_bytes: u64,
+}
+
+impl VideoDelivery {
+    pub(super) fn new(connection_id: i32) -> Self {
+        Self {
+            connection_id,
+            pacer: FramePacer::default(),
+            writing: VecDeque::new(),
+            captures: Vec::new(),
+            source: None,
+            displays: Vec::new(),
+            own_bytes: 0,
+            other_bytes: 0,
+        }
+    }
+
+    /// The session goes on with another connection. What was under way never gets a receipt.
+    pub(super) fn begin_anew(&mut self) {
+        self.pacer.begin_anew();
+        self.writing.clear();
+        self.captures.clear();
+    }
+
+    /// Lets each capture go on whose next picture may go. Returns when to look again. If that is not later than now, a picture
+    /// may go: `take` returns it.
+    pub(super) fn look(&mut self, mailbox: &VideoEgressReceiver, sent_bytes: u64) -> Option<Instant> {
+        let other_bytes = sent_bytes.saturating_sub(self.own_bytes);
+        if other_bytes > self.other_bytes + SMALL {
+            // A part of a clip, a screenshot, or whatever else is large.
+            self.pacer.sends_other_data();
+        }
+        self.other_bytes = other_bytes;
+        let (interval, now) = (interval(), Instant::now());
+        let Self { connection_id, pacer, captures, .. } = self;
+        let mut next = mailbox.opens(now, |display| pacer.opening(display, interval, now));
+        captures.retain(|picture| match pacer.opening(picture.display, interval, now) {
+            Opening::Now => {
+                video_service::notify_video_frame_fetched(
+                    picture.source,
+                    picture.display,
+                    picture.generation,
+                    *connection_id,
+                    None,
+                );
+                false
+            }
+            Opening::At(time) => {
+                next = Some(next.map_or(time, |next| next.min(time)));
+                true
+            }
+            Opening::Later => true,
+        });
+        next
+    }
+
+    /// The next thing in the mailbox that may go. Displays do not wait for each other.
+    pub(super) fn take(&self, mailbox: &mut VideoEgressReceiver) -> Option<VideoEgressItem> {
+        let (interval, now) = (interval(), Instant::now());
+        mailbox.take_of(|display| self.pacer.opening(display, interval, now) == Opening::Now)
+    }
+
+    pub(super) async fn send(
+        &mut self,
+        frame: &VideoEgressFrame,
+        stream: &mut super::super::Stream,
+        network_delay: u32,
+    ) -> ResultType<()> {
+        let (picture, now) = (frame.identity(), Instant::now());
+        let bytes = usize::try_from(frame.message.compute_size())?;
+        let sent_before = stream.sent_bytes();
+        let question = self.pacer.send(picture.display, picture.generation, bytes, now);
+        if let Some(number) = question {
+            // The viewer shows the two other values, so they are those of the last latency probe.
+            let mut message = Message::new();
+            message.set_test_delay(TestDelay {
+                time: number,
+                last_delay: network_delay,
+                target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+                ..Default::default()
+            });
+            stream.send(&message).await?;
+        }
+        self.writing.push_back(stream.send_with_receipt(frame.message.as_ref()).await?);
+        self.own_bytes += stream.sent_bytes() - sent_before;
+        self.displays.retain(|(display, sent)| {
+            *display != picture.display && now.duration_since(*sent) < Duration::from_secs(1)
+        });
+        self.displays.push((picture.display, now));
+        self.captures.retain(|waiting| waiting.display != picture.display);
+        self.captures.push(picture);
+        self.source = Some(picture.source);
+        self.trace("enqueued", picture.display, picture.generation);
+        Ok(())
+    }
+
+    /// Returns when the system has taken a picture. If this future is dropped before, nothing is lost.
+    pub(super) async fn written(&mut self) -> ResultType<()> {
+        let Some(oldest) = self.writing.front_mut() else {
+            return std::future::pending().await;
+        };
+        let written = oldest.await;
+        self.writing.pop_front();
+        written.map_err(|_| anyhow!("video writer retired before exact completion"))??;
+        self.pacer.written();
+        Ok(())
+    }
+
+    /// Returns whether this was the receipt that had to come next. Any other one changes nothing.
+    pub(super) fn receipt(&mut self, source: Option<VideoSource>, receipt: &VideoFrameReceipt) -> bool {
+        let Ok(display) = usize::try_from(receipt.display) else {
+            return false;
+        };
+        let expected = source.is_some()
+            && source == self.source
+            && self.pacer.receipt(display, receipt.generation, Instant::now());
+        if expected {
+            self.trace("complete", display, receipt.generation);
+        }
+        expected
+    }
+
+    /// Returns whether this was the answer to a question of the pacer, and not to a latency probe.
+    pub(super) fn answer(&mut self, answer: &TestDelay) -> bool {
+        !answer.from_client && self.pacer.answer(answer.time, Instant::now())
+    }
+
+    /// How much of the line the pictures would take at the wanted rate. Above one, the line cannot carry them.
+    pub(super) fn load(&self) -> f32 {
+        let pictures = self.pacer.busy_per_frame() * self.displays.len() as u32;
+        pictures.as_secs_f32() / interval().as_secs_f32().max(0.001)
+    }
+
+    fn trace(&self, event: &str, display: usize, generation: u64) {
+        if video_service::presentation_trace_enabled() {
+            log::info!(
+                "RUSTDESK_PRESENTATION_TRACE stage=server-video-delivery connection={} event={event} source={:?} display={display} wire_generation={generation}",
+                self.connection_id,
+                self.source,
+            );
+        }
+    }
+}
+
+/// The time between two pictures of a display.
+fn interval() -> Duration {
+    video_service::VIDEO_QOS.lock().unwrap().spf()
+}
+
+/// Waits until `time`, or for ever. A timer alone would be up to a millisecond late for a time that has come.
+pub(super) async fn until(time: Option<Instant>) {
+    match time {
+        Some(time) if time <= Instant::now() => {}
+        Some(time) => time::sleep_until(time).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

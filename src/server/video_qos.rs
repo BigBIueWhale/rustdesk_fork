@@ -51,6 +51,8 @@ struct UserDelay {
     delay_history: VecDeque<u32>,
     fps: Option<u32>,
     rtt_calculator: RttCalculator,
+    /// How much of the line the pictures would take (`FramePacer`). It lets no delay arise that could be measured.
+    line_load: f32,
     quick_increase_fps_count: usize,
     increase_fps_count: usize,
 }
@@ -74,11 +76,12 @@ impl UserDelay {
             DELAY_THRESHOLD_150MS
         };
         let delay = measured_delay.max(self.pending_delay.unwrap_or_default());
-        if let Some(rtt) = self.rtt_calculator.get_rtt() {
-            delay.saturating_sub(rtt)
-        } else {
-            delay
-        }
+        let delay = match self.rtt_calculator.get_rtt() {
+            Some(rtt) => delay.saturating_sub(rtt),
+            None => delay,
+        };
+        // At four fifths of the line there is no more to gain.
+        delay.max((self.line_load / 0.8 * DELAY_THRESHOLD_150MS as f32) as u32)
     }
 }
 
@@ -350,6 +353,12 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             user.silent = silent;
             self.adjust_fps();
+        }
+    }
+
+    pub fn user_line_load(&mut self, id: i32, load: f32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.delay.line_load = load.clamp(0.0, 100.0);
         }
     }
 
@@ -1495,6 +1504,34 @@ mod tests {
             "one unanswered probe cannot manufacture completed RTT measurements");
         assert_eq!(qos.users[&7].delay.delay_history, delays);
         assert!(qos.users[&7].delay.avg_delay() >= 4980);
+    }
+
+    #[test]
+    fn pictures_that_the_line_cannot_carry_get_smaller_until_it_can() {
+        // The pacer keeps the measured delay at the round trip, however slow the line is.
+        for (line, begins_with) in [(1500.0f32, 6000), (100_000.0, 4000)] {
+            let mut qos = healthy_controller();
+            qos.user_image_quality(7, ImageQuality::Best.value());
+            let per_ratio = begins_with as f32 / qos.ratio();
+            let mut bitrate = begins_with;
+            let mut loads = Vec::new();
+            for _ in 0..120 {
+                store_test_bitrate(&mut qos, bitrate);
+                let load = bitrate as f32 / line;
+                loads.push(load);
+                qos.user_line_load(7, load);
+                qos.user_network_delay(7, 20);
+                qos.adjust_ratio_instant = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
+                qos.update_test_display_data("monitor", 100);
+                bitrate = (qos.ratio() * per_ratio) as u32;
+            }
+            let last = loads[loads.len() - 1];
+            if line < 2000.0 {
+                assert!(loads[0] > 3.0 && last < 1.0, "{} to {}", loads[0], last);
+            } else {
+                assert!(bitrate >= begins_with && qos.fps() == FPS, "a fast line keeps {bitrate} at {}", qos.fps());
+            }
+        }
     }
 
     #[test]

@@ -341,6 +341,11 @@ impl FramePacer {
         }
     }
 
+    /// How long the line is busy with a frame, on average.
+    pub(super) fn busy_per_frame(&self) -> Duration {
+        Duration::from_secs_f64(if self.frames > 0.0 { self.busy / self.frames } else { 0.0 })
+    }
+
     /// When the line had carried the last frame that has arrived.
     fn line_was_free(&self) -> Option<Instant> {
         self.last_receipt.and_then(|receipt| receipt.checked_sub(self.round_trip))

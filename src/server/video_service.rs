@@ -604,14 +604,14 @@ impl VideoFrameAckState {
     }
 }
 
-struct VideoFrameController {
+pub(super) struct VideoFrameController {
     key: VideoFrameStreamKey,
     state: Arc<VideoFrameAckState>,
     is_capturing: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl VideoFrameController {
-    fn new(source: VideoSource, display_idx: usize) -> ResultType<Self> {
+    pub(super) fn new(source: VideoSource, display_idx: usize) -> ResultType<Self> {
         let key = VideoFrameStreamKey {
             source,
             display_idx,
@@ -656,15 +656,15 @@ impl VideoFrameController {
         (self.is_capturing)()
     }
 
-    fn reset(&self) {
+    pub(super) fn reset(&self) {
         self.state.reset();
     }
 
-    fn prepare(&self, connection_ids: &HashSet<i32>, generation: u64) -> ResultType<()> {
+    pub(super) fn prepare(&self, connection_ids: &HashSet<i32>, generation: u64) -> ResultType<()> {
         self.state.prepare(connection_ids, generation)
     }
 
-    fn wait_for_progress(&self, timeout: Duration) -> bool {
+    pub(super) fn wait_for_progress(&self, timeout: Duration) -> bool {
         self.state.wait_for_progress(timeout)
     }
 }

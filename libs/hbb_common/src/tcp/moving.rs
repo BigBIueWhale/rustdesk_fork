@@ -467,6 +467,7 @@ impl FramedStream {
             remote_addr: None,
             reset: Reset::default(),
             moving: None,
+            sent_bytes: 0,
         };
         std::mem::replace(self, gone)
     }

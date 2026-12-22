@@ -1378,35 +1378,19 @@ with contextlib.ExitStack() as cleanup:
         total = totals.setdefault(connection, dict(enqueued=0, complete=0, last_generation=0))
         assert len(totals) <= 2 and connection > 0
         if prefix + b'delivery ' in line:
-            assert set(fields) == {b'connection', b'event', b'source', b'display',
-                                   b'wire_generation', b'writer_complete', b'peer_received'}
-            assert fields[b'source'] == b'Monitor' and fields[b'display'] == b'0'
+            assert set(fields) == {b'connection', b'event', b'source', b'display', b'wire_generation'}
+            assert fields[b'source'] == b'Some(Monitor)' and fields[b'display'] == b'0'
             generation = int(fields[b'wire_generation'])
-            assert generation > 0
-            assert fields[b'writer_complete'] in (b'true', b'false')
-            assert fields[b'peer_received'] in (b'true', b'false')
-            observed = (generation, fields[b'writer_complete'] == b'true',
-                        fields[b'peer_received'] == b'true')
-            event = fields[b'event']
-            if event == b'enqueued':
-                assert connection not in deliveries, 'second video enqueued before exact completion'
-                assert observed == (generation, False, False) and generation > total['last_generation']
+            under_way = deliveries.setdefault(connection, [])
+            if fields[b'event'] == b'enqueued':
+                # The limits of src/server/frame_pacer.rs.
+                assert len(under_way) < 8 and generation > total['last_generation']
                 total['last_generation'] = generation
                 total['enqueued'] += 1
-                deliveries[connection] = observed
+                under_way.append(generation)
             else:
-                previous = deliveries[connection]
-                assert previous[0] == generation
-                if event == b'writer-complete':
-                    assert not previous[1] and observed == (generation, True, previous[2])
-                    deliveries[connection] = observed
-                elif event == b'peer-received':
-                    assert not previous[2] and observed == (generation, previous[1], True)
-                    deliveries[connection] = observed
-                else:
-                    assert event == b'complete' and previous == observed == (generation, True, True)
-                    del deliveries[connection]
-                    total['complete'] += 1
+                assert fields[b'event'] == b'complete' and under_way.pop(0) == generation
+                total['complete'] += 1
         else:
             assert prefix + b'mailbox ' in line
             assert set(fields) == {b'connection', b'offered_generation', b'displays', b'ready',
@@ -1463,8 +1447,8 @@ with contextlib.ExitStack() as cleanup:
     baseline = sample()
     assert all(counts[key] >= 4 for key in ('capture', 'convert', 'encoded', 'pacing'))
     assert len(deliveries) == 2 and set(deliveries) == set(queues) == set(totals)
-    assert all(value[1:] == (True, False) for value in deliveries.values())
-    frozen_deliveries = deliveries.copy()
+    assert all(1 <= len(under_way) <= 8 for under_way in deliveries.values())
+    frozen_deliveries = {key: value.copy() for key, value in deliveries.items()}
     initial_totals = {key: value.copy() for key, value in totals.items()}
     initial_samples = {key: value['samples'] for key, value in queues.items()}
     initial = counts.copy()

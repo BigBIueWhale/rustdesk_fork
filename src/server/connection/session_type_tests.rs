@@ -22,11 +22,21 @@ async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
 pub(super) async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    connection_over(id, listener, addr, 4_096).await
+}
+
+/// The same with a peer that connects to `addr`, from where the way leads to the listener.
+pub(super) async fn connection_over(
+    id: i32,
+    listener: TcpListener,
+    addr: SocketAddr,
+    longest_frame: usize,
+) -> (Connection, ConnectionMailboxes, FramedStream) {
     let (peer, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
     let mut peer = FramedStream::from(peer.unwrap(), addr);
     let mut stream = FramedStream::from(accepted.unwrap().0, addr);
     for (stream, send, recv) in [(&mut peer, 1, 2), (&mut stream, 2, 1)] {
-        stream.set_max_packet_length(4_096);
+        stream.set_max_packet_length(longest_frame);
         stream.set_session_keys(DirectionalKeys {
             send: [send; 32],
             recv: [recv; 32],

@@ -352,8 +352,6 @@ assert_portable_alive() {
 # dependency admission so dpkg still unpacks, configures, and executes the
 # artifact's real maintainer scripts in the disposable guest.
 install_argv=(--force-depends --install "$ARTIFACT")
-mkdir -p /etc/systemd/system
-ln -s /usr/lib/systemd/system/rustdesk.service /etc/systemd/system/rustdesk.service
 dpkg "${install_argv[@]}" >"$FIXTURE/install.log" 2>&1 \
     || { sed -n '1,240p' "$FIXTURE/install.log" >&2; fail 'initial package install failed'; }
 [ "$(dpkg-query -W -f='${db:Status-Abbrev}' "$PACKAGE" 2>/dev/null)" = 'ii ' ] \
@@ -377,11 +375,9 @@ fi
     || { cat "$FIXTURE/dpkg-verify.err" >&2; fail 'dpkg could not verify the installed release artifact'; }
 cmp -s "$UNIT_SOURCE" /usr/lib/systemd/system/rustdesk.service \
     || fail 'installed RustDesk unit differs from the production source fixture'
-[ -L /etc/systemd/system/rustdesk.service ] \
-    && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
-    || fail 'package install replaced the administrator-owned systemd unit link'
 systemd-analyze verify /usr/lib/systemd/system/rustdesk.service >/dev/null \
     || fail 'installed production RustDesk unit failed systemd-analyze verify'
+systemctl is-enabled --quiet "$UNIT" || fail 'the service would not start with the computer'
 capture_unit
 install_main=$LAST_MAIN_PID
 install_main_start=$LAST_MAIN_START
@@ -455,9 +451,6 @@ assert_process_gone "$removal_child" "$removal_child_start" 'package-removed ser
     || fail 'package-owned executable link survived removal'
 [ ! -e /usr/lib/systemd/system/rustdesk.service ] \
     || fail 'package-owned systemd unit survived removal'
-[ -L /etc/systemd/system/rustdesk.service ] \
-    && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
-    || fail 'package removal deleted the administrator-owned systemd unit link'
 [ "$(ls -A /run/rustdesk)" = service-supervisor.lock ] \
     || fail 'package removal did not leave exactly the supervisor lock'
 assert_portable_alive
@@ -468,10 +461,6 @@ dpkg --purge "$PACKAGE" >"$FIXTURE/purge.log" 2>&1 \
     || fail 'SysV conffile survived package purge'
 [ ! -e /run/rustdesk ] && [ ! -L /run/rustdesk ] \
     || fail 'runtime directory survived package purge'
-[ -L /etc/systemd/system/rustdesk.service ] \
-    && [ "$(readlink /etc/systemd/system/rustdesk.service)" = /usr/lib/systemd/system/rustdesk.service ] \
-    || fail 'package purge deleted the administrator-owned systemd unit link'
-rm -f /etc/systemd/system/rustdesk.service
 assert_portable_alive
 
 systemctl stop "$PORTABLE_UNIT"

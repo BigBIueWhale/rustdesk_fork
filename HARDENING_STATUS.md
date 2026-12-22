@@ -8234,8 +8234,6 @@ These results exercise Dart/plugin and Linux native channel components. Actual G
 application-window handoff/log capture across all five session types, real peer/IPC transactions,
 release-log capture, sustained resource bounds, installed authority/LPE acceptance and the current
 full model checkpoint remain OPEN.
-The terminal parser's retained-input and CPU-work limits remain a separate OPEN
-item, open.
 
 **Incorrect-password retry — native Linux checkpoint (`5e334000`).**
 TUF `IZblnNUjMU` reuses complete app `a630f880` and engine `63493887`.
@@ -12297,36 +12295,23 @@ global dispatcher shutdown, Windows/macOS/mobile, sustained resources/latency, r
 artifacts and independent acceptance remain OPEN. Event-registration ownership, native
 WindowChannel lifetime and earlier unfinished items remain open and OPEN.
 
-**R-S7 terminal/cursor decompression — shared infallible APIs deleted; Linux Rust bridge handoff PASS; native presentation OPEN.**
-Product `b77edafe385cba850165fb3f88e9225ca81e4f29` deletes the two
-`hbb_common::compress` wrappers that converted errors to empty vectors.
-`src/flutter.rs::handle_terminal_response` now reports a decode error through the
-existing terminal-ID-scoped error event before output encoding/publication; valid
-binary and empty output retain successful data events. Cursor decoding uses the
-fallible exact-size bound and diagnoses/refuses failure; it already refused the old
-empty fallback through its positive-size check. Real zstd tests retain the 64 MiB
-ceiling, caller-specific limits, malformed/truncated errors and valid zero-limit emptiness.
-
-Regression/harness `722c3fa54f7d999982fa36088b3b116706954842` observed two
-terminal rejection failures and two positive controls against unchanged production:
-the compiled handler posted `data` rather than `error`. The unchanged four-test
-module then passed on the corrected source, alongside seven decoder tests and the
-existing 88 Linux-target checks: 99 tests/16 groups in an accepted 785-second
-zero-NIC VM/networkless UID/GID-1000 guest-only transaction. The four handoff tests
-use the production handler, generated bridge and native posting callback with a
-test recorder; the seven decoder tests execute real zstd. Their respective executable
-SHA-256 values `ea916366a3f183f0ee7268ebc8be5bacea262c25222d0341fe763e7f41c41400`
-and `099ac053fa03bb0332070e618205e5e1eb7cab10326ea348eb4b239cb719dc7f`
-were unchanged before/after those groups, not asserted for all 99 tests.
-All 1,284 tracked source/index/physical records were unchanged through each owner;
-host listener audits found no addition and cleanup joined. The expected failed
-baseline's inert diagnostics are retained outside the active run roots; the accepted
-run root self-retired. Source/actor/receipt details and raw-log identities are in
-`.harness-state/verifier-vm/terminal-722c3fa5-evidence/{baseline.observed,corrected.accepted}.json`.
-No Dart VM/rendering, native cursor installation, other-platform/installed service
-or helper principal boundary, release artifact, memory/latency soak, independent
-reproduction or external review follows. Those broader obligations remain OPEN;
-R-S11b/R-S11c and the overall release remain STOP-SHIP.
+**Output of a remote terminal, and the remote cursor.** Both are data that a hostile computer chooses.
+- *Size.* One message carries at most 1 MiB of terminal text, compressed or not; an undecodable or larger one shows as an error of
+  that terminal and nothing else (`src/flutter.rs`).
+- *Flow (`src/terminal_flow.rs`).* The viewer reports how much its windows have dealt with. With 128 KiB on its way the host takes no
+  more from its programs, and they wait in their next write; before, it dropped what did not fit into its channel, and a slow network
+  ended the connection. A test drives 400,000 lines from a program on a real PTY through the queue of the connection to a slow
+  viewer. A host that ignores the reports is not read any more once 32 MiB wait. Without any viewer, or with one that stands still
+  for five seconds, the host drops output as before, because the program has to go on.
+- *Window.* `TerminalModel` writes output in slices of 8 ms, so the window stays usable. A view that was never shown keeps the newest
+  1 MiB of its output.
+- *Terminal emulation (`flutter/third_party/xterm`, changes in its `UPSTREAM.md`).* The parser keeps nothing of an unfinished sequence.
+  Random and mutated output, painted and resized between the writes, neither threw nor hung in 55,000 rounds. Recorded screens of vi,
+  less, man, git, htop, top, nano, whiptail, ls and nested tmux are the same as in tmux 3.4.
+- *Cursor.* At most 1,024 pixels on a side on arrival and 4,096 after scaling, on Windows 512 x 512 in all. An image that the
+  platform refuses leaves the system cursor, and no longer switches off all later ones.
+- OPEN: real peers, phones and macOS. mc and neovim were not recorded. The Windows engine frees a cursor with `DeleteObject`, which
+  does not free it (`cursor_handler.cc`, 3.24.5): each new cursor costs handles until the window closes.
 
 **Terminal UTF-8, callbacks and parser lifetime — DART COMPONENT PASS; NATIVE I/O OPEN.**
 `TerminalModel.dispose()` clears its owned selection anchors and disposes its
@@ -12375,60 +12360,9 @@ Actual FFI/peer input effects, native cancellation and reconnect, queued-input m
 and deadline admission, installed/other-platform behavior, R-S0/R-F5 and release
 acceptance remain OPEN. The open receive-parser bounds stay open.
 
-The server's bounded live/replay batches may split a character after PTY accumulation.
-`TerminalModel` owns one `TerminalOutputDecoder` across packets. Complete text emits
-immediately; an incomplete UTF-8 tail remains until continuation or stream completion.
-Successful open replaces the decoder, close flushes its tail once, disposed models
-reject events, and empty decoded fragments allocate no pre-layout buffer entries.
-Only the exact currently registered model admits input, resize, open/close, event,
-output and layout work. Buffered-input iterations and asynchronous completions retain
-the exact open object. Closed events discard pending input; desktop/mobile unregistration
-requires the exact model. Each pre-layout output chunk retains text, its originating
-open object and replay suppression together, within the existing limit of 8,192 UTF-16 code units.
-Flush permits xterm-generated input only while that exact open remains current.
-Output retirement finalizes the UTF-8 decoder, discards unfinished escape-parser state
-and unpresented chunks, and resets size/replay flags. Successful open replacement,
-matching local close, peer close and disposal use that one operation. Parser reset preserves
-the Terminal object, presented screen, cursor, dimensions and callbacks. The finish-only helper
-and separate output-flag array are deleted.
-
-`flutter/third_party/xterm` is the sole path dependency for the pinned 4.0.0 library.
-Its narrow `resetOutputParser()` API drops the current parser; the next write creates
-a fresh one. The authenticated offline-cache import retains the MIT license, original
-file inventory and recorded local deviations in `UPSTREAM.md`; no other dependency
-version changes. No synthetic cancellation bytes or Terminal/View replacement is used.
-
-Two unchanged production-model/xterm regressions failed on `0042daff`: an old queued
-status query dispatched `ESC[0n` after reopen, directly or through closed-state input
-buffering. Four additional CSI/OSC regressions then failed on `baeef78c`: a later open's
-suffix completed an old control sequence, before and after layout. The other 22 cases
-passed. The complete regression module is byte-identical for correction `af0d691f` at
-exact source `089a14aa`, which passed the focused command
-`scripts/smoke-verifier-vm-authority.sh --flutter-model-tests --terminal-output`
-in 274 VM seconds: two suites/26 cases, with fresh pinned bindings and strict
-suite/name/completion validation. Six decoder cases cover every two-packet split of
-mixed Hebrew/accented/CJK/emoji/ANSI text, continuation, malformed bytes, EOF and
-independent/replacement streams. Fourteen real-model/Flutter cases cover current completion,
-disposal, replacement, close/reopen, stale queued replies, mixed old/current queries,
-CSI/OSC state across opens, current-stream split controls, retained presented state,
-current input and replay suppression. Input and title effects are observed through
-an injected sink and the real xterm callback; this is not a native
-ABI or peer transaction. Six production-pool cases prove exact retain/release, replacement,
-value-equal foreign-owner refusal, retirement before publication and count-reset refusal.
-
-The pool keeps each FFI/refcount in one entry and removes the last exact owner before
-registration retirement/native close. Both page disposers pass their own FFI; Get removal
-is exact-object checked, and foreign or failed registration retirement refuses admission.
-Native close errors have type-only diagnostics.
-Source/baseline/result/resource bindings are retained in
-`.harness-state/verifier-vm/terminal-parser-baseline-baeef78c.json`,
-`.harness-state/verifier-vm/terminal-parser-corrected-089a14aa.json` and
-`.harness-state/verifier-vm/xterm-source-import-baeef78c.json`.
-The accepted zero-NIC transaction used a 4-GiB guest, 3-GiB networkless nonroot container,
-7-GiB bounded RAM scratch, 120-second test and 300-second VM budgets, read-only source/inputs,
-kernel-denied owned host IP sockets, complete unattributed endpoint snapshots and joined
-VM/RAM retirement. Successful serial retains the strict result summary, not per-case JSON.
-The full 25-suite/292-case model checkpoint was not rerun.
+`TerminalModel` owns one UTF-8 decoder for the packets of an open terminal; closing or reopening ends it. Only the exact registered
+model takes input, resize and output, and answers of the emulation go out only while the open that asked for them is current. The end
+of a stream discards an unfinished sequence and keeps the screen. The pool closes a connection with its last owner.
 
 Parser retained-input and CPU-work bounds within one live stream remain OPEN. Real native
 input/resize/close, FFI/Get/page admission and disposal/reentry, early-start failure,

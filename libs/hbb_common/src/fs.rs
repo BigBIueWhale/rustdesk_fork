@@ -3118,9 +3118,12 @@ impl TransferJob {
     /// Gives the files that are complete their names.
     async fn save_files(&mut self) -> ResultType<()> {
         if self.unsaved.is_empty() { return Ok(()); }
-        let group = std::mem::take(&mut self.unsaved);
+        let group = self.unsaved.take();
+        let started = std::time::Instant::now();
         let mut failure = None;
-        for (file_num, name, result) in tokio::task::spawn_blocking(move || group.save(true)).await? {
+        let saved = tokio::task::spawn_blocking(move || group.save(true)).await?;
+        self.unsaved.adapt(started.elapsed());
+        for (file_num, name, result) in saved {
             match result {
                 Ok(None) => {}
                 Ok(Some(other)) => self.not_transferred.rename(file_num, &name, &other.to_string_lossy()),
@@ -3586,6 +3589,14 @@ impl TransferJob {
         file.write_all(bytes).await?;
         // Native writes must finish within the owning receive operation.
         file.flush().await?;
+        #[cfg(target_os = "linux")]
+        if let Some(incoming) = &self.incoming {
+            let (before, now) = (self.receive_file_offset, self.receive_file_offset.saturating_add(bytes.len() as u64));
+            if before / receive::PIECE != now / receive::PIECE {
+                let write_on = incoming.write_on(now / receive::PIECE * receive::PIECE)?;
+                tokio::task::spawn_blocking(write_on).await??;
+            }
+        }
         // A slow drive is no dead connection.
         if let Some(incoming) = &self.incoming { incoming.touch(); }
         Ok(())

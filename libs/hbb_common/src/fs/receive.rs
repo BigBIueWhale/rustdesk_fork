@@ -307,6 +307,9 @@ pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> i
     Ok((saved, existing))
 }
 
+/// So much of a file is given to the drive at once.
+pub(super) const PIECE: u64 = 4 << 20;
+
 /// A file while it arrives.
 #[derive(Debug)]
 pub(super) struct Incoming {
@@ -413,6 +416,30 @@ impl Incoming {
             "the file is too large for this drive: {size} bytes")))
     }
 
+    /// Lets the drive begin with the piece that ends at `end`, and waits for the one before it. Otherwise a slow drive would
+    /// get a large file only at its end, and need minutes for it, in which its job can neither show how far it is nor be
+    /// cancelled.
+    #[cfg(target_os = "linux")]
+    pub(super) fn write_on(&self, end: u64) -> io::Result<impl FnOnce() -> io::Result<()> + Send + 'static> {
+        use crate::libc::{sync_file_range, EDQUOT, EIO, ENOSPC, SYNC_FILE_RANGE_WAIT_AFTER, SYNC_FILE_RANGE_WAIT_BEFORE,
+            SYNC_FILE_RANGE_WRITE};
+        use std::os::unix::io::AsRawFd;
+        let file = self.file.try_clone()?;
+        Ok(move || {
+            let sync = |start: u64, flags| {
+                if unsafe { sync_file_range(file.as_raw_fd(), start as i64, PIECE as i64, flags) } == 0 { return Ok(()); }
+                let error = io::Error::last_os_error();
+                // Not every filesystem can do it. But what has gone wrong with the content is reported only once.
+                let is_lost = matches!(error.raw_os_error(), Some(EIO | ENOSPC | EDQUOT));
+                if is_lost { Err(error) } else { Ok(()) }
+            };
+            let Some(start) = end.checked_sub(PIECE) else { return Ok(()) };
+            sync(start, SYNC_FILE_RANGE_WRITE)?;
+            let Some(before) = start.checked_sub(PIECE) else { return Ok(()) };
+            sync(before, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER)
+        })
+    }
+
     /// The job of this file is alive.
     pub(super) fn touch(&self) {
         let mut state = self.lease.state.lock().unwrap();
@@ -516,11 +543,17 @@ impl Incoming {
 }
 
 /// Complete files whose content is written to the drive together, before they get their names.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Group {
     files: Vec<(i32, String, Incoming)>,
     bytes: u64,
     since: Option<Instant>,
+    /// With so many bytes, the files are saved.
+    limit: u64,
+}
+
+impl Default for Group {
+    fn default() -> Self { Self { files: Vec::new(), bytes: 0, since: None, limit: Self::BYTES } }
 }
 
 /// A file of a group: its number and its name in the list, and the other name that it got or why it could
@@ -532,6 +565,7 @@ impl Group {
     pub(super) const FILES: usize = 32;
     const BYTES: u64 = 64 << 20;
     const TIME: Duration = Duration::from_secs(1);
+    const LONG: Duration = Duration::from_secs(2);
 
     pub(super) fn add(&mut self, file_num: i32, listed: String, incoming: Incoming, size: u64) {
         self.files.push((file_num, listed, incoming));
@@ -540,6 +574,22 @@ impl Group {
     }
 
     pub(super) fn is_empty(&self) -> bool { self.files.is_empty() }
+
+    /// The files so far, to be saved.
+    pub(super) fn take(&mut self) -> Self {
+        let mut next = Self::default();
+        next.limit = self.limit;
+        std::mem::replace(self, next)
+    }
+
+    /// While files are saved, their job can neither go on nor be cancelled. So a slow drive gets fewer at once.
+    pub(super) fn adapt(&mut self, took: Duration) {
+        if took > Self::LONG {
+            self.limit = (self.limit / 2).max(PIECE);
+        } else if took < Self::LONG / 4 {
+            self.limit = (self.limit * 2).min(Self::BYTES);
+        }
+    }
 
     #[cfg(test)]
     pub(super) fn len(&self) -> usize { self.files.len() }
@@ -556,7 +606,7 @@ impl Group {
     pub(super) fn has_place_for(&self, files: usize) -> bool { self.files.len() + files <= Self::FILES }
 
     pub(super) fn is_due(&self) -> bool {
-        self.files.len() >= Self::FILES || self.bytes >= Self::BYTES
+        self.files.len() >= Self::FILES || self.bytes >= self.limit
             || self.since.map_or(false, |since| since.elapsed() >= Self::TIME)
     }
 
@@ -831,6 +881,34 @@ mod tests {
                 assert_eq!(std::fs::read(dir.0.join("file (1)")).unwrap(), b"ABCDEF");
             }
         }
+    }
+
+    #[test]
+    fn a_slow_drive_gets_less_at_once() {
+        let mut group = Group::default();
+        for _ in 0..10 { group.adapt(Duration::from_secs(20)); }
+        assert_eq!(group.take().limit, PIECE);
+        group.adapt(Duration::from_secs(1));
+        assert_eq!(group.limit, PIECE, "neither slow nor fast");
+        for _ in 0..10 { group.adapt(Duration::from_millis(10)); }
+        assert_eq!(group.limit, Group::BYTES);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_drive_that_cannot_write_on_is_no_error_and_a_lost_content_is() {
+        let dir = Dir::new();
+        let incoming = Incoming::create(&dir.file("file"), &FileDigest { size: 3 * PIECE, modified: 1 }, true, false).unwrap();
+        incoming.stream(0).unwrap().set_len(3 * PIECE).unwrap();
+        for end in [0, 1, PIECE, 2 * PIECE, 3 * PIECE] { incoming.write_on(end).unwrap()().unwrap(); }
+        // Nothing to write to: a pipe has no pieces.
+        let mut incoming = incoming;
+        let mut ends = [0; 2];
+        assert_eq!(unsafe { libc::pipe(ends.as_mut_ptr()) }, 0);
+        let [_reader, writer] = ends.map(|end| unsafe { <File as std::os::unix::io::FromRawFd>::from_raw_fd(end) });
+        incoming.file = writer;
+        incoming.write_on(2 * PIECE).unwrap()().unwrap();
+        incoming.finished = true;
     }
 
     #[test]

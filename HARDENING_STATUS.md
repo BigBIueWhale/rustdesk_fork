@@ -418,8 +418,9 @@ sessions take no keys.
   manager, and in thousands of random courses with interruptions; not yet between two computers)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
 - A drive may be slower than the line. The computer that receives an upload goes on answering while it saves, takes no more
-  than some megabytes ahead, and hears at once when the upload is cancelled. (tested with a manager that takes nothing; not yet
-  with a slow drive)
+  than some megabytes ahead, and hears at once when the upload is cancelled. On Linux a slow drive gets a large file while it
+  arrives, and not only at the end, so a transfer in either direction does not stand still for minutes. (tested with a manager
+  that takes nothing; not yet with a slow drive)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
   drives: one of them gets a number. (tested with an emulated drive)
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on

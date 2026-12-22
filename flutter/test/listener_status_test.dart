@@ -105,8 +105,14 @@ void main() {
     ),
     (
       'true',
-      '{"ports":[443,21118],"open":[443,21118]}',
-      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from another computer.',
+      '{"ports":[443,21118],"open":[443,21118],"missing":["IPv4","IPv6"]}',
+      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from the internet, because a firewall may block that. Still missing is a login over IPv4, IPv6.',
+      true
+    ),
+    (
+      'true',
+      '{"ports":[443,21118],"open":[443,21118],"missing":["IPv6"]}',
+      'Reachable on port 443. Port 21118 stays open too until somebody has logged in on the new one from the internet, because a firewall may block that. Still missing is a login over IPv6.',
       true
     ),
     (

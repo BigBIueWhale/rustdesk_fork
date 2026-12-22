@@ -31,7 +31,7 @@ pub(super) fn decode(data: &[u8], compressed: bool) -> io::Result<Cow<'_, [u8]>>
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::compress::{compress, try_decompress_with_limit};
     use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell, process::Command};
@@ -121,11 +121,33 @@ pub(super) mod tests {
         }).unwrap_or(false)
     }
 
+    thread_local! {
+        /// What this thread has allocated since `peak_memory` began, and the most of it at one time.
+        static MEMORY: Cell<Option<(isize, isize)>> = const { Cell::new(None) };
+    }
+
+    fn count_memory(change: isize) {
+        MEMORY.try_with(|memory| {
+            if let Some((now, peak)) = memory.get() {
+                memory.set(Some((now + change, peak.max(now + change))));
+            }
+        }).ok();
+    }
+
+    /// The most memory that `action` has at one time.
+    pub(crate) fn peak_memory<T>(action: impl FnOnce() -> T) -> (T, usize) {
+        MEMORY.with(|memory| memory.set(Some((0, 0))));
+        let result = action();
+        let (_, peak) = MEMORY.with(Cell::take).unwrap();
+        (result, peak as usize)
+    }
+
     unsafe impl GlobalAlloc for OutputAllocator {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
             if refuse_allocation(layout.size()) {
                 std::ptr::null_mut()
             } else {
+                count_memory(layout.size() as isize);
                 System.alloc(layout)
             }
         }
@@ -134,6 +156,7 @@ pub(super) mod tests {
             if refuse_allocation(layout.size()) {
                 std::ptr::null_mut()
             } else {
+                count_memory(layout.size() as isize);
                 System.alloc_zeroed(layout)
             }
         }
@@ -142,11 +165,13 @@ pub(super) mod tests {
             if refuse_allocation(size) {
                 std::ptr::null_mut()
             } else {
+                count_memory(size as isize - layout.size() as isize);
                 System.realloc(pointer, layout, size)
             }
         }
 
         unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            count_memory(-(layout.size() as isize));
             System.dealloc(pointer, layout)
         }
     }

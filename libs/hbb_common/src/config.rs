@@ -41,6 +41,7 @@ pub use permanent_password::{
 
 use crate::{
     log,
+    public_port::Family,
     password_security::{
         decrypt_str_or_original, decrypt_vec_or_original, encrypt_str_or_original,
         encrypt_vec_or_original, PASSWORD_ENC_VERSION,
@@ -2171,6 +2172,10 @@ pub struct Config {
     /// See `Config::public_ports`. Empty stands for the usual one.
     #[serde(default, deserialize_with = "deserialize_ports", skip_serializing_if = "Vec::is_empty")]
     public_ports: Vec<u16>,
+    /// With what somebody has come in from the internet through the chosen port, while there is a former
+    /// one.
+    #[serde(default, deserialize_with = "deserialize_families", skip_serializing_if = "Vec::is_empty")]
+    public_port_reached: Vec<Family>,
     #[serde(default, deserialize_with = "deserialize_keypair")]
     key_pair: KeyPair, // sk, pk
 }
@@ -5314,8 +5319,9 @@ impl Config {
     }
 
     /// The ports that this host listens on: the one that an administrator has chosen, and after it the
-    /// former one for as long as nobody has proved the password on the chosen one from another computer.
-    /// A firewall may block that, and whoever is far away would stand before a closed door.
+    /// former one for as long as nobody has proved the password on the chosen one from the internet, with
+    /// IPv4 and with IPv6. A firewall may block that, and whoever is far away would stand before a closed
+    /// door.
     pub fn public_ports() -> Vec<u16> {
         let ports = CONFIG.read().unwrap().public_ports.clone();
         if ports.is_empty() {
@@ -5326,29 +5332,50 @@ impl Config {
     }
 
     pub fn set_public_ports(ports: &[u16]) -> crate::ResultType<()> {
-        Self::change_public_ports(|stored| *stored = ports.to_vec())
+        Self::change_public_ports(|config| {
+            config.public_ports = ports.to_vec();
+            config.public_port_reached.clear();
+        })
     }
 
-    /// Somebody has proved the password on `port`. If it is the chosen one, nobody needs the former one
-    /// any more.
-    pub fn confirm_public_port(port: u16) -> crate::ResultType<()> {
-        Self::change_public_ports(|stored| {
-            if stored.first() == Some(&port) {
-                stored.truncate(1);
+    /// Somebody has proved the password on `port` and came from the internet with `family`. When the
+    /// chosen port has been reached with each family that this host `has`, nobody needs the former one.
+    pub fn confirm_public_port(port: u16, family: Family, has: &[Family]) -> crate::ResultType<()> {
+        Self::change_public_ports(|config| {
+            if config.public_ports.len() < 2 || config.public_ports[0] != port {
+                return;
+            }
+            if !config.public_port_reached.contains(&family) {
+                config.public_port_reached.push(family);
+            }
+            if has.iter().all(|family| config.public_port_reached.contains(family)) {
+                config.public_ports.truncate(1);
+                config.public_port_reached.clear();
             }
         })
     }
 
-    fn change_public_ports(change: impl FnOnce(&mut Vec<u16>)) -> crate::ResultType<()> {
+    /// With what nobody has reached the chosen port yet, of the families that this host `has`. Empty if
+    /// there is no former port.
+    pub fn public_port_waits_for(has: &[Family]) -> Vec<Family> {
+        let config = CONFIG.read().unwrap();
+        if config.public_ports.len() < 2 {
+            return Vec::new();
+        }
+        let is_missing = |family: &&Family| !config.public_port_reached.contains(family);
+        has.iter().filter(is_missing).copied().collect()
+    }
+
+    fn change_public_ports(change: impl FnOnce(&mut Config)) -> crate::ResultType<()> {
         // The password lies in the same files, and nobody changes it meanwhile.
         let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
         let mut config = CONFIG.write().unwrap();
         let mut next = config.clone();
-        change(&mut next.public_ports);
+        change(&mut next);
         if next.public_ports == [DIRECT_PORT as u16] {
             next.public_ports.clear();
         }
-        if next.public_ports != config.public_ports {
+        if next != *config {
             next.store_public_ports()?;
             *config = next;
         }
@@ -6961,6 +6988,7 @@ macro_rules! deserialize_default {
 deserialize_default!(deserialize_string, String);
 deserialize_default!(deserialize_keypair, KeyPair);
 deserialize_default!(deserialize_ports, Vec<u16>);
+deserialize_default!(deserialize_families, Vec<Family>);
 
 #[inline]
 fn get_or(

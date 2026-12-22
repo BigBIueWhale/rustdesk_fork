@@ -6346,7 +6346,8 @@ impl Connection {
         let clip_gate = Gate::default();
         let conn = Self {
             inner: ConnInner::with_audio(id, Some(tx), Some(tx_video), Some(tx_audio)),
-            display_idx: *display_service::PRIMARY_DISPLAY_IDX,
+            // Remote control learns it at the login.
+            display_idx: 0,
             stream,
             server,
             read_jobs: Vec::new(),
@@ -6915,6 +6916,9 @@ impl Connection {
                     last_recv_time = Instant::now();
                     pending_video_delivery = None;
                     conn.latency_probe.begin_anew(Instant::now());
+                    if let Some(video) = conn.video_peer() {
+                        video.update_qos(|qos, id| qos.user_moved(id));
+                    }
                     conn.release_input().await;
                     if !conn.refresh_video_display(None) {
                         conn.on_close("video service retired before refresh", false).await;
@@ -7675,13 +7679,6 @@ impl Connection {
             self.ask_to_retry(session_place::NO_PLACE).await;
             return false;
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if crate::is_server() && Config::get_option("allow-only-conn-window-open") == "Y" {
-            if !crate::check_process("", !crate::platform::is_root()) {
-                self.send_login_error("The main window is not open").await;
-                return false;
-            }
-        }
         self.ip = addr.ip().to_string();
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
         // login proactively (Client::start) the moment the stream is keyed.
@@ -8137,7 +8134,7 @@ impl Connection {
                 Err(err) => {
                     res.set_error(format!("{}", err));
                 }
-                Ok(displays) => {
+                Ok((displays, main)) => {
                     // For compatibility with old versions, we need to send the displays to the peer.
                     // But the displays may be updated later, before creating the video capturer.
                     #[cfg(target_os = "macos")]
@@ -8146,7 +8143,8 @@ impl Connection {
                     }
                     self.note_announced_displays(displays.len());
                     pi.displays = displays;
-                    pi.current_display = self.display_idx as _;
+                    self.display_idx = main;
+                    pi.current_display = main as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {
                         let resolutions = match pi.displays.get(self.display_idx) {
@@ -8335,8 +8333,7 @@ impl Connection {
                 }
                 let mut s = s.write().unwrap();
                 self.auto_disconnect_timer = Self::get_auto_disconenct_timer();
-                s.try_add_primay_video_service();
-                s.add_connection(self.inner.clone(), &noperms);
+                s.add_connection(self.inner.clone(), self.display_idx, &noperms);
             }
         }
     }
@@ -8842,6 +8839,7 @@ impl Connection {
         use hbb_common::tcp::moving::TUNNEL_MESSAGE;
         if let Some(forward) = self.port_forward_socket.take() {
             log::info!("Running port forwarding loop");
+            let program = hbb_common::tcp::ProgramEnd::of(forward.get_ref())?;
             let (writer, mut reader) = forward.split();
             let mut local_writer = Some(writer);
             let mut local_read_closed = false;
@@ -8866,6 +8864,7 @@ impl Connection {
                     if is_ending {
                         stream.tcp().say_end();
                         if signals.is_delivered() && !stream.is_lost() {
+                            program.is_whole();
                             stream.flush_writer().await?;
                             bail!("Forward reset by the peer");
                         }
@@ -8916,6 +8915,7 @@ impl Connection {
                                     Ok::<_, hbb_common::anyhow::Error>(writer)
                                 }));
                             } else {
+                                program.is_whole();
                                 bail!("Stream reset by the peer");
                             }
                         },
@@ -9709,7 +9709,22 @@ impl Connection {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
-                    if let Some(clip) = msg_2_clip(clip) {
+                    #[cfg(target_os = "windows")]
+                    let is_served = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    #[cfg(feature = "unix-file-copy-paste")]
+                    let is_served = self.can_sub_file_clipboard_service()
+                        && crate::is_support_file_copy_paste(&self.lr.version);
+                    let clip = msg_2_clip(clip);
+                    let refusal = match &clip {
+                        Ok(clip) if !is_served => refusal_msg(clip),
+                        Ok(_) => None,
+                        Err(refusal) => refusal.clone(),
+                    };
+                    // The viewer pastes, and without an answer it waits for one.
+                    if let Some(refusal) = refusal.filter(|_| self.is_authed_remote_conn()) {
+                        allow_err!(self.send_clip(refusal).await);
+                    }
+                    if let Ok(clip) = clip {
                         if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
                             && self.is_authed_remote_conn()
                             && self.clipboard_enabled()
@@ -9722,7 +9737,7 @@ impl Connection {
                         // (that toggle can lag the first handshake message); the CM applies it to
                         // non-beginning messages.
                         #[cfg(target_os = "windows")]
-                        if self.is_authed_remote_conn() && self.clipboard && self.file {
+                        if is_served {
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -9733,9 +9748,7 @@ impl Connection {
                         // inject file:// URLs into the host clipboard even with file-transfer disabled
                         // (one-way-file-transfer=Y / enable-file-transfer=N). Close that asymmetry.
                         #[cfg(feature = "unix-file-copy-paste")]
-                        if self.can_sub_file_clipboard_service()
-                            && crate::is_support_file_copy_paste(&self.lr.version)
-                        {
+                        if is_served {
                             let mut out_msgs = vec![];
 
                             #[cfg(target_os = "macos")]
@@ -11195,9 +11208,7 @@ impl Connection {
         let old_service_name =
             video_service::get_service_name(self.video_source(), self.display_idx);
         let mut lock = server.write().unwrap();
-        if display_idx != *display_service::PRIMARY_DISPLAY_IDX {
-            lock.ensure_video_service(self.video_source(), display_idx);
-        }
+        lock.ensure_video_service(self.video_source(), display_idx);
         // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
         // Unnecessary capturers will be removed then.
         if !crate::common::is_support_multi_ui_session(&self.lr.version) {

@@ -363,14 +363,14 @@ mod worker_tests {
         let (sender, receiver) = video_mailbox();
         let (published, publication) = mpsc::channel();
         let (refuse, refused) = mpsc::channel();
-        let wanted_memory = Arc::new(AtomicUsize::new(0));
+        let next_try = Arc::new(AtomicUsize::new(0));
         let worker = start_video_thread(
             session.clone(),
             0,
             receiver,
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
-            wanted_memory.clone(),
+            next_try.clone(),
             move |_, rgb, _, _| match refused.try_recv() {
                 Ok(error) => Err(error),
                 Err(_) => {
@@ -402,7 +402,7 @@ mod worker_tests {
                 }).unwrap();
                 assert_eq!(send(true), VideoFrameAdmission::Queued);
                 wait_until(|| sentence().contains(text) && waits());
-                assert_eq!(wanted_memory.load(Ordering::Relaxed) > 5, waits_for_memory);
+                assert_eq!(next_try.load(Ordering::Relaxed) > 0, waits_for_memory);
                 // The frames that refer to it are dropped in silence.
                 assert_eq!(send(false), VideoFrameAdmission::AwaitingKeyframe);
             }
@@ -411,7 +411,7 @@ mod worker_tests {
             assert_eq!(send(true), VideoFrameAdmission::Queued);
             assert_eq!(publication.recv_timeout(Duration::from_secs(2)), Ok((WIDTH, HEIGHT)));
             wait_until(|| sentence().is_empty());
-            assert_eq!(wanted_memory.load(Ordering::Relaxed), 0);
+            assert_eq!(next_try.load(Ordering::Relaxed), 0);
         }
         assert_eq!(refreshes.try_recv(), None);
         sender.close();

@@ -533,16 +533,252 @@ async fn search_together(password: &str, answer: fn() -> Keyed) -> (usize, usize
     };
     let searches = (0..30).map(|_| find(&target, password, None, &key));
     let searches = hbb_common::futures::future::join_all(searches);
-    let found = timeout(Duration::from_secs(3), searches).await.unwrap();
+    let found = timeout(Duration::from_secs(8), searches).await.unwrap();
     (proofs.load(Ordering::Relaxed), found.iter().filter(|found| found.is_ok()).count())
 }
 
 #[tokio::test]
-async fn many_connections_make_one_mistake_and_wait_only_for_the_first_proof() {
+async fn many_connections_make_three_mistakes_and_wait_only_for_the_first_proof() {
     // Another window knows the new password.
     let (former, new) = tokio::join!(search_together("a", wrong), search_together("b", || Ok(None)));
-    assert_eq!(former, (1, 0));
+    assert_eq!(former, (REFUSALS, 0));
     assert_eq!(new.1, 30);
+}
+
+/// How a search ends if the first `times` proofs are answered with `error`, after how many of them, and after how
+/// long. `None` if it goes on.
+async fn refused(error: HandshakeError, times: usize) -> (Option<Result<(), ViewerKeyingError>>, usize, Duration) {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    let proofs = AtomicUsize::new(0);
+    let key = |stream| {
+        let proofs = &proofs;
+        // An attempt that is given up before its proof does not come here.
+        async move {
+            let is_refused = proofs.fetch_add(1, Ordering::Relaxed) < times;
+            (stream, if is_refused { Err(ViewerKeyingError::Handshake(error)) } else { Ok(None) })
+        }
+    };
+    let begun = Instant::now();
+    let found = timeout(Duration::from_secs(9), find(&target, "a", None, key)).await;
+    (found.ok().map(|found| found.map(|_| ())), proofs.load(Ordering::Relaxed), begun.elapsed())
+}
+
+/// Somebody stands at the address for a moment. Nobody can tell his refusals from right ones, but the computer
+/// itself refuses again. After five mistakes it would let this address wait.
+#[tokio::test]
+async fn a_session_believes_only_the_third_refusal_and_its_owner_learns_it_within_seconds() {
+    use HandshakeError::{Confirmation, Pake, Paused, PeerConfirmationUnavailable, Protocol};
+    let believed = REFUSALS;
+    let refusals = [Confirmation, PeerConfirmationUnavailable, Protocol, Pake].map(|error| async move {
+        let (once, twice, always) = tokio::join!(
+            refused(error, 1),
+            refused(error, believed - 1),
+            refused(error, usize::MAX)
+        );
+        assert_eq!((once.0, once.1), (Some(Ok(())), 2), "{error:?}");
+        assert_eq!((twice.0, twice.1), (Some(Ok(())), believed), "{error:?}");
+        let refusal = ViewerKeyingError::Handshake(error);
+        assert_eq!((always.0, always.1), (Some(Err(refusal)), believed), "{error:?}");
+        assert!(always.2 >= BETWEEN_REFUSALS * 2 && always.2 < Duration::from_secs(7), "{:?}", always.2);
+    });
+    let pauses = async {
+        let (once, always) = tokio::join!(refused(Paused(3600), 1), refused(Paused(3600), usize::MAX));
+        assert_eq!((once.0, once.1), (Some(Ok(())), 2));
+        assert_eq!(always.0, None, "it tries again later");
+        assert!(always.1 <= 2, "{} times in 9 seconds", always.1);
+    };
+    tokio::join!(hbb_common::futures::future::join_all(refusals), pauses);
+}
+
+/// A host with this password, which says so if it was another.
+async fn answer(host: &TcpListener, password: &str) -> bool {
+    use hbb_common::cpace::{run_responder, send_refusal};
+    let mut stream = host.accept().await.unwrap().0;
+    let is_right = run_responder(&mut stream, password).await.is_ok();
+    if !is_right {
+        send_refusal(&mut stream, None).await.unwrap();
+    }
+    is_right
+}
+
+/// Every program that uses a tunnel makes a new connection. One forged refusal would close the tunnel until
+/// somebody types the password again.
+#[tokio::test]
+async fn a_new_connection_with_a_password_that_was_right_believes_only_the_third_refusal() {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = host.local_addr().unwrap();
+    let viewer = Viewer::of(address);
+    let other = base64::encode([0x5c; 32], base64::Variant::Original);
+    let answers = [true, false, false, true, false, false, false];
+    let answers = async {
+        for is_right in answers {
+            let expected = if is_right { password() } else { other.clone() };
+            assert_eq!(answer(&host, &expected).await, is_right);
+        }
+    };
+    let connect = async {
+        let id = address.to_string();
+        let connect = || Client::_start(&id, viewer.clone(), None);
+        connect().await.unwrap();
+        let begun = Instant::now();
+        connect().await.unwrap();
+        assert!(begun.elapsed() >= BETWEEN_REFUSALS * 2);
+        assert!(viewer.0.read().unwrap().refused_prs.is_empty());
+        let error = connect().await.err().unwrap();
+        assert_eq!(error.downcast_ref::<ViewerKeyingError>(), Some(&WRONG));
+        // Now it is known, and no program causes another mistake.
+        let begun = Instant::now();
+        assert!(connect().await.is_err() && begun.elapsed() < Duration::from_millis(500));
+    };
+    timeout(Duration::from_secs(20), async { tokio::join!(answers, connect) }).await.unwrap();
+
+    // A password that has not been right yet is wrong at once.
+    let (viewer, id) = (Viewer::of(address), address.to_string());
+    let begun = Instant::now();
+    let (is_right, error) = tokio::join!(answer(&host, &other), Client::_start(&id, viewer.clone(), None));
+    assert!(!is_right && error.is_err() && begun.elapsed() < BETWEEN_REFUSALS);
+}
+
+/// The password was changed, and then so many programs use a tunnel at once, in `windows` windows. How many mistakes that
+/// makes at the host, which lets their address wait after five, and with it everybody behind the same router.
+async fn mistakes_after_a_change(programs: usize, windows: usize, was_right_a_moment_ago: bool) -> usize {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = host.local_addr().unwrap();
+    let id = address.to_string();
+    let viewers: Vec<_> = (0..windows).map(|_| Viewer::of(address)).collect();
+    let former = password();
+    for viewer in &viewers {
+        let (is_right, begun) = tokio::join!(answer(&host, &former), Client::_start(&id, viewer.clone(), None));
+        assert!(is_right && begun.is_ok());
+    }
+    if !was_right_a_moment_ago {
+        let lch = viewers[0].0.read().unwrap();
+        lch.provers.as_ref().unwrap().answers.lock().unwrap().right = None;
+    }
+    let new = base64::encode([0x5c; 32], base64::Variant::Original);
+    let mistakes = Arc::new(AtomicUsize::new(0));
+    let changed = tokio::spawn({
+        let (mistakes, new) = (mistakes.clone(), new.clone());
+        async move {
+            use hbb_common::cpace::{run_responder, send_refusal, HandshakeError};
+            loop {
+                let mut stream = host.accept().await.unwrap().0;
+                let (mistakes, new) = (mistakes.clone(), new.clone());
+                tokio::spawn(async move {
+                    match run_responder(&mut stream, &new).await {
+                        Err(HandshakeError::Confirmation) => {
+                            mistakes.fetch_add(1, Ordering::Relaxed);
+                            let _ = send_refusal(&mut stream, None).await;
+                        }
+                        Err(_) => {}
+                        Ok(_) => sleep(Duration::from_secs(5)).await,
+                    }
+                });
+            }
+        }
+    });
+    let attempts = (0..programs).map(|program| Client::_start(&id, viewers[program % windows].clone(), None));
+    let begun = Instant::now();
+    for attempt in timeout(Duration::from_secs(9), hbb_common::futures::future::join_all(attempts)).await.unwrap() {
+        assert_eq!(attempt.err().unwrap().downcast_ref::<ViewerKeyingError>(), Some(&WRONG));
+    }
+    assert!(begun.elapsed() >= BETWEEN_REFUSALS * 2);
+    for viewer in &viewers {
+        // Nobody proves it again.
+        assert_eq!(viewer.0.read().unwrap().refused_prs, former);
+        assert!(Client::_start(&id, viewer.clone(), None).await.is_err());
+    }
+    let made = mistakes.load(Ordering::Relaxed);
+    let owner = &viewers[0];
+    owner.0.write().unwrap().password_prs = new.into_bytes();
+    assert!(Client::_start(&id, owner.clone(), None).await.is_ok());
+    assert_eq!(mistakes.load(Ordering::Relaxed), made);
+    changed.abort();
+    made
+}
+
+#[tokio::test]
+async fn programs_that_use_a_tunnel_at_once_do_not_lock_their_address_out_after_a_change() {
+    let (tunnel, busy, windows, many) = tokio::join!(
+        mistakes_after_a_change(2, 1, false),
+        mistakes_after_a_change(2, 1, true),
+        mistakes_after_a_change(2, 2, false),
+        mistakes_after_a_change(12, 3, false),
+    );
+    println!("MISTAKES_AFTER_A_CHANGE tunnel={tunnel} busy={busy} windows={windows} many={many}");
+    assert_eq!((tunnel, windows, many), (REFUSALS, REFUSALS, REFUSALS));
+    assert!(busy <= REFUSALS + 1);
+}
+
+/// Two forged refusals, the right computer, and one more forged: that is not the third.
+#[tokio::test]
+async fn a_right_proof_clears_the_refusals_before_it() {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    // The session keeps it.
+    let _provers = Provers::of(&target, "a");
+    let proofs = AtomicUsize::new(0);
+    let key = |stream| {
+        let proofs = &proofs;
+        // An attempt that is given up before its proof does not come here.
+        async move {
+            let is_right = [false, false, true, false, true][proofs.fetch_add(1, Ordering::Relaxed)];
+            (stream, if is_right { Ok(None) } else { wrong() })
+        }
+    };
+    for outage in 0..2 {
+        let found = timeout(Duration::from_secs(8), find(&target, "a", None, &key)).await.unwrap();
+        assert!(found.is_ok(), "outage {outage}");
+    }
+    assert_eq!(proofs.load(Ordering::Relaxed), 5);
+}
+
+#[test]
+fn connections_that_end_without_a_word_now_and_then_are_no_refusal() {
+    let silent = ViewerKeyingError::Handshake(HandshakeError::PeerConfirmationUnavailable);
+    let start = Instant::now();
+    let minute = Duration::from_secs(60);
+    let believes = |minutes: &[u32], error| {
+        let mut answers = Answers::default();
+        minutes.iter().any(|at| answers.was_refused(error, start + minute * *at))
+    };
+    for bad_line in [&[0, 25, 50][..], &[0, 19, 38], &[0, 1, 21, 41], &[0, 10, 30, 40, 55]] {
+        assert!(!believes(bad_line, silent) && !believes(bad_line, WRONG), "{bad_line:?}");
+    }
+    assert!(believes(&[0, 1, 2], silent) && believes(&[0, 25, 26, 27], WRONG));
+
+    // Whoever comes after it was believed may try once more.
+    let mut answers = Answers::default();
+    let moments: Vec<_> = (0..4).map(|refusal| start + BETWEEN_REFUSALS * refusal).collect();
+    let believed: Vec<_> = moments.iter().map(|at| answers.was_refused(WRONG, *at)).collect();
+    assert_eq!(believed, [false, false, true, true]);
+    assert_eq!(answers.believed_since(start), Some(WRONG));
+    assert_eq!(answers.believed_since(moments[3] + BETWEEN_REFUSALS), None);
+    answers.was_right(moments[3] + BETWEEN_REFUSALS);
+    assert!(!answers.is_doubtful(moments[3] + BETWEEN_REFUSALS));
+}
+
+/// After one refusal only one proof is under way. If the network goes away again in the middle of it, the others do not
+/// wait until it is given up.
+#[tokio::test]
+async fn a_proof_that_hangs_after_a_refusal_gives_its_turn_back() {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    let proofs = AtomicUsize::new(0);
+    let key = |stream| {
+        let proofs = &proofs;
+        async move {
+            let number = proofs.fetch_add(1, Ordering::Relaxed);
+            if number == 1 {
+                std::future::pending::<()>().await;
+            }
+            (stream, if number == 0 { wrong() } else { Ok(None) })
+        }
+    };
+    let limit = BETWEEN_REFUSALS + KEY_LIMIT + Duration::from_millis(1500);
+    let found = timeout(limit, find(&target, "a", None, key)).await;
+    assert!(found.unwrap().is_ok());
 }
 
 /// On a train a connection succeeds, and then nothing more arrives on it. The handshake alone would wait for

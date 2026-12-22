@@ -5864,6 +5864,26 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_computer_is_found_however_its_address_is_written() {
+        isolate();
+        // Nothing is saved, so the address gets its usual form.
+        assert_eq!(PeerConfig::id_of("[2001:DB8::51]:21118"), "2001:db8::51");
+        // This is how an earlier version saved it.
+        let saved = "192.0.2.51:21118";
+        PeerConfig::default().store(saved).unwrap();
+        for address in ["192.0.2.51", saved, "::ffff:192.0.2.51"] {
+            assert_eq!(PeerConfig::id_of(address), saved);
+        }
+        assert_eq!(PeerConfig::id_of("192.0.2.51:443"), "192.0.2.51:443");
+        // Whoever has saved both keeps both.
+        PeerConfig::default().store("192.0.2.51").unwrap();
+        for id in ["192.0.2.51", saved] {
+            assert_eq!(PeerConfig::id_of(id), id);
+        }
+        assert_eq!(PeerConfig::id_of("no address"), "no address");
+    }
+
+    #[test]
     fn the_viewer_tries_again_after_what_passes() {
         use std::io::{Error, ErrorKind};
         let lost = Error::new(ErrorKind::ConnectionReset, "Failed handshake (os error 104)");

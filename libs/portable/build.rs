@@ -6,7 +6,6 @@ mod installer_package;
 #[path = "src/package_format.rs"]
 mod package_format;
 
-#[cfg(windows)]
 #[path = "../../res/windows_resource.rs"]
 mod windows_resource;
 
@@ -34,9 +33,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         if env::var("CARGO_CFG_TARGET_ENV")? == "msvc" {
             restrict_dll_search();
         }
+        compile_windows_resource()?;
     }
-    #[cfg(windows)]
-    compile_windows_resource()?;
     Ok(())
 }
 
@@ -53,7 +51,6 @@ fn restrict_dll_search() {
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }
 
-#[cfg(windows)]
 fn compile_windows_resource() -> Result<(), Box<dyn Error>> {
     let manifest_dir = env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)

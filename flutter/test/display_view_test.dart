@@ -89,6 +89,8 @@ class _Session implements FFI {
   );
 
   @override
+  String id = _peer;
+  @override
   final SessionID sessionId = Uuid().v4obj();
   @override
   final SessionID clientOwnerId = Uuid().v4obj();
@@ -266,6 +268,17 @@ void main() {
     expect(session.dartPresentsTextures, isFalse);
     expect(session.imageModel.presentationDisplay, 0);
     expect(session.imageModel.presentationPublication, 7);
+
+    // It does not stay in memory when textures replace it.
+    expect(session.imageModel.image, isNotNull);
+    session.native.onAdmitted = null;
+    await session.announce(2);
+    expect(
+        await session.ffiModel.selectDisplayInTheSameTab(kAllDisplayValue,
+            [0, 1], session.sessionId, session.clientOwnerId),
+        isTrue);
+    expect(session.dartPresentsTextures, isTrue);
+    expect(session.imageModel.image, isNull);
   });
 
   _displayTest('a burst of display lists settles without an error',

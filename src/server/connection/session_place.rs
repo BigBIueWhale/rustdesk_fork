@@ -15,6 +15,10 @@ const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The viewer tries again by itself (`client::check_if_retry`).
 pub(super) const NO_PLACE: &str = "Too many sessions are open on the remote computer.";
 
+/// The viewer's previous session still holds what this login needs. It ends soon if it is dead, and
+/// the viewer tries again until then.
+pub(super) const PREVIOUS_SESSION: &str = "The previous session of this viewer has not ended yet.";
+
 struct Place {
     id: i32,
     /// This connection has none of the `MAX_AUTHED_SESSIONS` places yet.
@@ -32,6 +36,14 @@ fn all_taken(places: &[Place]) -> bool {
 /// The number of connections that a peer has keyed, whether or not it has logged in.
 pub(super) fn keyed_connections() -> usize {
     PLACES.lock().unwrap().len()
+}
+
+/// Whether `viewer` has a session of this type besides connection `id`.
+pub(super) fn has_other_session(id: i32, conn_type: AuthConnType, viewer: &SessionKey) -> bool {
+    let sessions = AUTHED_CONNS.lock().unwrap();
+    sessions
+        .iter()
+        .any(|session| session.conn_id != id && session.belongs_to(conn_type, viewer))
 }
 
 /// What a peer holds from its keying until its connection has ended.
@@ -71,7 +83,9 @@ impl SessionPlace {
             let mut places = PLACES.lock().unwrap();
             let replaced = places.iter_mut().find_map(|place| {
                 let session = sessions.iter().find(|session| {
-                    session.conn_id == place.id && session.may_be_replaced_by(conn_type, viewer)
+                    session.conn_id == place.id
+                        && session.silent
+                        && session.belongs_to(conn_type, viewer)
                 })?;
                 place.heir.is_none().then_some((place, session))
             });
@@ -113,9 +127,8 @@ impl Drop for SessionPlace {
 }
 
 impl AuthedConn {
-    fn may_be_replaced_by(&self, conn_type: AuthConnType, viewer: &SessionKey) -> bool {
+    fn belongs_to(&self, conn_type: AuthConnType, viewer: &SessionKey) -> bool {
         self.is_live()
-            && self.silent
             && self.conn_type == conn_type
             && viewer.session_id != 0
             && self.session_key == *viewer

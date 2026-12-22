@@ -7894,7 +7894,13 @@ impl Connection {
         // Turning privacy mode on or off can hold its lock for seconds.
         let on = tokio::task::spawn_blocking(privacy_mode::is_in_privacy_mode).await;
         if on.unwrap_or(true) {
-            self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await;
+            let (id, viewer) = (self.inner.id(), self.session_key());
+            if session_place::has_other_session(id, AuthConnType::Remote, &viewer) {
+                // Another viewer's privacy mode would have ended that session.
+                self.ask_to_retry(session_place::PREVIOUS_SESSION).await;
+            } else {
+                self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await;
+            }
             false
         } else {
             true
@@ -7904,7 +7910,7 @@ impl Connection {
     async fn on_open(&mut self, addr: SocketAddr) -> bool {
         log::debug!("#{} Connection opened from {}.", self.inner.id, addr);
         if self.session_place.is_none() {
-            self.send_close_reason_no_retry(session_place::NO_PLACE).await;
+            self.ask_to_retry(session_place::NO_PLACE).await;
             return false;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7939,17 +7945,19 @@ impl Connection {
             Some(place) => place.admits(conn_type, &viewer).await,
             None => false,
         };
-        if admitted {
-            return true;
+        if !admitted {
+            self.ask_to_retry(session_place::NO_PLACE).await;
         }
-        if conn_type == AuthConnType::PortForward {
-            // A tunnel's viewer reads nothing but the answer to its login.
-            self.send_login_error(session_place::NO_PLACE).await;
-        } else {
-            self.send_close_reason_no_retry(session_place::NO_PLACE).await;
-        }
+        admitted
+    }
+
+    /// Refuses a login that can succeed a little later. `client::check_if_retry` knows `reason`.
+    async fn ask_to_retry(&mut self, reason: &str) {
+        // The viewer closes at the first message and tries again. A tunnel's viewer reads nothing but
+        // the answer to its login, which is the second one.
+        self.send_close_reason_no_retry(reason).await;
+        self.send_login_error(reason).await;
         self.let_peer_leave().await;
-        false
     }
 
     /// Tells everything that may count on this session whether its peer still answers.
@@ -10958,6 +10966,10 @@ impl Connection {
                 self.inner.id(),
                 err
             );
+            if terminal_service::is_attached(&self.terminal_service_id) {
+                self.ask_to_retry(session_place::PREVIOUS_SESSION).await;
+                return Some(false);
+            }
             self.send_login_error("Failed to establish terminal authority.")
                 .await;
             sleep(1.).await;

@@ -827,6 +827,12 @@ fn release_service_attachment(
     Ok(())
 }
 
+/// Whether a session uses this service. Nobody else can attach to it meanwhile.
+pub(crate) fn is_attached(service_id: &str) -> bool {
+    let service = TERMINAL_SERVICES.lock().unwrap().get(service_id).cloned();
+    service.map_or(false, |service| service.lock().unwrap().attached)
+}
+
 /// List all active terminal services
 pub fn list_services() -> Vec<ServiceMetadata> {
     let services = TERMINAL_SERVICES.lock().unwrap();
@@ -3682,16 +3688,17 @@ impl TerminalServiceProxy {
 mod tests {
     use super::{
         canonical_service_id, controlled_test_launch_authority, find_utf8_split_point,
-        generate_service_id, is_fatal_authority_error, monitor_detached_sessions_once,
+        generate_service_id, is_attached, is_fatal_authority_error, monitor_detached_sessions_once,
         monitor_service_authority_once, poll_terminal_outputs, prepare, release_service_attachment,
         remove_session_if_current, reserve_service_attachment, revoke_service_authority,
-        run as run_terminal_service, test_launch_authority, test_principal,
-        try_enqueue_terminal_action, ConnInner, GenericService, OpenTerminal, OpeningGuard,
+        run as run_terminal_service, stop_services_of_former_password, test_launch_authority,
+        test_principal, try_enqueue_terminal_action, ConnInner, GenericService, OpenTerminal, OpeningGuard,
         OutputBuffer, Service, SessionState, TerminalAction, TerminalData, TerminalOutputCondition,
         TerminalOutputPoll, TerminalPrincipal, TerminalService, TerminalServiceProxy,
         TerminalSession, TerminalSessionEntry, TerminalWorkerState, Utf8ChunkAccumulator,
-        MAX_BUFFER_LINES, TERMINAL_SERVICES,
+        FORMER_PASSWORD_GRACE, MAX_BUFFER_LINES, TERMINAL_SERVICES,
     };
+    use hbb_common::config::PermanentPasswordInForce;
     #[cfg(not(target_os = "windows"))]
     use super::{
         trusted_unix_terminal_shell_path, UNIX_TERMINAL_SHELLS,
@@ -3981,6 +3988,8 @@ mod tests {
 
     #[test]
     fn a_terminal_of_the_former_password_stops_unless_a_new_session_keeps_it() {
+        use std::time::{Duration, Instant};
+
         let (former, new) = (
             PermanentPasswordInForce::Set([1; 32]),
             PermanentPasswordInForce::Set([2; 32]),
@@ -4015,6 +4024,7 @@ mod tests {
             test_launch_authority(TerminalPrincipal::ProcessOwner),
         )
         .unwrap();
+        assert!(is_attached(attached) && !is_attached(kept));
         stop_services_of_former_password(new, end + minute);
         assert!(!runs(abandoned));
         assert!(service.lock().unwrap().sessions.is_empty());

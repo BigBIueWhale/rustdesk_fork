@@ -7481,10 +7481,9 @@ VM setup/build), covering exact contents of eight real loopback TCP frames throu
 Tokio `FramedRead`, fragmented writes, coalesced frames, clean EOF and a joined sender.
 The receipts are in `.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`. The program that
 ran them, `--cm-clipboard-response-tests`, is deleted: it rebuilt modules whose 43 tests are ordinary crate
-tests. They count as replaced only once they have passed in the crate, which is **OPEN**: `--named-tests
-rustdesk lib linux-pkg-config clipboard_non_file:: + hbb_common lib - compress::tests bytes_codec::tests`,
-28 and 15 tests. Afterwards `verify.sh` runs the 28, `--compression-tests` the 2 of `compress` and
-`--writer-retirement-tests` the 13 of `bytes_codec`.
+tests. All 43 passed there at `8aaa863b` with `--named-tests rustdesk lib linux-pkg-config clipboard_non_file::
++ hbb_common lib - compress::tests bytes_codec::tests`, 28 and 15. `verify.sh` also runs the 28,
+`--compression-tests` the 2 of `compress` and `--writer-retirement-tests` the 13 of `bytes_codec`.
 Capacity observations establish no total-allocation or whole-service memory bound, installed
 IPC/Windows clipboard acceptance, new LPE closure or R-F5 presentation/latency result.
 
@@ -12374,8 +12373,9 @@ sandbox implementation and checker-repair history remain in Git.
   but a change near a fragment breaks them. After `087f5e99` replaced crates.io protobuf with
   `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
   had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
-  tests of the audio program, so its present 57 tests have never been compiled. The four are repaired in
-  source and have not run since. `run-fuse-response-tests.py` has the same protobuf fault, so
+  tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
+  source. `--control-egress-tests` passes its 94 tests at `8aaa863b`; the other three have not run since.
+  `run-fuse-response-tests.py` has the same protobuf fault, so
   `--fusermount-process-tests` fails after its first 18 tests; the fix is in lane native-rebuild, where all
   43 tests pass (`f7ad0626`), and lands with it. Most of these tests can be ordinary crate
   tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
@@ -17303,11 +17303,11 @@ do not explain the older Android/Windows/Debian symptoms.  consolidation changes
 
 **Named Linux components accepted; current whole-application, installed/native,
 other-platform and release acceptance OPEN.** R-S11gw–R-S11gz below share the
-focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`, repaired on
-2026-12-22 and not yet run since. It now runs 94 tests. The ten it dropped, `control_egress_tests::` and
-`r_s11gy_cm_egress`, count as replaced only once they have passed in the crate with `--named-tests rustdesk
-lib linux-pkg-config`: **OPEN**. `verify.sh` runs them only with the `flutter` feature, which is another build.
-The latest retained run is `91e4a699`: all 92 named component tests, 37 source inputs
+focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`. Its latest run passed
+all 94 tests at `8aaa863b`. The ten it no longer extracts, `control_egress_tests::` and `r_s11gy_cm_egress`,
+passed in the crate at the same commit with `--named-tests rustdesk lib linux-pkg-config`; `verify.sh` runs
+them only with the `flutter` feature, which is another build.
+The latest run with a retained capsule is `91e4a699`: all 92 named component tests, 37 source inputs
 and 62 extracted production parts are bound in `session-tunnel-mode-6e51cedc.json`.
 It predates the later receive-parent correction and is not current whole-app proof.
 The older 69-case `b292e2bf` result, including checked voice-request allocation,

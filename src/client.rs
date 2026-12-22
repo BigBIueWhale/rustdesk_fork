@@ -3682,12 +3682,10 @@ pub fn handle_login_error(err: &str, interface: &impl Interface) -> bool {
             false
         }
     } else if err.starts_with("No permission of") {
-        // R-G6: the peer has DISABLED this capability (its `enable-*` is off). On the direct-only
-        // fork our OWN controlled side grants every capability (R-S16/R-X8), so this only arises
-        // against a stock or differently-built peer — surface a SPECIFIC "disabled on the peer"
-        // message (the clarifying title) rather than the confusing generic "Login Error", keeping
-        // the raw refusal (which capability) as the translatable body.
-        interface.msgbox("error", "Capability disabled on the remote peer", err, "");
+        // R-G6: the login was right, but the peer does not offer this kind of session: a stock peer
+        // has it switched off, or a phone of this fork may not access its files. The title says so
+        // instead of "Login Error", and the body is the reason that the peer gave.
+        interface.msgbox("error", "Not available on the remote device", err, "");
         false
     } else {
         if err.contains(SCRAP_X11_REQUIRED) {

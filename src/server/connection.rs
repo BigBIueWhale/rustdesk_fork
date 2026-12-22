@@ -38,6 +38,8 @@ use latency_probe::LatencyProbe;
 mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
+#[cfg(any(target_os = "android", test))]
+mod phone_files;
 mod host_end;
 use host_end::{HostEndRequest, HostEndRequests, HostEndWatch};
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -8443,6 +8445,8 @@ impl Connection {
             // login-time ordering window the old in-branch clears left open (a peer's
             // LoginRequest.option{block_input:Yes} fired once before the clear landed). This branch
             // keeps only its non-capability action: the initial directory read.
+            #[cfg(target_os = "android")]
+            let dir = if phone_files::is_shared(&dir) { dir } else { String::new() };
             let dir = if !dir.is_empty() && std::path::Path::new(&dir).is_dir() {
                 &dir
             } else {
@@ -9210,20 +9214,25 @@ impl Connection {
                     }
                     // Without this access the peer would see folders that only look empty.
                     #[cfg(target_os = "android")]
-                    if !call_main_service_has_file_access_for_generation(
-                        self.android_server_generation,
-                    )
-                    .unwrap_or_else(|err| {
-                        log::error!("Cannot ask for the file access of this phone: {err}");
-                        false
-                    }) {
-                        self.send_login_error(
-                            "No permission of file transfer: RustDesk may not access all files \
-                             on the phone. Allow it there on the page \"Share screen\".",
-                        )
-                        .await;
-                        sleep(1.).await;
-                        return false;
+                    {
+                        let refusal = match call_main_service_has_file_access_for_generation(
+                            self.android_server_generation,
+                        ) {
+                            Ok(true) => None,
+                            Ok(false) => Some(
+                                "No permission of file transfer: RustDesk may not access all \
+                                 files on the phone. Allow it there on the page \"Share screen\".",
+                            ),
+                            Err(err) => {
+                                log::error!("Cannot ask for the file access of this phone: {err}");
+                                Some("The phone cannot transfer files right now. Try again.")
+                            }
+                        };
+                        if let Some(refusal) = refusal {
+                            self.send_login_error(refusal).await;
+                            sleep(1.).await;
+                            return false;
+                        }
                     }
                     self.file_transfer = Some((ft.dir, ft.show_hidden));
                 }
@@ -9885,6 +9894,11 @@ impl Connection {
                 Some(message::Union::FileAction(fa)) => {
                     let handle_fa = self.file_transfer.is_some();
                     if handle_fa {
+                        #[cfg(target_os = "android")]
+                        if let Some(refusal) = phone_files::refuse(&fa) {
+                            self.send(refusal).await;
+                            return true;
+                        }
                         if self.delayed_read_dir.is_some() {
                             if let Some(file_action::Union::ReadDir(rd)) = fa.union {
                                 self.delayed_read_dir = Some((rd.path, rd.include_hidden));

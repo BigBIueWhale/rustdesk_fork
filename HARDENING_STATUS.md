@@ -12730,6 +12730,27 @@ sandbox implementation and checker-repair history remain in Git.
   and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
   of `deactivateServer` followed by a second Stop.
 
+- **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; the
+  path rule has Rust unit tests; no Kotlin compiled, no device evidence.** Findings 10, 13, 15 and 18 of the Android
+  audit of 2026-12-22.
+  - *Logs.* The text of key events was gone already. The coordinates of every tap were still logged, which spell out a
+    PIN on the lock screen; they and the cursor positions in other apps' fields are gone.
+  - *Files that others could read.* Recordings and log files went to `RustDesk/` on the shared storage, where every app
+    with the ordinary video permission can read recordings. They now go to the app's own directory,
+    `Android/data/com.carriez.flutter_hbb/files`. The user reaches it over USB or with a file transfer to the phone.
+    Android deletes it with the app. Files from before the update stay where they are.
+  - *Windows of other apps.* From Android 13 on the accessibility service no longer asks for their content.
+  - *Private files.* A file-transfer peer could delete or replace the configuration of the app and the envelope of its
+    storage key. `phone_files.rs` now refuses every path outside the shared storage.
+  - *A service that started at boot* has the clipboard manager, the start directory of file transfers and the directory
+    for recordings from the start of the process. It had none of them until someone opened the app.
+  - *Deleted:* the path on which a controlled phone would have sent its clipboard. It had no caller, and Android does
+    not show the clipboard to an app in the background.
+
+  Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
+  recording, incoming and outgoing, and its path; a clip and a file transfer after a reboot without opening the app; a
+  path outside the shared storage; and an SD card.
+
 - **Android storage access refused (R-X6, R-D7a) — OPEN; corrected in source; not compiled, no device evidence.**
   A phone without all-files access that opens a file transfer explains why it did not start and offers the setting
   again; it used to return silently. A controlled phone without that access refuses the login of a file transfer, and
@@ -12966,7 +12987,8 @@ sandbox implementation and checker-repair history remain in Git.
     requests, depth and time. No Kotlin code logs typed text or node contents any more.
   - *Residual.* A clip that the user copies while the connection is dying is lost: the round that it belonged to
     has ended, and it is older than the next one. DECIDED: a reconnect of the same UI session to the same host keeps
-    its `after` time. The desktop clip owner's slice implements that for every viewer.
+    its `after` time. The desktop clip owner's slice implements that for every viewer, and has to amend R-S11ec, which
+    still lets every round begin anew.
     An app or a synchronized clipboard that puts older content back gives it a new time. A password that was copied
     elsewhere before the login can therefore still be sent, unless it is marked sensitive.
     The copy time decides, so the system clock matters. If the clock is set back during a session, clips
@@ -12979,14 +13001,9 @@ sandbox implementation and checker-repair history remain in Git.
     view-only mode, permission change and process restart on Android 11 to 16, and with a second screen that has its
     own clipboard (Android 14); a refused and a failing `setPrimaryClip` followed by a removed connection with
     capture stopped; key, wheel and touch extremes; and typing into an app with hostile nodes on Android 11 and 12.
-    There one key event can still hold the main thread, and the monitor of `InputService`, for about 12 seconds: the
-    search and the sending may each run for one second and then wait up to 5 seconds for the one request in progress
-    (`AccessibilityInteractionClient`). Behind it wait the input calls of every peer, which take that monitor while
-    they hold the one of `MainService`, and through that one the admission and the removal of connections.
-  - *Open elsewhere, found here.* (1) Only `MainActivity` creates `RdClipboardManager`, so a phone whose service
-    started at boot cannot take a peer's clip until the app was opened. (2) A controlled phone never sends its
-    clipboard: `syncClipboard(false)` has had no caller since the floating window was removed. Restore an action
-    or delete the path, with `clipboard_service.rs`.
+    There one key event can still hold the main thread for about 12 seconds: the search and the sending may each run
+    for one second and then wait up to 5 seconds for the one request in progress (`AccessibilityInteractionClient`).
+    It no longer holds the monitor of `InputService`, so the other peers and the removal of a connection go on.
   - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
     every session whose permission flags allow it. That includes a session that is still connecting, because its flags
     start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login

@@ -13,7 +13,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         // SPECIFIC "disabled on the peer" title (not a generic/confusing connect failure); an
         // unreachable host gets actionable guidance, since there is no relay fallback in this
         // direct-only build (R-SV4/R-D4).
-        ("Capability disabled on the remote peer", "Capability disabled on the remote peer"),
+        ("Not available on the remote device", "Not available on the remote device"),
         ("direct_unreachable_tip", "Could not reach the host. Check that the address is correct and that its port is open or forwarded on the remote network."),
         ("Show Hidden Files", "Show hidden files"),
         ("Refresh File", "Refresh file"),

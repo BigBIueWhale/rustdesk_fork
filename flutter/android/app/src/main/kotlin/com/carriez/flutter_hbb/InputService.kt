@@ -69,13 +69,14 @@ private const val MAX_NODE_MILLIS = 1000L
 /**
  * What one step of a key event may still ask of the app on the screen. Each request for one of its
  * accessibility nodes is a call into that app, which can answer slowly or describe children without
- * end, and the main thread waits for it.
+ * end, and the main thread waits for it. It ends with the peer that sent the key, too.
  */
-private class NodeBudget {
+private class NodeBudget(private val isWanted: () -> Boolean) {
     private val deadline = SystemClock.uptimeMillis() + MAX_NODE_MILLIS
     private var requests = MAX_NODE_REQUESTS
 
-    fun take(): Boolean = requests-- > 0 && SystemClock.uptimeMillis() < deadline
+    fun take(): Boolean =
+        requests-- > 0 && SystemClock.uptimeMillis() < deadline && isWanted()
 }
 
 class InputService : AccessibilityService() {
@@ -190,7 +191,6 @@ class InputService : AccessibilityService() {
         movePointerTo(_x * SCREEN_INFO.scale, _y * SCREEN_INFO.scale)
         if (isWaitingLongPress) {
             val delta = abs(oldX - mouseX) + abs(oldY - mouseY)
-            Log.d(logTag,"delta:$delta")
             if (delta > 8) {
                 isWaitingLongPress = false
             }
@@ -530,7 +530,6 @@ class InputService : AccessibilityService() {
             val longPressStroke = GestureDescription.StrokeDescription(path, 0, duration)
             val builder = GestureDescription.Builder()
             builder.addStroke(longPressStroke)
-            Log.d(logTag, "performClick x:$x y:$y time:$duration")
             dispatchGesture(builder.build(), null, null)
         } catch (e: Exception) {
             Log.e(logTag, "performClick, error:$e")
@@ -561,7 +560,6 @@ class InputService : AccessibilityService() {
             stroke?.let {
                 val builder = GestureDescription.Builder()
                 builder.addStroke(it)
-                Log.d(logTag, "doDispatchGesture x:$x y:$y time:$duration")
                 dispatchGesture(builder.build(), null, null)
             }
         } catch (e: Exception) {
@@ -619,29 +617,39 @@ class InputService : AccessibilityService() {
         return false
     }
 
+    /**
+     * Takes one key event under the monitor and processes it outside. On Android 11 and 12 the app on
+     * the screen can delay every step, and all peers and their removal would wait for the monitor.
+     * Only the main thread comes here, so key events stay in order.
+     */
     private fun drainKeyAction() {
-        synchronized(this) {
-            keyDrainPosted = false
-            if (destroyed) {
-                return
+        val next = nextKeyAction()
+        if (next != null) {
+            try {
+                processKeyEvent(next.owner, next.value)
+            } catch (e: RuntimeException) {
+                // An exception that leaves the main thread's handler ends the whole service.
+                Log.e(logTag, "Dropped a key event that failed", e)
             }
-            var next = keyActions.poll()
-            while (next != null && next.owner !in activeInputOwners) {
-                next = keyActions.poll()
-            }
-            if (next != null) {
-                try {
-                    processKeyEvent(next.value)
-                } catch (e: RuntimeException) {
-                    // An exception that leaves the main thread's handler ends the whole service.
-                    Log.e(logTag, "Dropped a key event that failed", e)
-                }
-            }
-            scheduleKeyDrain()
         }
+        scheduleKeyDrain()
     }
 
-    private fun processKeyEvent(keyEvent: KeyEvent) {
+    @Synchronized
+    private fun nextKeyAction(): OwnedControlledInput<KeyEvent>? {
+        keyDrainPosted = false
+        var next = keyActions.poll()
+        while (next != null && !isActive(next.owner)) {
+            next = keyActions.poll()
+        }
+        return next
+    }
+
+    @Synchronized
+    private fun isActive(owner: ControlledInputOwner): Boolean =
+        !destroyed && owner in activeInputOwners
+
+    private fun processKeyEvent(owner: ControlledInputOwner, keyEvent: KeyEvent) {
         val keyboardMode = keyEvent.getMode()
 
         var textToCommit: String? = null
@@ -694,8 +702,8 @@ class InputService : AccessibilityService() {
             }
         } else {
             ke?.let { event ->
-                val possibleNodes = possibleAccessibiltyNodes()
-                val budget = NodeBudget()
+                val possibleNodes = possibleAccessibiltyNodes(NodeBudget { isActive(owner) })
+                val budget = NodeBudget { isActive(owner) }
                 for (item in possibleNodes) {
                     val success = trySendKeyEvent(event, item, textToCommit, budget)
                     if (success) {
@@ -806,11 +814,10 @@ class InputService : AccessibilityService() {
         return null
     }
 
-    private fun possibleAccessibiltyNodes(): LinkedList<AccessibilityNodeInfo> {
+    private fun possibleAccessibiltyNodes(budget: NodeBudget): LinkedList<AccessibilityNodeInfo> {
         val linkedList = LinkedList<AccessibilityNodeInfo>()
         val latestList = LinkedList<AccessibilityNodeInfo>()
 
-        val budget = NodeBudget()
         val focusInput = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val focusAccessibilityInput =
             if (budget.take()) findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) else null
@@ -909,7 +916,6 @@ class InputService : AccessibilityService() {
                 this.fakeEditTextForTextStateCalculation?.setText(text)
             }
             if (textSelectionStart != -1 && textSelectionEnd != -1) {
-                Log.d(logTag, "setting selection $textSelectionStart $textSelectionEnd")
                 this.fakeEditTextForTextStateCalculation?.setSelection(
                     textSelectionStart,
                     textSelectionEnd
@@ -924,11 +930,9 @@ class InputService : AccessibilityService() {
                 it.layout(rect.left, rect.top, rect.right, rect.bottom)
                 it.onPreDraw()
                 if (event.action == KeyEventAndroid.ACTION_DOWN) {
-                    val succ = it.onKeyDown(event.getKeyCode(), event)
-                    Log.d(logTag, "onKeyDown $succ")
+                    it.onKeyDown(event.getKeyCode(), event)
                 } else if (event.action == KeyEventAndroid.ACTION_UP) {
-                    val success = it.onKeyUp(event.getKeyCode(), event)
-                    Log.d(logTag, "keyup $success")
+                    it.onKeyUp(event.getKeyCode(), event)
                 } else {}
             }
 
@@ -977,7 +981,6 @@ class InputService : AccessibilityService() {
                     selectionEnd
                 )
                 success = node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, arguments)
-                Log.d(logTag, "Update selection to $selectionStart $selectionEnd success:$success")
             }
         }
 
@@ -995,18 +998,17 @@ class InputService : AccessibilityService() {
         }
         ctx = this
         val info = AccessibilityServiceInfo()
-        if (Build.VERSION.SDK_INT >= 33) {
-            info.flags = FLAG_INPUT_METHOD_EDITOR or FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        // From Android 13 on this service types like a keyboard and needs no other app's windows.
+        info.flags = if (Build.VERSION.SDK_INT >= 33) {
+            FLAG_INPUT_METHOD_EDITOR
         } else {
-            info.flags = FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
         setServiceInfo(info)
         fakeEditTextForTextStateCalculation = EditText(this)
         // Size here doesn't matter, we won't show this view.
         fakeEditTextForTextStateCalculation?.layoutParams = LayoutParams(100, 100)
         fakeEditTextForTextStateCalculation?.onPreDraw()
-        val layout = fakeEditTextForTextStateCalculation?.getLayout()
-        Log.d(logTag, "fakeEditTextForTextStateCalculation layout:$layout")
         Log.d(logTag, "onServiceConnected!")
     }
 

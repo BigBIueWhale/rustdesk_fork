@@ -91,6 +91,7 @@ internal fun showNotice(context: Context, id: Int, text: String) {
         .setContentText(text)
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setAutoCancel(true)
+        .setOnlyAlertOnce(true)
         .setContentIntent(openApp)
         .build()
     context.getSystemService(NotificationManager::class.java).notify(id, notification)

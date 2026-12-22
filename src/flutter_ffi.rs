@@ -2015,8 +2015,9 @@ pub fn session_toggle_virtual_display(session_id: SessionID, index: i32, on: boo
     }
 }
 
+/// On Android `MainApplication` sets it, because a service that starts at boot runs without Dart.
 pub fn main_set_home_dir(_home: String) {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "ios")]
     {
         *config::APP_HOME_DIR.write().unwrap() = _home;
     }
@@ -2518,6 +2519,26 @@ pub mod server_side {
             Err(err) => {
                 log::error!("Rejected Android at-rest storage key: {err}");
                 jboolean::from(false)
+            }
+        }
+    }
+
+    /// `shared` is the shared storage, where file transfers begin, and `own` the app's own directory
+    /// on it. Either is empty if Android cannot name it.
+    #[no_mangle]
+    pub unsafe extern "system" fn Java_ffi_FFI_setStorageDirectories(
+        mut env: JNIEnv,
+        _class: JClass,
+        shared: JString,
+        own: JString,
+    ) {
+        for (value, directory) in [
+            (shared, &*config::APP_HOME_DIR),
+            (own, &*config::ANDROID_OWN_DIR),
+        ] {
+            match env.get_string(&value) {
+                Ok(value) => *directory.write().unwrap() = value.into(),
+                Err(error) => log::error!("Failed to receive a storage directory: {error}"),
             }
         }
     }

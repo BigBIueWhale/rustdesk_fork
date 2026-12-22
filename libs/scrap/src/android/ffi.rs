@@ -35,7 +35,6 @@ lazy_static! {
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
-    static ref CLIPBOARDS_HOST: Mutex<Option<MultiClipboards>> = Mutex::new(None);
 }
 
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -88,10 +87,6 @@ pub fn current_screen_size() -> Option<(u16, u16, u16)> {
 
 pub fn get_audio_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
     AUDIO_RAW.lock().ok()?.take(dst, last)
-}
-
-pub fn take_host_clipboards() -> Option<MultiClipboards> {
-    CLIPBOARDS_HOST.lock().ok()?.take()
 }
 
 /// The only way in which this crate calls Java.
@@ -210,17 +205,6 @@ pub fn parse_clipboards(env: &JNIEnv, buffer: &JByteBuffer) -> Option<MultiClipb
             log::warn!("dropping a malformed Android clip: {error}");
             None
         }
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_ffi_FFI_onClipboardUpdate(
-    env: JNIEnv,
-    _class: JClass,
-    buffer: JByteBuffer,
-) {
-    if let Some(clipboards) = parse_clipboards(&env, &buffer) {
-        *CLIPBOARDS_HOST.lock().unwrap() = Some(clipboards);
     }
 }
 

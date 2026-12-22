@@ -1304,12 +1304,6 @@ pub fn handle_msg_multi_clipboards(mcb: MultiClipboards) {
     }
 }
 
-/// The clip that this phone, as the controlled side, has ready for its peers.
-#[cfg(target_os = "android")]
-pub fn get_clipboards_msg(_client: bool) -> Option<Message> {
-    android_clip_message(scrap::android::take_host_clipboards()?)
-}
-
 /// The message that carries a clip of this phone to a peer.
 #[cfg(target_os = "android")]
 fn android_clip_message(mut clipboards: MultiClipboards) -> Option<Message> {

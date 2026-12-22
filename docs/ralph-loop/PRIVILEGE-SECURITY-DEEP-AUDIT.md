@@ -155561,12 +155561,17 @@ saw the folders of the shared storage with only the files that the app itself ha
 `rustHasFileAccess` now asks Android at each such login. Without the access `connection.rs` refuses it before
 `file_transfer` is set, so no directory is read, and the text of the refusal names the cause and the page where the
 person at the phone can change it. A viewer shows any refusal that starts with "No permission of" as final and does
-not retry (`src/client.rs`). An error of the call counts as refused. The person gets one notice, which a repeated
-attempt replaces. Only a peer that knows the password comes this far.
+not retry (`src/client.rs`). If the question itself fails, for example while the service stops, the login is refused
+too, with a text that names no cause. The person gets a notice at most every 30 seconds. It rings only if the last one
+was dismissed: a peer can try again every second, and the channel is a loud one. Only a peer that knows the password
+comes this far.
+
+One thing that worked before is refused now. Without this access an app may still create files in shared folders such as
+Download, so a peer could send files. That is accepted: a file transfer either works in full or says why it does not.
 
 The answer cannot go stale during a transfer: when the access is withdrawn, Android ends the process of the app
-(`StorageManagerService`, `killAppForOpChange`, 11 and 14). That ends the service too, and the notice after an
-unexpected end follows.
+(`StorageManagerService`, `killAppForOpChange`; 11, where it depends on FUSE, which is on by default, and 12 to 16).
+That ends the service too, and the notice after an unexpected end follows.
 
 **Dead code.** `getLocalOption`, `getBuildinOption` and `isServiceClipboardEnabled` had no caller in Kotlin, and
 `is_clipboard_service_ok` none but the last of them.
@@ -155575,3 +155580,66 @@ unexpected end follows.
 had been lost. That state has a name in Rust (`unreleased`), and the page now names it and what helps.
 
 **Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.
+
+## 2026-12-22 — Android privacy: logs, recordings, windows, private files, and key events
+
+**Logs (finding 10).** The clipboard slice removed typed text and node contents. `performClick` and `doDispatchGesture`
+still logged the coordinates of every tap. On the lock screen those spell out a PIN, for whoever can read the system log
+or a bug report. They are deleted, with the positions of the cursor in other apps' fields.
+
+**Recordings and log files (13).** Both went to `RustDesk/` on the shared storage. An app with the ordinary permission for
+videos can read recordings there. `getExternalFilesDir` is the platform's place for files of one app: since Android 11
+no other app reads it, with or without all-files access. The internal directory would be as private, but the user could
+not get at the recordings. A `.nomedia` file in the shared folder would keep them out of the video index only, and rests on
+how MediaProvider treats such folders. The cost is that Android deletes the recordings with the app.
+
+`MainApplication` sets this directory and the shared storage before any component runs. Dart used to set the second one,
+so in a service that started at boot it was empty: file transfers had no start directory, and a recording had no place.
+
+**Windows of other apps (15).** From Android 13 on, keys and text go through `FLAG_INPUT_METHOD_EDITOR`, and gestures need
+`canPerformGestures`. `AccessibilityManagerService.requestImeLocked` and the input connection ask for no window
+capability (13). `res/xml-v33` therefore leaves out `canRetrieveWindowContent` and all event types, and the flag for
+interactive windows is set only below 13, where the search for the focused field needs it.
+
+**Private files (18).** The app can write to the shared storage and to its private directory. A file-transfer peer named
+any path, so it could delete the configuration or the key envelope. The phone would then start without its password or
+its settings, past every check of the settings. `phone_files::refuse` sees each file action before anything else does,
+also before the delayed first listing.
+
+| Path | Decision |
+|---|---|
+| below `/storage` or `/sdcard`, no `..` | goes on |
+| empty, reading one directory | the start directory |
+| empty, any other action | refused: the server would resolve names against `/` |
+| anything else, also an action that the list does not know | refused, with the job's number |
+
+The name decides, and that is enough. `..` is refused; the names of received files are checked where they are admitted
+(`validate_transfer_file_list`); and the shared storage holds no symbolic links, because the FUSE layer implements no
+such operation (`FuseDaemon.cpp`, 11 and 14) and the protocol cannot create one. A login that names another directory
+gets the start directory. The jobs of `Cancel` and `SendConfirm` were checked when they began.
+
+**Clipboard owner.** Only `MainActivity` created `RdClipboardManager`. `MainApplication` now owns it, so it lives as long as
+the process, like the Rust side that calls it. Writing the clipboard needs no focus (`ClipboardService`,
+`OP_WRITE_CLIPBOARD`, 11 to 16). Reading does, and only the viewer page asks for that. The path on which a controlled
+phone sent its clipboard had no caller and is deleted on both sides, with the service thread that polled for it.
+
+**Key events outside the monitor.** Below Android 13 a key goes to nodes of the app on the screen, and that app can delay
+every request. `drainKeyAction` held the monitor of `InputService` for that time. Peers wait for it while they hold the
+monitor of `MainService`, so admission and `remove_connection` waited too.
+
+- *Order.* Only `drainKeyAction` processes keys, and only the main thread runs it. A drain that is posted meanwhile runs
+  later. The state that processing uses belongs to that thread: `onServiceConnected`, `onInterrupt` and `onDestroy` are
+  callbacks of the same thread.
+- *A removed peer starts no new event.* `nextKeyAction` takes an event and checks its owner in one step under the
+  monitor. `retireInputOwner` removes the owner and its queued events under the same monitor. If the retirement comes
+  first, neither the owner nor an event is left. If the event comes first, it is the one in progress.
+- *The event in progress ends early.* `NodeBudget` asks before each request whether the owner is still active. After the
+  removal only the request that is already waiting can finish. From Android 13 on there is no such wait.
+- *Consent screens.* The app's permission requests and its capture prompt start on the main thread, so none of them can
+  open while a key is being processed. A key that is in progress when the capture ends may finish, but the prompt for a
+  new capture comes after it.
+
+The alternative, holding the monitor, let one slow app keep a removed peer's capture running for up to 12 seconds. That
+is worse than one last request.
+
+**Limits.** The Kotlin code is not compiled, and nothing ran on a device. `HARDENING_STATUS.md` lists the emulator checks.

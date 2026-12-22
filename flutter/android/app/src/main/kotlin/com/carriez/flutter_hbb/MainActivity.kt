@@ -15,7 +15,6 @@ import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -41,10 +40,7 @@ class MainActivity : FlutterActivity() {
         }
 
         var flutterMethodChannel: MethodChannel? = null
-        private var _rdClipboardManager: RdClipboardManager? = null
         private val stoppedClientSessionOwners = LinkedHashMap<Long, String>()
-        val rdClipboardManager: RdClipboardManager?
-            get() = _rdClipboardManager;
 
         @Synchronized
         private fun markClientSessionOwnerStopped(owner: ClientSessionOwner) {
@@ -280,10 +276,6 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             window.setHideOverlayWindows(true)
-        }
-        if (_rdClipboardManager == null) {
-            _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-            FFI.setClipboardManager(_rdClipboardManager!!)
         }
     }
 
@@ -532,7 +524,7 @@ class MainActivity : FlutterActivity() {
 
                 }
                 "try_sync_clipboard" -> {
-                    rdClipboardManager?.syncClipboard(true)
+                    (application as MainApplication).clipboard.offerToViewerSession()
                     result.success(true)
                 }
                 // R-G7 (§19): the get/set "Start on boot" platform-channel handlers are

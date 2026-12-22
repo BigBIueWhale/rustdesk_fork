@@ -10,11 +10,11 @@
 //! follows their order. So a name always has the same place, whatever else is in the folder, and an
 //! interrupted transfer goes on at the name where it was. What is before that is not looked at again.
 
-use super::{explain, get_string, Directory, FileEntry, FileType, ListSize, ResultType, Task};
+use super::{explain, get_string, Directory, FileEntry, FileType, Links, ListSize, ResultType, Task};
 use crate::path_style::{storable_paths, ChangedNames, PathStyle};
 use std::{
     collections::VecDeque,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -50,13 +50,14 @@ struct Level {
     is_empty: bool,
 }
 
-/// What is below a path, without following links.
+/// What is below a path. Links are followed only in what is sent, see `Links`.
 pub(super) struct Walk {
     single: Option<FileEntry>,
     levels: Vec<Level>,
     include_hidden: bool,
     /// Whether what cannot be sent is reported as such, and not as a file.
     to_send: bool,
+    links: Links,
     /// The systems of the sender and of the receiver, if the names are adapted here.
     styles: Option<(PathStyle, PathStyle)>,
     /// The names that lead from the directory `start_in` to the first file.
@@ -90,6 +91,7 @@ impl Walk {
             levels: Vec::new(),
             include_hidden,
             to_send,
+            links: if to_send { Links::new([path], include_hidden) } else { Links::default() },
             styles,
             start: start.split('/').filter(|name| !name.is_empty()).map(str::to_owned).collect(),
             start_in: String::new(),
@@ -133,7 +135,9 @@ impl Walk {
             names.drain(..before);
             self.start_in = joined(&sent, &first);
             // If it is gone, the walk goes on after its place.
-            if !names.first().map_or(false, |name| name.sent == first && name.is_directory) { self.lose_start(); }
+            let is_here = names.first().map_or(false, |name| name.sent == first
+                && (name.is_directory || self.to_send && directory.leads_to_folder(&name.here)));
+            if !is_here { self.lose_start(); }
         }
         self.levels.push(Level { directory, prefix, sent, names: names.into_iter(), is_empty: true });
         Ok(())
@@ -208,6 +212,20 @@ impl Iterator for Walk {
                 self.start.clear();
                 return Some(Found::NotSent(here.to_string_lossy().into_owned(), problem));
             }
+            let is_link = matches!(entry.entry_type.enum_value(), Ok(FileType::FileLink | FileType::DirLink));
+            if is_link && self.to_send {
+                match self.links.follow(&level.directory.reach(OsStr::new("")), &level.directory.reach(&name.here)) {
+                    Ok(found) if found.is_dir() => entry.entry_type = FileType::Dir.into(),
+                    Ok(found) => {
+                        entry.entry_type = FileType::File.into();
+                        (entry.size, entry.modified_time) = (found.len(), super::seconds_since_epoch(&found));
+                    }
+                    Err(problem) => {
+                        self.start.clear();
+                        return Some(Found::NotSent(get_string(&here), problem));
+                    }
+                }
+            }
             level.is_empty = false;
             // Without styles, the receiver gets the path in the form of this system.
             let sent = match self.styles {
@@ -223,7 +241,7 @@ impl Iterator for Walk {
                     return Some(Found::File(FoundFile { entry, here: (!is_same).then_some(here) }));
                 }
                 Ok(FileType::Dir) => {
-                    let entered = level.directory.open_child(&entry.name).map_err(Into::into)
+                    let entered = level.directory.open_child(&entry.name, is_link).map_err(Into::into)
                         .and_then(|child| self.enter(child, here.clone(), sent));
                     match entered {
                         Ok(()) => self.note_change(&name),

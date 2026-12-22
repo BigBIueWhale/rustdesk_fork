@@ -321,4 +321,6 @@ if __name__ == "__main__":
     try:
         main()
     except (Failure, OSError, ValueError, KeyError, subprocess.SubprocessError) as failure:
-        sys.exit(f"WINDOWS_CHECK=fail {failure!r}")
+        # On stdout like the rest: the two streams of a container arrive in no fixed order.
+        print(f"WINDOWS_CHECK=fail {failure!r}", flush=True)
+        sys.exit(1)

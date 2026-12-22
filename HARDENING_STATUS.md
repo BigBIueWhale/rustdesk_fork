@@ -12457,18 +12457,15 @@ Windows compile has run since.
 
 **Windows golden provisioning — OPEN.** The golden image no longer builds native libraries, so it needs none of their sources.
 
-The old Windows ISO, golden image and Build Tools layout are gone. The pins of the first two are unset, so
-everything that needs them refuses. The third is now a Build Tools 17.14.47 layout made from 647 listed files that
-anyone can fetch again. `online-fetch.sh --windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
-library for a type check of the Windows code on Linux. A research download outside the acquisition VM
-matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects recommended components that the
-layout omits and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program
-did not write is untested.
+The inputs are pinned files that anyone can fetch again. `online-fetch.sh --windows-golden-inputs` acquires a Build
+Tools 17.14.47 layout made from 647 listed files, and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+library for a type check of the Windows code on Linux. OPEN: whether Visual Studio setup accepts a layout that its own
+program did not write.
 
 *Origin of the Build Tools files, checked 2026-12-22.* `scripts/authenticate-windows-vs-layout.py` accepted 645 of the
 647 files and wrote `scripts/windows-vs-layout-record.tsv`. `online-fetch.sh --windows-golden-inputs` refuses a list
-that has no such record. Microsoft's roots were compared with the certificate store on a Windows ISO, not taken from
-the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
+that has no such record. Microsoft's roots were compared with the certificate store on the Windows medium, not taken
+from the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
 files, and it refused each. Both ran on the host; no gate runs them, because they need the 2.3 GB layout.
 
 - 640 files have a valid signature with a time stamp by one of three Microsoft names: 316 Authenticode and 324
@@ -12486,19 +12483,17 @@ so a false one could misuse genuine files. It is also what the packages and MSIs
 with older files that fit it would pass. Only the programs, the installer, .NET and, through `winsdksetup.exe`, the
 SDK are compared with versions noted in the tool. Revocation was not checked.
 
-**Windows licence — DECIDED 2026-12-22, OPEN until the owner provides it.** The Windows guest is made from one Windows
-11 Pro full retail licence, activated offline once in the golden image, and never gets a network card. No Windows
-guest is installed before. Microsoft's evaluation copy is excluded: its licence allows use only when it is activated,
-for which our guest has no network, and not "for commercial, non-profit, or revenue-generating activities". A person
-fetches the multi-edition ISO, because Microsoft's links last 24 hours, and compares its SHA-256 with the list on
-Microsoft's page before it is pinned.
+**Windows for builds and tests — IN PROGRESS.** The VMs use Microsoft's free Windows 11 Enterprise Evaluation, pinned
+in `pins.env` and fetched by `online-fetch.sh --windows-evaluation-media`. It is installed without a network, then
+activated once in the normal way over the internet, with this host and private networks blocked. Builds and tests run on
+overlays of that image without a network. After its 90 days it is made anew.
 
 The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
 is implemented, and `requirements.html` §12.2 still describes libvirt.
 
 **Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks, in the Linux
-verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select.
-`scripts/README.md` lists what it cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
+verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select. `scripts/README.md` lists what it
+cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
 `clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
 build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
 
@@ -12508,7 +12503,7 @@ build silently left out the native code and gave `scrap` the X11 capture code. O
 - `build.rs` still compiles `macos.mm` only on a Mac.
 
 **Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB
-on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows ISO about 8 GB.
+on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows medium about 8 GB.
 
 - *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
   the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space
@@ -16925,7 +16920,7 @@ sandbox implementation and checker-repair history remain in Git.
   | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | An authenticated peer: the bytes land in a file or clipboard content that it sent (`src/clipboard/limits.rs:61`), and it can read a received file back | Needs zstd 1.6.0: follow-up commit |
   | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
   | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the reader crashes or its heap goes to the peer | Fixed: `libs/arboard/src/item.rs` cuts the fragment out within the data |
-  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed: more than 65 MiB (text: 65 Mi UTF-16 units) is refused before the copy |
+  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed on every platform: see "Reading the clipboard" below |
   | Colours or a colour profile before the pixels were decoded as pixels | A wrong image, no memory fault | Fixed in `dib.rs`; profiles before and after the pixels are read |
   | Reading CF_DIBV5 first after PrtSc makes Windows shift what other programs paste later by three pixels | The user's other programs, while a session shares the clipboard | Fix taken from rustdesk-org/arboard (`c4e55f0`, `e993c4d`, `cb51d0e`), not run on Windows |
 
@@ -16937,7 +16932,7 @@ sandbox implementation and checker-repair history remain in Git.
   length, every value of every header byte, every pair of HTML offsets, and the size limit. The main crate compiles
   for Linux with the smaller lockfile, without the `flutter` feature; 30 clipboard and `common` tests pass, and 8
   that need an X11 display are ignored. The code that calls Windows in `libs/arboard/src/platform/windows.rs` has
-  been read only, not compiled. The Linux and macOS readers of that crate still copy an item of any size.
+  been read only, not compiled.
 
   On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
   `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
@@ -16977,6 +16972,61 @@ sandbox implementation and checker-repair history remain in Git.
   the candidates and run `--rust-audit` and `--dart-audit`; (5) pin the whole input closure again. Also open:
   removing the never-enabled `hwcodec`, `vram` and `mediacodec` features with their code, and the independently
   archived image distribution of R-B2/R-B10. `scripts/native-codec-watch.sh` covers the vcpkg codecs.
+- **Reading the clipboard — bounded in source; the Windows and macOS code is not compiled, and no real X server or
+  Wayland compositor has been used: OPEN.** Any program on the desktop chooses what the clipboard holds. Every
+  reader copied items of any size, on Linux as well as on Windows.
+
+  | Platform | Process that reads | Where |
+  | --- | --- | --- |
+  | Linux host | The service child `--server`, as the selected desktop's user, or as root for a root desktop and at a Wayland login screen (`linux.rs:328`) | `check_clipboard_file` and `get_clipboard_msg` in `clipboard_service.rs` |
+  | Windows host | `--cm`, or `--server` without the service | see the entry above |
+  | macOS host | `--server` | The same two functions |
+  | Viewer | The app | `check_clipboard` in `client.rs`, `get_current_clipboard_msg` from `io_loop.rs:3293` |
+
+  arboard's Wayland code is reachable in this fork: it is used whenever `WAYLAND_DISPLAY` is set and the compositor
+  offers wlr data-control, and the supervisor passes that variable to the service child (`linux.rs:1994`).
+
+  One read keeps at most 64 MiB over all formats (`libs/arboard/src/item.rs`), because the receiver refuses a whole
+  update above that total (`src/clipboard/limits.rs`). A format that does not fit is left out, the others are sent,
+  and the session goes on. Before, a large image sent as RGBA and PNG could lose the whole update. Files, text and
+  other structured formats are read before RTF and pictures, so that the picture of a copied spreadsheet does not
+  take the room of its cells. Converted text and images are counted before memory for them is requested, and that
+  request may fail. For the one item being read, its unconverted data comes on top, and for a 16-bit image its
+  pixels: each at most twice what the item may keep plus 1 MiB. With 4 MiB for the PNG decoder itself, arboard
+  holds at most about 265 MiB by this calculation; it has not been measured.
+
+  RustDesk marks what it puts on the clipboard for a peer, so that it does not send that back. The mark is checked
+  first, and nothing else is read if it is there. A viewer that connects sends the clipboard whoever filled it, so
+  one can copy on one computer and paste on the next. The mark counts only with exactly the value that RustDesk
+  writes: x11vnc answers a request for any format with its text. On X11 the owner is first asked for its list of formats (`TARGETS`), which every owner has to give;
+  a list without the mark settles the question. Without a usable list, the mark itself is requested. An owner that
+  answers neither within the 10 seconds of a read is not synchronised. A read is discarded if the clipboard got
+  another owner in the meantime (X11), if the mark is offered at its end (Wayland), or if the change count moved
+  (macOS); Windows keeps the clipboard open. A clipboard that changes and changes back during one read is not seen.
+
+  On Linux a read ends after 10 seconds, or when the owner pauses for 1 second (X11) or 4 (Wayland). Without a
+  limit were: an owner that never closed its Wayland pipe, or that sent an X11 transfer in small parts. X11 parts
+  are counted as they arrive, whatever size was announced. A small PNG could make Linux decode 512 MiB, in any
+  image format that the build knows; now it decodes only PNG, within the budget.
+
+  Not bounded: the copy that Windows and macOS make in our process before we see the size, how long their call
+  waits for the owner, an X server that does not answer, and the copies that `src/clipboard.rs` makes of the at
+  most 64 MiB afterwards. On Wayland, wl-clipboard-rs collects the name of every format that the owner offers,
+  without a limit, before ours apply.
+
+  The viewer reads the clipboard inside its network loop when it connects (`io_loop.rs:3293`), and first waits for
+  the lock that its clipboard listener holds during its own two reads. A stalled owner can therefore hold up the
+  session for about 30 seconds, and the host ends a session whose peer is silent for 30 seconds (`expiry_reason` in
+  `connection.rs`). OPEN: that read must leave the network loop.
+
+  At `ac3e0d389` 34 tests of `libs/arboard` pass in the verifier VM, with the Wayland module compiled in. They cover
+  the budget, the conversions, a PNG with a large colour profile, hostile X11 owners in simulated time, and Unix
+  sockets in place of the Wayland pipe. Reads also go through the real X11 client library to a small server written
+  for the tests, with owners that refuse like SDL2, answer every request with the same text, list their formats
+  under another type, answer late or change during the read. The main crate compiles, and 55 clipboard and
+  `common` tests pass. The Flutter bridge generator succeeds on the same commit; the code behind the `flutter`
+  feature was not compiled. Next: `--windows-rust-check` and `--apple-conform` on this code, then a copy between
+  two programs on a real desktop.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by

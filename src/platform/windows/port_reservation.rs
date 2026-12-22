@@ -9,7 +9,7 @@
 //! It goes when somebody stops the service, so that nothing stays behind when it is removed. It
 //! stays when the computer shuts down.
 
-use crate::direct_service::{door, get_direct_port, public_port};
+use crate::direct_service::{bind_public_port, door, get_direct_port};
 use hbb_common::log;
 use std::{io, net::TcpListener, os::windows::io::AsRawSocket, time::Instant};
 use windows::Win32::{
@@ -50,7 +50,7 @@ pub(super) fn release() {
 
 fn open_reserved(token: u64) -> io::Result<TcpListener> {
     // Windows gives the socket a port of the reservation, which has only this one.
-    let bound = public_port::bind(0, |socket| {
+    let bound = bind_public_port(0, |socket| {
         let mut returned = 0;
         let associated = unsafe {
             WSAIoctl(

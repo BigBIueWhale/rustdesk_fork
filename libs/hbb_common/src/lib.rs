@@ -19,6 +19,7 @@ pub const VIDEO_FRAME_RECEIPT_VERSION: u32 = 1;
 pub mod cpace;
 pub mod direct_address;
 pub use direct_address::is_direct_address;
+pub mod public_port;
 pub mod socket_client;
 pub mod tcp;
 pub use env_logger;

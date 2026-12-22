@@ -772,8 +772,7 @@ def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, be
                     "_BOOT_ID": Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")}
         root_messages = [item for item in messages if all(item.get(k) == v for k, v in expected.items())]
         exits = [item for item in root_messages if item.get("MESSAGE", "").endswith("librustdesk::platform::linux] Exit")]
-        listener_absent = not any(len(fields := line.split()) >= 10 and fields[3] == "0A" and fields[9] == str(listener)
-                                  for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
+        listener_absent = not any(fields[3] == "0A" and fields[9] == str(listener) for fields in tcp_rows())
         unchanged = credential() == before
         agent_alive = agent.poll() is None
         print("LINUX_RECEIVER_SUPERVISOR_SHUTDOWN_OBSERVED=" + json.dumps(
@@ -919,8 +918,7 @@ def is_retired(pid, start):
 
 
 def listener_is_absent(listener):
-    return not any(len(fields := line.split()) >= 10 and fields[3] == "0A" and fields[9] == str(listener)
-                   for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
+    return not any(fields[3] == "0A" and fields[9] == str(listener) for fields in tcp_rows())
 
 
 def superseded_child(value, old, record, probe_sha):
@@ -1493,18 +1491,31 @@ def admin_change(value, record, phase="apply", actor=None):
           "authentication=polkit-pam policy=shipped durable=changed listener=owned cleanup=agent-client-joined", flush=True)
 
 
+def tcp_rows(proc=Path("/proc")):
+    """The TCP sockets of the kernel. The public port is open for both families on one socket, so IPv4
+    connections are in the table for IPv6 as well. Here they have their IPv4 form."""
+    for table in ("net/tcp", "net/tcp6"):
+        for line in (proc / table).read_text().splitlines()[1:]:
+            fields = line.split()
+            if len(fields) < 10:
+                raise RuntimeError("kernel TCP socket row is incomplete")
+            for index in (1, 2):
+                fields[index] = fields[index].removeprefix("0000000000000000FFFF0000")
+            yield fields
+
+
+PUBLIC_LISTENER = "0" * 32 + ":527E"
+
+
 def direct_listener(record, supervisor=None, uid=4001):
     if child_record(supervisor, uid) != record:
         journal = run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout
         raise RuntimeError(f"serving child changed before listener proof\n{journal}")
     proc = Path("/proc") / str(record["pid"])
     listeners = []
-    for line in (proc / "net/tcp").read_text().splitlines()[1:]:
-        fields = line.split()
-        if len(fields) < 10:
-            raise RuntimeError("kernel TCP socket row is incomplete")
+    for fields in tcp_rows(proc):
         if fields[1].endswith(":527E") and fields[3] == "0A":
-            if fields[1] != "00000000:527E" or fields[7] != str(uid):
+            if fields[1] != PUBLIC_LISTENER or fields[7] != str(uid):
                 raise RuntimeError("direct listener address or principal differs")
             listeners.append(int(fields[9]))
     if not listeners:
@@ -2041,9 +2052,8 @@ def network_shutdown(value, record, probe_sha):
                         if match:
                             owned.add(int(match[1]))
                     accepted = {}
-                    for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
-                        fields = line.split()
-                        if (len(fields) >= 10 and fields[1] == "0100007F:527E" and fields[3] == "01"
+                    for fields in tcp_rows():
+                        if (fields[1] == "0100007F:527E" and fields[3] == "01"
                                 and fields[2].startswith("0100007F:") and int(fields[9]) in owned):
                             port = int(fields[2].split(":")[1], 16)
                             if port in ports:
@@ -2092,8 +2102,7 @@ def network_shutdown(value, record, probe_sha):
         while cgroup.exists() and time.monotonic() - began < 10:
             time.sleep(0.02)
         elapsed = time.monotonic() - began
-        absent = not any(len(f := line.split()) >= 10 and f[3] == "0A" and f[9] == str(listener)
-                         for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
+        absent = not any(fields[3] == "0A" and fields[9] == str(listener) for fields in tcp_rows())
         print("LINUX_RECEIVER_NETWORK_SHUTDOWN_OBSERVED=" + json.dumps(
             {**record, "supervisor_start": supervisor_start, "listener_inode": listener,
              "accepted_sockets": accepted, "frames": frames, "eof_seconds": eof_seconds,
@@ -2317,8 +2326,7 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
              "samples": samples}, sort_keys=True), flush=True)
         first_stop = clean_stop(old_processes, began + 20, durable)
         elapsed = time.monotonic() - began
-        if elapsed < 8 or elapsed >= 20 or any(len(f := line.split()) >= 10 and f[3] == "0A" and f[9] == str(old_listener)
-                for line in Path("/proc/net/tcp").read_text().splitlines()[1:]):
+        if elapsed < 8 or elapsed >= 20 or any(fields[3] == "0A" and fields[9] == str(old_listener) for fields in tcp_rows()):
             raise RuntimeError("stopped-child termination timing or listener retirement differs")
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -2520,8 +2528,7 @@ def service_session_handoff(commit, binary_sha, probe_sha):
         samples = 0
         while time.monotonic() < deadline:
             stable()
-            if any(len(f := line.split()) >= 10 and f[1].endswith(":527E") and f[3] == "0A"
-                   for line in Path("/proc/net/tcp").read_text().splitlines()[1:]):
+            if any(fields[1].endswith(":527E") and fields[3] == "0A" for fields in tcp_rows()):
                 raise RuntimeError("closing sessions retained a direct listener")
             samples += 1
             time.sleep(0.1)
@@ -2644,12 +2651,12 @@ def service_owner_access(commit, binary_sha, probe_sha):
     floods = []
     logins = []
 
-    def probe(mode, env=ENV):
+    def probe(mode, env=ENV, address="127.0.0.1:21118"):
         began = time.monotonic()
-        result = run([*other, str(PROBE), "127.0.0.1:21118", "--password-stdin", "ok", mode],
+        result = run([*other, str(PROBE), address, "--password-stdin", "ok", mode],
                      input=value + "\n", timeout=45, allowed=(0, 1), env=env)
         if result.returncode or result.stderr or result.stdout.splitlines()[-1:] != ["probe_client: PASS"]:
-            raise RuntimeError(f"owner {mode} failed: {result.stdout} {result.stderr}")
+            raise RuntimeError(f"owner {mode} at {address} failed: {result.stdout} {result.stderr}")
         return result.stdout, time.monotonic() - began
 
     try:
@@ -2664,8 +2671,8 @@ def service_owner_access(commit, binary_sha, probe_sha):
             if cycle == 0:
                 change(0, value, True)
             ready(serving=True)
-            for _ in range(5):
-                stdout, seconds = probe("login")
+            for address in ("127.0.0.1:21118", "127.0.0.1", "[::1]:21118", "::1", "localhost"):
+                stdout, seconds = probe("login", address=address)
                 if "[REMOTE-LOGIN-ADMITTED peer-info]" not in stdout:
                     raise RuntimeError(f"owner login was not admitted: {stdout}")
                 logins.append(round(seconds, 3))
@@ -2700,7 +2707,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
             flood.terminate()
             counts.append(json.loads(flood.communicate(timeout=10)[0]))
         print("LINUX_SERVICE_OWNER_ACCESS_OBSERVED=" + json.dumps(
-            {"flood": counts, "login_seconds": logins, "kernel": os.uname().release}, sort_keys=True), flush=True)
+            {"flood": counts, "login_seconds": logins, "listener": PUBLIC_LISTENER, "kernel": os.uname().release}, sort_keys=True), flush=True)
         if any(count["connected"] < 1000 for count in counts) or max(logins) > 10:
             raise RuntimeError("the flood did not reach the service or a login was slow")
     except BaseException:
@@ -2717,7 +2724,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
         os.rmdir("/mnt/owner")
         sudoers.unlink()
         dump_setting.write_text(dump_setting_before)
-    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop "
+    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 addresses=ipv4,ipv6,name sudo=root mount=visible-on-desktop "
           f"netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
           f"probe_sha256={probe_sha} fixture=installed-layout unit=shipped cleanup=joined", flush=True)
 
@@ -3048,8 +3055,7 @@ def service_parent_death(commit, binary_sha, probe_sha):
                 elapsed = None
             if (Path(f"/proc/{record['pid']}").exists() or unit.exists() or sibling.poll() is not None
                     or credential() != durable
-                    or any(len(f := line.split()) >= 10 and f[3] == "0A" and f[9] == str(listener)
-                           for line in Path("/proc/net/tcp").read_text().splitlines()[1:])):
+                    or any(fields[3] == "0A" and fields[9] == str(listener) for fields in tcp_rows())):
                 raise RuntimeError("manual retirement left a child/listener or affected unrelated state")
             observations.append({"generation": generation, "record": record, "listener_inode": listener,
                                  "supervisor_exit": supervisor.returncode, "child_reaped": True,
@@ -3220,9 +3226,8 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
                         owned.add(os.readlink(fd))
                     except FileNotFoundError:
                         continue
-                for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
-                    fields = line.split()
-                    if (len(fields) >= 10 and fields[1] == "0100007F:527E"
+                for fields in tcp_rows():
+                    if (fields[1] == "0100007F:527E"
                             and fields[2] == f"0100007F:{port:04X}" and fields[3] == "01"
                             and f"socket:[{fields[9]}]" in owned):
                         accepted = int(fields[9])

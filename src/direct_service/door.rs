@@ -120,12 +120,9 @@ impl ReservedPort {
     }
 }
 
-pub(crate) use super::public_port::listen;
-
-/// Opens the public port for a process that hands the socket on.
-pub(crate) fn open_public_port() -> io::Result<TcpListener> {
-    super::public_port::open(super::get_direct_port())
-}
+/// For a process that hands the socket on.
+pub(crate) use super::open_public_port;
+pub(crate) use hbb_common::public_port::listen;
 
 #[cfg(test)]
 mod tests {

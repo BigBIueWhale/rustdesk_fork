@@ -34,18 +34,20 @@ the window of the program.
 
 ## Make it reachable
 
-The program listens on **TCP port 21118**, IPv4, and on nothing else.
+The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
 
 - *Firewall of the host:* `sudo ufw allow 21118/tcp`. To allow only your own network:
   `sudo ufw allow from 192.0.2.0/24 to any port 21118 proto tcp`.
-- *Router:* forward TCP port 21118 to the host. No UDP is needed.
+- *Router:* for IPv4, forward TCP port 21118 to the host. For IPv6, the host has an address of its own, and most routers have to
+  be told to let connections to it in. No UDP is needed.
 
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
 
 ## Connect
 
-Type the address of the host in the viewer, for example `203.0.113.7` or `home.example.org`, with `:PORT` behind it if your router uses
-another port. A name needs a dot in it. Then type the password.
+Type the address of the host in the viewer, for example `203.0.113.7`, `2001:db8::7` or `home.example.org`, with `:PORT` behind it if your
+router uses another port. An IPv6 address with a port needs brackets, as in `[2001:db8::7]:PORT`, and one that begins with `fe80` the
+network behind it, as in `fe80::7%eth0`. Then type the password.
 
 `rustdesk --connect ADDRESS` does the same from a command line. `--file-transfer`, `--terminal`, `--view-camera` and `--port-forward` open the
 other kinds of session.

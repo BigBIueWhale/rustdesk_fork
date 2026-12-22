@@ -73,7 +73,7 @@ An earlier build of this year ran longer in test computers, with Linux on both s
 
 ## Getting in
 
-**Works.** One TCP port, 21118, on all IPv4 addresses. No server of anybody else is involved. The only way in is the
+**Works.** One TCP port, 21118, on all IPv4 and IPv6 addresses. No server of anybody else is involved. The only way in is the
 password, proved with CPace before anything else is read; everything after it is encrypted and authenticated in both
 directions.
 
@@ -94,6 +94,9 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
+  families is tried in turns, so a network without IPv6 costs a quarter of a second at most. Looking up a name counts
+  against the 18 seconds of a connection and ends with the session. (tested without a real name server)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -118,8 +121,7 @@ directions.
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
-- The viewer looks up a host name without a time limit and without a way to cancel it
-  (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
+- The system's resolver may use UDP to look up a host name.
 
 ## Sessions
 
@@ -595,7 +597,6 @@ if it does not make the program much larger or easier to attack.
 | --- | --- |
 | Controlling a Linux computer with Wayland | Back, through the portal of the desktop. Large. |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
-| IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |

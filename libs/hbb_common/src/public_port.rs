@@ -3,29 +3,19 @@
 //! One socket serves both, so nobody can take the port for only one of them, and whoever hands the
 //! port on has one socket to pass. IPv4 hosts arrive on it as `::ffff:a.b.c.d`.
 
-use hbb_common::{
-    log,
-    tcp::{bind_listener, PUBLIC_BACKLOG},
-    tokio::net::TcpSocket,
-};
+use crate::tcp::{bind_listener, PUBLIC_BACKLOG};
 use socket2::SockRef;
 use std::{
     io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
 };
+use tokio::net::TcpSocket;
 
 /// Binds `port`. `prepare` sees the socket before. A system without IPv6 gets a socket for IPv4.
-pub(crate) fn bind(
+pub fn bind(
     port: u16,
     prepare: impl Fn(&TcpSocket) -> io::Result<()>,
 ) -> io::Result<TcpListener> {
-    // The native Windows full-peer presentation transaction runs the REAL Flutter viewer/server
-    // stack in a disposable zero-interface VM. Its non-default probe build is compile-confined to
-    // loopback, so the runtime evidence can never create a wildcard bind. Release-artifact
-    // compilation never enables this feature.
-    if cfg!(all(windows, feature = "windows-full-peer-presentation-probe")) {
-        return bind_listener((Ipv4Addr::LOCALHOST, port).into(), prepare);
-    }
     let both = bind_listener((Ipv6Addr::UNSPECIFIED, port).into(), |socket| {
         // Windows, and Linux with `net.ipv6.bindv6only`, would leave IPv4 out.
         SockRef::from(socket).set_only_v6(false)?;
@@ -41,18 +31,18 @@ pub(crate) fn bind(
     }
 }
 
-pub(crate) fn listen(bound: TcpListener) -> io::Result<TcpListener> {
+pub fn listen(bound: TcpListener) -> io::Result<TcpListener> {
     SockRef::from(&bound).listen(PUBLIC_BACKLOG as i32)?;
     Ok(bound)
 }
 
-pub(crate) fn open(port: u16) -> io::Result<TcpListener> {
+pub fn open(port: u16) -> io::Result<TcpListener> {
     listen(bind(port, |_| Ok(()))?)
 }
 
 /// Where a connection comes from, with an IPv4 host as such. The limits, the log and the window
 /// all get this form.
-pub(crate) fn origin(address: SocketAddr) -> SocketAddr {
+pub fn origin(address: SocketAddr) -> SocketAddr {
     (address.ip().to_canonical(), address.port()).into()
 }
 
@@ -61,7 +51,8 @@ mod tests {
     use super::*;
     use std::net::{IpAddr, TcpStream};
 
-    fn has_ipv6() -> bool {
+    /// Some computers have no IPv6, and some containers only no address for it.
+    fn has_ipv6_loopback() -> bool {
         TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
     }
 
@@ -70,8 +61,10 @@ mod tests {
         let host = open(0).unwrap();
         host.set_nonblocking(false).unwrap();
         let port = host.local_addr().unwrap().port();
-        let ipv6 = has_ipv6().then_some(IpAddr::from(Ipv6Addr::LOCALHOST));
-        for address in [IpAddr::from(Ipv4Addr::LOCALHOST)].into_iter().chain(ipv6) {
+        let knows_ipv6 = TcpSocket::new_v6().is_ok();
+        assert_eq!(host.local_addr().unwrap().is_ipv6(), knows_ipv6);
+        let ipv6 = has_ipv6_loopback().then_some(IpAddr::from(Ipv6Addr::LOCALHOST));
+        for address in std::iter::once(Ipv4Addr::LOCALHOST.into()).chain(ipv6) {
             let viewer = TcpStream::connect((address, port)).unwrap();
             let (_, came_from) = host.accept().unwrap();
             assert_eq!(origin(came_from), viewer.local_addr().unwrap());
@@ -87,7 +80,7 @@ mod tests {
             IpAddr::from(Ipv4Addr::UNSPECIFIED),
             Ipv4Addr::LOCALHOST.into(),
         ];
-        if has_ipv6() {
+        if has_ipv6_loopback() {
             addresses.extend([
                 IpAddr::from(Ipv6Addr::UNSPECIFIED),
                 Ipv6Addr::LOCALHOST.into(),

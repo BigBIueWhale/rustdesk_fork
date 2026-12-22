@@ -3,13 +3,12 @@ use hbb_common::anyhow::anyhow;
 use hbb_common::{
     config::{self, Config, PermanentPasswordPrsRead},
     futures::FutureExt,
-    log, sleep, tokio, ResultType,
+    log, public_port, sleep, tokio, ResultType,
 };
 pub mod guesses;
 #[cfg(any(windows, test))]
 pub(crate) mod door;
 mod prekey_admission;
-pub(crate) mod public_port;
 pub use prekey_admission::{Room, Stranger, Strangers};
 #[cfg(unix)]
 mod resource_limits;
@@ -1073,13 +1072,31 @@ fn pause_after_accept_error(
     Some(std::time::Duration::from_millis(50 << doublings))
 }
 
+/// The native Windows full-peer presentation transaction runs the REAL Flutter viewer/server stack in
+/// a disposable zero-interface VM. Its non-default probe build is compile-confined to loopback, so
+/// the runtime evidence can never create a wildcard bind. Release-artifact compilation never enables
+/// this feature.
+#[cfg(all(windows, feature = "windows-full-peer-presentation-probe"))]
+pub(crate) fn bind_public_port(
+    port: u16,
+    prepare: impl Fn(&tokio::net::TcpSocket) -> std::io::Result<()>,
+) -> std::io::Result<std::net::TcpListener> {
+    hbb_common::tcp::bind_listener((std::net::Ipv4Addr::LOCALHOST, port).into(), prepare)
+}
+#[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
+pub(crate) use public_port::bind as bind_public_port;
+
+fn open_public_port() -> std::io::Result<std::net::TcpListener> {
+    public_port::listen(bind_public_port(get_direct_port(), |_| Ok(()))?)
+}
+
 /// Opens the public port, or takes the one that the service holds.
 async fn open_port() -> ResultType<tokio::net::TcpListener> {
     #[cfg(windows)]
     if crate::common::is_service_owned_server_process() {
         return Ok(crate::platform::windows::take_public_port().await?);
     }
-    Ok(tokio::net::TcpListener::from_std(public_port::open(get_direct_port())?)?)
+    Ok(tokio::net::TcpListener::from_std(open_public_port()?)?)
 }
 
 /// Serves `accepted` and what else waits in the kernel's queue. When that queue is full, the kernel

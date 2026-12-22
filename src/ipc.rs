@@ -9280,9 +9280,11 @@ mod test {
             ))
             .is_err()
         );
-        assert!(
-            DesktopUrlIpcRequest::from_url(format!("{prefix}connect/example.com")).is_err()
-        );
+        for address in ["example.com", "[2001:db8::1]:21118", "%5Bfe80::1%25eth0%5D"] {
+            let url = format!("{prefix}connect/{address}");
+            let open = DesktopUrlIpcRequest::from_url(url.clone()).unwrap();
+            assert_eq!(open, DesktopUrlIpcRequest::OpenUrl { url });
+        }
         assert!(
             DesktopUrlIpcRequest::from_url(format!(
                 "{prefix}connect/127.0.0.1:21118?password=secret"
@@ -9298,7 +9300,7 @@ mod test {
         assert!(
             DesktopUrlIpcRequest::from_url(format!(
                 "{prefix}connect/{}",
-                "a".repeat(DESKTOP_URL_IPC_MAX_ADDRESS_BYTES + 1)
+                "a.".repeat(DESKTOP_URL_IPC_MAX_ADDRESS_BYTES)
             ))
             .is_err()
         );

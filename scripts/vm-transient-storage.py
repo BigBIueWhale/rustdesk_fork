@@ -740,7 +740,20 @@ def preflight(args):
 
 
 def require_room(name, disk):
-    """Check once more, before the guest starts, that an admitted run still fits.
+    """Check once more, before the guest starts, that an admitted run still fits. It keeps its
+    place and its reservation for a while if somebody else uses the memory just now."""
+    deadline = time.monotonic() + FIT_SECONDS
+    while True:
+        try:
+            return check_room(name, disk)
+        except NotAdmitted:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(POLL_SECONDS)
+
+
+def check_room(name, disk):
+    """Refuse a run that does not fit any more.
 
     An older run may count what the younger ones use, because they stop first. What a younger
     run may still take is its own risk; what an older one may still take is not available.
@@ -771,7 +784,8 @@ class Shortage:
     """
 
     def __init__(self, name):
-        self.name, self.since, self.guest, self.younger = name, None, True, {}
+        self.name, self.guest, self.younger = name, True, {}
+        self.since = self.urgent_since = None
 
     def look(self, now):
         """Note which younger guests hold memory, and how much."""
@@ -795,19 +809,20 @@ class Shortage:
 
     def must_stop(self, memory, storage):
         now = time.monotonic()
-        if memory >= HEADROOM and storage >= STORAGE_HEADROOM:
-            self.since = None
+        short = memory < HEADROOM or storage < STORAGE_HEADROOM
+        urgent = memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2
+        # Each has its own clock: nobody has had a turn yet when a shortage becomes urgent.
+        self.since = (self.since or now) if short else None
+        self.urgent_since = (self.urgent_since or now) if urgent else None
+        if not short:
             return False
-        self.since = self.since or now
         self.look(now)
         younger = [amount for amount, seen in self.younger.values() if now - seen < RETURN_SECONDS]
         turns = len(younger) if memory + sum(younger) >= HEADROOM else 0
-        if memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2:
-            patience = turns * URGENT_TURN_SECONDS
-        else:
-            patience = SHORTAGE_SECONDS + turns * TURN_SECONDS
         # Without a guest there is nothing to give back; the check before its start will refuse.
-        return self.guest and now - self.since >= patience
+        return self.guest and (
+            now - self.since >= SHORTAGE_SECONDS + turns * TURN_SECONDS
+            or urgent and now - self.urgent_since >= turns * URGENT_TURN_SECONDS)
 
 
 def reserve(args):
@@ -1346,6 +1361,9 @@ def main():
         return joined(args.ticket)
     if args.operation == 'bound':
         die_with(args.parent)
+        # Without swap, the kernel ends a process when memory runs out before the monitors could
+        # act. Its first choice must be a guest of ours and not another project's process.
+        Path('/proc/self/oom_score_adj').write_text('1000')
         # Python ignores these two, and an ignored signal would stay ignored across exec.
         for signum in (signal.SIGPIPE, signal.SIGXFSZ):
             signal.signal(signum, signal.SIG_DFL)

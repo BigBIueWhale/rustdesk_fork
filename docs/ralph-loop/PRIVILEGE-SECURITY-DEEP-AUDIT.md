@@ -154910,7 +154910,7 @@ used, and neither result callback passes it to Flutter, whose plugins would othe
 | Already granted | Answered at once, no screen |
 | Granted now, or refused | The state after the screen closed |
 | Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens instead. Notifications are asked for at every start of sharing, so there a refusal stands |
-| Dialog left with Back | Refused; no settings page opens |
+| Dialog left with Back | Refused; the first time no settings page opens |
 | Dialog closed by opening the app again | Refused; the result is empty |
 | Granted or withdrawn later in the settings | `ServerPage` reads the states again whenever the app resumes |
 | Left open, then granted after 120 seconds | Dart has given up; the late answer has an old UUID, and the resume refreshes the state |
@@ -154919,9 +154919,11 @@ used, and neither result callback passes it to Flutter, whose plugins would othe
 | No such system screen | Refused, with a log entry |
 
 Android reports a dialog left with Back like a permanent refusal: denied, and no rationale wanted. A person who
-only left the dialog should not land in the settings. A permanent refusal always follows an ordinary one, after
-which Android does want a rationale, so the app remembers having seen that until the permission is granted. Two
-cases stay inexact. A refusal made only in the system settings is not known, so "Grant" then reports a refusal
-without opening them. If the person or Android later resets the permission to "ask", Back opens them once.
+only left the dialog should not land in the settings at once. The app remembers every refusal until the permission
+is granted, and opens the settings when another one comes without a rationale before or after it. "Grant" thus
+leads somewhere at the second try at the latest, also for a refusal from before this version or a restored
+installation. The cost is that Back opens the settings from the second time on, and after a reset of the
+permission to "ask" every time, until it is granted. A permission withdrawn in the settings of Android 14 is not
+refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
 
 **Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.

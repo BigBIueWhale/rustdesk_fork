@@ -667,8 +667,10 @@ measured.
 **Open.**
 
 - **First.** The Windows build has not been started.
-- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
-  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
+- The modes of the VM launcher for the phone's storage key and for the Kotlin tests read an old Gradle cache and cannot run. They
+  should use the downloads of `scripts/fetch-android-inputs`.
+- No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
+  That is done by hand. The earlier modes could only read programs of an old Flutter version, and are gone.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place

@@ -144,7 +144,7 @@ Launchers and acquisitions refuse when the SSD is not mounted, and before they w
 bulk data to any other disk.
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
-on the SSD; replay workloads read that cache and accept only artifacts of landed
+on the SSD; the tests of the Linux service read that cache and accept only artifacts of landed
 commits. Each kind keeps 16 builds. A new one takes the place of the oldest that no run holds
 ([vm-artifact-cache.py](./vm-artifact-cache.py)). The Dart and Rust audits require pushed master. A lane
 never writes the shared boot cache.
@@ -173,6 +173,12 @@ bash scripts/smoke-verifier-vm-authority.sh --native-tests accounts sound     # 
 | `logind` | real sessions of systemd's logind |
 
 A new test needs only the mark, and its name in [native-tests.py](./native-tests.py) if its group does not run it already.
+
+### The package and a real systemd
+
+`bash scripts/smoke-verifier-vm-authority.sh --debian-systemd-lifecycle` installs the package of the present commit, which
+`scripts/build deb` has made, on Debian in a VM. It starts, restarts, kills, removes and purges the service, looks as whom each
+process runs, and a portable RustDesk beside it has to survive all that.
 
 ### Type check of the Windows code
 
@@ -246,7 +252,6 @@ every file that is in place against its pin.
 | [vm-transient-storage.py](./vm-transient-storage.py) | the place of all large files, the queue, memory and disk |
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
-| [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
 | [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |

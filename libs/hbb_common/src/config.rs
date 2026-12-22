@@ -2628,13 +2628,14 @@ fn windows_config_acl_sddl(user_sid: &str, inherit_to_children: bool) -> String 
 /// One entry of a Windows ACL.
 #[cfg(any(windows, test))]
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct WindowsAce {
+pub(crate) struct WindowsAce {
     /// False only for a plain deny entry. An entry of a kind this code does not know is read as
     /// granting everything, so that it never looks harmless.
-    allow: bool,
-    flags: u8,
-    mask: u32,
-    sid: String,
+    pub(crate) allow: bool,
+    pub(crate) flags: u8,
+    pub(crate) mask: u32,
+    /// Empty for an entry of an unknown kind.
+    pub(crate) sid: String,
 }
 
 /// Whether users may see the names in a private directory of the service. They can never read or
@@ -2669,18 +2670,18 @@ enum Contents {
 /// Who owns a Windows file or directory and what its ACL says.
 #[cfg(any(windows, test))]
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct WindowsObjectSecurity {
-    owner: String,
-    protected: bool,
-    aces: Vec<WindowsAce>,
+pub(crate) struct WindowsObjectSecurity {
+    pub(crate) owner: String,
+    pub(crate) protected: bool,
+    pub(crate) aces: Vec<WindowsAce>,
 }
 
 #[cfg(any(windows, test))]
 impl WindowsObjectSecurity {
-    const SYSTEM: &'static str = "S-1-5-18";
-    const ADMINISTRATORS: &'static str = "S-1-5-32-544";
-    const USERS: &'static str = "S-1-5-32-545";
-    const FULL: u32 = 0x001f_01ff;
+    pub(crate) const SYSTEM: &'static str = "S-1-5-18";
+    pub(crate) const ADMINISTRATORS: &'static str = "S-1-5-32-544";
+    pub(crate) const USERS: &'static str = "S-1-5-32-545";
+    pub(crate) const FULL: u32 = 0x001f_01ff;
     const LIST: u32 = 0x0012_00a9;
     // Write data or add a file, append or add a directory, write extended attributes, delete a
     // child, write attributes, delete, change the ACL, take ownership, and generic write and all.
@@ -2688,7 +2689,7 @@ impl WindowsObjectSecurity {
     // Delete a child, change the ACL, take ownership, and generic all.
     const EXCHANGE: u32 = 0x1000_0000 | 0x000c_0000 | 0x0000_0040;
     const PROPAGATE: u8 = 0x03;
-    const INHERIT_ONLY: u8 = 0x08;
+    pub(crate) const INHERIT_ONLY: u8 = 0x08;
 
     /// The ACLs `is_private_directory` accepts. The entry for users is not inherited, so it opens
     /// no file and no subdirectory.
@@ -2795,6 +2796,19 @@ fn same_windows_dacl(left: &str, right: &str) -> bool {
     }
     let ((left_flags, left_aces), (right_flags, right_aces)) = (parts(left), parts(right));
     left_flags.eq_ignore_ascii_case(&right_flags) && left_aces.eq_ignore_ascii_case(right_aces)
+}
+
+/// Who owns an open object and what its ACL says.
+#[cfg(windows)]
+pub(crate) fn windows_object_security(handle: winapi::shared::ntdef::HANDLE) -> std::io::Result<WindowsObjectSecurity> {
+    windows_config_acl::object_security(handle)
+}
+
+/// The account of this process.
+#[cfg(windows)]
+pub(crate) fn windows_user_sid() -> std::io::Result<String> {
+    windows_config_acl::current_user_sid_string()
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, format!("{error:#}")))
 }
 
 #[cfg(windows)]
@@ -3162,7 +3176,7 @@ mod windows_config_acl {
         let mut aces = Vec::new();
         if dacl.is_null() {
             // No ACL at all admits everybody.
-            aces.push(everything(0));
+            aces.push(WindowsAce { sid: "S-1-1-0".to_owned(), ..everything(0) });
         } else {
             let mut information: ACL_SIZE_INFORMATION = unsafe { zeroed() };
             if unsafe {
@@ -3444,7 +3458,7 @@ mod windows_config_acl {
         String::from_utf16(unsafe { std::slice::from_raw_parts(sddl_w, len) }).map_err(Into::into)
     }
 
-    fn current_user_sid_string() -> Result<String> {
+    pub(super) fn current_user_sid_string() -> Result<String> {
         let mut token = ptr::null_mut();
         let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
         if opened == FALSE || token.is_null() {

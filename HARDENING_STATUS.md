@@ -700,6 +700,8 @@ measured.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
 - Package versions grow with each release, so updates install and older ones are refused.
+- `scripts/release` makes a draft on GitHub from the finished packages, with their checksums and an honest text. It refuses a package that
+  was not built from a commit on master, or not twice where that is promised. (tested with a stand-in for GitHub, never used)
 
 **Open.**
 
@@ -715,10 +717,8 @@ measured.
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
-  places.
+  places. `scripts/build` signs only with a test key so far, and `scripts/release` leaves out an app that is signed with it.
 - The VM launcher is still larger than what it does.
-- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
-  packages that exist, with their checksums.
 
 ## Functions that are missing
 

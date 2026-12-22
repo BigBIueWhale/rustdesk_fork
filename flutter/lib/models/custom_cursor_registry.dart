@@ -281,7 +281,7 @@ class CustomCursorPresentationToken {
 /// Owns every live custom-cursor presentation by its exact UI owner and
 /// pointing device.
 ///
-/// Flutter 3.24.5 forgets a `MouseCursorSession` on pointer-device removal
+/// Flutter forgets a `MouseCursorSession` on pointer-device removal
 /// without calling its disposal hook. Platform adapters therefore route that
 /// removal here. Revocation becomes synchronous before its asynchronous
 /// fallback/deletion work begins, and a late stale disposal can retire only its

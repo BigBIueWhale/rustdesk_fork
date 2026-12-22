@@ -42,6 +42,10 @@ use cm_backlog::CmBacklog;
 mod after_picture;
 #[cfg(windows)]
 use after_picture::AfterPicture;
+#[cfg(any(target_os = "windows", all(test, feature = "unix-file-copy-paste")))]
+mod viewer_files;
+#[cfg(target_os = "windows")]
+use viewer_files::ViewerFiles;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod paste_hold;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4945,6 +4949,8 @@ pub struct Connection {
     /// The connection manager has begun to exchange copied files with the viewer.
     #[cfg(target_os = "windows")]
     cm_exchanges_files: bool,
+    #[cfg(target_os = "windows")]
+    viewer_files: ViewerFiles,
     /// The Windows session stays although the viewer has chosen another one, and it has to learn that.
     #[cfg(windows)]
     session_stays: AfterPicture,
@@ -6592,6 +6598,8 @@ impl Connection {
             cm_command_failure: None,
             #[cfg(target_os = "windows")]
             cm_exchanges_files: false,
+            #[cfg(target_os = "windows")]
+            viewer_files: Default::default(),
             #[cfg(windows)]
             session_stays: Default::default(),
             cm_auth_token,
@@ -6954,6 +6962,10 @@ impl Connection {
                                 continue;
                             }
                             conn.cm_exchanges_files = true;
+                            conn.viewer_files.manager_says(&clip);
+                            if let Some(list) = conn.viewer_files.take_lost() {
+                                conn.send_to_cm(ipc::Data::ClipboardFile(list)).await;
+                            }
                             match clip {
                                 // Files announcement: consumed without forwarding (upstream
                                 // intercepted it here to audit-only); the egress is removed.
@@ -7267,6 +7279,8 @@ impl Connection {
                             }
                         }
                         Some(message::Union::MultiClipboards(clips)) => {
+                            #[cfg(target_os = "windows")]
+                            conn.viewer_files.are_replaced();
                             #[cfg(not(target_os = "ios"))]
                             let text = crate::clipboard::get_msg_if_not_support_multi_clip(
                                 &conn.lr.version,
@@ -9832,6 +9846,8 @@ impl Connection {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
                     // self.clipboard, and this sink also checks the type itself.
                     if self.clipboard && self.is_authed_remote_conn() {
+                        #[cfg(target_os = "windows")]
+                        self.viewer_files.are_replaced();
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
                             .writer()
@@ -9851,6 +9867,8 @@ impl Connection {
                     // R-S19: host clipboard-TEXT write is Remote-only (see the Clipboard arm above).
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.clipboard && self.is_authed_remote_conn() {
+                        #[cfg(target_os = "windows")]
+                        self.viewer_files.are_replaced();
                         self.clipboard_writes
                             .writer()
                             .update_controlled(_mcb.clipboards);
@@ -9903,6 +9921,7 @@ impl Connection {
                         // non-beginning messages.
                         #[cfg(target_os = "windows")]
                         if is_served {
+                            self.viewer_files.viewer_says(&clip);
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -11664,6 +11683,7 @@ impl Connection {
         #[cfg(target_os = "windows")]
         {
             self.cm_exchanges_files = false;
+            self.viewer_files.manager_is_lost();
         }
         if self.voice_call_request_timestamp.is_some() {
             self.handle_voice_call(false).await;

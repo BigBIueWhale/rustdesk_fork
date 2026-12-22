@@ -235,8 +235,11 @@ control only. (tested on Linux; read elsewhere)
   Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
   computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
   writes with the rights of the user, and ends. (tested)
-- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. On Linux one that
-  hangs after its start still seems to be reached. (tested)
+- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. (tested) One that hangs
+  after its start still seems to be reached, because the system takes the connection for it: on Linux each time, on Windows for the first
+  session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
+- After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
+  something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
@@ -637,6 +640,8 @@ about the network that were corrected and have not run again. The rest of this l
 6. For `hardened.8`: a Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
    visible to everybody there, and the program does not get the keys.
 7. For `hardened.8`: if the server process is killed while the wallpaper is hidden, the desktop stays black.
+8. For `hardened.8`: a connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+   replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
 

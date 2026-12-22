@@ -2227,7 +2227,7 @@ impl<T: InvokeUiSession> Remote<T> {
             // The user may paste at once.
             send(wire::news(clipboard_news::Kind::Copied));
             // A clip that another peer has just sent may still be on its way to the clipboard.
-            let (set, is_set) = std::sync::mpsc::channel();
+            let (set, is_set) = std::sync::mpsc::channel::<()>();
             crate::clipboard::after_clipboard_updates(move || drop(set));
             let _ = is_set.recv();
             if !read_initial_clipboard(&config, conn_id, &peer_version, &peer_platform, &send) {
@@ -2272,7 +2272,9 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Data::OfferClip => self.offer_clip(),
             Data::LargeClip => {
-                if let Some(clip) = self.receiver.take_large_clip() {
+                if !self.is_connected {
+                    drop(self.receiver.take_large_clip());
+                } else if let Some(clip) = self.receiver.take_large_clip() {
                     if let Err(err) = self.send_clip(clip, peer).await {
                         log::error!("failed to send a clip to the peer: {err}");
                         return false;
@@ -2296,8 +2298,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         "file action bypassed the tracked file command path",
                     );
                 }
-                if matches!(msg.union, Some(message::Union::ClipboardNews(_)))
-                    && !self.clip_peer.takes_parts
+                let is_news = matches!(msg.union, Some(message::Union::ClipboardNews(_)));
+                // The login has to be answered first. Then this computer sends what is on its clipboard.
+                let is_early = !cfg!(target_os = "android") && !self.is_connected;
+                if is_news && !self.clip_peer.takes_parts
+                    || (is_news || wire::is_clip(&msg)) && is_early
                 {
                     return true;
                 }

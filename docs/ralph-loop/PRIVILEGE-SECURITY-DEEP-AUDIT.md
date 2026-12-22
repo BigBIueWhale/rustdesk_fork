@@ -155129,7 +155129,8 @@ connecting.
 *Model.* The owner of a clip is one connection round, identified by its command channel, with its permissions as
 they stand. It opens when the round is connected, has its login answer and allows text; it closes with any of
 these, and a later round or permission opens anew. `ViewerClip` (`src/clipboard/viewer_clip.rs`) holds the open
-sessions, for each the copy time of the last clip seen, and at most one waiting clip with its owner.
+sessions, for each the time after which a clip must have been copied, the copy time of the clip that was last visible,
+and at most one waiting clip with its owner.
 
 | Event | Waiting clip | What the session may get afterwards |
 | --- | --- | --- |
@@ -155142,13 +155143,14 @@ sessions, for each the copy time of the last clip seen, and at most one waiting 
 
 Android records the time of every copy (`ClipboardService.setPrimaryClipInternalNoClassifyLocked`) and keeps it
 in the clip's description. That time identifies a clip without its content, so a repeated copy of the same text
-counts as new. If a clip is visible when the session opens, the comparison is one of identity and needs no
-clock. If none is visible, the clipboard is empty or the app lacks the focus, and Android does not say which. The
-first clip after the login must still be sent in the first case, since Android 13 and later empty the clipboard
-after an hour. So here the clip must not be one that was visible at the start of the connection or
-at an earlier return to the app, and its copy time must lie between the opening and now. The residual is in
-`HARDENING_STATUS.md`. A clip that is refused once becomes the one seen, so the clock decides at most once per
-session.
+counts as new. A clip belongs to a session only if it was copied after the session opened, and after every clip that
+was seen since. Being another clip than the last one does not suffice: from Android 14 on `ClipboardService` keeps one
+clipboard per virtual device, so an old password can come into sight when the app moves to another screen. A time in
+the future shows that the clock was set back, and such a clip is refused. So is the clip that was last visible,
+whatever its time: at the start of the connection, on a return before the login, or at the login. That covers a clock
+that was set back before the login. If nothing was visible at the login, the clipboard was empty or the app lacked
+the focus, and Android does not say which; the first clip after the login must still be sent in the first case, since
+Android 13 and later empty the clipboard after an hour. The residual is in `HARDENING_STATUS.md`.
 
 Sensitive clips (`android.content.extra.IS_SENSITIVE`, which apps also set before Android 13 gave it a name) are
 not sent unasked. The existing "Send clipboard keystrokes" still types them: the user picks the session and the
@@ -155166,10 +155168,11 @@ ended when the worker did. Another trigger needs no large clip: `MainService.kt`
 update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flutter throws there.
 
 `call_java` clears a leftover exception, opens a frame, runs the call, and clears and reports an exception. All
-ten calls from this repository into Java go through it. The oversized direct-buffer format between Rust and Kotlin, with a
+ten calls from this repository into the app's Java code go through it. `init_hosted` of the TLS verifier stays outside; it
+runs under a Java caller, and the lane that updates the Rust dependencies deletes it. The oversized direct-buffer format between Rust and Kotlin, with a
 second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
-handoff: 512 KiB for text and HTML together, each counted in the larger of UTF-8, which these parcels use from
-Android 11 on, and UTF-16, plus a fixed allowance. HTML that does not fit is not dropped quietly; the whole clip is
+handoff: 512 KiB for text and HTML together, plus a fixed allowance, counted as `ClipData.writeToParcel` writes them
+since Android 11 (`Parcel.writeString8`: UTF-8, with two bytes for a zero character). HTML that does not fit is not dropped quietly; the whole clip is
 refused and the user is told. A failing `setPrimaryClip` is reported too, because half the buffer can still be
 taken by others.
 
@@ -155193,12 +155196,20 @@ and touches. Every mouse event crosses JNI with that position, clamped to the cu
 
 **12. Hostile accessibility nodes (LOW, confirmed; one more).** Besides negative selections, a node that shows a
 hint could name any selection, because the editor is empty in that case. The search is limited to 512 requests, a
-depth of 64 and one second, and so is the sending. Android itself waits up to 5 seconds for one request
-(`AccessibilityInteractionClient`), which only another thread could avoid.
+depth of 64 and one second, and so is the sending, which checks this before each request and gives up when a node cannot
+be refreshed. Android itself waits up to 5 seconds for one request (`AccessibilityInteractionClient`), which only
+another thread could avoid. One key event can therefore hold the main thread for about 12 seconds.
 
-**Desktop viewers.** Read only; two gaps are recorded as open in `HARDENING_STATUS.md`. A clip copied while a second
-session connects is queued for it and sent before its login is answered, and marks of password managers are ignored.
-A desktop viewer does not send what was on the clipboard at login, unless the setting `sync-init-clipboard` is on.
+**Desktop viewers.** Read only. `send_clipboard_msg` sends a clip to every session whose flags allow it, also to one that
+is still connecting, where it leaves before the login is answered. Marks of password managers are ignored. A desktop
+viewer does not send what was on the clipboard at login, unless the setting `sync-init-clipboard` is on. R-S11ec states
+the rule for all viewers; the desktop is recorded as open.
+
+**Review.** The independent review of `1c21e96b` found that view-only mode did not stop clips: no permission flag changes
+with it, and the session list asked only the flags. The list is now `ClipboardSession::of`, which tests can call on Linux.
+The review also found the second clipboard of Android 14, a refused clip that was remembered for one session only, two
+more logs of typed characters in `KeyboardKeyEventMapper.kt`, the missing budget checks above, and a size count that
+refused plain text at half the stated limit. All are corrected.
 
 **What supports this.** Reasoning over the sources named above, and these runs in the verifier VM (`--named-tests`,
 Rust 1.75, Linux x86_64):

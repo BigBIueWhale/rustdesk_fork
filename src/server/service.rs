@@ -647,36 +647,11 @@ mod rest_tests {
         }
     }
 
-    /// Each time that a thread goes to sleep, something has woken it before.
-    #[cfg(target_os = "linux")]
-    fn sleeps(thread: &str) -> u64 {
-        let status = std::fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
-        let count = status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
-        count.unwrap().trim().parse().unwrap()
-    }
-
-    /// The fewest in five seconds, because on a busy computer the threads may need the first one to begin.
-    #[cfg(target_os = "linux")]
-    fn wake_ups_in_a_second(threads: &HashSet<String>) -> u64 {
-        let count = || threads.iter().map(|thread| sleeps(thread)).sum::<u64>();
-        let mut fewest = u64::MAX;
-        for _ in 0..5 {
-            let before = count();
-            thread::sleep(Duration::from_secs(1));
-            fewest = fewest.min(count() - before);
-            if fewest == 0 {
-                break;
-            }
-        }
-        fewest
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn a_service_rests_after_its_last_subscriber() {
-        use hbb_common::libc;
+        use crate::wake_ups::{in_a_second, this_thread};
 
-        let this_thread = || unsafe { libc::syscall(libc::SYS_gettid) }.to_string();
         let (tell, threads) = channel();
         let (runs, repeats) = (service(), service());
         let tell_too = tell.clone();
@@ -686,7 +661,7 @@ mod rest_tests {
             subscribe(service, 1);
             let thread = threads.recv_timeout(LIMIT).unwrap();
             service.on_unsubscribe(1);
-            assert_eq!(wake_ups_in_a_second(&HashSet::from([thread])), 0);
+            assert_eq!(in_a_second(&[thread].into()), 0);
             join(service);
         }
     }
@@ -694,14 +669,12 @@ mod rest_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_services_of_a_host_without_a_session_rest() {
-        let threads = || -> HashSet<String> {
-            let tasks = std::fs::read_dir("/proc/self/task").unwrap();
-            tasks.map(|task| task.unwrap().file_name().into_string().unwrap()).collect()
-        };
+        use crate::wake_ups::{in_a_second, threads};
+
         let others = threads();
         let host = crate::server::new();
         let own = &threads() - &others;
         assert!(own.len() >= host.read().unwrap().services.len(), "{own:?}");
-        assert_eq!(wake_ups_in_a_second(&own), 0);
+        assert_eq!(in_a_second(&own), 0);
     }
 }

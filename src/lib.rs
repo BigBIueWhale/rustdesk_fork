@@ -97,6 +97,8 @@ mod ui_session_interface;
 #[cfg(test)]
 mod receive_test;
 #[cfg(all(test, target_os = "linux"))]
+mod wake_ups;
+#[cfg(all(test, target_os = "linux"))]
 mod viewer_pipeline_smoke_tests;
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]

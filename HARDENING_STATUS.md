@@ -259,10 +259,12 @@ control only. (tested on Linux; read elsewhere)
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
   monitors)
 - While nobody is connected, the server process waits for events and does not look for them: a session, a new password or another port
-  counts at once, and it looks once a minute all the same. Without an open port it goes on looking. On Windows it still looks once a second,
-  because its service counts that as a sign of life. The Linux service looks at the desktop twice a second and starts one process each time.
-  With Debian 12 and Xfce all processes together wake up ten times a second instead of 340. (used there: after 25 minutes of rest, a restart of
-  logind, another address, a clock that jumped by days, and sleep, the next session began within 0.7 seconds; elsewhere tested or compiled)
+  counts at once, and it looks once a minute all the same, also while no password is set. With a password but without an open port it goes on
+  looking. On Windows and macOS it still looks once a second: the service of Windows counts that as a sign of life, and macOS does not tell of
+  every change. The Linux service looks at the desktop twice a second. It starts one process each time while the desktop is on the screen, and
+  some more without one or with xrdp. With Debian 12 and Xfce all processes together wake up ten times a second instead of 340. (used there:
+  after 25 minutes of rest, a restart of logind, another address, a clock that jumped by days, and sleep, the next session began within 0.7
+  seconds; elsewhere tested or compiled)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message

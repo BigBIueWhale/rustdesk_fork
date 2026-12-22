@@ -1,6 +1,6 @@
 //! The decoders refuse a frame of more than 40 * 1024 * 1024 pixels before they allocate anything for it
-//! (res/vcpkg/libvpx/0009-decoder-pixel-limit.patch). This passes only with the pinned libvpx: Debian's, which
-//! the `linux-pkg-config` feature links, has no such limit.
+//! (res/vcpkg/libvpx/0009-decoder-pixel-limit.patch), and VP9 refuses to predict from pictures of another size (0011).
+//! This passes only with the pinned libvpx: Debian's, which the `linux-pkg-config` feature links, does neither.
 #![cfg(target_os = "linux")]
 
 use scrap::codec::{EncoderApi, EncoderCfg};
@@ -102,18 +102,24 @@ fn libvpx_version() -> &'static str {
     unsafe { std::ffi::CStr::from_ptr(vpx_codec_version_str()) }.to_str().unwrap()
 }
 
-fn assert_refused(decoder: &mut VpxDecoder, packet: &[u8], case: &str) {
+/// The error of a packet that must fail before the decoder allocates anything for it.
+fn refusal(decoder: &mut VpxDecoder, packet: &[u8], case: &str) -> Error {
     let (result, grown) = growth(|| {
         decoder.decode(packet).map(|image| image.map(|image| (image.width(), image.height())))
     });
-    assert!(
-        matches!(result, Err(Error::FrameTooLarge)) && grown < 32 * MIB,
-        "{}: libvpx {} returned {:?}, and the peak rose by {} MiB",
-        case,
-        libvpx_version(),
-        result,
-        grown / MIB,
-    );
+    match result {
+        Err(error) if grown < 32 * MIB => error,
+        result => panic!(
+            "{case}: libvpx {} returned {result:?}, and the peak rose by {} MiB",
+            libvpx_version(),
+            grown / MIB,
+        ),
+    }
+}
+
+fn assert_refused(decoder: &mut VpxDecoder, packet: &[u8], case: &str) {
+    let error = refusal(decoder, packet, case);
+    assert!(matches!(error, Error::FrameTooLarge), "{}: {}", case, error);
 }
 
 fn assert_decodes(decoder: &mut VpxDecoder, packet: &[u8], width: usize, height: usize) {
@@ -134,7 +140,10 @@ fn without_memory<T>(decode: impl FnOnce() -> T) -> T {
 
 // One test, because `growth` and `without_memory` concern the whole process.
 #[test]
-fn a_larger_frame_is_refused_before_it_is_allocated() {
+fn a_frame_of_a_forbidden_size_is_refused_before_it_is_allocated() {
+    // Otherwise malloc raises this limit after each large block and keeps such blocks, and `growth` would miss their reuse.
+    assert_eq!(unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) }, 1);
+
     for &(width, height) in &[(8192, 5121), (16383, 16383)] {
         let packet = vp8_header(width, height);
         assert_refused(&mut decoder(VP8), &packet, &format!("first VP8 frame {width}x{height}"));
@@ -158,14 +167,31 @@ fn a_larger_frame_is_refused_before_it_is_allocated() {
             ("key", vp9_header(Kind::Key, width, height)),
             ("intra-only", vp9_header(Kind::IntraOnly, width, height)),
             ("second", vp9_superframe(&small, &vp9_header(Kind::Key, width, height))),
-            // A frame may have at most 16 times the width and height of its reference.
-            ("inter", vp9_header(Kind::Inter, width.min(16384), height.min(16384))),
         ] {
             let mut running = decoder(VP9);
             assert_decodes(&mut running, &small, 1024, 1024);
             assert_refused(&mut running, &packet, &format!("later VP9 {name} frame {width}x{height}"));
             assert_decodes(&mut running, &small, 1024, 1024);
         }
+    }
+
+    // An inter frame of another size than its references, small and large. The first one has their size, and only its
+    // missing contents are wrong.
+    let mut running = decoder(VP9);
+    assert_decodes(&mut running, &small, 1024, 1024);
+    for &(width, height, reason) in &[
+        (1024, 1024, "VPX_CODEC_CORRUPT_FRAME"),
+        (1024, 1023, "VPX_CODEC_UNSUP_BITSTREAM"),
+        (1023, 1024, "VPX_CODEC_UNSUP_BITSTREAM"),
+        (512, 512, "VPX_CODEC_UNSUP_BITSTREAM"),
+        (2048, 2048, "VPX_CODEC_UNSUP_BITSTREAM"),
+        (8192, 5120, "VPX_CODEC_UNSUP_BITSTREAM"),
+        (16384, 16384, "VPX_CODEC_UNSUP_BITSTREAM"),
+    ] {
+        let (packet, case) = (vp9_header(Kind::Inter, width, height), format!("VP9 inter frame {width}x{height}"));
+        let error = refusal(&mut running, &packet, &case).to_string();
+        assert!(error.contains(reason), "{}: {}", case, error);
+        assert_decodes(&mut running, &small, 1024, 1024);
     }
 
     // One 8K display, four 4K displays in a row, and exactly the limit. Each picture has at least 47 MiB, which

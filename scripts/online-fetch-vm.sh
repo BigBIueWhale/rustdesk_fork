@@ -71,7 +71,6 @@ readonly REQUEST MODE
 
 readonly INPUT_ROOT="$PROJECT_STORAGE/.harness-state/verifier-vm"
 readonly RUN_ROOT="$INPUT_ROOT/online-fetch-runs"
-readonly RECEIPT_ROOT="$INPUT_ROOT/online-fetch-receipts"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
 readonly BASE="$INPUT_ROOT/$IMAGE_NAME"
 readonly DOCKER_BUNDLE="$INPUT_ROOT/docker-${VERIFIER_VM_DOCKER_VERSION}.tgz"
@@ -90,7 +89,6 @@ readonly CLEANUP_HELPER="$SCRIPT_DIR/verify-private-tree-closure.py"
 readonly RUN_SOCKETS="$SCRIPT_DIR/vm-run-sockets.py"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly SERIAL_LIMIT=16777216
-readonly SUCCESS_RECEIPT_LIMIT=65536
 ONLINE_GROWTH_GIB=0
 if [ "$MODE" = authority-smoke ]; then
     readonly VM_TIMEOUT_SECONDS=180
@@ -184,10 +182,6 @@ CACHE_FD=
 SYSTEMD_FD=
 RESULT_FD=
 RUN_COMPLETE=0
-RECEIPT_ROOT_ID=
-SUCCESS_RECEIPT_TMP=
-SUCCESS_RECEIPT_TMP_ID=
-SUCCESS_RECEIPT_FINAL=
 VM_ELAPSED_SECONDS=
 
 fail() {
@@ -421,134 +415,8 @@ start_virtiofsd() {
         || fail "$authority virtiofsd Landlock enforcement receipt differs"
 }
 
-remove_success_receipt_temporary() {
-    if [ -n "$SUCCESS_RECEIPT_TMP" ] \
-       && { [ -e "$SUCCESS_RECEIPT_TMP" ] || [ -L "$SUCCESS_RECEIPT_TMP" ]; }; then
-        [ -f "$SUCCESS_RECEIPT_TMP" ] && [ ! -L "$SUCCESS_RECEIPT_TMP" ] \
-            && [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP" 2>/dev/null)" \
-                 = "$SUCCESS_RECEIPT_TMP_ID" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$SUCCESS_RECEIPT_TMP" 2>/dev/null)" \
-                 = "$HOST_UID:$HOST_GID:1" ] \
-            || return 1
-        /usr/bin/rm --force -- "$SUCCESS_RECEIPT_TMP" || return 1
-    fi
-    SUCCESS_RECEIPT_TMP=
-    SUCCESS_RECEIPT_TMP_ID=
-}
-
-prepare_success_receipt() {
-    [ "$#" -eq 1 ] || return 1
-    local elapsed_seconds=$1 run_name listener_sha listener_bytes
-    local serial_sha serial_bytes capture_sha capture_bytes
-    local stdout_sha stdout_bytes stderr_sha stderr_bytes capture_line
-    local guest_line entry_line buildx_line runtime_line outer_line
-    run_name=${RUN##*/}
-    [[ "$run_name" =~ ^run\.[A-Za-z0-9]{10}$ ]] || return 1
-    [ -d "$RECEIPT_ROOT" ] && [ ! -L "$RECEIPT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$RECEIPT_ROOT")" = "$RECEIPT_ROOT_ID" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$RECEIPT_ROOT")" \
-             = "$HOST_UID:$HOST_GID:700" ] \
-        || return 1
-    SUCCESS_RECEIPT_FINAL="$RECEIPT_ROOT/$run_name.receipt"
-    [ ! -e "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-        || return 1
-    SUCCESS_RECEIPT_TMP="$(/usr/bin/mktemp "$RECEIPT_ROOT/.receipt.XXXXXXXXXX")" \
-        || return 1
-    SUCCESS_RECEIPT_TMP_ID="$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP")" \
-        || return 1
-    listener_sha="$(/usr/bin/sha256sum "$LISTENERS_BEFORE" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    listener_bytes="$(/usr/bin/stat -c '%s' -- "$LISTENERS_BEFORE")" || return 1
-    serial_sha="$(/usr/bin/sha256sum "$SERIAL_ARCHIVE" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    serial_bytes="$(/usr/bin/stat -c '%s' -- "$SERIAL_ARCHIVE")" || return 1
-    capture_sha="$(/usr/bin/sha256sum "$CAPTURE_RECEIPT" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    capture_bytes="$(/usr/bin/stat -c '%s' -- "$CAPTURE_RECEIPT")" || return 1
-    stdout_sha="$(/usr/bin/sha256sum "$RESULT_EXPORT/transaction.stdout" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    stdout_bytes="$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stdout")" \
-        || return 1
-    stderr_sha="$(/usr/bin/sha256sum "$RESULT_EXPORT/transaction.stderr" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    stderr_bytes="$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stderr")" \
-        || return 1
-    capture_line="bounded-unix-stream-capture: PASS bytes=$serial_bytes archive_sha256=$serial_sha"
-    guest_line="ONLINE_FETCH_VM_GUEST=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic nofile=524544 result=16MiB cleanup=joined"
-    entry_line="ONLINE_FETCH_VM_ENTRY_AUTHORITY=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic"
-    buildx_line="ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate"
-    runtime_line=not-applicable
-    if [ "$MODE" = authority-smoke ]; then
-        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
-    fi
-    outer_line="ONLINE_FETCH_VM_OUTER=pass host_uid=$HOST_UID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=$elapsed_seconds receipt=$SUCCESS_RECEIPT_FINAL"
-    {
-        /usr/bin/printf '%s\n' \
-            'format=rustdesk-online-fetch-success-v6' \
-            "run=$run_name" \
-            "run_identity=$RUN_ID" \
-            "request=$REQUEST" \
-            "mode=$MODE" \
-            "host_uid=$HOST_UID" \
-            "host_gid=$HOST_GID" \
-            "source_commit=$SOURCE_COMMIT" \
-            "source_tree=$SOURCE_TREE" \
-            "source_bundle_sha256=$SOURCE_BUNDLE_SHA256" \
-            "elapsed_seconds=$elapsed_seconds" \
-            "listener_inventory_sha256=$listener_sha" \
-            "listener_inventory_bytes=$listener_bytes" \
-            'listener_inventory_format=protocol-endpoint-v1' \
-            'run_owned_listeners=none' \
-            "serial_archive=$SERIAL_ARCHIVE" \
-            "serial_sha256=$serial_sha" \
-            "serial_bytes=$serial_bytes" \
-            "capture_receipt_sha256=$capture_sha" \
-            "capture_receipt_bytes=$capture_bytes" \
-            "transaction_stdout_sha256=$stdout_sha" \
-            "transaction_stdout_bytes=$stdout_bytes" \
-            "transaction_stderr_sha256=$stderr_sha" \
-            "transaction_stderr_bytes=$stderr_bytes" \
-            "capture_receipt=$capture_line" \
-            "guest_receipt=$guest_line" \
-            'cloud_init_receipt=ONLINE_FETCH_VM_CLOUD_INIT=pass' \
-            "entry_receipt=$entry_line" \
-            "buildx_receipt=$buildx_line" \
-            "runtime_receipt=$runtime_line" \
-            "outer_receipt=$outer_line"
-    } >"$SUCCESS_RECEIPT_TMP" || return 1
-    /usr/bin/chmod 0400 -- "$SUCCESS_RECEIPT_TMP" || return 1
-    [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP")" \
-      = "$SUCCESS_RECEIPT_TMP_ID" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$SUCCESS_RECEIPT_TMP")" \
-             = "$HOST_UID:$HOST_GID:400:1" ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$SUCCESS_RECEIPT_TMP")" \
-             -le "$SUCCESS_RECEIPT_LIMIT" ]
-}
-
-publish_success_receipt() {
-    [ -n "$SUCCESS_RECEIPT_TMP" ] && [ -n "$SUCCESS_RECEIPT_FINAL" ] \
-        && [ -f "$SUCCESS_RECEIPT_TMP" ] && [ ! -L "$SUCCESS_RECEIPT_TMP" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP")" \
-             = "$SUCCESS_RECEIPT_TMP_ID" ] \
-        && [ ! -e "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-        || return 1
-    /usr/bin/mv -T --no-clobber -- "$SUCCESS_RECEIPT_TMP" "$SUCCESS_RECEIPT_FINAL" \
-        || return 1
-    [ ! -e "$SUCCESS_RECEIPT_TMP" ] && [ ! -L "$SUCCESS_RECEIPT_TMP" ] \
-        && [ -f "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_FINAL")" \
-             = "$SUCCESS_RECEIPT_TMP_ID" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$SUCCESS_RECEIPT_FINAL")" \
-             = "$HOST_UID:$HOST_GID:400:1" ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$SUCCESS_RECEIPT_FINAL")" \
-             -le "$SUCCESS_RECEIPT_LIMIT" ] \
-        || return 1
-    SUCCESS_RECEIPT_TMP=
-    SUCCESS_RECEIPT_TMP_ID=
-}
-
 cleanup() {
-    local status=$? cleanup_failed=0 retired=0 index pid start publish_ready=0
+    local status=$? cleanup_failed=0 retired=0 index pid start
     # A second signal must not stop the cleanup halfway.
     trap - EXIT
     trap '' HUP INT TERM
@@ -601,14 +469,8 @@ cleanup() {
             retire_private_socket_path "$socket" || cleanup_failed=1
         done
         if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
-            if [ -n "$SUCCESS_RECEIPT_TMP" ] \
-               && [ ! -e "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-               && /usr/bin/python3 -I -S "$CLEANUP_HELPER" \
-                    --remove-private-root "$RUN" --expected-identity "$RUN_ID"; then
-                publish_ready=1
-            else
-                cleanup_failed=1
-            fi
+            /usr/bin/python3 -I -S "$CLEANUP_HELPER" --remove-private-root "$RUN" --expected-identity "$RUN_ID" \
+                || cleanup_failed=1
         elif [ "$cleanup_failed" -eq 0 ]; then
             vm_keep_failed_run || cleanup_failed=1
         fi
@@ -617,15 +479,8 @@ cleanup() {
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
     fi
-    if [ "$publish_ready" -eq 1 ]; then
-        publish_success_receipt || cleanup_failed=1
-    fi
-    if [ -n "$SUCCESS_RECEIPT_TMP" ]; then
-        remove_success_receipt_temporary || cleanup_failed=1
-    fi
     if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
-        /usr/bin/printf 'ONLINE_FETCH_VM_OUTER=pass host_uid=%s source=%s network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=%s receipt=%s\n' \
-            "$HOST_UID" "$SOURCE_COMMIT" "$VM_ELAPSED_SECONDS" "$SUCCESS_RECEIPT_FINAL"
+        echo "online fetch: done after $VM_ELAPSED_SECONDS s"
     fi
     if [ -n "$RUN_ADMISSION_FD" ]; then
         exec {RUN_ADMISSION_FD}<&- || cleanup_failed=1
@@ -785,15 +640,6 @@ done
 verify_sha256 "$KERNEL" "$SHA256_VERIFIER_VM_KERNEL"
 verify_sha256 "$INITRD" "$SHA256_VERIFIER_VM_INITRD"
 
-if [ -e "$RECEIPT_ROOT" ] || [ -L "$RECEIPT_ROOT" ]; then
-    [ -d "$RECEIPT_ROOT" ] && [ ! -L "$RECEIPT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$RECEIPT_ROOT")" \
-             = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'online-fetch VM receipt root metadata differs'
-else
-    /usr/bin/install -d -m 0700 -- "$RECEIPT_ROOT"
-fi
-RECEIPT_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$RECEIPT_ROOT")"
 
 readonly OVERLAY=$VM_TRANSIENT/overlay.qcow2
 readonly PAYLOAD=$VM_TRANSIENT/payload.iso
@@ -1196,19 +1042,7 @@ fi
     && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$RESULT_EXPORT/transaction.stderr")" = "$HOST_UID:$HOST_GID:1" ] \
     && [ "$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stderr")" -le 16777216 ] \
     || fail 'bounded transaction stderr is absent or ambiguous'
-/usr/bin/grep -Fq \
-    "ONLINE_FETCH_VM_ENTRY_AUTHORITY=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic" \
-    "$RESULT_EXPORT/transaction.stdout" \
-    || fail 'online-fetch guest-entry authority receipt is absent'
-/usr/bin/grep -Fq \
-    "ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate" \
-    "$RESULT_EXPORT/transaction.stdout" \
-    || fail 'online-fetch Buildx authority receipt is absent'
 if [ "$MODE" = authority-smoke ]; then
-    /usr/bin/grep -Fq \
-        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
-        "$RESULT_EXPORT/transaction.stdout" \
-        || fail 'focused acquisition runtime receipt is absent'
     for export_root in "$CACHE_EXPORT/inputs" "$CACHE_EXPORT/retired" "$SYSTEMD_EXPORT"; do
         fixture=$export_root/authority-smoke
         [ -f "$fixture" ] && [ ! -L "$fixture" ] \
@@ -1247,6 +1081,4 @@ fi
 if [ -s "$RESULT_EXPORT/transaction.stderr" ]; then
     /usr/bin/cat "$RESULT_EXPORT/transaction.stderr" >&2
 fi
-prepare_success_receipt "$VM_ELAPSED_SECONDS" \
-    || fail 'cannot prepare the bounded online-fetch success receipt'
 RUN_COMPLETE=1

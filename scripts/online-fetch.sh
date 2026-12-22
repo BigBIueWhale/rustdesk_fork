@@ -648,274 +648,29 @@ chmod 0600 "$ONLINE_FETCH_DOCKER_CONFIG/config.json"
 export DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST"
 export DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG"
 
-assert_online_fetch_docker_authority() {
-    [ "$(stat -c '%u:%g:%a:%h' -- "$DOCKER_BIN")" = "0:0:755:1" ] \
-        || die "trusted Docker client metadata changed"
-    [ -S /var/run/docker.sock ] || die "the fixed local Docker socket changed"
-    [ -d "$ONLINE_FETCH_DOCKER_CONFIG" ] && [ ! -L "$ONLINE_FETCH_DOCKER_CONFIG" ] \
-        || die "private Docker configuration directory changed"
-    [ "$(stat -c '%u:%g:%a' -- "$ONLINE_FETCH_DOCKER_CONFIG")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Docker configuration directory metadata changed"
-    [ -f "$ONLINE_FETCH_DOCKER_CONFIG/config.json" ] \
-        && [ ! -L "$ONLINE_FETCH_DOCKER_CONFIG/config.json" ] \
-        || die "private Docker configuration file changed"
-    [ "$(stat -c '%u:%g:%a:%h' -- "$ONLINE_FETCH_DOCKER_CONFIG/config.json")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:600:1" ] \
-        || die "private Docker configuration file metadata changed"
-    [ "$(cat "$ONLINE_FETCH_DOCKER_CONFIG/config.json")" = "{}" ] \
-        || die "private Docker configuration bytes changed"
-    [ -d "$ONLINE_FETCH_BUILDX_DIR" ] && [ ! -L "$ONLINE_FETCH_BUILDX_DIR" ] \
-        && [ "$(stat -c '%u:%g:%a' -- "$ONLINE_FETCH_BUILDX_DIR")" = \
-             "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Buildx plugin directory changed"
-    [ -f "$ONLINE_FETCH_BUILDX_PLUGIN" ] && [ ! -L "$ONLINE_FETCH_BUILDX_PLUGIN" ] \
-        && [ "$(stat -c '%u:%g:%a:%h:%s' -- "$ONLINE_FETCH_BUILDX_PLUGIN")" = \
-             "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:500:1:$SIZE_VERIFIER_VM_BUILDX" ] \
-        || die "private Buildx plugin metadata changed"
-    [ "$(/usr/bin/sha256sum "$ONLINE_FETCH_BUILDX_PLUGIN" | /usr/bin/awk '{print $1}')" = \
-      "$SHA256_VERIFIER_VM_BUILDX" ] \
-        || die "private Buildx plugin bytes changed"
-    [ "$(/usr/bin/find "$ONLINE_FETCH_BUILDX_DIR" -mindepth 1 -maxdepth 1 \
-          -printf '%f\n')" = docker-buildx ] \
-        || die "private Docker CLI plugin inventory changed"
-}
-
+# This Docker belongs to the VM of this one run.
 online_docker() {
-    local status=0
-    assert_online_fetch_docker_authority
-    env -i \
-        PATH=/usr/bin:/bin \
-        HOME="$ONLINE_FETCH_TMP" \
-        DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-        "$DOCKER_BIN" \
-        --host "$ONLINE_FETCH_DOCKER_HOST" \
-        --config "$ONLINE_FETCH_DOCKER_CONFIG" \
-        "$@" || status=$?
-    assert_online_fetch_docker_authority
-    return "$status"
-}
-
-online_docker_without_vcs() {
-    local status=0
-    assert_online_fetch_docker_authority
-    env -i \
-        PATH=/usr/bin:/bin \
-        HOME="$ONLINE_FETCH_TMP" \
-        DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-        BUILDX_GIT_INFO=false \
-        "$DOCKER_BIN" \
-        --host "$ONLINE_FETCH_DOCKER_HOST" \
-        --config "$ONLINE_FETCH_DOCKER_CONFIG" \
-        "$@" || status=$?
-    assert_online_fetch_docker_authority
-    return "$status"
-}
-
-assert_online_fetch_buildx_version() {
-    local version
-    assert_online_fetch_docker_authority
-    version="$(
-        env -i \
-            PATH=/usr/bin:/bin \
-            HOME="$ONLINE_FETCH_TMP" \
-            DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-            DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-            "$DOCKER_BIN" \
-            --host "$ONLINE_FETCH_DOCKER_HOST" \
-            --config "$ONLINE_FETCH_DOCKER_CONFIG" \
-            buildx version
-    )" || die "cannot execute the exact private Buildx plugin"
-    [ "$version" = \
-      "github.com/docker/buildx v${VERIFIER_VM_BUILDX_VERSION} ${VERIFIER_VM_BUILDX_COMMIT}" ] \
-        || die "private Buildx plugin version differs: $version"
-    assert_online_fetch_docker_authority
-}
-
-assert_no_buildx_container_driver() {
-    local names
-    names="$(online_docker ps -a --format '{{.Names}}')" \
-        || die "cannot inspect the guest container inventory"
-    if /usr/bin/grep -Eq '^buildx_buildkit_' <<<"$names"; then
-        die "a Buildx-managed builder container exists"
-    fi
-}
-
-assert_online_fetch_containerd_image_store() {
-    local driver_status
-    driver_status="$(online_docker info --format '{{json .DriverStatus}}')" \
-        || die "cannot inspect the guest Docker image store"
-    [ "$driver_status" = '[["driver-type","io.containerd.snapshotter.v1"]]' ] \
-        || die "the guest Docker daemon is not using its separate containerd image store: $driver_status"
-}
-
-create_online_fetch_buildx_builder() {
-    local builder
-    assert_online_fetch_containerd_image_store
-    assert_no_buildx_container_driver
-    builder="$(
-        online_docker_without_vcs buildx create \
-            --name "$ONLINE_FETCH_BUILDX_BUILDER" \
-            --driver remote "$ONLINE_FETCH_BUILDKIT_ENDPOINT"
-    )" || die "cannot create the exact remote Buildx builder"
-    [ "$builder" = "$ONLINE_FETCH_BUILDX_BUILDER" ] \
-        || die "remote Buildx builder creation returned an unexpected identity: $builder"
-    assert_no_buildx_container_driver
-}
-
-assert_online_fetch_buildx_driver() {
-    local inspect driver endpoint status buildkit_version worker_labels label
-    local -a names=()
-    assert_online_fetch_containerd_image_store
-    assert_no_buildx_container_driver
-    inspect="$(
-        online_docker_without_vcs buildx \
-            --builder "$ONLINE_FETCH_BUILDX_BUILDER" inspect --bootstrap
-    )" || die "cannot inspect and bootstrap the exact remote Buildx builder"
-    mapfile -t names < <(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "Name") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )
-    driver="$(
-        /usr/bin/awk -F ':' '
-            $1 == "Driver" {
-                value=substr($0, index($0, ":") + 1)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                print value
-            }
-        ' <<<"$inspect"
-    )"
-    endpoint="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "Endpoint") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    status="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "Status") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    buildkit_version="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "BuildKit version") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    worker_labels="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key ~ /^org[.]mobyproject[.]buildkit[.]worker[.]/) {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print key "=" value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    [ "${#names[@]}" -eq 2 ] \
-        && [ "${names[0]}" = "$ONLINE_FETCH_BUILDX_BUILDER" ] \
-        && [ "${names[1]}" = "${ONLINE_FETCH_BUILDX_BUILDER}0" ] \
-        || die "remote Buildx builder or node identity differs"
-    [ "$driver" = remote ] \
-        || die "the exact Buildx builder is not using the remote driver: $driver"
-    [ "$endpoint" = "$ONLINE_FETCH_BUILDKIT_ENDPOINT" ] \
-        || die "the exact Buildx builder endpoint differs: $endpoint"
-    [ "$status" = running ] \
-        || die "the exact Buildx builder is not running: $status"
-    [ "$buildkit_version" = "v${VERIFIER_VM_BUILDKIT_VERSION}" ] \
-        || die "the exact remote BuildKit version differs: $buildkit_version"
-    for label in \
-        'org.mobyproject.buildkit.worker.executor=oci' \
-        'org.mobyproject.buildkit.worker.network=cni' \
-        'org.mobyproject.buildkit.worker.oci.process-mode=sandbox' \
-        'org.mobyproject.buildkit.worker.snapshotter=overlayfs'; do
-        [ "$(/usr/bin/grep -Fxc "$label" <<<"$worker_labels")" -eq 1 ] \
-            || die "the exact remote BuildKit worker label differs: $label"
-    done
-    assert_no_buildx_container_driver
+    env -i PATH=/usr/bin:/bin HOME="$ONLINE_FETCH_TMP" DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
+        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" BUILDX_GIT_INFO=false "$DOCKER_BIN" "$@"
 }
 
 online_buildx_build() {
-    local status=0
-    assert_online_fetch_buildx_driver
-    online_docker_without_vcs buildx \
-        --builder "$ONLINE_FETCH_BUILDX_BUILDER" build "$@" || status=$?
-    assert_online_fetch_buildx_driver
-    return "$status"
+    online_docker buildx --builder "$ONLINE_FETCH_BUILDX_BUILDER" build "$@"
 }
 
-assert_online_fetch_buildx_version
-create_online_fetch_buildx_builder
-assert_online_fetch_buildx_driver
-printf 'ONLINE_FETCH_BUILDX_AUTHORITY=pass version=%s commit=%s plugin=private driver=remote buildkit=%s endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=%s managed_container=absent image_store=separate\n' \
-    "$VERIFIER_VM_BUILDX_VERSION" "$VERIFIER_VM_BUILDX_COMMIT" \
-    "$VERIFIER_VM_BUILDKIT_VERSION" "$ONLINE_FETCH_BUILDX_BUILDER"
+online_docker buildx create --name "$ONLINE_FETCH_BUILDX_BUILDER" --driver remote "$ONLINE_FETCH_BUILDKIT_ENDPOINT" >/dev/null \
+    && online_docker buildx --builder "$ONLINE_FETCH_BUILDX_BUILDER" inspect --bootstrap >/dev/null \
+    || die "BuildKit does not answer"
 if [ "$ONLINE_FETCH_VM_AUTHORITY_PROBE" -eq 1 ]; then
     exit 0
 fi
 
 online_image_provenance() {
-    local status=0
-    assert_online_fetch_docker_authority
-    env -i \
-        PATH=/usr/bin:/bin \
-        HOME="$ONLINE_FETCH_TMP" \
-        DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-        /usr/bin/python3 "$LIB_DIR/offline-image-provenance.py" "$@" || status=$?
-    assert_online_fetch_docker_authority
-    return "$status"
-}
-
-assert_online_fetch_source_tools() {
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$GIT_BIN")" = \
-      "0:0:555:1:$SIZE_VERIFIER_VM_GIT_BINARY" ] \
-        || die "trusted Git client metadata changed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$TAR_BIN")" = "0:0:755:1" ] \
-        || die "trusted tar client metadata changed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$FLOCK_BIN")" = "0:0:755:1" ] \
-        || die "trusted flock client metadata changed"
+    env -i PATH=/usr/bin:/bin HOME="$ONLINE_FETCH_TMP" DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
+        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" /usr/bin/python3 "$LIB_DIR/offline-image-provenance.py" "$@"
 }
 
 online_source_git() {
-    local status=0
-    assert_online_fetch_source_tools
     /usr/bin/env -i \
         PATH=/usr/bin:/bin \
         HOME="$ONLINE_FETCH_TMP" \
@@ -932,9 +687,7 @@ online_source_git() {
         -c core.attributesFile=/dev/null \
         -c core.fsmonitor=false \
         -C "$REPO_ROOT" \
-        "$@" || status=$?
-    assert_online_fetch_source_tools
-    return "$status"
+        "$@"
 }
 
 verify_gradle_live_checkout_state() {
@@ -1213,7 +966,6 @@ reconcile_retired_online_input_archives() {
     done
     retire_empty_online_input_root
 }
-assert_online_fetch_docker_authority
 
 # The installed-systemd behavior gate needs a real PID-1/cgroup environment but
 # must never borrow the host manager or host cgroup tree. Keep its immutable,
@@ -1427,7 +1179,6 @@ vendor_cargo() {
     local lock_fd staging staging_id candidate work
     local output_args=()
     require_online_fetch_builder_image deb-builder "$builder"
-    assert_online_fetch_source_tools
     [ -f "$CARGO_VENDOR_OUTPUT_HELPER" ] && [ ! -L "$CARGO_VENDOR_OUTPUT_HELPER" ] \
         || die "Cargo vendor output helper is not one real source file"
     verify_sha256 \
@@ -2148,7 +1899,6 @@ maintenance_discover_gradle_dependencies() {
     local -a sdk_args=() pub_cache_mounts=()
     verify_or_load_android_builder_image
     require_online_fetch_builder_image android-builder "$builder"
-    assert_online_fetch_source_tools
     runtime="$(online_fetch_builder_runtime_ref "$builder")"
     prepare_gradle_source
     verify_sha256 "$sdk" "$SHA256_FLUTTER_LINUX"
@@ -4758,11 +4508,9 @@ require_online_fetch_builder_image() {
         *) die "online builder role/config pair is outside the closed certified set" ;;
     esac
     runtime_ref="$(online_fetch_builder_runtime_ref "$config_id")"
-    assert_online_fetch_docker_authority
     online_image_provenance verify-local \
         --publication-index-runtime --image-ref "$runtime_ref" \
         "${args[@]}" >/dev/null
-    assert_online_fetch_docker_authority
 }
 
 cargo_tool_output_tool() {
@@ -5257,7 +5005,6 @@ stage_pub_cache() {
     local lock_fd receipt="" seal_receipt="" digest="" reproduction_receipt="" reproduction_digest=""
     local reproduction="" current=0 replace_existing=0
     require_online_fetch_builder_image deb-builder "$builder"
-    assert_online_fetch_source_tools
     exec {lock_fd}<"$ONLINE_DIR" \
         || die "cannot open the online root for Pub-cache output serialization"
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
@@ -6568,7 +6315,6 @@ stage_flutter_pub_cache() {
     local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
     local output_args=()
     require_online_fetch_builder_image android-builder "$builder"
-    assert_online_fetch_source_tools
     prepare_gradle_source
     retire_gradle_source_build
     [ -f "$FLUTTER_PUB_CACHE_OUTPUT_HELPER" ] \

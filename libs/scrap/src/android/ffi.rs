@@ -15,9 +15,7 @@ use std::convert::TryFrom;
 use std::io;
 use std::os::raw::c_void;
 use std::sync::{Mutex, RwLock};
-use std::time::Duration;
 
-use super::frame_raw::FrameRaw;
 use super::frame_raw_generation::{
     read_video_frame, GenerationOwnedScreenSize, GenerationOwnedVideoFrame,
 };
@@ -31,16 +29,14 @@ lazy_static! {
     static ref VIDEO_RAW: Mutex<GenerationOwnedVideoFrame> = Default::default();
     static ref SCREEN_SIZE: Mutex<GenerationOwnedScreenSize> =
         Mutex::new(GenerationOwnedScreenSize::default());
-    static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
+    static ref AUDIO_COORDINATOR: RwLock<Option<GlobalRef>> = RwLock::new(None); // Opens the audio recorders
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref CLIPBOARDS_HOST: Mutex<Option<MultiClipboards>> = Mutex::new(None);
 }
 
-const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_ANDROID_VIDEO_RAW_BYTES: usize = 64 * 1024 * 1024;
-const MAX_ANDROID_AUDIO_RAW_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ANDROID_CLIPBOARD_PROTO_BYTES: usize = 64 * 1024 * 1024;
 /// Local references that the frame of one Java call reserves. A call may create more.
 const JAVA_CALL_LOCAL_REFERENCES: i32 = 16;
@@ -86,8 +82,104 @@ pub fn current_screen_size() -> Option<(u16, u16, u16)> {
     SCREEN_SIZE.lock().ok()?.current()
 }
 
-pub fn get_audio_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
-    AUDIO_RAW.lock().ok()?.take(dst, last)
+/// What an audio recorder of Android records, and for whom.
+#[derive(Clone, Copy, Debug)]
+pub enum AudioSource {
+    /// What the phone plays, while its screen is shared.
+    SystemSound,
+    /// The microphone, for the peers whose call this phone accepted.
+    AcceptedCalls,
+    /// The microphone, for the peers that this phone called.
+    OwnCalls,
+}
+
+impl AudioSource {
+    fn opener(self) -> &'static str {
+        match self {
+            Self::SystemSound => "rustOpenSystemSound",
+            Self::AcceptedCalls => "rustOpenMicrophoneForAcceptedCalls",
+            Self::OwnCalls => "rustOpenMicrophoneForOwnCalls",
+        }
+    }
+}
+
+/// An audio recorder of Android, which records from its creation until it is dropped. Only its owner
+/// reads it, so its sound reaches no other recording.
+pub struct AudioRecording {
+    // Its own handle: a read waits for sound, and must not hold the lock of `JVM` for that long.
+    jvm: JavaVM,
+    recorder: GlobalRef,
+}
+
+impl AudioRecording {
+    /// Returns `None` while the Android side does not allow this recording: it does not share the
+    /// screen, does not know the call or may not use the microphone.
+    pub fn open(source: AudioSource) -> JniResult<Option<Self>> {
+        let jvm = match JVM.read().unwrap().as_ref() {
+            Some(jvm) => unsafe { JavaVM::from_raw(jvm.get_java_vm_pointer()) }?,
+            None => return Ok(None),
+        };
+        let Some(coordinator) = AUDIO_COORDINATOR.read().unwrap().clone() else {
+            return Ok(None);
+        };
+        let recorder = call_java(
+            &mut jvm.attach_current_thread_as_daemon()?,
+            source.opener(),
+            |env| -> JniResult<Option<GlobalRef>> {
+                let recorder = env
+                    .call_method(
+                        &coordinator,
+                        source.opener(),
+                        "()Lcom/carriez/flutter_hbb/AudioRecordHandle;",
+                        &[],
+                    )?
+                    .l()?;
+                if recorder.is_null() {
+                    return Ok(None);
+                }
+                env.new_global_ref(recorder).map(Some)
+            },
+        )?;
+        Ok(recorder.map(|recorder| Self { jvm, recorder }))
+    }
+
+    /// Waits until `buffer` is full. Returns false when the Android side has stopped the recorder.
+    pub fn read(&mut self, buffer: &mut [u8]) -> JniResult<bool> {
+        let (data, len) = (buffer.as_mut_ptr(), buffer.len());
+        let read = call_java(
+            &mut self.jvm.attach_current_thread_as_daemon()?,
+            "rustRead",
+            |env| -> JniResult<jint> {
+                // Java writes to this memory during the call only, and `buffer` is borrowed that long.
+                let buffer = unsafe { env.new_direct_byte_buffer(data, len) }?;
+                env.call_method(
+                    &self.recorder,
+                    "rustRead",
+                    "(Ljava/nio/ByteBuffer;)I",
+                    &[JValue::Object(&JObject::from(buffer))],
+                )?
+                .i()
+            },
+        )?;
+        Ok(usize::try_from(read).ok() == Some(len))
+    }
+}
+
+impl Drop for AudioRecording {
+    fn drop(&mut self) {
+        let closed = self
+            .jvm
+            .attach_current_thread_as_daemon()
+            .and_then(|mut env| {
+                call_java(&mut env, "rustClose", |env| -> JniResult<()> {
+                    env.call_method(&self.recorder, "rustClose", "()V", &[])?
+                        .v()
+                })
+            });
+        if let Err(error) = closed {
+            log::error!("could not close an Android audio recorder: {error}");
+        }
+    }
 }
 
 pub fn take_host_clipboards() -> Option<MultiClipboards> {
@@ -172,24 +264,6 @@ pub extern "system" fn Java_ffi_FFI_onVideoFrameUpdate(
     }
 }
 
-#[no_mangle]
-pub extern "system" fn Java_ffi_FFI_onAudioFrameUpdate(
-    env: JNIEnv,
-    _class: JClass,
-    buffer: JObject,
-) {
-    let jb = JByteBuffer::from(buffer);
-    if let Ok(data) = env.get_direct_buffer_address(&jb) {
-        if let Ok(len) = env.get_direct_buffer_capacity(&jb) {
-            AUDIO_RAW.lock().unwrap().update_from_jni_buffer(
-                data,
-                len,
-                MAX_ANDROID_AUDIO_RAW_BYTES,
-            );
-        }
-    }
-}
-
 /// Reads the clip that Kotlin serialized into `buffer`.
 pub fn parse_clipboards(env: &JNIEnv, buffer: &JByteBuffer) -> Option<MultiClipboards> {
     let (Ok(data), Ok(len)) = (
@@ -269,12 +343,25 @@ pub extern "system" fn Java_ffi_FFI_updateScreenInfo(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_ffi_FFI_setAudioFrameRawEnable(
-    _env: JNIEnv,
+pub extern "system" fn Java_ffi_FFI_setAudioCoordinator(
+    env: JNIEnv,
     _class: JClass,
-    value: jboolean,
-) {
-    AUDIO_RAW.lock().unwrap().set_enable(value.eq(&1));
+    coordinator: JObject,
+) -> jboolean {
+    let retained = env
+        .get_java_vm()
+        .and_then(|jvm| Ok((jvm, env.new_global_ref(coordinator)?)));
+    match retained {
+        Ok((jvm, coordinator)) => {
+            JVM.write().unwrap().get_or_insert(jvm);
+            *AUDIO_COORDINATOR.write().unwrap() = Some(coordinator);
+            jboolean::from(true)
+        }
+        Err(error) => {
+            log::error!("failed to retain the Android audio coordinator: {error}");
+            jboolean::from(false)
+        }
+    }
 }
 
 #[no_mangle]

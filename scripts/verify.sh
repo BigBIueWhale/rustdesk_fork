@@ -10465,11 +10465,10 @@ grep -qE 'enum KeepScreenOn|KeepScreenOn\.(never|serviceOn)' "$sp" && r_d7a="$r_
 grep -qF "title: 'Keep screen on'" "$sp" && r_d7a="$r_d7a keep-screen-on-radio-present"
 ms=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt
 af=libs/scrap/src/android/ffi.rs
-afr=libs/scrap/src/android/frame_raw.rs
 grep -qE 'return START_NOT_STICKY' "$ms" || r_d7a="$r_d7a onStartCommand-not-START_NOT_STICKY"
 grep -qE 'return START_STICKY|START_REDELIVER_INTENT' "$ms" && r_d7a="$r_d7a sticky-restart-present"
 grep -qE 'val useVP9|startVP9VideoRecorder|createMediaCodec|MIMETYPE_VIDEO_VP9' "$ms" && r_d7a="$r_d7a vp9-encoder-present"
-grep -qF 'AtomicPtr' "$af" "$afr" && r_d7a="$r_d7a android-raw-media-retains-pointer"
+grep -qF 'AtomicPtr' "$af" && r_d7a="$r_d7a android-raw-media-retains-pointer"
 if [ -n "$r_d7a" ]; then
   echo "  FAIL R-D7a: keep-screen-on / onStartCommand / useVP9-encoder / Android raw-media pointer not conformant:$r_d7a"; rc=1
 else
@@ -13337,7 +13336,6 @@ grep -qF 'pub fn retire_main_service_generation<ConfirmInactive>(' "$r_s14_ffi_r
 grep -qF '!current.generation.can_finalize(generation)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing service-retirement-not-generation-bound"
 grep -qF 'external fun onVideoFrameUpdate(generation: Long, buf: ByteBuffer)' "$r_s14_ffi_kt" || r_s14_missing="$r_s14_missing video-frame-not-generation-bound"
 grep -qF 'external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean' "$r_s14_ffi_kt" || r_s14_missing="$r_s14_missing raw-video-enable-not-generation-bound"
-grep -qF 'external fun setAudioFrameRawEnable(value: Boolean)' "$r_s14_ffi_kt" || r_s14_missing="$r_s14_missing typed-raw-audio-enable-missing"
 grep -qF 'val captureGeneration = nativeServerGeneration' <<<"$capture_callback_block" || r_s14_missing="$r_s14_missing capture-callback-generation-not-snapshotted"
 grep -qF 'synchronized(this@MainService)' <<<"$capture_callback_block" || r_s14_missing="$r_s14_missing capture-callback-not-linearized-with-teardown"
 grep -qF 'nativeServerGeneration != captureGeneration' <<<"$capture_callback_block" || r_s14_missing="$r_s14_missing capture-callback-generation-not-revalidated"

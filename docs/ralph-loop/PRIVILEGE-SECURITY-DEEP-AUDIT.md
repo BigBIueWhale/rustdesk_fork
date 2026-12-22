@@ -155352,3 +155352,37 @@ of this slice has been compiled.
 The FUSE test first failed because its generated package resolved `protobuf` from the registry, while
 the product has used `libs/protobuf` since `087f5e99`. It and the control-egress harness now apply the
 same patch as the root manifest. The FUSE test passes with it; the control-egress run is still open.
+
+### Viewer at rest, first part: the log and the saved hosts
+
+Source reasoning over the at-rest audit of `66f51e9e` (findings 3, 4 and 13); nothing compiled or run.
+
+**Log.** `flexi_logger` 0.28 formats a record into one buffer per thread and never shrinks it, and
+rotation counts files, not bytes. The Debug output of rust-protobuf builds its whole text before it
+writes any of it, so a cap in the logger alone would leave the memory spike. Hence both: every call
+that printed a message of the other side now names its fields, and `format_record` stops formatting at
+16 KiB. The peer messages were the file list, `SupportedEncoding` (twice), `PeerInfo` and `AudioFormat`
+on the viewer, `OptionMessage` on the host, and `SupportedDecoding` in `libs/scrap`. The option message
+is destructured without `..`, so a new option must be named. Because the logger escapes control and
+direction characters in every record, no call site can be used to forge a line. A search over all 275
+non-test files found no other peer message printed with `{:?}`. Debug builds, and iOS, write to stderr
+through `env_logger` and are not bounded.
+
+**Saved hosts.** `PeerConfig::load` answered any failure with defaults. Its type now forces each caller
+to handle the failure. `HostSettingsError` carries the path; `classify_connection_error` recognises it
+by type, because its text contains a path and must not be matched. It is shown without automatic
+retry. The check runs before the dial and again at each attempt, so a repaired file works without a new
+window. The defaults (`_default`) are read again for every load: a cached value may be the product's
+own default from an earlier failure. The controlled side needs no such change, because its security
+options are pinned at compile time; an unreadable option file can still lose the idle-disconnect
+choice.
+
+Whole-config writers are gone: `save_config` replaced the session's settings with the file, so toggling
+any option also imported a view-only change that another window had saved, without telling the host.
+
+**Credential.** `decrypt_vec_or_original` returns undecryptable input unchanged. The ciphertext then
+went into CPace, and each attempt cost a guess at the host's limiter. It is now kept apart from the
+usable credential and written back unchanged, because the cause may be temporary.
+
+Tests, unrun: `log_text::tests` (3), `config::host_settings_tests` (3), one in `peer_text::tests`, two in
+`client::tests`.

@@ -17588,6 +17588,28 @@ installed file copy in both directions with a hostile peer on each; the `src/ser
 in the audit entry.
 Following the host's current display and the terminal-tab limit are separate work.
 
+### R-S15/R-S16 — a viewer's log and saved hosts at rest
+
+**FIRST PART CORRECTED IN SOURCE; NOT COMPILED OR RUN; REVIEW AND ALL EVIDENCE OPEN. DO NOT RELEASE FOR
+WINDOWS BEFORE THE ACL REPAIR BELOW.**
+
+- *Log.* A keyed peer could fill the disk, on both sides: `{:?}` of a protobuf message prints unknown
+  fields byte by byte, up to 160 MiB for one frame, and a line break forged records. Records now name
+  the fields of a peer's message, and one value the peer chose takes at most 256 escaped bytes
+  (`libs/hbb_common/src/log_text.rs`). The file logger writes every record as one escaped line of at
+  most 16 KiB, so the rotation keeps a log directory below about 130 MiB. A peer can still make the
+  log turn over and so push out older records.
+- *Saved hosts.* If the settings of a host or the user's defaults cannot be read, the connection is
+  refused with an error that names the file, and no writer replaces the file. Before, view-only and
+  clipboard-off were lost without a word. A toggle changes only its own field.
+- *Saved credential.* One that this computer cannot decrypt counts as missing, and the prompt says why.
+  It stays in the file until it is replaced or forgotten. The menu still offers to forget it.
+
+Open, in this order: the repair of older or copied profile files on Windows, which today lack the
+exact ACL and are therefore refused, now with an error for each such host; private modes for logs and
+level `info` in releases; the repair of a credential file with too wide a mode; evidence on every
+platform.
+
 ### R-S11c-4 — transfer the rest of a folder when the destination refuses some names
 
 **OPEN; NOT STARTED; FOLLOWS THE RECEIVE-LAYOUT LANE.**

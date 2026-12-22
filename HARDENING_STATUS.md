@@ -12411,10 +12411,10 @@ sandbox implementation and checker-repair history remain in Git.
   `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
   had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
   tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
-  source. `--control-egress-tests` passes its 94 tests at `8aaa863b`; the other three have not run since.
-  `run-fuse-response-tests.py` has the same protobuf fault, so
-  `--fusermount-process-tests` fails after its first 18 tests; the fix is in lane native-rebuild, where all
-  43 tests pass (`f7ad0626`), and lands with it. Most of these tests can be ordinary crate
+  source. `--control-egress-tests` passed its 94 tests at `8aaa863b`. `a19162ea` then let the host
+  end a controlled tunnel, which broke the program again; it is repaired and has not run since. Neither
+  have the other three. `run-fuse-response-tests.py` had the same protobuf fault; `200a56f0` corrects it, and
+  `--fusermount-process-tests` passes its 44 tests there. Most of these tests can be ordinary crate
   tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
   `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
   test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or

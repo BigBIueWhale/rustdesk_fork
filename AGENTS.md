@@ -85,7 +85,7 @@
 ### RAM admission
 
 * RAM is the scarcest resource on this machine. RAM-heavy means any build, a `cargo check` of the main crate, a VM, an emulator, or a container likely to use more than about 2 GB.
-* The VM launchers queue by themselves, across all lanes. At most two of their runs overlap, and only when the memory for both is there with 6 GiB to spare. `bash scripts/smoke-verifier-vm-authority.sh --queue` shows the queue. Never hold `/media/user/EDK8/rustdesk_fork/locks/heavy.lock` around a launcher, and never take it just to wait for a turn.
+* The VM launchers queue by themselves, across all lanes. At most four of their runs overlap, and only when the memory for all of them is there with 6 GiB to spare. `bash scripts/smoke-verifier-vm-authority.sh --queue` shows the queue. Never hold `/media/user/EDK8/rustdesk_fork/locks/heavy.lock` around a launcher, and never take it just to wait for a turn.
 * Run any other RAM-heavy job alone: hold an exclusive `flock` on that lock for the whole job, including its cleanup. It waits for the active runs and keeps new ones out. Check `free -g` after taking the lock and before starting; if headroom is short, release the lock and wait.
 * Give every container an explicit `--memory` limit, and every VM a fixed memory size.
 * Prefer the narrowest compile that settles the question.

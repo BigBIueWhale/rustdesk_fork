@@ -123,8 +123,8 @@ directions.
   power cut)
 - An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
   opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
-  nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
-  published `hardened.5`; GDM only read)
+  nobody is served until then, as before. The window, the log and the update say so. (used with the published
+  `hardened.5` on Debian 12 with LightDM, and on Ubuntu 24.04 with GDM and GNOME on Wayland, with two accounts)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -491,7 +491,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
-  GNOME 48 on Debian 13 in a virtual machine)
+  GNOME 48 on Debian 13, and most of it with GNOME 46 on Ubuntu 24.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
@@ -510,7 +510,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
+- Wayland, not tried yet: GNOME 50, KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
 - A viewer on GNOME with Wayland: at the first connection of all, GNOME asks whether RustDesk may have the shortcuts of the desktop, in front of
   RustDesk's question for the password. What is typed then goes to GNOME. It remembers the answer.

@@ -863,6 +863,8 @@ impl FramedStream {
     ///
     /// Drain acknowledgement has a deadline. Failure closes admission and initiates cancellation;
     /// the exact writer remains owned until joined. Normal traffic reserves capacity without waiting.
+    ///
+    /// If the session can move, this ends it: the peer takes the end of the connection alone for an outage.
     pub async fn flush_writer(&mut self) -> ResultType<()> {
         if self.poison {
             self.poison_and_retire_writer().await;

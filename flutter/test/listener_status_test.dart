@@ -27,7 +27,8 @@ class _Binding implements RustdeskImpl {
 
   @override
   String translate({required String name, required String locale, dynamic hint}) =>
-      name;
+      // Like the real one: what stands between the braces is put in.
+      name.replaceFirstMapped(RegExp(r'\{(.*?)\}'), (match) => match[1]!);
 
   @override
   bool isIncomingOnly({dynamic hint}) => false;
@@ -114,6 +115,7 @@ void main() {
       'Reachable on port 21118. Port 443 does not open.',
       true
     ),
+    ('true', '', 'Reachable', true),
     (
       'port-in-use',
       '{"ports":[443],"open":[]}',

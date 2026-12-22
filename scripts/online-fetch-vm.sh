@@ -33,35 +33,18 @@ case "$#:${1:-}" in
     1:--maintenance-stage-flutter-engine-sources|\
     1:--fixed-archives|\
     1:--rust-test-inputs|1:--flutter-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--vcpkg-distfiles|1:--wix-nuget-packages|1:--windows-check-inputs|1:--windows-golden-inputs|1:--next-rust|1:--windows-evaluation-media|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|\
-    1:--maintenance-build-deb-builder-bootstrap-candidate|\
     1:--maintenance-acquire-verifier-media-kernel|\
-    1:--maintenance-build-android-builder-bootstrap-candidate|\
-    1:--maintenance-build-win-helper-bootstrap-candidate|\
-    1:--maintenance-promote-deb-builder-bootstrap-candidate|\
-    1:--maintenance-promote-android-builder-bootstrap-candidate|\
-    1:--maintenance-promote-win-helper-bootstrap-candidate|\
-    1:--maintenance-build-deb-builder-certified-candidate|\
-    1:--maintenance-promote-deb-builder-certified-candidate|\
-    1:--maintenance-build-android-builder-certified-candidate|\
-    1:--maintenance-promote-android-builder-certified-candidate|\
-    1:--maintenance-build-win-helper-certified-candidate|\
-    1:--maintenance-promote-win-helper-certified-candidate|\
-    1:--maintenance-discover-devcheck-image|1:--maintenance-stage-pa-runtime-candidate|\
-    1:--maintenance-stage-polkit-runtime-candidate|1:--maintenance-stage-polkit-agent-candidate|1:--maintenance-stage-ledger-tokenizer|\
-    1:--maintenance-stage-debian-runtime-candidate|1:--maintenance-stage-heaptrack-candidate|\
-    1:--maintenance-stage-xrandr-runtime-candidate|1:--maintenance-stage-window-manager-candidate|\
-    1:--maintenance-build-devcheck-image-candidate|\
-    1:--maintenance-promote-devcheck-image-candidate|\
-    1:--maintenance-build-apple-check-image-candidate|\
-    1:--maintenance-promote-apple-check-image-candidate|\
+    1:--maintenance-stage-pa-runtime-candidate|\
+    1:--maintenance-stage-polkit-runtime-candidate|\
+    1:--build-deb-builder-image|1:--build-android-builder-image|\
+    1:--build-devcheck-image|1:--build-apple-check-image|\
     1:--devcheck-image|1:--apple-check-image|\
-    1:--maintenance-print-online-closure|1:--maintenance-print-cargo-vendor-candidate|\
-    1:--maintenance-write-online-closure|\
-    1:--verify-offline-inputs|1:--debian-systemd-smoke-image)
+    1:--maintenance-print-cargo-vendor-candidate|\
+    1:--debian-systemd-smoke-image)
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-cargo-vendor-candidate|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac
@@ -69,7 +52,6 @@ readonly REQUEST MODE
 
 readonly INPUT_ROOT="$PROJECT_STORAGE/.harness-state/verifier-vm"
 readonly RUN_ROOT="$INPUT_ROOT/online-fetch-runs"
-readonly RECEIPT_ROOT="$INPUT_ROOT/online-fetch-receipts"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
 readonly BASE="$INPUT_ROOT/$IMAGE_NAME"
 readonly DOCKER_BUNDLE="$INPUT_ROOT/docker-${VERIFIER_VM_DOCKER_VERSION}.tgz"
@@ -88,7 +70,6 @@ readonly CLEANUP_HELPER="$SCRIPT_DIR/verify-private-tree-closure.py"
 readonly RUN_SOCKETS="$SCRIPT_DIR/vm-run-sockets.py"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly SERIAL_LIMIT=16777216
-readonly SUCCESS_RECEIPT_LIMIT=65536
 ONLINE_GROWTH_GIB=0
 if [ "$MODE" = authority-smoke ]; then
     readonly VM_TIMEOUT_SECONDS=180
@@ -99,7 +80,7 @@ elif [ "$REQUEST" = --flutter-peer-archives ] \
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --fixed-archives ] || [ "$REQUEST" = --vcpkg-distfiles ] \
+elif [ "$REQUEST" = --fixed-archives ] || [ "$REQUEST" = --vcpkg-distfiles ] || [ "$REQUEST" = --wix-nuget-packages ] \
      || [ "$REQUEST" = --maintenance-stage-android-emulator-inputs ]; then
     readonly VM_TIMEOUT_SECONDS=1800
     readonly OVERLAY_SIZE=8G
@@ -108,13 +89,7 @@ elif [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --maintenance-stage-polkit-runtime-candidate ] \
-     || [ "$REQUEST" = --maintenance-stage-debian-runtime-candidate ] \
-     || [ "$REQUEST" = --maintenance-stage-heaptrack-candidate ] \
-     || [ "$REQUEST" = --maintenance-stage-polkit-agent-candidate ] \
-     || [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ] \
-     || [ "$REQUEST" = --maintenance-stage-xrandr-runtime-candidate ] \
-     || [ "$REQUEST" = --maintenance-stage-window-manager-candidate ]; then
+elif [ "$REQUEST" = --maintenance-stage-polkit-runtime-candidate ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
@@ -124,12 +99,24 @@ elif [ "$REQUEST" = --flutter-inputs ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=8192
     ONLINE_GROWTH_GIB=6
+elif [ "$REQUEST" = __full__ ] || [ "$REQUEST" = --android-build-inputs ]; then
+    # The same, and the two images with the compilers are unpacked on the guest's disk.
+    readonly VM_TIMEOUT_SECONDS=14400
+    readonly OVERLAY_SIZE=24G
+    readonly VM_MEMORY=8192
+    ONLINE_GROWTH_GIB=10
 elif [ "$REQUEST" = --rust-test-inputs ]; then
     # Cargo's downloads and the toolchain are on the guest's disk, about 4 GiB.
     readonly VM_TIMEOUT_SECONDS=7200
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=4096
     ONLINE_GROWTH_GIB=3
+elif [[ "$REQUEST" =~ ^--(build-.*|devcheck|apple-check)-image$ ]]; then
+    # An installation of packages, unpacked and stored once more; the largest archive has 1 GB.
+    readonly VM_TIMEOUT_SECONDS=3600
+    readonly OVERLAY_SIZE=16G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=1
 elif [ "$REQUEST" = --next-rust ]; then
     readonly VM_TIMEOUT_SECONDS=1800
     readonly OVERLAY_SIZE=8G
@@ -163,13 +150,6 @@ else
     readonly VM_TIMEOUT_SECONDS=43200
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
-    if [ "$REQUEST" = __full__ ]; then
-        # All inputs together stay below 26 GiB. Count what is not there yet.
-        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$PROJECT_STORAGE/online/inputs" | /usr/bin/awk '{ print $1 }')"
-        [[ "$online_present_gib" =~ ^[0-9]+$ ]] \
-            || { echo 'online-fetch VM: cannot measure online/inputs' >&2; exit 1; }
-        ONLINE_GROWTH_GIB=$((online_present_gib < 25 ? 26 - online_present_gib : 1))
-    fi
 fi
 readonly ONLINE_GROWTH_GIB
 
@@ -193,10 +173,6 @@ CACHE_FD=
 SYSTEMD_FD=
 RESULT_FD=
 RUN_COMPLETE=0
-RECEIPT_ROOT_ID=
-SUCCESS_RECEIPT_TMP=
-SUCCESS_RECEIPT_TMP_ID=
-SUCCESS_RECEIPT_FINAL=
 VM_ELAPSED_SECONDS=
 
 fail() {
@@ -240,11 +216,11 @@ reserve_verifier_run() {
         || fail 'another verifier run is active or reserving'
     for entry in "/proc/$$/fd/$parent_descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     allocated=$(/usr/bin/mktemp -d "/proc/$$/fd/$descriptor/run.XXXXXXXXXX") \
         || fail 'cannot create the private acquisition-VM run'
@@ -430,134 +406,8 @@ start_virtiofsd() {
         || fail "$authority virtiofsd Landlock enforcement receipt differs"
 }
 
-remove_success_receipt_temporary() {
-    if [ -n "$SUCCESS_RECEIPT_TMP" ] \
-       && { [ -e "$SUCCESS_RECEIPT_TMP" ] || [ -L "$SUCCESS_RECEIPT_TMP" ]; }; then
-        [ -f "$SUCCESS_RECEIPT_TMP" ] && [ ! -L "$SUCCESS_RECEIPT_TMP" ] \
-            && [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP" 2>/dev/null)" \
-                 = "$SUCCESS_RECEIPT_TMP_ID" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$SUCCESS_RECEIPT_TMP" 2>/dev/null)" \
-                 = "$HOST_UID:$HOST_GID:1" ] \
-            || return 1
-        /usr/bin/rm --force -- "$SUCCESS_RECEIPT_TMP" || return 1
-    fi
-    SUCCESS_RECEIPT_TMP=
-    SUCCESS_RECEIPT_TMP_ID=
-}
-
-prepare_success_receipt() {
-    [ "$#" -eq 1 ] || return 1
-    local elapsed_seconds=$1 run_name listener_sha listener_bytes
-    local serial_sha serial_bytes capture_sha capture_bytes
-    local stdout_sha stdout_bytes stderr_sha stderr_bytes capture_line
-    local guest_line entry_line buildx_line runtime_line outer_line
-    run_name=${RUN##*/}
-    [[ "$run_name" =~ ^run\.[A-Za-z0-9]{10}$ ]] || return 1
-    [ -d "$RECEIPT_ROOT" ] && [ ! -L "$RECEIPT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$RECEIPT_ROOT")" = "$RECEIPT_ROOT_ID" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$RECEIPT_ROOT")" \
-             = "$HOST_UID:$HOST_GID:700" ] \
-        || return 1
-    SUCCESS_RECEIPT_FINAL="$RECEIPT_ROOT/$run_name.receipt"
-    [ ! -e "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-        || return 1
-    SUCCESS_RECEIPT_TMP="$(/usr/bin/mktemp "$RECEIPT_ROOT/.receipt.XXXXXXXXXX")" \
-        || return 1
-    SUCCESS_RECEIPT_TMP_ID="$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP")" \
-        || return 1
-    listener_sha="$(/usr/bin/sha256sum "$LISTENERS_BEFORE" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    listener_bytes="$(/usr/bin/stat -c '%s' -- "$LISTENERS_BEFORE")" || return 1
-    serial_sha="$(/usr/bin/sha256sum "$SERIAL_ARCHIVE" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    serial_bytes="$(/usr/bin/stat -c '%s' -- "$SERIAL_ARCHIVE")" || return 1
-    capture_sha="$(/usr/bin/sha256sum "$CAPTURE_RECEIPT" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    capture_bytes="$(/usr/bin/stat -c '%s' -- "$CAPTURE_RECEIPT")" || return 1
-    stdout_sha="$(/usr/bin/sha256sum "$RESULT_EXPORT/transaction.stdout" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    stdout_bytes="$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stdout")" \
-        || return 1
-    stderr_sha="$(/usr/bin/sha256sum "$RESULT_EXPORT/transaction.stderr" | /usr/bin/awk '{print $1}')" \
-        || return 1
-    stderr_bytes="$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stderr")" \
-        || return 1
-    capture_line="bounded-unix-stream-capture: PASS bytes=$serial_bytes archive_sha256=$serial_sha"
-    guest_line="ONLINE_FETCH_VM_GUEST=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic nofile=524544 result=16MiB cleanup=joined"
-    entry_line="ONLINE_FETCH_VM_ENTRY_AUTHORITY=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic"
-    buildx_line="ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate"
-    runtime_line=not-applicable
-    if [ "$MODE" = authority-smoke ]; then
-        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
-    fi
-    outer_line="ONLINE_FETCH_VM_OUTER=pass host_uid=$HOST_UID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=$elapsed_seconds receipt=$SUCCESS_RECEIPT_FINAL"
-    {
-        /usr/bin/printf '%s\n' \
-            'format=rustdesk-online-fetch-success-v6' \
-            "run=$run_name" \
-            "run_identity=$RUN_ID" \
-            "request=$REQUEST" \
-            "mode=$MODE" \
-            "host_uid=$HOST_UID" \
-            "host_gid=$HOST_GID" \
-            "source_commit=$SOURCE_COMMIT" \
-            "source_tree=$SOURCE_TREE" \
-            "source_bundle_sha256=$SOURCE_BUNDLE_SHA256" \
-            "elapsed_seconds=$elapsed_seconds" \
-            "listener_inventory_sha256=$listener_sha" \
-            "listener_inventory_bytes=$listener_bytes" \
-            'listener_inventory_format=protocol-endpoint-v1' \
-            'run_owned_listeners=none' \
-            "serial_archive=$SERIAL_ARCHIVE" \
-            "serial_sha256=$serial_sha" \
-            "serial_bytes=$serial_bytes" \
-            "capture_receipt_sha256=$capture_sha" \
-            "capture_receipt_bytes=$capture_bytes" \
-            "transaction_stdout_sha256=$stdout_sha" \
-            "transaction_stdout_bytes=$stdout_bytes" \
-            "transaction_stderr_sha256=$stderr_sha" \
-            "transaction_stderr_bytes=$stderr_bytes" \
-            "capture_receipt=$capture_line" \
-            "guest_receipt=$guest_line" \
-            'cloud_init_receipt=ONLINE_FETCH_VM_CLOUD_INIT=pass' \
-            "entry_receipt=$entry_line" \
-            "buildx_receipt=$buildx_line" \
-            "runtime_receipt=$runtime_line" \
-            "outer_receipt=$outer_line"
-    } >"$SUCCESS_RECEIPT_TMP" || return 1
-    /usr/bin/chmod 0400 -- "$SUCCESS_RECEIPT_TMP" || return 1
-    [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP")" \
-      = "$SUCCESS_RECEIPT_TMP_ID" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$SUCCESS_RECEIPT_TMP")" \
-             = "$HOST_UID:$HOST_GID:400:1" ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$SUCCESS_RECEIPT_TMP")" \
-             -le "$SUCCESS_RECEIPT_LIMIT" ]
-}
-
-publish_success_receipt() {
-    [ -n "$SUCCESS_RECEIPT_TMP" ] && [ -n "$SUCCESS_RECEIPT_FINAL" ] \
-        && [ -f "$SUCCESS_RECEIPT_TMP" ] && [ ! -L "$SUCCESS_RECEIPT_TMP" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_TMP")" \
-             = "$SUCCESS_RECEIPT_TMP_ID" ] \
-        && [ ! -e "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-        || return 1
-    /usr/bin/mv -T --no-clobber -- "$SUCCESS_RECEIPT_TMP" "$SUCCESS_RECEIPT_FINAL" \
-        || return 1
-    [ ! -e "$SUCCESS_RECEIPT_TMP" ] && [ ! -L "$SUCCESS_RECEIPT_TMP" ] \
-        && [ -f "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$SUCCESS_RECEIPT_FINAL")" \
-             = "$SUCCESS_RECEIPT_TMP_ID" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$SUCCESS_RECEIPT_FINAL")" \
-             = "$HOST_UID:$HOST_GID:400:1" ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$SUCCESS_RECEIPT_FINAL")" \
-             -le "$SUCCESS_RECEIPT_LIMIT" ] \
-        || return 1
-    SUCCESS_RECEIPT_TMP=
-    SUCCESS_RECEIPT_TMP_ID=
-}
-
 cleanup() {
-    local status=$? cleanup_failed=0 retired=0 index pid start publish_ready=0
+    local status=$? cleanup_failed=0 retired=0 index pid start
     # A second signal must not stop the cleanup halfway.
     trap - EXIT
     trap '' HUP INT TERM
@@ -610,31 +460,18 @@ cleanup() {
             retire_private_socket_path "$socket" || cleanup_failed=1
         done
         if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
-            if [ -n "$SUCCESS_RECEIPT_TMP" ] \
-               && [ ! -e "$SUCCESS_RECEIPT_FINAL" ] && [ ! -L "$SUCCESS_RECEIPT_FINAL" ] \
-               && /usr/bin/python3 -I -S "$CLEANUP_HELPER" \
-                    --remove-private-root "$RUN" --expected-identity "$RUN_ID"; then
-                publish_ready=1
-            else
-                cleanup_failed=1
-            fi
+            /usr/bin/python3 -I -S "$CLEANUP_HELPER" --remove-private-root "$RUN" --expected-identity "$RUN_ID" \
+                || cleanup_failed=1
         elif [ "$cleanup_failed" -eq 0 ]; then
             vm_keep_failed_run || cleanup_failed=1
         fi
         [ "$cleanup_failed" -eq 0 ] \
-            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/README.md, "Interrupted runs")\n' "$RUN" >&2
+            || printf 'online-fetch VM: cleanup is uncertain; %s blocks new runs until it is recovered (scripts/VMS.md, "Interrupted runs")\n' "$RUN" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
     fi
-    if [ "$publish_ready" -eq 1 ]; then
-        publish_success_receipt || cleanup_failed=1
-    fi
-    if [ -n "$SUCCESS_RECEIPT_TMP" ]; then
-        remove_success_receipt_temporary || cleanup_failed=1
-    fi
     if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
-        /usr/bin/printf 'ONLINE_FETCH_VM_OUTER=pass host_uid=%s source=%s network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=%s receipt=%s\n' \
-            "$HOST_UID" "$SOURCE_COMMIT" "$VM_ELAPSED_SECONDS" "$SUCCESS_RECEIPT_FINAL"
+        echo "online fetch: done after $VM_ELAPSED_SECONDS s"
     fi
     if [ -n "$RUN_ADMISSION_FD" ]; then
         exec {RUN_ADMISSION_FD}<&- || cleanup_failed=1
@@ -673,16 +510,14 @@ SOURCE_COMMIT=
 SOURCE_TREE=
 admit_source() {
     local earlier=$SOURCE_COMMIT unwatched_sources source
-    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-        || fail 'online acquisition requires the one checked-out master authority'
+    ! has_worktrees || [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
+        || fail 'of several worktrees only the one on master downloads, because all of them read the result'
     SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
         || fail 'cannot resolve the acquisition source commit'
     SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
         || fail 'cannot resolve the acquisition source tree'
-    [ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-        || fail 'checked-out source differs from master'
     [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-        || fail 'online acquisition requires a clean source tree'
+        || fail 'commit your changes first, on any branch: the VM gets the files of a commit'
     [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
         || fail 'Git replacement refs are forbidden'
     [ "${earlier:-$SOURCE_COMMIT}" = "$SOURCE_COMMIT" ] \
@@ -718,36 +553,6 @@ if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     candidate="$PROJECT_STORAGE/online/candidates/verifier-media-kernel"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'media kernel candidate is occupied; review it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ]; then
-    candidate="$PROJECT_STORAGE/online/candidates/ledger-tokenizer"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'ledger tokenizer candidate is occupied; inspect it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-debian-runtime-candidate ]; then
-    candidate="$PROJECT_STORAGE/online/candidates/debian-runtime"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'Debian runtime candidate is occupied; inspect it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-heaptrack-candidate ]; then
-    candidate="$PROJECT_STORAGE/online/candidates/heaptrack"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'heaptrack candidate is occupied; inspect it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-xrandr-runtime-candidate ]; then
-    candidate="$PROJECT_STORAGE/online/candidates/xrandr-runtime"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'xrandr runtime candidate is occupied; inspect it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-window-manager-candidate ]; then
-    candidate="$PROJECT_STORAGE/online/candidates/window-manager"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'window-manager candidate is occupied; inspect it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-polkit-agent-candidate ]; then
-    candidate="$PROJECT_STORAGE/online/candidates/polkit-agent"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'polkit agent candidate is occupied; inspect it before another acquisition'
 fi
 if [ -e "$RUN_ROOT" ] || [ -L "$RUN_ROOT" ]; then
     [ -d "$RUN_ROOT" ] && [ ! -L "$RUN_ROOT" ] \
@@ -798,10 +603,7 @@ for source in "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$BOOT_DERIVER" \
     "$SCRIPT_DIR/acquire-verifier-media-kernel.sh" \
     "$SCRIPT_DIR/acquire-verifier-media-kernel.py" \
     "$SCRIPT_DIR/stage-pa-runtime-candidate.sh" \
-    "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh" \
     "$SCRIPT_DIR/stage-polkit-runtime-candidate.sh" \
-    "$SCRIPT_DIR/stage-debian-runtime-candidate.py" \
-    "$SCRIPT_DIR/stage-window-manager-candidate.sh" \
     "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" \
     "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" \
     "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" \
@@ -827,15 +629,6 @@ done
 verify_sha256 "$KERNEL" "$SHA256_VERIFIER_VM_KERNEL"
 verify_sha256 "$INITRD" "$SHA256_VERIFIER_VM_INITRD"
 
-if [ -e "$RECEIPT_ROOT" ] || [ -L "$RECEIPT_ROOT" ]; then
-    [ -d "$RECEIPT_ROOT" ] && [ ! -L "$RECEIPT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$RECEIPT_ROOT")" \
-             = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'online-fetch VM receipt root metadata differs'
-else
-    /usr/bin/install -d -m 0700 -- "$RECEIPT_ROOT"
-fi
-RECEIPT_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$RECEIPT_ROOT")"
 
 readonly OVERLAY=$VM_TRANSIENT/overlay.qcow2
 readonly PAYLOAD=$VM_TRANSIENT/payload.iso
@@ -909,11 +702,6 @@ if [ "$MODE" != authority-smoke ]; then
     if [ "$REQUEST" = --maintenance-stage-android-emulator-inputs ] \
        || [ "$REQUEST" = --maintenance-stage-flutter-engine-sources ] \
            || [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ] \
-           || [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ] \
-       || [ "$REQUEST" = --maintenance-stage-debian-runtime-candidate ] \
-       || [ "$REQUEST" = --maintenance-stage-heaptrack-candidate ] \
-       || [ "$REQUEST" = --maintenance-stage-xrandr-runtime-candidate ] \
-       || [ "$REQUEST" = --maintenance-stage-window-manager-candidate ] \
            || [ -e "$cache_child" ] || [ -L "$cache_child" ]; then
         if [ -e "$cache_child" ] || [ -L "$cache_child" ]; then
             [ -d "$cache_child" ] && [ ! -L "$cache_child" ] \
@@ -958,7 +746,7 @@ ONLINE_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$CACHE_EXPORT/inputs")"
 SYSTEMD_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$SYSTEMD_EXPORT")"
 RESULT_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$RESULT_EXPORT")"
 
-vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" refs/heads/master \
+vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" HEAD \
     || fail 'cannot create the exact committed acquisition source bundle'
 git_closed -C "$REPO_ROOT" bundle verify "$SOURCE_BUNDLE" >/dev/null \
     || fail 'acquisition source bundle verification failed'
@@ -996,9 +784,6 @@ kernel_before="$(/usr/bin/sha256sum "$KERNEL")"
 initrd_before="$(/usr/bin/sha256sum "$INITRD")"
 media_kernel_before="$(/usr/bin/sha256sum "$SCRIPT_DIR/acquire-verifier-media-kernel.sh" "$SCRIPT_DIR/acquire-verifier-media-kernel.py")"
 polkit_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-polkit-runtime-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-polkit-runtime-candidate.sh")"
-debian_runtime_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-debian-runtime-candidate.py"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-debian-runtime-candidate.py")"
-xrandr_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh")"
-window_manager_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-window-manager-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-window-manager-candidate.sh")"
 source_before="$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")"
 capture_listeners >"$LISTENERS_BEFORE"
 
@@ -1246,19 +1031,7 @@ fi
     && [ "$(/usr/bin/stat -c '%u:%g:%h' -- "$RESULT_EXPORT/transaction.stderr")" = "$HOST_UID:$HOST_GID:1" ] \
     && [ "$(/usr/bin/stat -c '%s' -- "$RESULT_EXPORT/transaction.stderr")" -le 16777216 ] \
     || fail 'bounded transaction stderr is absent or ambiguous'
-/usr/bin/grep -Fq \
-    "ONLINE_FETCH_VM_ENTRY_AUTHORITY=pass uid=$HOST_UID gid=$HOST_GID source=$SOURCE_COMMIT network=qemu-user-only udp=denied docker=guest-unix image_store=containerd buildkit=guest-unix git=pinned-deb cache=virtiofs-atomic" \
-    "$RESULT_EXPORT/transaction.stdout" \
-    || fail 'online-fetch guest-entry authority receipt is absent'
-/usr/bin/grep -Fq \
-    "ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate" \
-    "$RESULT_EXPORT/transaction.stdout" \
-    || fail 'online-fetch Buildx authority receipt is absent'
 if [ "$MODE" = authority-smoke ]; then
-    /usr/bin/grep -Fq \
-        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
-        "$RESULT_EXPORT/transaction.stdout" \
-        || fail 'focused acquisition runtime receipt is absent'
     for export_root in "$CACHE_EXPORT/inputs" "$CACHE_EXPORT/retired" "$SYSTEMD_EXPORT"; do
         fixture=$export_root/authority-smoke
         [ -f "$fixture" ] && [ ! -L "$fixture" ] \
@@ -1286,12 +1059,6 @@ fi
     || fail 'media kernel acquisition source changed during acquisition'
 [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-polkit-runtime-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-polkit-runtime-candidate.sh")" = "$polkit_stage_before" ] \
     || fail 'polkit runtime acquisition source changed during acquisition'
-[ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-debian-runtime-candidate.py"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-debian-runtime-candidate.py")" = "$debian_runtime_stage_before" ] \
-    || fail 'Debian runtime acquisition source changed during acquisition'
-[ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh")" = "$xrandr_stage_before" ] \
-    || fail 'xrandr runtime acquisition source changed during acquisition'
-[ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-window-manager-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-window-manager-candidate.sh")" = "$window_manager_stage_before" ] \
-    || fail 'window-manager acquisition source changed during acquisition'
 [ "$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")" = "$source_before" ] \
     || fail 'live orchestration source changed during acquisition'
 [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_COMMIT" ] \
@@ -1303,6 +1070,4 @@ fi
 if [ -s "$RESULT_EXPORT/transaction.stderr" ]; then
     /usr/bin/cat "$RESULT_EXPORT/transaction.stderr" >&2
 fi
-prepare_success_receipt "$VM_ELAPSED_SECONDS" \
-    || fail 'cannot prepare the bounded online-fetch success receipt'
 RUN_COMPLETE=1

@@ -50,6 +50,9 @@ original, because Windows Installer finds another product only by that, and has 
 
 To go back on purpose, uninstall first. On Debian and Windows the password stays, on Android everything is deleted.
 
+Releases before `hardened.7` know no [port of your own](DEPLOYMENT.md#another-port). They listen on 21118 again, so let that in at the
+firewall before you go back from afar.
+
 Two builds with the same `FORK_VERSION` are the same release for every package manager. On Windows the second one fails with error 1638, so
 uninstall the first when you try builds.
 
@@ -65,5 +68,4 @@ uninstall the first when you try builds.
 6. Install the finished packages in test computers and use them.
 7. `scripts/release` checks the packages and shows the text of the release and the checksums. `scripts/release --draft` puts the same on
    GitHub as a draft, which only the owner sees. Read it there. The button *Publish release* publishes it and makes the tag.
-8. Give the checksums to the people who will install them, on another way than the packages
-   ([RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md)).
+8. Hand out the checksums as [RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md) says.

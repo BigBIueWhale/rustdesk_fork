@@ -283,31 +283,14 @@ case "$REQUEST" in
     --maintenance-stage-flutter-engine-sources|\
     --flutter-peer-archives|--fixed-archives|\
     __full__|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|\
-    --maintenance-build-deb-builder-bootstrap-candidate|\
     --maintenance-acquire-verifier-media-kernel|\
-    --maintenance-build-android-builder-bootstrap-candidate|\
-    --maintenance-build-win-helper-bootstrap-candidate|\
-    --maintenance-promote-deb-builder-bootstrap-candidate|\
-    --maintenance-promote-android-builder-bootstrap-candidate|\
-    --maintenance-promote-win-helper-bootstrap-candidate|\
-    --maintenance-build-deb-builder-certified-candidate|\
-    --maintenance-promote-deb-builder-certified-candidate|\
-    --maintenance-build-android-builder-certified-candidate|\
-    --maintenance-promote-android-builder-certified-candidate|\
-    --maintenance-build-win-helper-certified-candidate|\
-    --maintenance-promote-win-helper-certified-candidate|\
-    --maintenance-discover-devcheck-image|--maintenance-stage-pa-runtime-candidate|\
-    --maintenance-stage-polkit-runtime-candidate|--maintenance-stage-polkit-agent-candidate|--maintenance-stage-ledger-tokenizer|\
-    --maintenance-stage-debian-runtime-candidate|--maintenance-stage-heaptrack-candidate|\
-    --maintenance-stage-xrandr-runtime-candidate|--maintenance-stage-window-manager-candidate|\
-    --maintenance-build-devcheck-image-candidate|\
-    --maintenance-promote-devcheck-image-candidate|\
-    --maintenance-build-apple-check-image-candidate|\
-    --maintenance-promote-apple-check-image-candidate|\
+    --maintenance-stage-pa-runtime-candidate|\
+    --maintenance-stage-polkit-runtime-candidate|\
+    --build-deb-builder-image|--build-android-builder-image|\
+    --build-devcheck-image|--build-apple-check-image|\
     --devcheck-image|--apple-check-image|\
-    --maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|\
-    --maintenance-write-online-closure|\
-    --verify-offline-inputs|--debian-systemd-smoke-image|__authority_smoke__) ;;
+    --maintenance-print-cargo-vendor-candidate|\
+    --debian-systemd-smoke-image|__authority_smoke__) ;;
     *) fail 'guest acquisition request is not one supported closed operation' ;;
 esac
 

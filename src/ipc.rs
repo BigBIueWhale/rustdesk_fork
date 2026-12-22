@@ -39,6 +39,8 @@ pub(crate) mod recording_policy;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "ipc/public_port.rs"]
 pub(crate) mod public_port;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_settings;
 
 use crate::common::is_service_owned_server_process;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2002,6 +2004,8 @@ pub(crate) enum ServiceIpcRequest {
     EnsurePasswordRightReady {},
     #[cfg(target_os = "windows")]
     SetShareRdp { enabled: bool },
+    #[cfg(target_os = "windows")]
+    SetOption(MainStatusOption),
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2011,6 +2015,8 @@ pub(crate) enum ServiceIpcResponse {
     Liveness {},
     PublicPort(public_port::Report),
     PublicPortSet { outcome: crate::public_port_change::PublicPortChange },
+    #[cfg(target_os = "windows")]
+    OptionSet { result: IpcMutationResult, effective: Option<MainStatusOption> },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting(crate::incoming_recording_status::IncomingRecordingSetting),
     #[cfg(target_os = "linux")]
@@ -4035,7 +4041,10 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::DirectListenerBound {} => {
                     Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
-                MainConfigKey::PublicPort {} => Some(public_port::state_of_this_server()),
+                // The server of a service does not know the port.
+                MainConfigKey::PublicPort {} => (MainIpcAuthority::for_current_process()
+                    == MainIpcAuthority::UserOwned)
+                    .then(public_port::state_of_this_server),
             };
             if value
                 .as_ref()
@@ -4094,54 +4103,13 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                     effective: None,
                 };
             }
-            let value = match value.validate() {
-                Ok(value) => value,
-                Err(err) => {
-                    log::warn!("Rejected invalid main IPC option write: {err}");
-                    return MainIpcResponse::OptionSet {
-                        result: IpcMutationResult::Rejected,
-                        effective: None,
-                    };
-                }
-            };
-            let Some(permit) = try_acquire_main_ipc_blocking_mutation_slot() else {
-                return MainIpcResponse::OptionSet {
-                    result: IpcMutationResult::InternalFailure,
-                    effective: None,
-                };
-            };
-            let applied = tokio::task::spawn_blocking(move || -> ResultType<MainStatusOption> {
-                let _permit = permit;
-                let _restart = CheckIfRestart::new();
-                let key = value.key;
-                let key_name = key.as_str().to_owned();
-                Config::set_option(key_name.clone(), value.value)?;
-                Ok(MainStatusOption {
-                    key,
-                    value: Config::get_option(&key_name),
-                })
-            })
-            .await;
-            match applied {
-                Ok(Ok(effective)) => MainIpcResponse::OptionSet {
-                    result: IpcMutationResult::Applied,
-                    effective: Some(effective),
-                },
-                Ok(Err(err)) => {
-                    log::error!("option persistence failed: {err}");
-                    MainIpcResponse::OptionSet {
-                        result: IpcMutationResult::InternalFailure,
-                        effective: None,
-                    }
-                }
-                Err(err) => {
-                    log::error!("option mutation worker failed: {err}");
-                    MainIpcResponse::OptionSet {
-                        result: IpcMutationResult::InternalFailure,
-                        effective: None,
-                    }
-                }
+            #[cfg(target_os = "windows")]
+            if is_service_owned_server_process() {
+                let (result, effective) = windows_settings::pass_on(value).await;
+                return MainIpcResponse::OptionSet { result, effective };
             }
+            let (result, effective) = set_option_here(value).await;
+            MainIpcResponse::OptionSet { result, effective }
         }
         MainIpcRequest::ValidateCmConnection {
             id,
@@ -4685,6 +4653,46 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
     }
 }
 
+/// Stores a setting in this process, which owns the file.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn set_option_here(
+    value: MainStatusOption,
+) -> (IpcMutationResult, Option<MainStatusOption>) {
+    let value = match value.validate() {
+        Ok(value) => value,
+        Err(err) => {
+            log::warn!("Rejected invalid option write: {err}");
+            return (IpcMutationResult::Rejected, None);
+        }
+    };
+    let Some(permit) = try_acquire_main_ipc_blocking_mutation_slot() else {
+        return (IpcMutationResult::InternalFailure, None);
+    };
+    let applied = tokio::task::spawn_blocking(move || -> ResultType<MainStatusOption> {
+        let _permit = permit;
+        let _restart = CheckIfRestart::new();
+        let key = value.key;
+        let key_name = key.as_str().to_owned();
+        Config::set_option(key_name.clone(), value.value)?;
+        Ok(MainStatusOption {
+            key,
+            value: Config::get_option(&key_name),
+        })
+    })
+    .await;
+    match applied {
+        Ok(Ok(effective)) => (IpcMutationResult::Applied, Some(effective)),
+        Ok(Err(err)) => {
+            log::error!("option persistence failed: {err}");
+            (IpcMutationResult::InternalFailure, None)
+        }
+        Err(err) => {
+            log::error!("option mutation worker failed: {err}");
+            (IpcMutationResult::InternalFailure, None)
+        }
+    }
+}
+
 pub struct CheckIfRestart {
     audio_input: String,
     voice_call_input: String,
@@ -5066,21 +5074,28 @@ async fn update_linux_service_child() -> ResultType<()> {
 /// out, and without a password that can be read, nobody gets in.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_linux_service_child_state(
+    was_of_root: bool,
 ) -> ResultType<crate::platform::linux::ServiceChildState> {
     let record_incoming = Config::read_incoming_recording_enabled().unwrap_or_else(|err| {
         log::error!("The recording setting cannot be read, so nothing is recorded: {err}");
         false
     });
-    let prs = service_owned_runtime_prs_replica("Linux").map_or_else(
-        |err| {
-            log::error!("The stored password cannot be read, set it again: {err}");
-            SensitivePassword::new(String::new())
-        },
-        |replica| replica.value,
-    );
+    let is_former = Config::has_former_passwords();
+    let prs = if is_former && !was_of_root {
+        SensitivePassword::new(String::new())
+    } else {
+        service_owned_runtime_prs_replica("Linux").map_or_else(
+            |err| {
+                log::error!("The stored password cannot be read, set it again: {err}");
+                SensitivePassword::new(String::new())
+            },
+            |replica| replica.value,
+        )
+    };
     Ok(crate::platform::linux::ServiceChildState {
         prs,
         record_incoming,
+        is_former,
     })
 }
 
@@ -5090,7 +5105,10 @@ pub(crate) fn follow_linux_service() -> ResultType<()> {
     crate::platform::linux::follow_supervisor(|state| {
         // The setting goes first: a session with the new password already finds it.
         recording_policy::install_for_server(state.record_incoming);
-        ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        crate::direct_service::note_former_password(state.is_former);
+        if !state.is_former || !state.prs.as_str().is_empty() {
+            ServiceOwnedRuntimePrsReplica { value: state.prs }.install_for_runtime()?;
+        }
         Ok(())
     })
 }
@@ -7373,6 +7391,7 @@ pub fn get_direct_listener_state() -> &'static str {
     match get_config("direct-listener-bound") {
         Ok(Some(state)) if state == "true" => "true",
         Ok(Some(state)) if state == "port-in-use" => "port-in-use",
+        Ok(Some(state)) if state == "former-password" => "former-password",
         _ => "false",
     }
 }
@@ -7892,11 +7911,22 @@ pub async fn get_options() -> ResultType<HashMap<String, String>> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn send_option(requested: MainStatusOption) -> ResultType<MainIpcResponse> {
+    // An administrator changes this one, and the server does not know who asks.
+    #[cfg(target_os = "windows")]
+    if requested.key == MainStatusOptionKey::AllowAutoRecordIncoming && crate::platform::is_installed() {
+        let (result, effective) = windows_settings::ask_service(requested).await?;
+        return Ok(MainIpcResponse::OptionSet { result, effective });
+    }
+    main_ipc_request(MainIpcRequest::SetOption(requested), 2_000).await
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn set_option(key: &str, value: &str) -> ResultType<String> {
     let requested = MainStatusOption::from_pair(key, value.to_owned())?;
     let requested_key = requested.key;
-    match main_ipc_request(MainIpcRequest::SetOption(requested), 2_000).await {
+    match send_option(requested).await {
         Ok(MainIpcResponse::OptionSet {
             result: IpcMutationResult::Applied,
             effective: Some(effective),
@@ -7931,6 +7961,10 @@ pub async fn set_option(key: &str, value: &str) -> ResultType<String> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) async fn set_user_incoming_recording(enabled: bool) -> crate::incoming_recording_status::RecordingSettingChange {
     use crate::incoming_recording_status::{RecordingSettingChange, RecordingSettingOutcome};
+    #[cfg(target_os = "windows")]
+    if crate::platform::is_installed() {
+        return windows_settings::set_incoming_recording(enabled).await;
+    }
     let key = config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING;
     let request = match MainStatusOption::from_pair(key, if enabled { "Y" } else { "" }.to_owned()) {
         Ok(request) => request,

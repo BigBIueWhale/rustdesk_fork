@@ -715,14 +715,15 @@ async fn live_resume_round_keeps_control_and_joins_pending_hashes() {
         }).await.expect("resume hashing never read its actual file");
         let started = Instant::now();
         let mut worst_ping = Duration::ZERO;
-        for sequence in 2..22 {
+        // Half as long as the hashing takes at least.
+        for sequence in 2..12 {
             let ping = Instant::now();
             live_keepalive(&mut peer, sequence).await;
             worst_ping = worst_ping.max(ping.elapsed());
             time::sleep(Duration::from_millis(100)).await;
         }
         assert!(watch.take_opened(), "hashing stopped before the observed keepalive interval");
-        live_keepalive(&mut peer, 22).await;
+        live_keepalive(&mut peer, 12).await;
         let join_started = Instant::now();
         let joined_session = session.clone();
         let mut join = tokio::task::spawn_blocking(move || joined_session.close_and_join());
@@ -759,7 +760,7 @@ async fn live_resume_round_keeps_control_and_joins_pending_hashes() {
                 file_size: size, last_modified: 19, ..Default::default() }, true).await.unwrap().0;
             assert!(matches!(inspected, fs::DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == offset));
         }
-        println!("VIEWER_RESUME_LIVE=pass upload={upload} observed_ms={} keepalives=21 worst_ping_us={} join_ms={} checkpoint=retained",
+        println!("VIEWER_RESUME_LIVE=pass upload={upload} observed_ms={} keepalives=11 worst_ping_us={} join_ms={} checkpoint=retained",
             started.elapsed().as_millis(), worst_ping.as_micros(), join_elapsed.as_millis());
         drop(live);
     }

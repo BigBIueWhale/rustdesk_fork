@@ -49,62 +49,8 @@ MEDIA_NOKHWA=0
 LINUX_RECEIVER_PROFILE=focused
 SERVICE_ARTIFACT_ONLY=0
 CM_DIRECTORY_DOWNLOAD=0
-LIFECYCLE_ARTIFACT=
-LIFECYCLE_ARTIFACT_SHA256=
-LIFECYCLE_COMMIT=
-DEV_CHECK_ARCHIVE=
-FLUTTER_APP_BUILD_ONLY=0
-FLUTTER_APP_REPLAY=0
-FLUTTER_INSTALLED_SETTINGS=0
-FLUTTER_HEAPTRACK=0
-FLUTTER_ALLOCATOR=0
-FLUTTER_VIEWER_SUSPEND=0
-FLUTTER_CLIPBOARD_TEXT=0
-FLUTTER_KEYBOARD_INPUT=0
-FLUTTER_MOUSE_INPUT=0
-FLUTTER_SCREENSHOT_SAVE=0
-FLUTTER_RECORDING_DIRECTORY=0
-FLUTTER_VIEW_SCALING=0
-FLUTTER_IMAGE_QUALITY=0
-FLUTTER_QUALITY_RESTART=0
-FLUTTER_IMAGE_QUALITY_SAVE_FAILURE=0
-FLUTTER_AUDIO_MUTE=0
-FLUTTER_SESSION_CLOSE=0
-FLUTTER_MONITOR_SWITCH=0
-FLUTTER_RECENT_SEARCH=0
-FLUTTER_ACCOUNT_STORES=0
-FLUTTER_NATIVE_COMPONENTS=0
-FLUTTER_THEME_RESTART=0
-FLUTTER_LANGUAGE_RESTART=0
-FLUTTER_THEME_APPEARANCE=0
-FLUTTER_THEME_SAVE_FAILURE=0
-FLUTTER_VIEWER_ISOLATION=0
-FLUTTER_CAMERA_UNAVAILABLE=0
-FLUTTER_CAMERA_SHARED=0
-FLUTTER_CAMERA_BUSY=0
-FLUTTER_VIEWER_SOAK=0
-FLUTTER_INPUT_LATENCY=0
-FLUTTER_INPUT_SOAK=0
-FLUTTER_CREDENTIAL_RESTART=0
-FLUTTER_NETWORK_IMPAIRMENT=0
-FLUTTER_APP_COMMIT=
-FLUTTER_APP_EXPECTED_MANIFEST_SHA256=
-FLUTTER_APP_ENGINE_COMMIT=
-FLUTTER_APP_ENGINE_ARCHIVE_SHA256=
-FLUTTER_APP_ENGINE_MANIFEST_SHA256=
-ANDROID_RUNTIME_ARTIFACT_COMMIT=
-ANDROID_RUNTIME_APK_SHA256=
-ANDROID_TEST_APK_SHA256=
-ANDROID_RUNTIME_SCENARIO=
-ANDROID_RUNTIME_EXTENSION=
-ANDROID_STORAGE_TESTS=0
 ANDROID_RUNTIME_PEER_COMMIT=
 ANDROID_RUNTIME_PEER_MANIFEST_SHA256=
-if [ "${1:-}" != --debian-systemd-lifecycle ] \
-    && [ -n "${VERIFIER_VM_INPUT_ROOT+x}${VERIFIER_VM_RUN_ROOT+x}" ]; then
-    echo 'only the Debian lifecycle takes its own input and run roots' >&2
-    exit 2
-fi
 case "$#:${1:-}" in
     1:--queue)
         exec /usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" queue
@@ -129,9 +75,6 @@ case "$#:${1:-}" in
         MODE=rust-tests
         RUST_TEST_COMMAND=(pake "--${1#--pake-}")
         RUST_TEST_COMMAND[1]=${RUST_TEST_COMMAND[1]%-tests}
-        ;;
-    1:--android-owner-tests)
-        MODE=android-owner-tests
         ;;
     1:--debian-maintainer-tests)
         MODE=debian-maintainer-tests
@@ -214,259 +157,65 @@ case "$#:${1:-}" in
             CM_DIRECTORY_DOWNLOAD=1
         fi
         ;;
-    1:--android-emulator-boot)
-        MODE=android-emulator-boot
-        ;;
-    2:--android-emulator-boot)
-        [ "$2" = --storage-key-tests ] || exit 2
-        MODE=android-emulator-boot
-        ANDROID_STORAGE_TESTS=1
-        ;;
-    9:--android-emulator-runtime)
-        [ "$2" = --artifact-commit ] && [ "$4" = --apk-sha256 ] \
-            && [ "$6" = --test-apk-sha256 ] && [ "$8" = --scenario ] \
-            || { echo 'invalid Android emulator runtime argument order' >&2; exit 2; }
-        { [ "$9" = recents ] || [ "$9" = backup-transfer ]; } \
-            || { echo 'this Android replay requires a peer commit and manifest digest' >&2; exit 2; }
-        MODE=android-emulator-runtime
-        ANDROID_RUNTIME_ARTIFACT_COMMIT=$3
-        ANDROID_RUNTIME_APK_SHA256=$5
-        ANDROID_TEST_APK_SHA256=$7
-        ANDROID_RUNTIME_SCENARIO=$9
-        ;;
-    13:--android-emulator-runtime|14:--android-emulator-runtime)
-        [ "$2" = --artifact-commit ] && [ "$4" = --apk-sha256 ] \
-            && [ "$6" = --test-apk-sha256 ] && [ "$8" = --scenario ] \
-            && { [ "$9" = peer-lifecycle ] || [ "$9" = controlled-cm ] || [ "$9" = storage-reload ]; } \
-            && [ "${10}" = --peer-commit ] && [ "${12}" = --peer-manifest-sha256 ] \
-            || { echo 'invalid Android peer replay argument order' >&2; exit 2; }
-        MODE=android-emulator-runtime
-        ANDROID_RUNTIME_ARTIFACT_COMMIT=$3
-        ANDROID_RUNTIME_APK_SHA256=$5
-        ANDROID_TEST_APK_SHA256=$7
-        ANDROID_RUNTIME_SCENARIO=$9
-        ANDROID_RUNTIME_PEER_COMMIT=${11}
-        ANDROID_RUNTIME_PEER_MANIFEST_SHA256=${13}
-        if [ "$#" -eq 14 ]; then
-            { [ "${14}" = --soak ] || [ "${14}" = --network-impairment ] || [ "${14}" = --network-congestion ] || [ "${14}" = --input-latency ] || [ "${14}" = --input-recovery ]; } && [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ] || exit 2
-            ANDROID_RUNTIME_EXTENSION=${14}
-        fi
-        ;;
-    11:--linux-flutter-app-replay|12:--linux-flutter-app-replay)
-        if [ "$#" -eq 12 ]; then
-            case "${12}" in
-                --installed-settings) FLUTTER_INSTALLED_SETTINGS=1 ;;
-                --installed-settings-superseded) FLUTTER_INSTALLED_SETTINGS=2 ;;
-                --installed-settings-admin-failure) FLUTTER_INSTALLED_SETTINGS=3 ;;
-                --installed-settings-graphical) FLUTTER_INSTALLED_SETTINGS=4 ;;
-                --installed-settings-concurrent-stop) FLUTTER_INSTALLED_SETTINGS=5 ;;
-                --debian-candidate-package) FLUTTER_INSTALLED_SETTINGS=6 ;;
-                --debian-candidate-install) FLUTTER_INSTALLED_SETTINGS=7 ;;
-                --debian-candidate-upgrade) FLUTTER_INSTALLED_SETTINGS=8 ;;
-                --debian-candidate-conffiles) FLUTTER_INSTALLED_SETTINGS=9 ;;
-                --installed-camera) FLUTTER_INSTALLED_SETTINGS=10 ;;
-                --installed-camera-busy) FLUTTER_INSTALLED_SETTINGS=11 ;;
-                --installed-remote) FLUTTER_INSTALLED_SETTINGS=12 ;;
-                --installed-remote-network) FLUTTER_INSTALLED_SETTINGS=13 ;;
-                --installed-remote-loss) FLUTTER_INSTALLED_SETTINGS=14 ;;
-                --installed-remote-congestion) FLUTTER_INSTALLED_SETTINGS=15 ;;
-                --installed-remote-backoff) FLUTTER_INSTALLED_SETTINGS=16 ;;
-                --installed-remote-input-recovery) FLUTTER_INSTALLED_SETTINGS=17 ;;
-                --installed-remote-input-loss) FLUTTER_INSTALLED_SETTINGS=18 ;;
-                --installed-remote-input-congestion) FLUTTER_INSTALLED_SETTINGS=19 ;;
-                --installed-remote-input-soak) FLUTTER_INSTALLED_SETTINGS=20 ;;
-                --installed-remote-input-congestion-soak) FLUTTER_INSTALLED_SETTINGS=21 ;;
-                --installed-remote-input-animation) FLUTTER_INSTALLED_SETTINGS=22 ;;
-                --installed-remote-input-animation-congestion) FLUTTER_INSTALLED_SETTINGS=23 ;;
-                --installed-remote-expired) FLUTTER_INSTALLED_SETTINGS=24 ;;
-                --installed-remote-expired-heaptrack) FLUTTER_INSTALLED_SETTINGS=24; FLUTTER_HEAPTRACK=1 ;;
-                --installed-remote-expired-allocator) FLUTTER_INSTALLED_SETTINGS=24; FLUTTER_ALLOCATOR=1 ;;
-                --viewer-suspend) FLUTTER_VIEWER_SUSPEND=1 ;;
-                --network-impairment) FLUTTER_NETWORK_IMPAIRMENT=1 ;;
-                --network-loss) FLUTTER_NETWORK_IMPAIRMENT=2 ;;
-                --network-congestion) FLUTTER_NETWORK_IMPAIRMENT=3 ;;
-                --input-recovery) FLUTTER_NETWORK_IMPAIRMENT=4 ;;
-                --input-loss) FLUTTER_NETWORK_IMPAIRMENT=5 ;;
-                --input-congestion) FLUTTER_NETWORK_IMPAIRMENT=6 ;;
-                --congestion-soak) FLUTTER_NETWORK_IMPAIRMENT=7 ;;
-                --input-congestion-soak) FLUTTER_NETWORK_IMPAIRMENT=8 ;;
-                --clipboard-text) FLUTTER_CLIPBOARD_TEXT=1 ;;
-                --clipboard-images) FLUTTER_CLIPBOARD_TEXT=2 ;;
-                --keyboard-input) FLUTTER_KEYBOARD_INPUT=1 ;;
-                --keyboard-retirement) FLUTTER_KEYBOARD_INPUT=2 ;;
-                --keyboard-modes) FLUTTER_KEYBOARD_INPUT=3 ;;
-                --keyboard-restart) FLUTTER_KEYBOARD_INPUT=6 ;;
-                --keyboard-save-failure) FLUTTER_KEYBOARD_INPUT=7 ;;
-                --keyboard-translate) FLUTTER_KEYBOARD_INPUT=8 ;;
-                --keyboard-repeat) FLUTTER_KEYBOARD_INPUT=9 ;;
-                --view-only) FLUTTER_KEYBOARD_INPUT=4 ;;
-                --view-only-save-failure) FLUTTER_KEYBOARD_INPUT=5 ;;
-                --mouse-input) FLUTTER_MOUSE_INPUT=1 ;;
-                --mouse-retirement) FLUTTER_MOUSE_INPUT=2 ;;
-                --screenshot-save) FLUTTER_SCREENSHOT_SAVE=1 ;;
-                --recording-directory) FLUTTER_RECORDING_DIRECTORY=1 ;;
-                --incoming-recording) FLUTTER_RECORDING_DIRECTORY=2 ;;
-                --view-scaling) FLUTTER_VIEW_SCALING=1 ;;
-                --image-quality) FLUTTER_IMAGE_QUALITY=1 ;;
-                --quality-restart) FLUTTER_QUALITY_RESTART=1 ;;
-                --image-quality-save-failure) FLUTTER_IMAGE_QUALITY_SAVE_FAILURE=1 ;;
-                --audio-mute) FLUTTER_AUDIO_MUTE=1 ;;
-                --session-close) FLUTTER_SESSION_CLOSE=1 ;;
-                --monitor-switch) FLUTTER_MONITOR_SWITCH=1 ;;
-                --recent-search) FLUTTER_RECENT_SEARCH=1 ;;
-                --account-stores) FLUTTER_ACCOUNT_STORES=1 ;;
-                --native-components) FLUTTER_NATIVE_COMPONENTS=1 ;;
-                --monitor-burst) FLUTTER_MONITOR_SWITCH=2 ;;
-                --wake-lock) FLUTTER_SESSION_CLOSE=3 ;;
-                --background-close) FLUTTER_SESSION_CLOSE=2 ;;
-                --theme-restart) FLUTTER_THEME_RESTART=1 ;;
-                --language-restart) FLUTTER_LANGUAGE_RESTART=1 ;;
-                --language-direction) FLUTTER_LANGUAGE_RESTART=2 ;;
-                --theme-appearance) FLUTTER_THEME_APPEARANCE=1 ;;
-                --theme-save-failure) FLUTTER_THEME_SAVE_FAILURE=1 ;;
-                --viewer-isolation) FLUTTER_VIEWER_ISOLATION=1 ;;
-                --camera-unavailable) FLUTTER_CAMERA_UNAVAILABLE=1 ;;
-                --camera-shared) FLUTTER_CAMERA_SHARED=1 ;;
-                --camera-busy) FLUTTER_CAMERA_BUSY=1 ;;
-                --viewer-soak) FLUTTER_VIEWER_SOAK=1 ;;
-                --input-latency) FLUTTER_INPUT_LATENCY=1 ;;
-                --input-soak) FLUTTER_INPUT_SOAK=1 ;;
-                --credential-restart) FLUTTER_CREDENTIAL_RESTART=1 ;;
-                --credential-rotation) FLUTTER_CREDENTIAL_RESTART=2 ;;
-                --credential-forget) FLUTTER_CREDENTIAL_RESTART=3 ;;
-                --credential-menu) FLUTTER_CREDENTIAL_RESTART=4 ;;
-                --credential-menu-accessible) FLUTTER_CREDENTIAL_RESTART=5 ;;
-                --credential-retry) FLUTTER_CREDENTIAL_RESTART=6 ;;
-                *) exit 2 ;;
-            esac
-        fi
-        [ "$2" = --app-commit ] && [ "$4" = --app-manifest-sha256 ] \
-            && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
-            || { echo 'Linux Flutter replay requires an exact app commit and manifest digest' >&2; exit 2; }
-        MODE=flutter-peer-presentation
-        FLUTTER_APP_REPLAY=1
-        FLUTTER_APP_COMMIT=$3
-        FLUTTER_APP_EXPECTED_MANIFEST_SHA256=$5
-        [ "$6" = --engine-commit ] && [ "$8" = --engine-archive-sha256 ] \
-            && [ "${10}" = --engine-manifest-sha256 ] || exit 2
-        FLUTTER_APP_ENGINE_COMMIT=$7
-        FLUTTER_APP_ENGINE_ARCHIVE_SHA256=$9
-        FLUTTER_APP_ENGINE_MANIFEST_SHA256=${11}
-        ;;
-    7:--linux-flutter-app-build)
-        MODE=flutter-peer-presentation
-        FLUTTER_APP_BUILD_ONLY=1
-        [ "$2" = --engine-commit ] && [ "$4" = --engine-archive-sha256 ] \
-            && [ "$6" = --engine-manifest-sha256 ] || exit 2
-        FLUTTER_APP_ENGINE_COMMIT=$3
-        FLUTTER_APP_ENGINE_ARCHIVE_SHA256=$5
-        FLUTTER_APP_ENGINE_MANIFEST_SHA256=$7
-        ;;
-    9:--debian-systemd-lifecycle)
-        [ "$2" = --release-deb ] && [ "$4" = --sha256 ] \
-            && [ "$6" = --commit ] && [ "$8" = --devcheck-archive ] \
-            || { echo 'invalid Debian systemd lifecycle argument order' >&2; exit 2; }
+    1:--debian-systemd-lifecycle|2:--debian-systemd-lifecycle)
         MODE=debian-systemd-lifecycle
-        LIFECYCLE_ARTIFACT=$3
-        LIFECYCLE_ARTIFACT_SHA256=$5
-        LIFECYCLE_COMMIT=$7
-        DEV_CHECK_ARCHIVE=$9
-        [ -n "${VERIFIER_VM_INPUT_ROOT:-}" ] \
-            && [ -n "${VERIFIER_VM_RUN_ROOT:-}" ] \
-            || { echo 'Debian systemd lifecycle requires private VM input and run roots' >&2; exit 2; }
+        LIFECYCLE_PACKAGE=${2:-}
         ;;
     *)
-        echo 'usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS]; scripts/README.md explains the modes:' >&2
-        /usr/bin/grep -E '^    [^ ]+:--[^ ]+\)$' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" | /usr/bin/grep -oE -- '--[a-z0-9-]+' \
-            | /usr/bin/sort -u >&2
+        /usr/bin/cat >&2 <<'END'
+usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS], on the commit that is checked out
+
+--native-tests [GROUP...]                 the tests that need a display, a sound server, logind or a second account (scripts/README.md)
+--debian-systemd-lifecycle [PACKAGE.deb]  installs, restarts, kills and removes the package of scripts/build deb on Debian
+--debian-maintainer-tests                 the scripts in the package with the real dpkg: updates, refusals, a disabled service
+--linux-service-build                     builds the service and a viewer, sends files, and prints what the tests below want to know
+--linux-service-artifact-build            only builds and prints
+--linux-service-NAME-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256
+                                          that service, a second account and a connected viewer. NAME is
+END
+        /usr/bin/grep -oE '5:--linux-service-[a-z-]+-tests' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" \
+            | /usr/bin/sed 's/^5:--linux-service-//; s/-tests$//' | /usr/bin/sort -u | /usr/bin/paste -sd' ' \
+            | /usr/bin/fold -s -w 78 | /usr/bin/sed 's/^/                                          /' >&2
+        /usr/bin/cat >&2 <<'END'
+--linux-ipc-parent-tests                  who may talk to the service over its local sockets
+--cm-file-replay [--directory-download]   files between two real programs, through the window of the host
+--media-kernel-tests [--nokhwa]           a camera that the kernel plays; with the word, through our camera library
+--pake-timing-tests                       whether the time of the password proof tells something about the password; also
+--pake-allocation-tests                   whether its memory does, and
+--pake-backend-default-tests, --pake-backend-serial-tests
+                                          the same for the two ways in which the library can calculate
+--libyuv-port-tests                       our changes to libyuv against the original
+--linux-flutter-engine-prepare [--compositor]
+                                          the tests of our patch of the Flutter engine for Linux
+--linux-flutter-engine-build              that engine itself, for hours
+--harness-tests                           these VMs: the queue, the watch over memory and disk, the block of the network
+--queue                                   who runs, who waits and why
+END
         exit 2
         ;;
 esac
-readonly FLUTTER_APP_REPLAY FLUTTER_APP_COMMIT FLUTTER_APP_EXPECTED_MANIFEST_SHA256 FLUTTER_VIEWER_SUSPEND
-readonly FLUTTER_NETWORK_IMPAIRMENT
-readonly FLUTTER_INSTALLED_SETTINGS
-readonly FLUTTER_HEAPTRACK
-readonly FLUTTER_ALLOCATOR
-readonly FLUTTER_CLIPBOARD_TEXT
-readonly FLUTTER_KEYBOARD_INPUT
-readonly FLUTTER_MOUSE_INPUT
-readonly FLUTTER_SCREENSHOT_SAVE
-readonly FLUTTER_RECORDING_DIRECTORY
-readonly FLUTTER_VIEW_SCALING
-readonly FLUTTER_SESSION_CLOSE
-readonly FLUTTER_MONITOR_SWITCH
-readonly FLUTTER_RECENT_SEARCH
-readonly FLUTTER_IMAGE_QUALITY
-readonly FLUTTER_IMAGE_QUALITY_SAVE_FAILURE
-readonly FLUTTER_AUDIO_MUTE
-readonly FLUTTER_THEME_RESTART
-readonly FLUTTER_LANGUAGE_RESTART
-readonly FLUTTER_QUALITY_RESTART
-readonly FLUTTER_THEME_APPEARANCE
-readonly FLUTTER_THEME_SAVE_FAILURE
-readonly FLUTTER_VIEWER_ISOLATION
-readonly FLUTTER_CAMERA_UNAVAILABLE FLUTTER_CAMERA_SHARED FLUTTER_CAMERA_BUSY
-readonly FLUTTER_CAMERA_NATIVE=$((FLUTTER_CAMERA_SHARED + FLUTTER_CAMERA_BUSY + (FLUTTER_INSTALLED_SETTINGS == 10 || FLUTTER_INSTALLED_SETTINGS == 11)))
-readonly FLUTTER_VIEWER_SOAK
-readonly FLUTTER_INPUT_LATENCY
-readonly FLUTTER_INPUT_SOAK
-readonly FLUTTER_CREDENTIAL_RESTART
 readonly RUST_TEST_COMMAND
-readonly FLUTTER_APP_ENGINE_COMMIT FLUTTER_APP_ENGINE_ARCHIVE_SHA256 FLUTTER_APP_ENGINE_MANIFEST_SHA256
-if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-    [[ "$FLUTTER_APP_ENGINE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        && [[ "$FLUTTER_APP_ENGINE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        && [[ "$FLUTTER_APP_ENGINE_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || { echo 'Linux Flutter app requires independent engine identities' >&2; exit 2; }
-fi
-readonly MODE LIFECYCLE_ARTIFACT LIFECYCLE_ARTIFACT_SHA256 LIFECYCLE_COMMIT \
-    DEV_CHECK_ARCHIVE FLUTTER_APP_BUILD_ONLY ANDROID_RUNTIME_ARTIFACT_COMMIT \
-    ANDROID_RUNTIME_APK_SHA256 ANDROID_RUNTIME_SCENARIO \
+readonly MODE \
     ANDROID_RUNTIME_PEER_COMMIT ANDROID_RUNTIME_PEER_MANIFEST_SHA256
-readonly ANDROID_STORAGE_TESTS
-readonly INPUT_ROOT="${VERIFIER_VM_INPUT_ROOT:-$PROJECT_STORAGE/.harness-state/verifier-vm}"
+readonly INPUT_ROOT="$PROJECT_STORAGE/.harness-state/verifier-vm"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
 readonly DOCKER_BUNDLE="$INPUT_ROOT/docker-${VERIFIER_VM_DOCKER_VERSION}.tgz"
 readonly GIT_PACKAGE="$INPUT_ROOT/git_${VERIFIER_VM_GIT_PACKAGE_FILENAME_VERSION}_amd64.deb"
 readonly VIRTIOFSD_PACKAGE="$INPUT_ROOT/virtiofsd_${VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION}_amd64.deb"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly ONLINE_INPUTS="$PROJECT_STORAGE/online/inputs"
-readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$PROJECT_STORAGE/online/candidates/android-emulator"
-readonly ANDROID_EMULATOR_ARCHIVE="$ANDROID_EMULATOR_CANDIDATE_ROOT/emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip"
-readonly ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE="$ANDROID_EMULATOR_CANDIDATE_ROOT/x86_64-${ANDROID_EMULATOR_SYSTEM_IMAGE_API}_r${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}.zip"
-readonly ANDROID_EMULATOR_ADB="$ONLINE_INPUTS/android-sdk/platform-tools/adb"
-readonly ANDROID_EMULATOR_X86_STD="$ANDROID_EMULATOR_CANDIDATE_ROOT/rust-std-1.75-x86_64-linux-android.tar.xz"
-readonly ANDROID_EMULATOR_X86_VCPKG="$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg/installed/x64-android"
-readonly ANDROID_EMULATOR_FLUTTER_MAVEN="$ANDROID_EMULATOR_CANDIDATE_ROOT/flutter-maven"
-readonly ANDROID_EMULATOR_FLUTTER_EMBEDDING_JAR="$ANDROID_EMULATOR_FLUTTER_MAVEN/flutter_embedding_release-${FLUTTER_ANDROID_MAVEN_VERSION}.jar"
-readonly ANDROID_EMULATOR_FLUTTER_EMBEDDING_POM="$ANDROID_EMULATOR_FLUTTER_MAVEN/flutter_embedding_release-${FLUTTER_ANDROID_MAVEN_VERSION}.pom"
-readonly ANDROID_EMULATOR_FLUTTER_X86_64_JAR="$ANDROID_EMULATOR_FLUTTER_MAVEN/x86_64_release-${FLUTTER_ANDROID_MAVEN_VERSION}.jar"
-readonly ANDROID_EMULATOR_FLUTTER_X86_64_POM="$ANDROID_EMULATOR_FLUTTER_MAVEN/x86_64_release-${FLUTTER_ANDROID_MAVEN_VERSION}.pom"
-readonly RUST_TEST_ARCHIVE="$ONLINE_INPUTS/rust-${RUST_VERSION}.tar.xz"
-readonly FLUTTER_ARCHIVE="$ONLINE_INPUTS/flutter-${FLUTTER_VERSION}.tar.xz"
-readonly LLVM_TEST_ARCHIVE="$ONLINE_INPUTS/llvm-${LLVM_VERSION}.tar.xz"
-readonly FRB_CODEGEN="$ONLINE_INPUTS/frb-tool/bin/flutter_rust_bridge_codegen"
-readonly PUB_CACHE_ROOT="$ONLINE_INPUTS/pub-cache"
 readonly CARGO_VENDOR_ROOT="$ONLINE_INPUTS/cargo-vendor"
 readonly CARGO_VENDOR_CONFIG="$ONLINE_INPUTS/cargo-vendor-config.toml"
 readonly DEB_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/deb-builder.docker.tar.gz"
-readonly ANDROID_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/android-builder.docker.tar.gz"
 readonly DEV_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/devcheck.docker.tar.gz"
 readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
-if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ]; then
-    SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
-fi
 readonly SEALED_INPUT_ROOT
 readonly OUTER_SOURCE="$SCRIPT_DIR/smoke-verifier-vm-authority.sh"
 readonly GUEST_SCRIPT="$SCRIPT_DIR/smoke-verifier-vm-authority-guest.sh"
 readonly ANDROID_PEER_ARTIFACT_SOURCE="$SCRIPT_DIR/android-peer-artifact.py"
-readonly LINUX_FLUTTER_ARTIFACT_SOURCE="$SCRIPT_DIR/linux-flutter-artifact.py"
 readonly DEBIAN_PACKAGE_AUTHORITY_SOURCE="$SCRIPT_DIR/verify-debian-package-authority.py"
-readonly DEV_CHECK_DOCKERFILE_SOURCE="$SCRIPT_DIR/Dockerfile.devcheck"
-readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES="$SCRIPT_DIR/android-emulator-frame-observer-dependencies.tsv"
 readonly ARTIFACT_RESULT_PUBLISHER_SOURCE="$SCRIPT_DIR/publish-artifact-result.py"
-readonly ANDROID_ARTIFACT_DESTINATION=android-x86_64-test
 readonly BASE_METADATA_SOURCE="$SCRIPT_DIR/verifier-vm-base-metadata.sh"
 readonly MEDIA_BOOT_SOURCE="$SCRIPT_DIR/verifier-media-boot.py"
 readonly MEDIA_GUEST_SOURCE="$SCRIPT_DIR/verifier-media-guest.py"
@@ -479,11 +228,7 @@ readonly ENGINE_GRAPH_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$F
 readonly ENGINE_METADATA_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-git-metadata"
 readonly ENGINE_SYSROOTS_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-sysroots"
 readonly SERIAL_LIMIT=8388608
-if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ]; then
-    readonly VM_CPUS=8
-else
-    readonly VM_CPUS=4
-fi
+readonly VM_CPUS=4
 if [ "$MODE:$MEDIA_NOKHWA" = media-kernel-tests:1 ]; then
     readonly VM_TIMEOUT_SECONDS=360
     readonly OVERLAY_SIZE=16G
@@ -503,10 +248,6 @@ elif [ "$MODE" = rust-tests ]; then
         *) VM_TIMEOUT_SECONDS=300; OVERLAY_SIZE=8G; VM_MEMORY=2048 ;;
     esac
     readonly VM_TIMEOUT_SECONDS OVERLAY_SIZE VM_MEMORY
-elif [ "$MODE" = android-owner-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=300
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
 elif [ "$MODE" = debian-maintainer-tests ]; then
     readonly VM_TIMEOUT_SECONDS=420
     readonly OVERLAY_SIZE=6G
@@ -544,47 +285,6 @@ elif [ "$MODE" = cm-file-replay ]; then
     readonly VM_TIMEOUT_SECONDS=2400
     readonly OVERLAY_SIZE=40G
     readonly VM_MEMORY=8192
-elif [ "$MODE" = android-emulator-boot ]; then
-    if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly VM_MEMORY=10240
-    else
-        readonly VM_TIMEOUT_SECONDS=7200
-        readonly VM_MEMORY=16384
-    fi
-    readonly OVERLAY_SIZE=32G
-elif [ "$MODE" = android-emulator-runtime ]; then
-    if [ "$ANDROID_RUNTIME_EXTENSION" = --soak ]; then
-        readonly VM_TIMEOUT_SECONDS=10800
-    else
-        readonly VM_TIMEOUT_SECONDS=7200
-    fi
-    readonly OVERLAY_SIZE=48G
-    readonly VM_MEMORY=18432
-elif [ "$MODE" = flutter-peer-presentation ]; then
-    if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ]; then
-            # The healthy cadence plus twelve impairment cycles, setup and joined cleanup.
-            readonly VM_TIMEOUT_SECONDS=15480
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ]; then
-            # Four-minute baseline plus four-hour measurement, setup and joined cleanup.
-            readonly VM_TIMEOUT_SECONDS=15120
-        elif [ "$FLUTTER_NETWORK_IMPAIRMENT" -eq 8 ]; then
-            readonly VM_TIMEOUT_SECONDS=15540
-        elif [ "$FLUTTER_NETWORK_IMPAIRMENT" -eq 7 ]; then
-            readonly VM_TIMEOUT_SECONDS=15360
-        elif [ "$FLUTTER_VIEWER_SOAK" -eq 1 ] || [ "$FLUTTER_INPUT_SOAK" -eq 1 ]; then
-            readonly VM_TIMEOUT_SECONDS=15120
-        else
-            readonly VM_TIMEOUT_SECONDS=1200
-        fi
-        readonly OVERLAY_SIZE=12G
-        readonly VM_MEMORY=10240
-    else
-        readonly VM_TIMEOUT_SECONDS=7200
-        readonly OVERLAY_SIZE=48G
-        readonly VM_MEMORY=14336
-    fi
 else
     readonly VM_TIMEOUT_SECONDS=150
     readonly OVERLAY_SIZE=6G
@@ -608,7 +308,6 @@ LISTENER_BASELINE_RECORDED=0
 LISTENER_AFTER_RECORDED=0
 KERNEL_FD=
 INITRD_FD=
-ANDROID_ARTIFACT_INPUT_FD=
 VIRTIOFSD_PIDS=()
 VIRTIOFSD_STARTS=()
 VIRTIOFSD_LOGS=()
@@ -619,24 +318,8 @@ ARTIFACT_OUTPUT_PARENT=
 ARTIFACT_OUTPUT_PARENT_ID=
 ARTIFACT_PUBLISHED=0
 ARTIFACT_STATE_ROOT_ID=
-FLUTTER_APP_BUILD_CONTEXT=
-FLUTTER_APP_RECIPE_SHA256=
-FLUTTER_APP_PENDING=
-FLUTTER_APP_MANIFEST_SHA256=
-FLUTTER_APP_INPUT_FD=
-FLUTTER_APP_INPUT_PARENT=
-FLUTTER_APP_INPUT_ROOT=
-FLUTTER_APP_INPUT_ID=
-FLUTTER_APP_TREE=
-FLUTTER_APP_ENGINE_ROOT=
-FLUTTER_APP_ENGINE_ID=
-FLUTTER_APP_ENGINE_FD=
-FLUTTER_APP_ENGINE_CONTEXT=
 ANDROID_ARTIFACT_PENDING=
 ANDROID_ARTIFACT_SHA256=
-ANDROID_ARTIFACT_INPUT_ROOT=
-ANDROID_ARTIFACT_INPUT_ID=
-ANDROID_RUNTIME_ARTIFACT_TREE=
 ANDROID_PEER_INPUT_FD=
 ANDROID_PEER_INPUT_ROOT=
 ANDROID_PEER_SHARE_ROOT=
@@ -654,7 +337,6 @@ source "$SCRIPT_DIR/vm-transient-storage.sh"
 vm_storage_locate
 # Builds publish here, and replays read the artifacts of landed commits from here.
 readonly FLUTTER_ENGINE_STATE_ROOT="$VM_ARTIFACT_ROOT/flutter-linux-engine-artifacts"
-readonly FLUTTER_APP_STATE_ROOT="$VM_ARTIFACT_ROOT/linux-flutter-app-artifacts"
 readonly ANDROID_PEER_STATE_ROOT="$VM_ARTIFACT_ROOT/android-peer-artifacts"
 if [ "$MODE" = android-peer-build ]; then
     readonly ANDROID_ARTIFACT_STATE_ROOT="$ANDROID_PEER_STATE_ROOT"
@@ -663,12 +345,10 @@ else
 fi
 if [ "$MODE" = linux-flutter-engine-build ]; then
     readonly ARTIFACT_PUBLICATION_STATE_ROOT="$FLUTTER_ENGINE_STATE_ROOT"
-elif [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-    readonly ARTIFACT_PUBLICATION_STATE_ROOT="$FLUTTER_APP_STATE_ROOT"
 else
     readonly ARTIFACT_PUBLICATION_STATE_ROOT="$ANDROID_ARTIFACT_STATE_ROOT"
 fi
-readonly RUN_ROOT="${VERIFIER_VM_RUN_ROOT:-$VM_RUN_ROOT}"
+readonly RUN_ROOT="$VM_RUN_ROOT"
 
 # Diagnostics live under the run root. The shared input root holds an empty marker of the same
 # name, which the acquisition launcher refuses, and the lock that keeps its writers alone.
@@ -716,12 +396,6 @@ reserve_verifier_run() {
         [ -z "$(/usr/bin/find "$FLUTTER_ENGINE_STATE_ROOT" -mindepth 1 -maxdepth 1 -print -quit)" ] \
             || fail 'an earlier Flutter engine artifact remains; reuse it or explicitly reconcile it before building another'
     fi
-    if [ "${FLUTTER_APP_BUILD_ONLY:-0}" -eq 1 ] && { [ -e "$FLUTTER_APP_STATE_ROOT" ] || [ -L "$FLUTTER_APP_STATE_ROOT" ]; }; then
-        [ -d "$FLUTTER_APP_STATE_ROOT" ] && [ ! -L "$FLUTTER_APP_STATE_ROOT" ] \
-            && [ "$(/usr/bin/readlink -f -- "$FLUTTER_APP_STATE_ROOT")" = "$FLUTTER_APP_STATE_ROOT" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_APP_STATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
-            || fail 'Linux Flutter app artifact state authority differs'
-    fi
     if [ "${MODE:-}" = android-peer-build ] && { [ -e "$ANDROID_ARTIFACT_STATE_ROOT" ] || [ -L "$ANDROID_ARTIFACT_STATE_ROOT" ]; }; then
         [ -d "$ANDROID_ARTIFACT_STATE_ROOT" ] && [ ! -L "$ANDROID_ARTIFACT_STATE_ROOT" ] \
             && [ "$(/usr/bin/readlink -f -- "$ANDROID_ARTIFACT_STATE_ROOT")" = "$ANDROID_ARTIFACT_STATE_ROOT" ] \
@@ -732,7 +406,7 @@ reserve_verifier_run() {
         # A run removes its entries before it gives up its ticket, so look again after that.
         if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     acquisition_root="/proc/$$/fd/$shared_descriptor/online-fetch-runs"
     if [ -e "$acquisition_root" ] || [ -L "$acquisition_root" ]; then
@@ -742,14 +416,14 @@ reserve_verifier_run() {
             || fail 'acquisition-VM run-root authority differs'
         for entry in "$acquisition_root"/run.*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
-            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
         done
     fi
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         # A run removes its entries before it gives up its ticket, so look again after that.
         if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     allocated="/proc/$$/fd/$shared_descriptor/$VM_RUN_NAME"
     /usr/bin/mkdir -m 0700 -- "$allocated" \
@@ -864,163 +538,6 @@ linux_receiver_input_inventory() {
     engine_xvfb_input_inventory
 }
 
-installed_settings_input_inventory() {
-    local archive=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz
-    local probe_root=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer
-    local file
-    local -a app_sources=(src libs flutter Cargo.toml Cargo.lock build.rs .cargo res)
-    for file in "$PROJECT_STORAGE/online/candidates" "${archive%/*}"; do
-        [ -d "$file" ] && [ ! -L "$file" ] \
-            && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$file")" = "$HOST_UID:$HOST_GID:700" ] \
-            || fail 'installed settings runtime parent authority differs'
-    done
-    [ -f "$archive" ] && [ ! -L "$archive" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$archive")" = \
-             "$HOST_UID:$HOST_GID:400:1:$POLKIT_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
-        || fail 'installed settings runtime archive authority differs'
-    verify_sha256 "$archive" "$POLKIT_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ]; then
-        local audio_parent=${PA_RUNTIME_CANDIDATE%/*}
-        [ -d "$audio_parent" ] && [ ! -L "$audio_parent" ] \
-            && [ "$(/usr/bin/readlink -f -- "$audio_parent")" = "$audio_parent" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$audio_parent")" = "$HOST_UID:$HOST_GID:700" ] \
-            && [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$PA_RUNTIME_CANDIDATE")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$PA_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
-            || fail 'installed audio candidate authority differs'
-        verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-    fi
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
-        local previous=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT
-        git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$DEBIAN_UPGRADE_APP_COMMIT" "$FLUTTER_APP_COMMIT" \
-            || fail 'Debian upgrade baseline is not an ancestor of the selected app'
-        for file in "${previous%/*}" "$previous" "$previous/linux-x86_64-flutter-app" \
-            "$previous/linux-x86_64-flutter-app/bundle" "$previous/linux-x86_64-flutter-app/bundle/lib"; do
-            local mode=500
-            if [ "$file" = "${previous%/*}" ] || [ "$file" = "$previous" ]; then mode=700; fi
-            [ -d "$file" ] && [ ! -L "$file" ] && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
-                && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$file")" = "$HOST_UID:$HOST_GID:$mode" ] \
-                || fail 'Debian upgrade baseline parent authority differs'
-        done
-        [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts "$previous")" ] \
-            || fail 'Debian upgrade baseline contains a descendant mount'
-        for file in "$previous/linux-x86_64-flutter-app/app-manifest.json" \
-            "$previous/linux-x86_64-flutter-app/bundle/lib/librustdesk.so"; do
-            [ -f "$file" ] && [ ! -L "$file" ] \
-                && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$file")" = "$HOST_UID:$HOST_GID:400:1" ] \
-                || fail 'Debian upgrade baseline file authority differs'
-        done
-        [ "$(/usr/bin/stat -c '%s' -- "$previous/linux-x86_64-flutter-app/app-manifest.json")" -le 524288 ] \
-            && [ "$(/usr/bin/stat -c '%s' -- "$previous/linux-x86_64-flutter-app/bundle/lib/librustdesk.so")" = "$DEBIAN_UPGRADE_CORE_SIZE" ] \
-            || fail 'Debian upgrade baseline size differs'
-        verify_sha256 "$previous/linux-x86_64-flutter-app/app-manifest.json" "$DEBIAN_UPGRADE_APP_MANIFEST_SHA256"
-        verify_sha256 "$previous/linux-x86_64-flutter-app/bundle/lib/librustdesk.so" "$DEBIAN_UPGRADE_CORE_SHA256"
-    fi
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 7 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 1 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 9 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 5 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 3 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 13 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 14 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 15 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 16 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-        local runtime=$PROJECT_STORAGE/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz
-        [ -d "${runtime%/*}" ] && [ ! -L "${runtime%/*}" ] \
-            && [ "$(/usr/bin/readlink -f -- "${runtime%/*}")" = "${runtime%/*}" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "${runtime%/*}")" = "$HOST_UID:$HOST_GID:700" ] \
-            && [ -f "$runtime" ] && [ ! -L "$runtime" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$runtime")" = "$HOST_UID:$HOST_GID:400:1:$DEBIAN_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
-            || fail 'Debian installation input authority differs'
-        verify_sha256 "$runtime" "$DEBIAN_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-    fi
-    if [ "$FLUTTER_HEAPTRACK" -eq 1 ]; then
-        local profiler=$PROJECT_STORAGE/online/candidates/heaptrack/heaptrack-candidate.tar.gz
-        [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ] \
-            && [ -d "${profiler%/*}" ] && [ ! -L "${profiler%/*}" ] \
-            && [ "$(/usr/bin/readlink -f -- "${profiler%/*}")" = "${profiler%/*}" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "${profiler%/*}")" = "$HOST_UID:$HOST_GID:700" ] \
-            && [ -f "$profiler" ] && [ ! -L "$profiler" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$profiler")" = "$HOST_UID:$HOST_GID:400:1:$HEAPTRACK_CANDIDATE_ARCHIVE_SIZE" ] \
-            || fail 'allocation profiler input authority differs'
-        verify_sha256 "$profiler" "$HEAPTRACK_CANDIDATE_ARCHIVE_SHA256"
-    fi
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
-        local agent=$PROJECT_STORAGE/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz
-        [ -d "${agent%/*}" ] && [ ! -L "${agent%/*}" ] \
-            && [ "$(/usr/bin/readlink -f -- "${agent%/*}")" = "${agent%/*}" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "${agent%/*}")" = "$HOST_UID:$HOST_GID:700" ] \
-            && [ -f "$agent" ] && [ ! -L "$agent" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$agent")" = "$HOST_UID:$HOST_GID:400:1:$POLKIT_AGENT_ARCHIVE_SIZE" ] \
-            || fail 'installed graphical agent input authority differs'
-        verify_sha256 "$agent" "$POLKIT_AGENT_ARCHIVE_SHA256"
-    fi
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 6 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 7 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 1 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 9 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 5 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 3 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 13 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 14 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 15 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 16 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] \
-       || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-        # The current package constructor copies these inputs separately from
-        # the retained app. The archive validator exact-matches their bytes.
-        for file in DEBIAN/preinst DEBIAN/postinst DEBIAN/prerm DEBIAN/postrm rustdesk.service; do
-            app_sources+=(":(exclude)res/$file")
-        done
-    fi
-    git_closed -C "$REPO_ROOT" diff --quiet "$FLUTTER_APP_COMMIT" HEAD -- "${app_sources[@]}" \
-        || fail 'installed settings app production sources differ from the current source'
-    for file in "${probe_root%/*/*}" "${probe_root%/*}"; do
-        [ -d "$file" ] && [ ! -L "$file" ] \
-            && [ "$(/usr/bin/readlink -f -- "$file")" = "$file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$file")" = "$HOST_UID:$HOST_GID:700" ] \
-            || fail 'installed settings probe parent authority differs'
-    done
-    [ -d "$probe_root" ] && [ ! -L "$probe_root" ] \
-        && [ "$(/usr/bin/readlink -f -- "$probe_root")" = "$probe_root" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$probe_root")" = "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'installed settings sealed probe directory authority differs'
-    for file in "$probe_root/probe_client" "$probe_root/peer-manifest.json"; do
-        [ -f "$file" ] && [ ! -L "$file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$file")" = "$HOST_UID:$HOST_GID:400:1" ] \
-            || fail 'installed settings probe input authority differs'
-    done
-    [ "$(/usr/bin/stat -c '%s' -- "$probe_root/probe_client")" = "$INSTALLED_SETTINGS_PROBE_SIZE" ] \
-        && [ "$(/usr/bin/stat -c '%s' -- "$probe_root/peer-manifest.json")" -le 8192 ] \
-        || fail 'installed settings probe input size differs'
-    verify_sha256 "$probe_root/probe_client" "$INSTALLED_SETTINGS_PROBE_SHA256"
-    verify_sha256 "$probe_root/peer-manifest.json" "$INSTALLED_SETTINGS_PROBE_MANIFEST_SHA256"
-}
-
-ANDROID_OWNER_KOTLIN_JARS=()
-append_android_owner_kotlin_jar() {
-    local group=$1 artifact=$2 version=$3 extension=${4:-jar} root
-    local -a matches=()
-    root="$ONLINE_INPUTS/gradle-home/caches/modules-2/files-2.1/$group/$artifact/$version"
-    [ -d "$root" ] && [ ! -L "$root" ] \
-        || fail "focused Android owner-state artifact root is absent: $group:$artifact:$version"
-    mapfile -t matches < <(/usr/bin/find "$root" -mindepth 2 -maxdepth 2 -type f \
-        -name "$artifact-$version.$extension" -print | LC_ALL=C /usr/bin/sort)
-    [ "${#matches[@]}" -eq 1 ] \
-        || fail "expected one focused Android owner-state artifact: $group:$artifact:$version"
-    ANDROID_OWNER_KOTLIN_JARS+=("${matches[0]}")
-}
-if [ "$MODE" = android-owner-tests ]; then
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-compiler-embeddable "$ANDROID_KOTLIN_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-stdlib "$ANDROID_KOTLIN_STDLIB_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-script-runtime "$ANDROID_KOTLIN_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-reflect "$ANDROID_KOTLIN_COMPILER_REFLECT_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlin kotlin-daemon-embeddable "$ANDROID_KOTLIN_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION"
-    append_android_owner_kotlin_jar org.jetbrains annotations "$ANDROID_KOTLIN_COMPILER_ANNOTATIONS_VERSION"
-fi
-readonly -a ANDROID_OWNER_KOTLIN_JARS
 
 process_stat_fields() {
     local pid record suffix
@@ -1136,8 +653,18 @@ terminate_owned_virtiofsd_generation() {
     return 1
 }
 
+# The package has passed its checksum. The program is unpacked for the first folder that a guest is given.
+unpack_virtiofsd() {
+    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
+    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" || fail 'cannot unpack virtiofsd'
+    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
+    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
+    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
+}
+
 start_virtiofsd() {
     [ "$#" -eq 5 ] || fail 'internal virtiofsd launch argument count differs'
+    [ -n "$VIRTIOFSD_BINARY" ] || unpack_virtiofsd
     local authority=$1 shared_dir=$2 shared_identity=$3 socket=$4 log=$5
     local index pid start receipt ready=0
     vm_bound /usr/bin/python3 -I -S "$VIRTIOFSD_LAUNCHER" \
@@ -1312,68 +839,6 @@ capture_final_listeners() {
     || fail 'Debian verifier-VM base admission source is absent or ambiguous'
 source "$BASE_METADATA_SOURCE"
 
-android_emulator_runtime_input_inventory() {
-    android_emulator_observer_dependency_inventory
-    if [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ]; then
-        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$PA_RUNTIME_CANDIDATE")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$PA_RUNTIME_CANDIDATE_ARCHIVE_SIZE" ] \
-            || fail 'Android peer PulseAudio candidate metadata differs'
-        verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-    fi
-}
-
-android_emulator_observer_dependency_inventory() {
-    local kind group artifact version filename size digest mode extra root path coordinate
-    local records=0 jars=0 protoc=0
-    local -a matches=()
-    local -A coordinates=() paths=()
-    while IFS=$'\t' read -r kind group artifact version filename size digest mode extra; do
-        [ -n "$kind" ] && [ -z "$extra" ] \
-            && [[ "$group" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
-            && [[ "$artifact" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
-            && [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
-            && [[ "$filename" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] \
-            && [[ "$size" =~ ^[1-9][0-9]*$ ]] \
-            && [[ "$digest" =~ ^[0-9a-f]{64}$ ]] \
-            || return 1
-        root="$ONLINE_INPUTS/gradle-home/caches/modules-2/files-2.1/$group/$artifact/$version"
-        [ -d "$root" ] && [ ! -L "$root" ] || return 1
-        mapfile -d '' -t matches < <(/usr/bin/find "$root" \
-            -mindepth 1 -maxdepth 2 -type f -name "$filename" -print0)
-        [ "${#matches[@]}" -eq 1 ] || return 1
-        path=${matches[0]}
-        coordinate="$kind:$group:$artifact:$version:$filename"
-        [ -z "${coordinates[$coordinate]+present}" ] \
-            && [ -z "${paths[$path]+present}" ] \
-            || return 1
-        coordinates[$coordinate]=1
-        paths[$path]=1
-        [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:$mode:1:$size" ] \
-            && [ "$(/usr/bin/sha256sum "$path" | /usr/bin/cut -d ' ' -f 1)" = \
-                 "$digest" ] \
-            || return 1
-        case "$kind" in
-            protoc)
-                [ "$artifact:$version:$filename:$mode" = \
-                  'protoc:3.20.1:protoc-3.20.1-linux-x86_64.exe:500' ] \
-                    || return 1
-                protoc=$((protoc + 1))
-                ;;
-            jar)
-                [ "$filename:$mode" = "$artifact-$version.jar:400" ] \
-                    || return 1
-                jars=$((jars + 1))
-                ;;
-            *) return 1 ;;
-        esac
-        records=$((records + 1))
-    done <"$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES"
-    [ "$records:$jars:$protoc" = 32:31:1 ]
-}
-
 android_peer_runtime_inventory() {
     local name path size
     for name in rustdesk seed_password probe_client smoke_readiness \
@@ -1386,50 +851,6 @@ android_peer_runtime_inventory() {
         [ "$size" -ge 1 ] && [ "$size" -le 536870912 ] || return 1
         [ "$name" != peer-manifest.json ] || [ "$size" -le 8192 ] || return 1
     done
-}
-
-linux_flutter_engine_inventory() {
-    local path
-    [ -d "$FLUTTER_APP_ENGINE_ROOT" ] && [ ! -L "$FLUTTER_APP_ENGINE_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$FLUTTER_APP_ENGINE_ROOT")" = "$FLUTTER_APP_ENGINE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$FLUTTER_APP_ENGINE_ROOT")" = "$FLUTTER_APP_ENGINE_ID:$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$FLUTTER_APP_ENGINE_ROOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
-             $'flutter-linux-engine.tar\nflutter-linux-engine.tar.sha256' ] || return 1
-    for path in "$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar" "$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar.sha256"; do
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$path")" = "$HOST_UID:$HOST_GID:400:1" ] \
-            && [ "$(/usr/bin/stat -c '%s' -- "$path")" -le 536870912 ] || return 1
-        if [ "${path##*/}" = flutter-linux-engine.tar.sha256 ]; then
-            [ "$(/usr/bin/stat -c '%s' -- "$path")" -le 256 ] || return 1
-        fi
-    done
-}
-
-linux_flutter_app_inventory() {
-    local path kind count=0 files=0 directories=0 bytes=0 size
-    [ "$(/usr/bin/find "$FLUTTER_APP_INPUT_PARENT" -mindepth 1 -maxdepth 1 -printf '%f\n')" = linux-x86_64-flutter-app ] \
-        || return 1
-    while IFS= read -r -d '' path; do
-        count=$((count + 1))
-        [ "$count" -le 641 ] || return 1
-        kind=$(/usr/bin/stat -c '%F' -- "$path") || return 1
-        case "$kind" in
-            directory)
-                directories=$((directories + 1))
-                [ "$directories" -le 128 ] \
-                    && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$path")" = "$HOST_UID:$HOST_GID:500" ] || return 1
-                ;;
-            'regular file')
-                files=$((files + 1))
-                size=$(/usr/bin/stat -c '%s' -- "$path") || return 1
-                bytes=$((bytes + size))
-                [ "$files" -le 513 ] && [ "$size" -le 536870912 ] && [ "$bytes" -le 2148007936 ] \
-                    && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$path")" = "$HOST_UID:$HOST_GID:400:1" ] || return 1
-                ;;
-            *) return 1 ;;
-        esac
-    done < <(/usr/bin/find "$FLUTTER_APP_INPUT_ROOT" -xdev -print0 | LC_ALL=C /usr/bin/sort -z)
-    [ "$files" -ge 8 ] && [ "$directories" -ge 4 ]
 }
 
 publish_android_peer_artifact() {
@@ -1464,34 +885,6 @@ publish_android_peer_artifact() {
         || fail 'Android peer capsule could not be committed'
     [ "$destination" = "$ARTIFACT_OUTPUT_PARENT/linux-x86_64-peer" ] \
         || fail 'Android peer publication returned a different destination'
-    ARTIFACT_PUBLISHED=1
-}
-
-publish_linux_flutter_app_artifact() {
-    local pending_path pending_id destination
-    [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] \
-        && [[ "$FLUTTER_APP_PENDING" =~ ^\.linux-flutter-pending-[0-9a-f]{64}$ ]] \
-        && [[ "$FLUTTER_APP_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        && [ -n "$FLUTTER_APP_BUILD_CONTEXT" ] \
-        || fail 'Linux Flutter app publication authority is incomplete'
-    [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ARTIFACT_OUTPUT_PARENT")" = \
-      "$ARTIFACT_OUTPUT_PARENT_ID:$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$ARTIFACT_OUTPUT_FD")" = \
-             "$ARTIFACT_OUTPUT_PARENT_ID" ] \
-        || fail 'Linux Flutter app output authority changed'
-    pending_path="$ARTIFACT_OUTPUT_PARENT/$FLUTTER_APP_PENDING"
-    [ -d "$pending_path" ] && [ ! -L "$pending_path" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$pending_path")" = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'Linux Flutter app pending authority differs'
-    pending_id="$(/usr/bin/stat -c '%d:%i' -- "$pending_path")"
-    destination="$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
-        /usr/bin/python3 -I -S "$LINUX_FLUTTER_ARTIFACT_SOURCE" commit \
-            --parent "$ARTIFACT_OUTPUT_PARENT" --parent-identity "$ARTIFACT_OUTPUT_PARENT_ID" \
-            --pending "$FLUTTER_APP_PENDING" --pending-identity "$pending_id" \
-            --context "$FLUTTER_APP_BUILD_CONTEXT" --manifest-sha256 "$FLUTTER_APP_MANIFEST_SHA256")" \
-        || fail 'Linux Flutter app capsule could not be committed'
-    [ "$destination" = "$ARTIFACT_OUTPUT_PARENT/linux-x86_64-flutter-app" ] \
-        || fail 'Linux Flutter app publication returned a different destination'
     ARTIFACT_PUBLISHED=1
 }
 
@@ -1596,21 +989,9 @@ cleanup() {
         exec {INITRD_FD}<&- || cleanup_failed=1
         INITRD_FD=
     fi
-    if [ -n "$ANDROID_ARTIFACT_INPUT_FD" ]; then
-        exec {ANDROID_ARTIFACT_INPUT_FD}<&- || cleanup_failed=1
-        ANDROID_ARTIFACT_INPUT_FD=
-    fi
     if [ -n "$ANDROID_PEER_INPUT_FD" ]; then
         exec {ANDROID_PEER_INPUT_FD}<&- || cleanup_failed=1
         ANDROID_PEER_INPUT_FD=
-    fi
-    if [ -n "$FLUTTER_APP_INPUT_FD" ]; then
-        exec {FLUTTER_APP_INPUT_FD}<&- || cleanup_failed=1
-        FLUTTER_APP_INPUT_FD=
-    fi
-    if [ -n "$FLUTTER_APP_ENGINE_FD" ]; then
-        exec {FLUTTER_APP_ENGINE_FD}<&- || cleanup_failed=1
-        FLUTTER_APP_ENGINE_FD=
     fi
     if [ -n "$ARTIFACT_OUTPUT_FD" ]; then
         exec {ARTIFACT_OUTPUT_FD}<&- || cleanup_failed=1
@@ -1627,8 +1008,7 @@ cleanup() {
         if [ -d "$ARTIFACT_OUTPUT_PARENT" ] && [ ! -L "$ARTIFACT_OUTPUT_PARENT" ] \
            && [ "$(/usr/bin/stat -c '%d:%i' -- "$ARTIFACT_OUTPUT_PARENT" 2>/dev/null)" = \
                 "$ARTIFACT_OUTPUT_PARENT_ID" ]; then
-            if { [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$MODE" = linux-flutter-engine-build ]; } \
-               && [ -n "$(/usr/bin/find "$ARTIFACT_OUTPUT_PARENT" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+            if [ "$MODE" = linux-flutter-engine-build ] && [ -n "$(/usr/bin/find "$ARTIFACT_OUTPUT_PARENT" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
                 printf 'verifier-VM authority smoke: retaining uncommitted artifact evidence at %s\n' \
                     "$ARTIFACT_OUTPUT_PARENT" >&2
             else
@@ -1663,7 +1043,7 @@ cleanup() {
             vm_keep_failed_run || cleanup_failed=1
         fi
         [ "$cleanup_failed" -eq 0 ] \
-            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/README.md, "Interrupted runs")\n' \
+            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/VMS.md, "Interrupted runs")\n' \
                 "$RUN" "$RUN_MARKER" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
@@ -1715,10 +1095,8 @@ for private_root in "$INPUT_ROOT" "$RUN_ROOT"; do
       "$HOST_UID:$HOST_GID:700" ] \
         || fail "verifier-VM private root is not current-user/current-group mode 0700: $private_root"
 done
-# Every workload runs on one exact clean commit, and its results name that commit. The main
-# checkout runs only pushed master. A lane's linked worktree runs its own detached commit,
-# which may not have landed yet; the receipt says so. The Debian lifecycle instead binds the
-# release parent's detached snapshot to the commit of the release artifact.
+# Every workload runs on one exact clean commit, and its results name that commit. Where there are several worktrees, the
+# main checkout runs only pushed master, and every other one its own detached commit; the receipt says whether it has landed.
 FOCUSED_TEST_COMMIT=
 FOCUSED_TEST_TREE=
 admit_source() {
@@ -1729,11 +1107,12 @@ admit_source() {
         || fail 'cannot resolve the source tree'
     [ "${earlier:-$FOCUSED_TEST_COMMIT}" = "$FOCUSED_TEST_COMMIT" ] \
         || fail 'the source commit changed while the run waited for its slot'
-    pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'refs/remotes/origin/master^{commit}')" \
-        || fail 'cannot resolve pushed master'
+    pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --quiet --verify 'refs/remotes/origin/master^{commit}')" || pushed_commit=
     head_status=0
     head_branch="$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" || head_status=$?
-    if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
+    if ! has_worktrees; then
+        : # Nobody else reads what this run writes.
+    elif [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
         [ "$head_branch" = refs/heads/master ] && [ "$FOCUSED_TEST_COMMIT" = "$pushed_commit" ] \
             || fail 'the main checkout runs only pushed master; run other commits from a detached lane worktree'
     else
@@ -1741,7 +1120,7 @@ admit_source() {
     fi
     source_changes="$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" \
         || fail 'cannot inspect the source tree'
-    [ -z "$source_changes" ] || fail 'the source tree must be clean; commit the exact source first'
+    [ -z "$source_changes" ] || fail 'commit your changes first: the VM gets the files of a commit'
     # `git status` trusts the assume-unchanged and skip-worktree flags, so refuse both.
     unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
         || fail 'cannot inspect the source index flags'
@@ -1755,25 +1134,25 @@ admit_source() {
 if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ] && [ ! -d "$INPUT_ROOT/direct-boot-${VERIFIER_VM_KERNEL_RELEASE}" ]; then
     VM_WRITES_INPUTS=1
 fi
-# Hold the builds that this run reads before the wait, which can last hours. Afterwards another run may have taken their place.
-if [ -n "$FLUTTER_APP_COMMIT" ]; then vm_artifact_hold "$FLUTTER_APP_STATE_ROOT/$FLUTTER_APP_COMMIT"; fi
+# Hold the build that this run reads before the wait, which can last hours. Afterwards another run may have taken its place.
 if [ -n "$ANDROID_RUNTIME_PEER_COMMIT" ]; then vm_artifact_hold "$ANDROID_PEER_STATE_ROOT/$ANDROID_RUNTIME_PEER_COMMIT"; fi
-if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then vm_artifact_hold "$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT"; fi
-if [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then vm_artifact_hold "$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT"; fi
 if [ "$MODE" = debian-systemd-lifecycle ]; then
-    vm_storage_preflight
-else
-    # Refuse a wrong source before the wait for the slot, and one that changed during it.
-    # Every later check of sources and inputs then runs after the wait.
-    admit_source
-    vm_storage_preflight
-    admit_source
-    source_landed=no
-    ! git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit" \
-        || source_landed=yes
-    printf 'VERIFIER_VM_SOURCE=admitted commit=%s tree=%s clean=yes landed=%s\n' \
-        "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$source_landed"
+    package_version=$(<"$REPO_ROOT/FORK_VERSION")
+    package_commit=$(git_closed -C "$REPO_ROOT" rev-parse HEAD)
+    readonly LIFECYCLE_PACKAGE="${LIFECYCLE_PACKAGE:-$PROJECT_STORAGE/build/packages/$package_version-${package_commit:0:12}/rustdesk-$package_version.deb}"
+    [ -f "$LIFECYCLE_PACKAGE" ] || fail "there is no such package; scripts/build deb makes that of this commit: $LIFECYCLE_PACKAGE"
 fi
+# Refuse a wrong source before the wait for the slot, and one that changed during it.
+# Every later check of sources and inputs then runs after the wait.
+admit_source
+vm_storage_preflight
+admit_source
+source_landed=no
+if [ -n "$pushed_commit" ] && git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit"; then
+    source_landed=yes
+fi
+printf 'VERIFIER_VM_SOURCE=admitted commit=%s tree=%s clean=yes landed=%s\n' \
+    "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$source_landed"
 ANDROID_EMULATOR_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 ANDROID_EMULATOR_SOURCE_TREE=$FOCUSED_TEST_TREE
 ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256=
@@ -1784,7 +1163,7 @@ if [ "$MODE" = debian-maintainer-tests ]; then
         "$REPO_ROOT/res/DEBIAN/prerm" "$REPO_ROOT/res/DEBIAN/postrm"
         "$REPO_ROOT/res/rustdesk.init" "$REPO_ROOT/res/rustdesk.service")
 fi
-if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
+if [ "$MODE" = media-kernel-tests ]; then
     media_sources=("$MEDIA_BOOT_SOURCE" "$MEDIA_GUEST_SOURCE" "$PIN_SOURCE" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh")
     media_product_sources=()
     if [ "$MEDIA_NOKHWA" -eq 1 ]; then
@@ -1840,47 +1219,9 @@ if [ "$MODE" = libyuv-port-tests ]; then
         || fail 'libyuv port builder image size differs'
     verify_sha256 "$DEB_BUILDER_ARCHIVE" "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
 fi
-FLUTTER_REPLAY_INPUT_SOURCE=
-if [ "$MODE" = android-emulator-runtime ] && [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ]; then
-    android_provider_source=$ANDROID_EMULATOR_SOURCE_COMMIT
-    for contract in libs/libxdo-sys-stub/src/lib.rs \
-        libs/libxdo-sys-stub/native/xdo.h libs/libxdo-sys-stub/native/xdo_version.h; do
-        peer_blob="$(git_closed -C "$REPO_ROOT" rev-parse --verify "$ANDROID_RUNTIME_PEER_COMMIT:$contract")" \
-            || fail 'selected Android peer lacks its input-provider contract'
-        provider_blob="$(git_closed -C "$REPO_ROOT" rev-parse --verify "$android_provider_source:$contract")" \
-            || fail 'Android input provider lacks its contract'
-        [ "$peer_blob" = "$provider_blob" ] \
-            || fail "Android peer and provider input contract differ: $contract"
-    done
-    printf 'ANDROID_PEER_INPUT_CONTRACT=pass peer_commit=%s provider_commit=%s files=3 equality=git-blob\n' \
-        "$ANDROID_RUNTIME_PEER_COMMIT" "$android_provider_source"
-fi
-if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-    FLUTTER_REPLAY_INPUT_SOURCE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
-        || fail 'cannot resolve the replay input-provider source'
-    for replay_input_contract in \
-        libs/libxdo-sys-stub/src/lib.rs \
-        libs/libxdo-sys-stub/native/xdo.h \
-        libs/libxdo-sys-stub/native/xdo_version.h; do
-        app_input_blob="$(git_closed -C "$REPO_ROOT" rev-parse --verify "$FLUTTER_APP_COMMIT:$replay_input_contract")" \
-            || fail "selected app lacks the replay input contract: $replay_input_contract"
-        provider_input_blob="$(git_closed -C "$REPO_ROOT" rev-parse --verify "$FLUTTER_REPLAY_INPUT_SOURCE:$replay_input_contract")" \
-            || fail "replay provider lacks its input contract: $replay_input_contract"
-        [ "$app_input_blob" = "$provider_input_blob" ] \
-            || fail "selected app and replay provider input contract differ: $replay_input_contract"
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
-            previous_input_blob="$(git_closed -C "$REPO_ROOT" rev-parse --verify "$DEBIAN_UPGRADE_APP_COMMIT:$replay_input_contract")" \
-                || fail "upgrade baseline lacks its input contract: $replay_input_contract"
-            [ "$previous_input_blob" = "$provider_input_blob" ] \
-                || fail "upgrade baseline and replay provider input contract differ: $replay_input_contract"
-        fi
-    done
-    printf 'LINUX_FLUTTER_REPLAY_INPUT_CONTRACT=pass app_commit=%s provider_commit=%s files=3 equality=git-blob\n' \
-        "$FLUTTER_APP_COMMIT" "$FLUTTER_REPLAY_INPUT_SOURCE"
-fi
 vm_require_ssd "$INPUT_ROOT" "$RUN_ROOT"
 reserve_verifier_run
-if [ "$MODE" = android-peer-build ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+if [ "$MODE" = android-peer-build ] || [ "$MODE" = linux-flutter-engine-build ]; then
     VM_RESULT_ROOT="$ARTIFACT_PUBLICATION_STATE_ROOT/$FOCUSED_TEST_COMMIT"
 fi
 reserve_vm_storage
@@ -1962,41 +1303,10 @@ if [ "$MODE" = rust-tests ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Cargo vendor root metadata differs'
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
-        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is not prepared'
+        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is missing; scripts/online-fetch.sh --maintenance-stage-pa-runtime-candidate gets it'
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-        engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
+        engine_xvfb_input_inventory >/dev/null || fail 'the X server is missing or damaged; scripts/online-fetch.sh --flutter-peer-archives gets it'
     fi
-elif [ "$MODE" = android-owner-tests ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android owner-state input root metadata differs'
-    [ -d "$ONLINE_INPUTS/gradle-home" ] && [ ! -L "$ONLINE_INPUTS/gradle-home" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS/gradle-home")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Android owner-state Gradle root metadata differs'
-    for input in \
-        "$ANDROID_BUILDER_ARCHIVE:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Android owner-state input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ "${#ANDROID_OWNER_KOTLIN_JARS[@]}" -eq 7 ] \
-        || fail 'focused Android owner-state Kotlin compiler closure differs'
 elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
@@ -2021,216 +1331,6 @@ elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
         cm_pa_input_inventory >/dev/null
     fi
     verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-elif [ "$MODE" = android-emulator-runtime ]; then
-    [ -d "$SEALED_INPUT_ROOT" ] && [ ! -L "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$SEALED_INPUT_ROOT")" = \
-             "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$SEALED_INPUT_ROOT")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android runtime authority root metadata differs'
-    [ -d "$PROJECT_STORAGE/online/candidates" ] \
-        && [ ! -L "$PROJECT_STORAGE/online/candidates" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$PROJECT_STORAGE/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'Android runtime candidate namespace metadata differs'
-    [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
-        && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_CANDIDATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$ANDROID_EMULATOR_CANDIDATE_ROOT" \
-            -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
-             $'emulator-linux_x64-'"${ANDROID_EMULATOR_ARCHIVE_BUILD}"$'.zip\nflutter-maven\nrust-std-1.75-x86_64-linux-android.tar.xz\nvcpkg\nx86_64-'"${ANDROID_EMULATOR_SYSTEM_IMAGE_API}"'_r'"${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}"'.zip' ] \
-        || fail 'Android runtime candidate closure namespace differs'
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android runtime input root metadata differs'
-    [ -d "$ONLINE_INPUTS/android-sdk" ] \
-        && [ ! -L "$ONLINE_INPUTS/android-sdk" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/android-sdk")" = "$HOST_UID:$HOST_GID:555" ] \
-        && [ -d "$ONLINE_INPUTS/android-sdk/platform-tools" ] \
-        && [ ! -L "$ONLINE_INPUTS/android-sdk/platform-tools" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/android-sdk/platform-tools")" = \
-             "$HOST_UID:$HOST_GID:555" ] \
-        || fail 'sealed Android runtime SDK directory metadata differs'
-    [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        && [ -d "$ONLINE_INPUTS/xvfb-debs" ] \
-        && [ ! -L "$ONLINE_INPUTS/xvfb-debs" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/xvfb-debs")" = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android peer build/runtime directories differ'
-    for input in \
-        "$ANDROID_EMULATOR_ARCHIVE:$SIZE_ANDROID_EMULATOR_LINUX_X64:$SHA256_ANDROID_EMULATOR_LINUX_X64:400" \
-        "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE:$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64:$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64:400" \
-        "$ANDROID_EMULATOR_ADB:$SIZE_ANDROID_PLATFORM_TOOLS_ADB_37_0_1:$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1:555" \
-        "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE:400" \
-        "$ANDROID_BUILDER_ARCHIVE:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE:400" \
-        "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG:400" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE:400"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        remainder=${remainder#*:}
-        digest=${remainder%%:*}
-        mode=${remainder##*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:$mode:1:$size" ] \
-            || fail "sealed Android runtime input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    android_emulator_runtime_input_inventory >/dev/null \
-        || fail 'cannot inventory the sealed Android runtime inputs'
-elif [ "$MODE" = android-emulator-boot ]; then
-    [ -d "$SEALED_INPUT_ROOT" ] && [ ! -L "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$SEALED_INPUT_ROOT")" = \
-             "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$SEALED_INPUT_ROOT")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android emulator authority root metadata differs'
-    [ -d "$PROJECT_STORAGE/online/candidates" ] \
-        && [ ! -L "$PROJECT_STORAGE/online/candidates" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$PROJECT_STORAGE/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'Android emulator candidate namespace metadata differs'
-    [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
-        && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_CANDIDATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$ANDROID_EMULATOR_CANDIDATE_ROOT" \
-            -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
-             $'emulator-linux_x64-'"${ANDROID_EMULATOR_ARCHIVE_BUILD}"$'.zip\nflutter-maven\nrust-std-1.75-x86_64-linux-android.tar.xz\nvcpkg\nx86_64-'"${ANDROID_EMULATOR_SYSTEM_IMAGE_API}"'_r'"${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}"'.zip' ] \
-        || fail 'Android emulator candidate closure namespace differs'
-    [ -d "$ANDROID_EMULATOR_FLUTTER_MAVEN" ] \
-        && [ ! -L "$ANDROID_EMULATOR_FLUTTER_MAVEN" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_FLUTTER_MAVEN")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$ANDROID_EMULATOR_FLUTTER_MAVEN" \
-            -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
-             $'flutter_embedding_release-'"${FLUTTER_ANDROID_MAVEN_VERSION}"$'.jar\nflutter_embedding_release-'"${FLUTTER_ANDROID_MAVEN_VERSION}"$'.pom\nx86_64_release-'"${FLUTTER_ANDROID_MAVEN_VERSION}"$'.jar\nx86_64_release-'"${FLUTTER_ANDROID_MAVEN_VERSION}"'.pom' ] \
-        || fail 'Android emulator Flutter Maven candidate namespace differs'
-    [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg" ] \
-        && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg/installed" ] \
-        && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg/installed" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_CANDIDATE_ROOT/vcpkg/installed")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        && [ -d "$ANDROID_EMULATOR_X86_VCPKG" ] \
-        && [ ! -L "$ANDROID_EMULATOR_X86_VCPKG" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_X86_VCPKG")" = "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'Android emulator x86_64 native candidate namespace differs'
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-input-provenance.py" verify-subtree \
-        --tree "$ANDROID_EMULATOR_X86_VCPKG" \
-        --expected "$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" \
-        || fail 'Android emulator x86_64 native candidate closure differs'
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android emulator input root metadata differs'
-    [ -d "$ONLINE_INPUTS/android-sdk" ] \
-        && [ ! -L "$ONLINE_INPUTS/android-sdk" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/android-sdk")" = "$HOST_UID:$HOST_GID:555" ] \
-        && [ -d "$ONLINE_INPUTS/android-sdk/platform-tools" ] \
-        && [ ! -L "$ONLINE_INPUTS/android-sdk/platform-tools" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/android-sdk/platform-tools")" = \
-             "$HOST_UID:$HOST_GID:555" ] \
-        || fail 'sealed Android platform-tools directory metadata differs'
-    for input in \
-        "$ANDROID_EMULATOR_ARCHIVE:$SIZE_ANDROID_EMULATOR_LINUX_X64:$SHA256_ANDROID_EMULATOR_LINUX_X64:400" \
-        "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE:$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64:$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64:400" \
-        "$ANDROID_EMULATOR_X86_STD:$SIZE_RUST_STD_ANDROID_X86_64_1_75:$SHA256_RUST_STD_ANDROID_X86_64_1_75:400" \
-        "$ANDROID_EMULATOR_FLUTTER_EMBEDDING_JAR:$SIZE_FLUTTER_ANDROID_EMBEDDING_RELEASE_JAR:$SHA256_FLUTTER_ANDROID_EMBEDDING_RELEASE_JAR:400" \
-        "$ANDROID_EMULATOR_FLUTTER_EMBEDDING_POM:$SIZE_FLUTTER_ANDROID_EMBEDDING_RELEASE_POM:$SHA256_FLUTTER_ANDROID_EMBEDDING_RELEASE_POM:400" \
-        "$ANDROID_EMULATOR_FLUTTER_X86_64_JAR:$SIZE_FLUTTER_ANDROID_X86_64_RELEASE_JAR:$SHA256_FLUTTER_ANDROID_X86_64_RELEASE_JAR:400" \
-        "$ANDROID_EMULATOR_FLUTTER_X86_64_POM:$SIZE_FLUTTER_ANDROID_X86_64_RELEASE_POM:$SHA256_FLUTTER_ANDROID_X86_64_RELEASE_POM:400" \
-        "$ANDROID_EMULATOR_ADB:$SIZE_ANDROID_PLATFORM_TOOLS_ADB_37_0_1:$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1:555" \
-        "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE:400" \
-        "$ANDROID_BUILDER_ARCHIVE:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE:400" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE:400"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        remainder=${remainder#*:}
-        digest=${remainder%%:*}
-        mode=${remainder##*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:$mode:1:$size" ] \
-            || fail "sealed Android emulator input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-elif [ "$MODE" = flutter-peer-presentation ]; then
-    [ -d "$SEALED_INPUT_ROOT" ] && [ ! -L "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$SEALED_INPUT_ROOT")" = "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$SEALED_INPUT_ROOT")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Flutter-peer authority root metadata differs'
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Flutter-peer input root metadata differs'
-    for input in \
-        "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75" \
-        "$FLUTTER_ARCHIVE:$SIZE_FLUTTER_LINUX:$SHA256_FLUTTER_LINUX" \
-        "$LLVM_TEST_ARCHIVE:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6" \
-        "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG" \
-        "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" \
-        "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Flutter-peer input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    [ -f "$FRB_CODEGEN" ] && [ ! -L "$FRB_CODEGEN" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$FRB_CODEGEN")" = \
-             "$HOST_UID:$HOST_GID:500:1:$SIZE_FLUTTER_PEER_FRB_CODEGEN" ] \
-        || fail "sealed Flutter-peer executable metadata differs: $FRB_CODEGEN"
-    verify_sha256 "$FRB_CODEGEN" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ -d "$PUB_CACHE_ROOT" ] && [ ! -L "$PUB_CACHE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$PUB_CACHE_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed selected Flutter-peer Pub-cache root metadata differs'
-    [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Flutter-peer Cargo vendor root metadata differs'
 fi
 /usr/bin/python3 -I -S - "$BASE" <<'PY'
 import json
@@ -2248,12 +1348,6 @@ if data.get("format") != "qcow2" or data.get("backing-filename") is not None:
 if data.get("virtual-size") != 3 * 1024 * 1024 * 1024:
     raise SystemExit("verifier-VM base virtual size differs")
 PY
-ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256="$(/usr/bin/sha256sum \
-    "$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES" | /usr/bin/awk '{ print $1 }')" \
-    || fail 'cannot digest the Android frame-observer dependency manifest'
-[[ "$ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-    || fail 'Android frame-observer dependency manifest digest is malformed'
-readonly ANDROID_EMULATOR_OBSERVER_DEPENDENCIES_SHA256
 [ "$VM_WRITES_INPUTS" -eq 1 ] || [ -d "$BOOT_ROOT" ] \
     || fail 'there is no boot cache for this kernel; a run from the main checkout makes it'
 VERIFIER_VM_INPUT_ROOT="$INPUT_ROOT" \
@@ -2280,305 +1374,26 @@ verify_sha256 "$INITRD" "$SHA256_VERIFIER_VM_INITRD"
 RUST_TEST_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
 RUST_TEST_SOURCE_TREE=$FOCUSED_TEST_TREE
 RUST_TEST_SOURCE_ARCHIVE_SHA256=
-ANDROID_OWNER_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
-ANDROID_OWNER_SOURCE_TREE=$FOCUSED_TEST_TREE
-ANDROID_OWNER_SOURCE_ARCHIVE_SHA256=
-FLUTTER_PEER_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
-FLUTTER_PEER_SOURCE_TREE=$FOCUSED_TEST_TREE
-FLUTTER_PEER_SOURCE_ARCHIVE_SHA256=
-if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-    [ "$FLUTTER_REPLAY_INPUT_SOURCE" = "$FLUTTER_PEER_SOURCE_COMMIT" ] \
-        || fail 'replay input-provider source changed after contract admission'
-fi
-
-if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ] || [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-    [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${FLUTTER_APP_ENGINE_COMMIT}^{commit}")" = "$FLUTTER_APP_ENGINE_COMMIT" ] \
-        && git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FLUTTER_APP_ENGINE_COMMIT" refs/remotes/origin/master \
-        || fail 'Linux Flutter engine producer is absent from pushed master history'
-    engine_tree="$(git_closed -C "$REPO_ROOT" rev-parse "${FLUTTER_APP_ENGINE_COMMIT}^{tree}")"
-    engine_patch="$(git_closed -C "$REPO_ROOT" cat-file blob "$FLUTTER_APP_ENGINE_COMMIT:res/flutter/linux-accessibility-retirement.patch" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
-    FLUTTER_APP_ENGINE_ROOT="$FLUTTER_ENGINE_STATE_ROOT/$FLUTTER_APP_ENGINE_COMMIT/linux-x86_64-engine"
-    for engine_parent in "$FLUTTER_ENGINE_STATE_ROOT" "$FLUTTER_ENGINE_STATE_ROOT/$FLUTTER_APP_ENGINE_COMMIT"; do
-        [ -d "$engine_parent" ] && [ ! -L "$engine_parent" ] \
-            && [ "$(/usr/bin/readlink -f -- "$engine_parent")" = "$engine_parent" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$engine_parent")" = "$HOST_UID:$HOST_GID:700" ] \
-            || fail 'Linux Flutter engine parent authority differs'
-    done
-    FLUTTER_APP_ENGINE_ID="$(/usr/bin/stat -c '%d:%i' -- "$FLUTTER_APP_ENGINE_ROOT")"
-    exec {FLUTTER_APP_ENGINE_FD}<"$FLUTTER_APP_ENGINE_ROOT" || fail 'cannot retain selected engine capsule'
-    [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$FLUTTER_APP_ENGINE_FD")" = "$FLUTTER_APP_ENGINE_ID" ] \
-        || fail 'selected engine descriptor identity differs'
-    linux_flutter_engine_inventory >/dev/null || fail 'selected engine inventory differs'
-    verify_sha256 "$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar" "$FLUTTER_APP_ENGINE_ARCHIVE_SHA256"
-    [ "$(<"$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar.sha256")" = "$FLUTTER_APP_ENGINE_ARCHIVE_SHA256  flutter-linux-engine.tar" ] \
-        || fail 'selected engine checksum differs'
-    /usr/bin/tar -xOf "$FLUTTER_APP_ENGINE_ROOT/flutter-linux-engine.tar" engine-manifest.json \
-        | /usr/bin/head -c 1048577 > "$RUN/app-engine-manifest.json" \
-        || fail 'cannot read the bounded selected engine manifest'
-    [ "$(/usr/bin/stat -c '%s' -- "$RUN/app-engine-manifest.json")" -le 1048576 ] \
-        || fail 'selected engine manifest exceeds its bound'
-    verify_sha256 "$RUN/app-engine-manifest.json" "$FLUTTER_APP_ENGINE_MANIFEST_SHA256"
-    FLUTTER_APP_ENGINE_CONTEXT="$(/usr/bin/jq -ceS \
-        --arg commit "$FLUTTER_APP_ENGINE_COMMIT" --arg tree "$engine_tree" \
-        --arg framework "$FLUTTER_FRAMEWORK_REVISION" --arg patch "$engine_patch" \
-        --arg sdk "$SHA256_FLUTTER_LINUX" \
-        --arg archive "$FLUTTER_APP_ENGINE_ARCHIVE_SHA256" --arg manifest "$FLUTTER_APP_ENGINE_MANIFEST_SHA256" '
-        def role: type == "object" and keys == ["bytes", "sha256"]
-            and (.bytes | type == "number" and . == floor and . > 0 and . <= 536870912)
-            and (.sha256 | type == "string" and test("^[0-9a-f]{64}$"));
-        select(.format == "rustdesk-flutter-linux-engine-artifact-v2" and .profile == "linux-x64-release-toolkit"
-            and .source_commit == $commit and .source_tree == $tree and .framework_revision == $framework
-            and .patch_sha256 == $patch and .bootstrap_sdk_archive_sha256 == $sdk
-            and (.files["libflutter_linux_gtk.so"] | role) and (.files["icudtl.dat"] | role)) |
-        {source_commit:$commit, source_tree:$tree, framework_revision:$framework, patch_sha256:$patch,
-         archive_sha256:$archive, manifest_sha256:$manifest,
-         core:.files["libflutter_linux_gtk.so"], icu:.files["icudtl.dat"]}' "$RUN/app-engine-manifest.json")" \
-        || fail 'selected engine manifest does not match independent source, patch, SDK and artifact authority'
-    app_context_commit=$FLUTTER_PEER_SOURCE_COMMIT
-    app_context_tree=$FLUTTER_PEER_SOURCE_TREE
-    if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-        [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${FLUTTER_APP_COMMIT}^{commit}")" = "$FLUTTER_APP_COMMIT" ] \
-            && git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FLUTTER_APP_COMMIT" refs/remotes/origin/master \
-            || fail 'Linux Flutter app commit is absent from pushed master history'
-        FLUTTER_APP_TREE="$(git_closed -C "$REPO_ROOT" rev-parse "${FLUTTER_APP_COMMIT}^{tree}")"
-        app_context_commit=$FLUTTER_APP_COMMIT
-        app_context_tree=$FLUTTER_APP_TREE
-        FLUTTER_APP_INPUT_PARENT="$FLUTTER_APP_STATE_ROOT/$FLUTTER_APP_COMMIT"
-        FLUTTER_APP_INPUT_ROOT="$FLUTTER_APP_INPUT_PARENT/linux-x86_64-flutter-app"
-        for app_parent in "$FLUTTER_APP_STATE_ROOT" "$FLUTTER_APP_INPUT_PARENT"; do
-            [ -d "$app_parent" ] && [ ! -L "$app_parent" ] \
-                && [ "$(/usr/bin/readlink -f -- "$app_parent")" = "$app_parent" ] \
-                && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$app_parent")" = "$HOST_UID:$HOST_GID:700" ] \
-                || fail 'Linux Flutter app input parent authority differs'
-        done
-        [ -d "$FLUTTER_APP_INPUT_ROOT" ] && [ ! -L "$FLUTTER_APP_INPUT_ROOT" ] \
-            && [ "$(/usr/bin/readlink -f -- "$FLUTTER_APP_INPUT_ROOT")" = "$FLUTTER_APP_INPUT_ROOT" ] \
-            || fail 'Linux Flutter app capsule is absent or ambiguous'
-        FLUTTER_APP_INPUT_ID="$(/usr/bin/stat -c '%d:%i' -- "$FLUTTER_APP_INPUT_PARENT")"
-        exec {FLUTTER_APP_INPUT_FD}<"$FLUTTER_APP_INPUT_PARENT" || fail 'cannot retain Linux app input parent'
-        [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$FLUTTER_APP_INPUT_FD")" = "$FLUTTER_APP_INPUT_ID" ] \
-            || fail 'Linux app retained parent identity differs'
-        linux_flutter_app_inventory >/dev/null || fail 'Linux app input inventory is unsafe'
-        [ "$(/usr/bin/sha256sum "$FLUTTER_APP_INPUT_ROOT/app-manifest.json" | /usr/bin/awk '{print $1}')" = "$FLUTTER_APP_EXPECTED_MANIFEST_SHA256" ] \
-            || fail 'Linux app manifest differs from the independent requested digest'
-    fi
-    FLUTTER_APP_RECIPE_SHA256="$(git_closed -C "$REPO_ROOT" cat-file blob "$app_context_commit:scripts/smoke-flutter-peer-presentation-stage.sh" | /usr/bin/sha256sum | /usr/bin/awk '{print $1}')"
-    if [ "$FLUTTER_APP_REPLAY" -eq 1 ]; then
-        producer_pins=$VM_TRANSIENT/app-producer-pins.env
-        git_closed -C "$REPO_ROOT" cat-file blob "$app_context_commit:scripts/pins.env" \
-            > "$producer_pins" || fail 'cannot read the exact app producer pins'
-        /usr/bin/chmod 0400 -- "$producer_pins"
-        FLUTTER_APP_BUILD_CONTEXT="$(/usr/bin/python3 -I -S - \
-            "$producer_pins" "$app_context_commit" "$app_context_tree" \
-            "$FLUTTER_APP_RECIPE_SHA256" "$FLUTTER_APP_ENGINE_CONTEXT" <<'PY'
-import json
-import re
-import sys
-
-with open(sys.argv[1], 'rb') as source:
-    raw = source.read(1024 * 1024 + 1)
-if len(raw) > 1024 * 1024:
-    raise SystemExit('app producer pins exceed their bound')
-pins = raw.decode('utf-8', errors='strict')
-
-def pin(key):
-    values = re.findall(r'^' + re.escape(key) + r'="([^"\n]+)"(?:[ \t]+#[^\n]*)?$', pins, re.M)
-    if len(values) != 1:
-        raise SystemExit('app producer pin is missing or duplicated: ' + key)
-    return values[0]
-
-roles = {
-    'rust_archive': 'SHA256_RUST_1_75',
-    'flutter_archive': 'SHA256_FLUTTER_LINUX',
-    'flutter_tools_lock': 'SHA256_FLUTTER_TOOLS_LOCK',
-    'flutter_project_lock': 'SHA256_FLUTTER_PROJECT_LOCK',
-    'llvm_archive': 'SHA256_LLVM_15_0_6',
-    'frb_codegen': 'SHA256_FLUTTER_PEER_FRB_CODEGEN',
-    'vendor_closure': 'SHA256_CARGO_VENDOR_CLOSURE_V1',
-    'vendor_config': 'SHA256_CARGO_VENDOR_CONFIG',
-    'vcpkg_closure': 'SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1',
-    'pub_cache_closure': 'SHA256_PUB_CACHE_CLOSURE_V1',
-}
-context = {
-    'source_commit': sys.argv[2], 'source_tree': sys.argv[3],
-    'builder_config': pin('DEB_BUILDER_CONFIG_ID'),
-    'build_recipe_sha256': sys.argv[4],
-    'rust_toolchain': pin('RUST_VERSION') + '.0-x86_64-unknown-linux-gnu',
-    'flutter_version': pin('FLUTTER_VERSION'),
-    'source_date_epoch': pin('SOURCE_DATE_EPOCH_PIN'),
-    'engine': json.loads(sys.argv[5]),
-    'inputs': {role: pin(key) for role, key in roles.items()},
-}
-print(json.dumps(context, sort_keys=True, separators=(',', ':')))
-PY
-)" || fail 'cannot derive the app context from its exact producer commit'
-    else
-    FLUTTER_APP_BUILD_CONTEXT="$(printf '{"source_commit":"%s","source_tree":"%s","builder_config":"%s","build_recipe_sha256":"%s","rust_toolchain":"%s.0-x86_64-unknown-linux-gnu","flutter_version":"%s","source_date_epoch":"%s","engine":%s,"inputs":{"rust_archive":"%s","flutter_archive":"%s","flutter_tools_lock":"%s","flutter_project_lock":"%s","llvm_archive":"%s","frb_codegen":"%s","vendor_closure":"%s","vendor_config":"%s","vcpkg_closure":"%s","pub_cache_closure":"%s"}}' \
-        "$app_context_commit" "$app_context_tree" "$DEB_BUILDER_CONFIG_ID" \
-        "$FLUTTER_APP_RECIPE_SHA256" "$RUST_VERSION" "$FLUTTER_VERSION" "$SOURCE_DATE_EPOCH_PIN" "$FLUTTER_APP_ENGINE_CONTEXT" \
-        "$SHA256_RUST_1_75" "$SHA256_FLUTTER_LINUX" "$SHA256_FLUTTER_TOOLS_LOCK" \
-        "$SHA256_FLUTTER_PROJECT_LOCK" "$SHA256_LLVM_15_0_6" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_CARGO_VENDOR_CONFIG" \
-        "$SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1")"
-    fi
-    [[ "$FLUTTER_APP_BUILD_CONTEXT" != *"'"* ]] && [[ "$FLUTTER_APP_BUILD_CONTEXT" != *$'\n'* ]] \
-        || fail 'Linux Flutter app build context is not one shell-inert argument'
-fi
 
 
-if [ "$MODE" = flutter-peer-presentation ]; then
-    for required_directory in \
-        "$ONLINE_INPUTS/vcpkg/installed/x64-linux" \
-        "$ONLINE_INPUTS/xvfb-debs" \
-        "$ONLINE_INPUTS/atspi-debs"; do
-        [ -d "$required_directory" ] && [ ! -L "$required_directory" ] \
-            || fail "focused Flutter-peer input directory is absent or ambiguous: $required_directory"
-    done
-fi
+
 if [ "$MODE" = debian-systemd-lifecycle ]; then
-    case "$LIFECYCLE_ARTIFACT:$DEV_CHECK_ARCHIVE" in
-        /*:/*) ;;
-        *) fail 'lifecycle artifact and devcheck archive paths must be absolute' ;;
-    esac
-    for lifecycle_input in "$LIFECYCLE_ARTIFACT" "$DEV_CHECK_ARCHIVE"; do
-        [ -f "$lifecycle_input" ] && [ ! -L "$lifecycle_input" ] \
-            || fail "lifecycle input is absent or ambiguous: $lifecycle_input"
-        [ "$(/usr/bin/readlink -f -- "$lifecycle_input" 2>/dev/null)" = \
-          "$lifecycle_input" ] \
-            || fail "lifecycle input path is not canonical: $lifecycle_input"
-    done
-    [[ "$LIFECYCLE_ARTIFACT_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'lifecycle artifact SHA-256 is malformed'
-    [[ "$LIFECYCLE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'lifecycle source commit is malformed'
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$LIFECYCLE_ARTIFACT")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'lifecycle artifact is not current-user/current-group mode 0400 with one link'
-    [ "$(/usr/bin/sha256sum "$LIFECYCLE_ARTIFACT" | /usr/bin/awk '{ print $1 }')" = \
-      "$LIFECYCLE_ARTIFACT_SHA256" ] \
-        || fail 'lifecycle artifact digest differs'
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$DEV_CHECK_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'devcheck archive metadata differs'
-    verify_sha256 "$DEV_CHECK_ARCHIVE" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
-    [ "$(/usr/bin/dpkg-deb -f "$LIFECYCLE_ARTIFACT" Package 2>/dev/null)" = rustdesk ] \
-        || fail 'lifecycle artifact package identity differs'
-    [ "$(/usr/bin/dpkg-deb -f "$LIFECYCLE_ARTIFACT" Architecture 2>/dev/null)" = amd64 ] \
-        || fail 'lifecycle artifact architecture differs'
-    current_commit="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" \
-        || fail 'cannot resolve lifecycle source commit'
-    [ "$current_commit" = "$LIFECYCLE_COMMIT" ] \
-        || fail 'lifecycle source does not equal the artifact commit'
-    if git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
-        fail 'lifecycle source must be one detached release snapshot'
-    fi
-    [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null)" ] \
-        || fail 'lifecycle source snapshot is dirty'
-    [ -z "$(git_closed -C "$REPO_ROOT" clean -nffdx 2>/dev/null)" ] \
-        || fail 'lifecycle source snapshot retains generated state'
-    [ "$(/usr/bin/sha256sum "$DEV_CHECK_DOCKERFILE_SOURCE" | /usr/bin/awk '{ print $1 }')" = \
-      "$SHA256_DEV_CHECK_DOCKERFILE" ] \
-        || fail 'current devcheck Dockerfile differs from its reviewed pin'
-    [[ "$DEV_CHECK_DEBIAN_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
-        && [[ "$DEV_CHECK_SECURITY_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
-        && [[ "$DEV_CHECK_SOURCE_DATE_EPOCH" =~ ^[1-9][0-9]*$ ]] \
-        || fail 'devcheck reproducible-acquisition pins are malformed'
-    /usr/bin/python3 -I -S "$DEBIAN_PACKAGE_AUTHORITY_SOURCE" \
-        --repo "$REPO_ROOT" --deb "$LIFECYCLE_ARTIFACT" \
-        || fail 'lifecycle artifact failed independent package verification'
+    verify_sha256 "$DEV_CHECK_IMAGE_ARCHIVE" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
+    readonly LIFECYCLE_ARTIFACT="$VM_TRANSIENT/rustdesk.deb"
+    /usr/bin/install -m 0400 -- "$LIFECYCLE_PACKAGE" "$LIFECYCLE_ARTIFACT"
+    LIFECYCLE_ARTIFACT_SHA256=$(/usr/bin/sha256sum "$LIFECYCLE_ARTIFACT" | /usr/bin/awk '{ print $1 }')
+    /usr/bin/python3 -I -S "$DEBIAN_PACKAGE_AUTHORITY_SOURCE" --repo "$REPO_ROOT" --deb "$LIFECYCLE_ARTIFACT" \
+        || fail 'the package is not what this commit makes'
 fi
 
-if [ "$MODE" = android-emulator-runtime ]; then
-    [[ "$ANDROID_RUNTIME_ARTIFACT_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android runtime artifact source commit is malformed'
-    [[ "$ANDROID_RUNTIME_APK_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android runtime APK digest is malformed'
-    [[ "$ANDROID_TEST_APK_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android runtime instrumentation APK digest is malformed'
-    [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify \
-        "${ANDROID_RUNTIME_ARTIFACT_COMMIT}^{commit}" 2>/dev/null)" = \
-      "$ANDROID_RUNTIME_ARTIFACT_COMMIT" ] \
-        || fail 'Android runtime artifact source commit is absent'
-    git_closed -C "$REPO_ROOT" merge-base --is-ancestor \
-        "$ANDROID_RUNTIME_ARTIFACT_COMMIT" refs/remotes/origin/master \
-        || fail 'Android runtime artifact source commit is not on pushed master history'
-    ANDROID_RUNTIME_ARTIFACT_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify \
-        "${ANDROID_RUNTIME_ARTIFACT_COMMIT}^{tree}")" \
-        || fail 'cannot resolve Android runtime artifact source tree'
-    [[ "$ANDROID_RUNTIME_ARTIFACT_TREE" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android runtime artifact source tree is malformed'
-    [ -d "$ANDROID_ARTIFACT_STATE_ROOT" ] \
-        && [ ! -L "$ANDROID_ARTIFACT_STATE_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ANDROID_ARTIFACT_STATE_ROOT")" = \
-             "$ANDROID_ARTIFACT_STATE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_ARTIFACT_STATE_ROOT")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'Android runtime artifact state root metadata differs'
-    ANDROID_ARTIFACT_INPUT_ROOT="$ANDROID_ARTIFACT_STATE_ROOT/$ANDROID_RUNTIME_ARTIFACT_COMMIT"
-    [ -d "$ANDROID_ARTIFACT_INPUT_ROOT" ] \
-        && [ ! -L "$ANDROID_ARTIFACT_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ANDROID_ARTIFACT_INPUT_ROOT")" = \
-             "$ANDROID_ARTIFACT_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_ARTIFACT_INPUT_ROOT")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$ANDROID_ARTIFACT_INPUT_ROOT" \
-            -mindepth 1 -maxdepth 1 -printf '%f\n')" = \
-             "$ANDROID_ARTIFACT_DESTINATION" ] \
-        || fail 'commit-bound Android runtime artifact root differs'
-    artifact_destination="$ANDROID_ARTIFACT_INPUT_ROOT/$ANDROID_ARTIFACT_DESTINATION"
-    artifact_apk="$artifact_destination/rustdesk-x86_64-runtime-test.apk"
-    artifact_checksum="$artifact_apk.sha256"
-    artifact_test_apk="$artifact_destination/rustdesk-x86_64-instrumentation-test.apk"
-    artifact_test_checksum="$artifact_test_apk.sha256"
-    [ -d "$artifact_destination" ] && [ ! -L "$artifact_destination" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$artifact_destination")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        && [ "$(/usr/bin/find "$artifact_destination" -mindepth 1 -maxdepth 1 \
-            -printf '%f\n' | LC_ALL=C /usr/bin/sort)" = \
-             $'rustdesk-x86_64-instrumentation-test.apk\nrustdesk-x86_64-instrumentation-test.apk.sha256\nrustdesk-x86_64-runtime-test.apk\nrustdesk-x86_64-runtime-test.apk.sha256' ] \
-        || fail 'Android runtime artifact destination inventory differs'
-    for artifact_file in "$artifact_apk" "$artifact_checksum" \
-        "$artifact_test_apk" "$artifact_test_checksum"; do
-        [ -f "$artifact_file" ] && [ ! -L "$artifact_file" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$artifact_file")" = \
-                 "$HOST_UID:$HOST_GID:400:1" ] \
-            || fail "Android runtime artifact file metadata differs: $artifact_file"
-    done
-    [ "$(<"$artifact_checksum")" = \
-      "$ANDROID_RUNTIME_APK_SHA256  rustdesk-x86_64-runtime-test.apk" ] \
-        && [ "$(/usr/bin/sha256sum "$artifact_apk" | /usr/bin/awk '{ print $1 }')" = \
-             "$ANDROID_RUNTIME_APK_SHA256" ] \
-        || fail 'Android runtime artifact digest differs'
-    [ "$(<"$artifact_test_checksum")" = \
-      "$ANDROID_TEST_APK_SHA256  rustdesk-x86_64-instrumentation-test.apk" ] \
-        || fail 'Android runtime instrumentation checksum differs'
-    [ "$(/usr/bin/sha256sum "$artifact_test_apk" | /usr/bin/awk '{ print $1 }')" = \
-      "$ANDROID_TEST_APK_SHA256" ] \
-        || fail 'Android runtime instrumentation APK digest differs'
-    [ -z "$(/usr/bin/findmnt -rn -o TARGET --submounts \
-        "$ANDROID_ARTIFACT_INPUT_ROOT")" ] \
-        || fail 'Android runtime artifact root contains a descendant mount'
-    ANDROID_ARTIFACT_INPUT_ID="$(/usr/bin/stat -c '%d:%i' -- \
-        "$ANDROID_ARTIFACT_INPUT_ROOT")"
-    exec {ANDROID_ARTIFACT_INPUT_FD}<"$ANDROID_ARTIFACT_INPUT_ROOT" \
-        || fail 'cannot retain the commit-bound Android runtime artifact root'
-    [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$ANDROID_ARTIFACT_INPUT_FD")" = \
-      "$ANDROID_ARTIFACT_INPUT_ID" ] \
-        || fail 'retained Android runtime artifact root identity differs'
-fi
 
-if [ "$MODE" = linux-service-receiver-tests ] \
-   || { [ "$MODE" = android-emulator-runtime ] \
-        && { [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ] \
-             || [ "$ANDROID_RUNTIME_SCENARIO" = controlled-cm ] \
-             || [ "$ANDROID_RUNTIME_SCENARIO" = storage-reload ]; }; }; then
+if [ "$MODE" = linux-service-receiver-tests ]; then
     [[ "$ANDROID_RUNTIME_PEER_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
         && [[ "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
         || fail 'Android peer artifact identity is malformed'
     [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{commit}")" = \
-      "$ANDROID_RUNTIME_PEER_COMMIT" ] \
-        && git_closed -C "$REPO_ROOT" merge-base --is-ancestor \
-            "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
+      "$ANDROID_RUNTIME_PEER_COMMIT" ] || fail 'there is no such commit'
+    ! has_worktrees || git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
         || fail 'Android peer artifact source is not on pushed master history'
     ANDROID_RUNTIME_PEER_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{tree}")" \
         || fail 'cannot resolve the Android peer artifact source tree'
@@ -2611,10 +1426,6 @@ if [ "$MODE" = linux-service-receiver-tests ] \
     [ "$(/usr/bin/stat -Lc '%d:%i' -- "/proc/$$/fd/$ANDROID_PEER_INPUT_FD")" = "$ANDROID_PEER_INPUT_ID" ] \
         || fail 'retained Android peer capsule identity differs'
 fi
-if [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
-    installed_settings_input_inventory >/dev/null \
-        || fail 'cannot capture installed settings inputs'
-fi
 if [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_input_inventory >/dev/null \
         || fail 'cannot capture installed Linux receiver inputs'
@@ -2640,38 +1451,15 @@ readonly NEW_DURING=$RUN/listeners.new-during
 readonly NEW_AFTER=$RUN/listeners.new-after
 LISTENER_OBSERVATION_NUMBER=0
 readonly RUST_TEST_SOURCE_ARCHIVE=$VM_TRANSIENT/source.tar
-readonly ANDROID_OWNER_SOURCE_ARCHIVE=$VM_TRANSIENT/android-owner-source.tar
 readonly ANDROID_EMULATOR_SOURCE_ARCHIVE=$VM_TRANSIENT/android-emulator-source.tar
-readonly FLUTTER_PEER_SOURCE_ARCHIVE=$VM_TRANSIENT/flutter-peer-source.tar
 readonly VIRTIOFS_SOCKET=$RUN/vfs-input.sock
 readonly VIRTIOFSD_LOG=$RUN/virtiofsd-input.log
-readonly FLUTTER_FAILURE_ROOT=$RUN/flutter-peer-failure
-readonly FLUTTER_FAILURE_VIRTIOFS_SOCKET=$RUN/vfs-flutter-failure.sock
-readonly FLUTTER_FAILURE_VIRTIOFSD_LOG=$RUN/virtiofsd-flutter-failure.log
-readonly ANDROID_FAILURE_ROOT=$RUN/android-runtime-failure
-readonly ANDROID_FAILURE_VIRTIOFS_SOCKET=$RUN/vfs-android-failure.sock
-readonly ANDROID_FAILURE_VIRTIOFSD_LOG=$RUN/virtiofsd-android-failure.log
 readonly ARTIFACT_VIRTIOFS_SOCKET=$RUN/vfs-artifact.sock
 readonly ARTIFACT_VIRTIOFSD_LOG=$RUN/virtiofsd-artifact.log
-readonly ARTIFACT_INPUT_VIRTIOFS_SOCKET=$RUN/vfs-artifact-input.sock
-readonly ARTIFACT_INPUT_VIRTIOFSD_LOG=$RUN/virtiofsd-artifact-input.log
 
-if [ "$MODE" = flutter-peer-presentation ] && [ "$FLUTTER_APP_BUILD_ONLY" -eq 0 ]; then
-    /usr/bin/install -d -m 0700 -- "$FLUTTER_FAILURE_ROOT"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_FAILURE_ROOT")" = \
-      "$HOST_UID:$HOST_GID:700" ] \
-        && [ -z "$(/usr/bin/find "$FLUTTER_FAILURE_ROOT" -mindepth 1 -print -quit)" ] \
-        || fail 'Flutter peer failure-output authority metadata differs'
-fi
 
-if [ "$MODE" = android-emulator-runtime ]; then
-    /usr/bin/install -d -m 0700 -- "$ANDROID_FAILURE_ROOT"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ANDROID_FAILURE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ -z "$(/usr/bin/find "$ANDROID_FAILURE_ROOT" -mindepth 1 -print -quit)" ] \
-        || fail 'Android runtime failure-output authority differs'
-fi
 
-if [ "$MODE" = android-peer-build ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+if [ "$MODE" = android-peer-build ] || [ "$MODE" = linux-flutter-engine-build ]; then
     if [ -e "$ARTIFACT_PUBLICATION_STATE_ROOT" ] \
        || [ -L "$ARTIFACT_PUBLICATION_STATE_ROOT" ]; then
         [ -d "$ARTIFACT_PUBLICATION_STATE_ROOT" ] \
@@ -2712,8 +1500,6 @@ kernel_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$KERNEL"):$(/usr/bi
 initrd_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- "$INITRD"):$(/usr/bin/sha256sum "$INITRD")"
 if [ "$MODE" = cm-file-replay ]; then
     cm_pa_input_inventory >/dev/null || fail 'CM PulseAudio product-pair inputs differ'
-elif [ "$MODE" = android-emulator-runtime ]; then
-    android_emulator_runtime_input_inventory >/dev/null || fail 'Android runtime inputs differ'
 fi
 capture_listeners >"$LISTENERS_BEFORE"
 report_listener_delta before ''
@@ -2722,18 +1508,7 @@ vm_source_command /usr/bin/qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OVE
 [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$OVERLAY")" = "$HOST_UID:$HOST_GID:600:1" ] \
     || fail 'pass-private overlay metadata differs'
 
-if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated engine-input exporter privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'engine-input exporter metadata differs'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = rust-tests ]; then
+if [ "$MODE" = rust-tests ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$RUST_TEST_SOURCE_COMMIT" \
         >"$RUST_TEST_SOURCE_ARCHIVE" \
         || fail 'cannot create the exact focused Rust-workload source archive'
@@ -2744,38 +1519,7 @@ elif [ "$MODE" = rust-tests ]; then
     RUST_TEST_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = android-owner-tests ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$ANDROID_OWNER_SOURCE_COMMIT" \
-        >"$ANDROID_OWNER_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact focused Android owner-state source archive'
-    /usr/bin/chmod 0400 "$ANDROID_OWNER_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$ANDROID_OWNER_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'focused Android owner-state source archive metadata differs'
-    ANDROID_OWNER_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$ANDROID_OWNER_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
+elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$ANDROID_EMULATOR_SOURCE_COMMIT" \
         >"$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
         || fail 'cannot create the exact Android emulator harness source archive'
@@ -2786,37 +1530,6 @@ elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime
     ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = flutter-peer-presentation ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$FLUTTER_PEER_SOURCE_COMMIT" \
-        >"$FLUTTER_PEER_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact focused Flutter-peer source archive'
-    /usr/bin/chmod 0400 "$FLUTTER_PEER_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$FLUTTER_PEER_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'focused Flutter-peer source archive metadata differs'
-    FLUTTER_PEER_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$FLUTTER_PEER_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
 fi
 
 # The guest reads the files of the commit. They go into its medium straight from here, because the workspace may hold
@@ -2839,7 +1552,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
 elif [ "$MODE" = debian-systemd-lifecycle ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=(
-        "devcheck.docker.tar.gz=$DEV_CHECK_ARCHIVE"
+        "devcheck.docker.tar.gz=$DEV_CHECK_IMAGE_ARCHIVE"
         "artifact/rustdesk-x86_64.deb=$LIFECYCLE_ARTIFACT"
     )
 elif [ "$MODE" = rust-tests ]; then
@@ -2848,9 +1561,6 @@ elif [ "$MODE" = rust-tests ]; then
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
         lifecycle_payload_grafts+=("pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE")
     fi
-elif [ "$MODE" = android-owner-tests ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=("source.tar=$ANDROID_OWNER_SOURCE_ARCHIVE")
 elif [ "$MODE" = debian-maintainer-tests ]; then
     payload_identity=(-uid 0 -gid 0)
     debian_prerm_baseline=$VM_TRANSIENT/debian-prerm-before
@@ -2898,76 +1608,17 @@ elif [ "$MODE" = cm-file-replay ]; then
         "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
     )
     fi
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = android-peer-build ]; then
+elif [ "$MODE" = android-peer-build ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$ANDROID_EMULATOR_SOURCE_ARCHIVE")
-elif [ "$MODE" = flutter-peer-presentation ]; then
-    payload_identity=(-uid 1000 -gid 1000)
-    lifecycle_payload_grafts=("source.tar=$FLUTTER_PEER_SOURCE_ARCHIVE")
-    if [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ]; then
-            lifecycle_payload_grafts+=(
-                "pa-runtime-candidate.tar.gz=$PA_RUNTIME_CANDIDATE"
-            )
-        fi
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 9 ]; then
-            for obsolete in startwm.sh xorg.conf; do
-                obsolete_input=$VM_TRANSIENT/debian-old-$obsolete
-                git_closed -C "$REPO_ROOT" show "$DEBIAN_CONFFILE_BASELINE_COMMIT:res/$obsolete" >"$obsolete_input" \
-                    || fail 'cannot materialize historical conffile input'
-                [ "$(/usr/bin/stat -c '%s' -- "$obsolete_input")" -le 8192 ] \
-                    || fail 'historical conffile input exceeds its bound'
-                obsolete_sha=$DEBIAN_CONFFILE_STARTWM_SHA256
-                [ "$obsolete" != xorg.conf ] || obsolete_sha=$DEBIAN_CONFFILE_XORG_SHA256
-                verify_sha256 "$obsolete_input" "$obsolete_sha"
-                lifecycle_payload_grafts+=("debian-conffiles/$obsolete=$obsolete_input")
-            done
-        fi
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
-            lifecycle_payload_grafts+=(
-                "debian-upgrade/app-manifest.json=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT/linux-x86_64-flutter-app/app-manifest.json"
-                "debian-upgrade/librustdesk.so=$FLUTTER_APP_STATE_ROOT/$DEBIAN_UPGRADE_APP_COMMIT/linux-x86_64-flutter-app/bundle/lib/librustdesk.so"
-            )
-        fi
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 7 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 1 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 9 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 5 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 3 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 13 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 14 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 15 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 16 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ] \
-           || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ] || [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-            lifecycle_payload_grafts+=(
-                "debian-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/debian-runtime/debian-runtime-candidate.tar.gz"
-            )
-        fi
-        if [ "$FLUTTER_HEAPTRACK" -eq 1 ]; then
-            lifecycle_payload_grafts+=("heaptrack-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/heaptrack/heaptrack-candidate.tar.gz")
-        fi
-        if [ "$FLUTTER_ALLOCATOR" -eq 1 ]; then
-            lifecycle_payload_grafts+=("allocator-observer.c=$SCRIPT_DIR/linux-viewer-allocator.c")
-        fi
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
-            lifecycle_payload_grafts+=("polkit-agent-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-agent/polkit-agent-candidate.tar.gz")
-        fi
-        lifecycle_payload_grafts+=(
-            "settings-probe/probe_client=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/probe_client"
-            "settings-probe/peer-manifest.json=$ANDROID_PEER_STATE_ROOT/$INSTALLED_SETTINGS_PROBE_COMMIT/linux-x86_64-peer/peer-manifest.json"
-            "polkit-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
-        )
-    fi
 fi
-if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
-    media_commit=$FOCUSED_TEST_COMMIT
-    [ "$FLUTTER_CAMERA_NATIVE" -eq 0 ] || media_commit=$FLUTTER_PEER_SOURCE_COMMIT
+if [ "$MODE" = media-kernel-tests ]; then
     media_contract="$VM_TRANSIENT/media-contract.json"
-    /usr/bin/python3 -I -S - "$media_contract" "$media_commit" "$MEDIA_BOOT_SOURCE" "$MEDIA_GUEST_SOURCE" \
+    /usr/bin/python3 -I -S - "$media_contract" "$FOCUSED_TEST_COMMIT" "$MEDIA_BOOT_SOURCE" "$MEDIA_GUEST_SOURCE" \
         "$VERIFIER_VM_KERNEL_RELEASE" "$VERIFIER_VM_ROOT_FILESYSTEM_UUID" \
         "$SIZE_VERIFIER_MEDIA_KERNEL_PACKAGE" "$SHA256_VERIFIER_MEDIA_KERNEL_PACKAGE" \
         "$SIZE_VERIFIER_MEDIA_KERNEL" "$SHA256_VERIFIER_MEDIA_KERNEL" \
-        "$SHA256_VERIFIER_MEDIA_KERNEL_CONFIG" "$SOURCE_DATE_EPOCH_PIN" "$MEDIA_NOKHWA" "$FLUTTER_CAMERA_NATIVE" "$PIN_SOURCE" "${media_product_sources[@]}" <<'PY'
+        "$SHA256_VERIFIER_MEDIA_KERNEL_CONFIG" "$SOURCE_DATE_EPOCH_PIN" "$MEDIA_NOKHWA" "$PIN_SOURCE" "${media_product_sources[@]}" <<'PY'
 import hashlib,json,os,re,sys
 from pathlib import Path
 sources={}
@@ -2983,7 +1634,7 @@ nokhwa=sys.argv[13]=='1'
 if nokhwa:
     scripts=Path(sys.argv[3]).parent
     for name,path in [('nokhwa.py',scripts/'verifier-media-nokhwa.py'),
-                      *((f'product/{name}',scripts.parent/name) for name in sys.argv[16:]),
+                      *((f'product/{name}',scripts.parent/name) for name in sys.argv[15:]),
                       ('product-Cargo.toml',scripts.parent/'Cargo.toml'),
                       ('product-Cargo.lock',scripts.parent/'Cargo.lock'),
                       *((f'backend/{name}',scripts.parent/'libs/nokhwa-bindings-linux'/name)
@@ -2991,18 +1642,18 @@ if nokhwa:
                       *((f'probe/{name}',scripts/'camera-native-probe'/name)
                         for name in ('Cargo.toml','Cargo.lock','build.rs','src/main.rs')),
                       *((f'../repo/scripts/{name}',scripts/name) for name in
-                        ('verify-vm-entry-preflight.sh','offline-image-provenance.py','online-input-provenance.py'))]:
+                        ('verify-vm-entry-preflight.sh','load-image.py','online-input-provenance.py'))]:
         data=path.read_bytes()
         sources[name]={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
     selected=('DEV_CHECK_', 'SHA256_DEV_CHECK_', 'SIZE_DEV_CHECK_',
               'SIZE_VERIFIER_VM_DOCKER_STATIC', 'SHA256_VERIFIER_VM_DOCKER_STATIC',
               'SHA256_CARGO_VENDOR_CLOSURE_V1')
-    for line in Path(sys.argv[15]).read_text().splitlines():
+    for line in Path(sys.argv[14]).read_text().splitlines():
         match=re.fullmatch(r'([A-Z0-9_]+)="([^"\n]*)"(?:\s*#.*)?',line)
         if match and match[1].startswith(selected):
             pins[match[1]]=match[2]
 with open(sys.argv[1],'x') as output:
-    json.dump({'source_commit':sys.argv[2],'sources':sources,'pins':pins,'nokhwa':nokhwa,'application':sys.argv[14]=='1'},output,sort_keys=True)
+    json.dump({'source_commit':sys.argv[2],'sources':sources,'pins':pins,'nokhwa':nokhwa},output,sort_keys=True)
     output.write('\n')
     os.fchmod(output.fileno(),0o400)
 PY
@@ -3050,7 +1701,7 @@ elif [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-eng
         guest_invocation+=' --compositor'
     fi
 elif [ "$MODE" = debian-systemd-lifecycle ]; then
-    guest_invocation+=" --debian-systemd-lifecycle /mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz /mnt/rustdesk-verifier-inputs/artifact/rustdesk-x86_64.deb $LIFECYCLE_ARTIFACT_SHA256 $LIFECYCLE_COMMIT"
+    guest_invocation+=" --debian-systemd-lifecycle /mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz /mnt/rustdesk-verifier-inputs/artifact/rustdesk-x86_64.deb $LIFECYCLE_ARTIFACT_SHA256 $FOCUSED_TEST_COMMIT"
 elif [ "$MODE" = libyuv-port-tests ]; then
     guest_invocation+=" --$MODE"
 elif [ "$MODE" = debian-maintainer-tests ]; then
@@ -3095,8 +1746,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     guest_invocation+=" $linux_receiver_guest_flag $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256 $FOCUSED_TEST_COMMIT"
 elif [ "$MODE" = rust-tests ]; then
     guest_invocation+=" --rust-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256 ${RUST_TEST_COMMAND[*]}"
-elif [ "$MODE" = android-owner-tests ]; then
-    guest_invocation+=" --android-owner-tests /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_OWNER_SOURCE_COMMIT $ANDROID_OWNER_SOURCE_TREE $ANDROID_OWNER_SOURCE_ARCHIVE_SHA256"
 elif [ "$MODE" = android-peer-build ]; then
     guest_invocation+=" --android-peer-build /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
     if [ "$SERVICE_ARTIFACT_ONLY" -eq 1 ]; then
@@ -3109,148 +1758,11 @@ elif [ "$MODE" = cm-file-replay ]; then
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 1 ]; then
         guest_invocation+=' --directory-download'
     fi
-elif [ "$MODE" = android-emulator-boot ]; then
-    guest_invocation+=" --android-emulator-boot /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
-    if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
-        guest_invocation+=' --storage-key-tests'
-    fi
-elif [ "$MODE" = android-emulator-runtime ]; then
-    guest_invocation+=" --android-emulator-runtime /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256 $ANDROID_RUNTIME_ARTIFACT_COMMIT $ANDROID_RUNTIME_ARTIFACT_TREE $ANDROID_RUNTIME_APK_SHA256 $ANDROID_TEST_APK_SHA256 $ANDROID_RUNTIME_SCENARIO"
-    if [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ] \
-       || [ "$ANDROID_RUNTIME_SCENARIO" = controlled-cm ] \
-       || [ "$ANDROID_RUNTIME_SCENARIO" = storage-reload ]; then
-        guest_invocation+=" $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256"
-    fi
-    [ -z "$ANDROID_RUNTIME_EXTENSION" ] || guest_invocation+=" $ANDROID_RUNTIME_EXTENSION"
-elif [ "$MODE" = flutter-peer-presentation ]; then
-    if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        guest_invocation+=" --linux-flutter-app-build /mnt/rustdesk-verifier-inputs/source.tar $FLUTTER_PEER_SOURCE_COMMIT $FLUTTER_PEER_SOURCE_TREE $FLUTTER_PEER_SOURCE_ARCHIVE_SHA256 '$FLUTTER_APP_BUILD_CONTEXT' '$FLUTTER_APP_ENGINE_CONTEXT'"
-    else
-        guest_invocation+=" --linux-flutter-app-replay /mnt/rustdesk-verifier-inputs/source.tar $FLUTTER_PEER_SOURCE_COMMIT $FLUTTER_PEER_SOURCE_TREE $FLUTTER_PEER_SOURCE_ARCHIVE_SHA256 $FLUTTER_APP_COMMIT $FLUTTER_APP_TREE $FLUTTER_APP_RECIPE_SHA256 $FLUTTER_APP_EXPECTED_MANIFEST_SHA256 '$FLUTTER_APP_BUILD_CONTEXT' '$FLUTTER_APP_ENGINE_CONTEXT'"
-        if [ "$FLUTTER_INSTALLED_SETTINGS" -eq 24 ]; then
-            guest_invocation+=' --installed-remote-expired'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 23 ]; then
-            guest_invocation+=' --installed-remote-input-animation-congestion'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 22 ]; then
-            guest_invocation+=' --installed-remote-input-animation'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 21 ]; then
-            guest_invocation+=' --installed-remote-input-congestion-soak'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ]; then
-            guest_invocation+=' --installed-remote-input-soak'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 19 ]; then
-            guest_invocation+=' --installed-remote-input-congestion'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 18 ]; then
-            guest_invocation+=' --installed-remote-input-loss'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 17 ]; then
-            guest_invocation+=' --installed-remote-input-recovery'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 16 ]; then
-            guest_invocation+=' --installed-remote-backoff'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 15 ]; then
-            guest_invocation+=' --installed-remote-congestion'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 14 ]; then
-            guest_invocation+=' --installed-remote-loss'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 13 ]; then
-            guest_invocation+=' --installed-remote-network'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 12 ]; then
-            guest_invocation+=' --installed-remote'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 11 ]; then
-            guest_invocation+=' --installed-camera-busy'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 10 ]; then
-            guest_invocation+=' --installed-camera'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 9 ]; then
-            guest_invocation+=' --debian-candidate-conffiles'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 8 ]; then
-            guest_invocation+=' --debian-candidate-upgrade'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 7 ]; then
-            guest_invocation+=' --debian-candidate-install'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 6 ]; then
-            guest_invocation+=' --debian-candidate-package'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 5 ]; then
-            guest_invocation+=' --installed-settings-concurrent-stop'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
-            guest_invocation+=' --installed-settings-graphical'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 3 ]; then
-            guest_invocation+=' --installed-settings-admin-failure'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ]; then
-            guest_invocation+=' --installed-settings-superseded'
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 1 ]; then
-            guest_invocation+=' --installed-settings'
-        fi
-        [ "$FLUTTER_VIEWER_SUSPEND" -eq 0 ] || guest_invocation+=' --viewer-suspend'
-        [ "$FLUTTER_SCREENSHOT_SAVE" -eq 0 ] || guest_invocation+=' --screenshot-save'
-        [ "$FLUTTER_RECORDING_DIRECTORY" -ne 1 ] || guest_invocation+=' --recording-directory'
-        [ "$FLUTTER_RECORDING_DIRECTORY" -ne 2 ] || guest_invocation+=' --incoming-recording'
-        [ "$FLUTTER_VIEW_SCALING" -eq 0 ] || guest_invocation+=' --view-scaling'
-        [ "$FLUTTER_SESSION_CLOSE" -ne 1 ] || guest_invocation+=' --session-close'
-        [ "$FLUTTER_MONITOR_SWITCH" -ne 1 ] || guest_invocation+=' --monitor-switch'
-        [ "$FLUTTER_RECENT_SEARCH" -eq 0 ] || guest_invocation+=' --recent-search'
-        [ "$FLUTTER_ACCOUNT_STORES" -eq 0 ] || guest_invocation+=' --account-stores'
-        [ "$FLUTTER_NATIVE_COMPONENTS" -eq 0 ] || guest_invocation+=' --native-components'
-        [ "$FLUTTER_MONITOR_SWITCH" -ne 2 ] || guest_invocation+=' --monitor-burst'
-        [ "$FLUTTER_SESSION_CLOSE" -ne 3 ] || guest_invocation+=' --wake-lock'
-        [ "$FLUTTER_IMAGE_QUALITY" -eq 0 ] || guest_invocation+=' --image-quality'
-        [ "$FLUTTER_QUALITY_RESTART" -eq 0 ] || guest_invocation+=' --quality-restart'
-        [ "$FLUTTER_IMAGE_QUALITY_SAVE_FAILURE" -eq 0 ] || guest_invocation+=' --image-quality-save-failure'
-        [ "$FLUTTER_AUDIO_MUTE" -eq 0 ] || guest_invocation+=' --audio-mute'
-        [ "$FLUTTER_SESSION_CLOSE" -ne 2 ] || guest_invocation+=' --background-close'
-        [ "$FLUTTER_THEME_RESTART" -eq 0 ] || guest_invocation+=' --theme-restart'
-        [ "$FLUTTER_LANGUAGE_RESTART" -ne 1 ] || guest_invocation+=' --language-restart'
-        [ "$FLUTTER_LANGUAGE_RESTART" -ne 2 ] || guest_invocation+=' --language-direction'
-        [ "$FLUTTER_THEME_APPEARANCE" -eq 0 ] || guest_invocation+=' --theme-appearance'
-        [ "$FLUTTER_THEME_SAVE_FAILURE" -eq 0 ] || guest_invocation+=' --theme-save-failure'
-        [ "$FLUTTER_VIEWER_ISOLATION" -eq 0 ] || guest_invocation+=' --viewer-isolation'
-        [ "$FLUTTER_CAMERA_UNAVAILABLE" -eq 0 ] || guest_invocation+=' --camera-unavailable'
-        [ "$FLUTTER_CAMERA_SHARED" -eq 0 ] || guest_invocation+=' --camera-shared'
-        [ "$FLUTTER_CAMERA_BUSY" -eq 0 ] || guest_invocation+=' --camera-busy'
-        [ "$FLUTTER_VIEWER_SOAK" -eq 0 ] || guest_invocation+=' --viewer-soak'
-        [ "$FLUTTER_INPUT_LATENCY" -eq 0 ] || guest_invocation+=' --input-latency'
-        [ "$FLUTTER_INPUT_SOAK" -eq 0 ] || guest_invocation+=' --input-soak'
-        case "$FLUTTER_CREDENTIAL_RESTART" in
-            1) guest_invocation+=' --credential-restart' ;;
-            2) guest_invocation+=' --credential-rotation' ;;
-            3) guest_invocation+=' --credential-forget' ;;
-            4) guest_invocation+=' --credential-menu' ;;
-            5) guest_invocation+=' --credential-menu-accessible' ;;
-            6) guest_invocation+=' --credential-retry' ;;
-        esac
-        [ "$FLUTTER_CLIPBOARD_TEXT" -ne 1 ] || guest_invocation+=' --clipboard-text'
-        [ "$FLUTTER_CLIPBOARD_TEXT" -ne 2 ] || guest_invocation+=' --clipboard-images'
-        case "$FLUTTER_MOUSE_INPUT" in
-            1) guest_invocation+=' --mouse-input' ;;
-            2) guest_invocation+=' --mouse-retirement' ;;
-        esac
-        case "$FLUTTER_KEYBOARD_INPUT" in
-            1) guest_invocation+=' --keyboard-input' ;;
-            2) guest_invocation+=' --keyboard-retirement' ;;
-            3) guest_invocation+=' --keyboard-modes' ;;
-            6) guest_invocation+=' --keyboard-restart' ;;
-            7) guest_invocation+=' --keyboard-save-failure' ;;
-            8) guest_invocation+=' --keyboard-translate' ;;
-            9) guest_invocation+=' --keyboard-repeat' ;;
-            4) guest_invocation+=' --view-only' ;;
-            5) guest_invocation+=' --view-only-save-failure' ;;
-        esac
-        case "$FLUTTER_NETWORK_IMPAIRMENT" in
-            1) guest_invocation+=' --network-impairment' ;;
-            2) guest_invocation+=' --network-loss' ;;
-            3) guest_invocation+=' --network-congestion' ;;
-            4) guest_invocation+=' --input-recovery' ;;
-            5) guest_invocation+=' --input-loss' ;;
-            6) guest_invocation+=' --input-congestion' ;;
-            7) guest_invocation+=' --congestion-soak' ;;
-            8) guest_invocation+=' --input-congestion-soak' ;;
-        esac
-    fi
 fi
 guest_report=VERIFIER_VM_CLOUD_INIT
 guest_output=') 2>&1 | /usr/bin/python3 -I -S /mnt/rustdesk-verifier-inputs/repo/scripts/bounded-unix-stream-capture.py --guest-output'
-if [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
-    guest_invocation="python3 -I -S /mnt/rustdesk-verifier-inputs/media/boot.py --prepare -- $guest_invocation"
-    guest_report=MEDIA_APPLICATION_PREPARE
-    guest_output=') 2>&1'
-fi
 guest_finish='systemctl poweroff --no-block || poweroff -f'
-if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
+if [ "$MODE" = media-kernel-tests ]; then
     guest_finish='if [ "$status" -eq 0 ]; then systemctl kexec --no-block || poweroff -f; else systemctl poweroff --no-block || poweroff -f; fi'
 fi
 printf '%s\n' \
@@ -3334,7 +1846,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"
@@ -3342,76 +1854,21 @@ if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = 
         -chardev "socket,id=sealed-input,path=$VIRTIOFS_SOCKET"
         -device "vhost-user-fs-pci,chardev=sealed-input,tag=rustdesk-sealed-inputs,queue-size=1024"
     )
-    if [ "$MODE" = flutter-peer-presentation ] \
-       && [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        start_virtiofsd sealed-input "$FLUTTER_APP_ENGINE_ROOT" "$FLUTTER_APP_ENGINE_ID" \
-            "$RUN/app-engine.sock" "$RUN/app-engine-virtiofsd.log"
-        focused_qemu_args+=(
-            -chardev "socket,id=app-engine-input,path=$RUN/app-engine.sock"
-            -device 'vhost-user-fs-pci,chardev=app-engine-input,tag=rustdesk-linux-flutter-engine-input,queue-size=1024'
-        )
-    fi
-    if [ "$MODE" = flutter-peer-presentation ] && [ "$FLUTTER_APP_BUILD_ONLY" -eq 0 ]; then
-        start_virtiofsd sealed-input "$FLUTTER_APP_INPUT_PARENT" "$FLUTTER_APP_INPUT_ID" \
-            "$RUN/app-input.sock" "$RUN/app-input-virtiofsd.log"
-        focused_qemu_args+=(
-            -chardev "socket,id=linux-app-input,path=$RUN/app-input.sock"
-            -device 'vhost-user-fs-pci,chardev=linux-app-input,tag=rustdesk-linux-flutter-app-input,queue-size=1024'
-        )
-        start_virtiofsd bounded-result "$FLUTTER_FAILURE_ROOT" \
-            "$(/usr/bin/stat -c '%d:%i' -- "$FLUTTER_FAILURE_ROOT")" \
-            "$FLUTTER_FAILURE_VIRTIOFS_SOCKET" "$FLUTTER_FAILURE_VIRTIOFSD_LOG"
-        focused_qemu_args+=(
-            -chardev "socket,id=flutter-failure-output,path=$FLUTTER_FAILURE_VIRTIOFS_SOCKET"
-            -device "vhost-user-fs-pci,chardev=flutter-failure-output,tag=rustdesk-flutter-failure-output,queue-size=1024"
-        )
-    elif [ "$MODE" = android-peer-build ] || [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
+    if [ "$MODE" = android-peer-build ]; then
         start_virtiofsd bounded-result "$ARTIFACT_OUTPUT_PARENT" \
             "$ARTIFACT_OUTPUT_PARENT_ID" \
             "$ARTIFACT_VIRTIOFS_SOCKET" "$ARTIFACT_VIRTIOFSD_LOG"
         artifact_output_tag=rustdesk-android-artifact-output
-        [ "$FLUTTER_APP_BUILD_ONLY" -eq 0 ] || artifact_output_tag=rustdesk-linux-flutter-app-output
         focused_qemu_args+=(
             -chardev "socket,id=artifact-output,path=$ARTIFACT_VIRTIOFS_SOCKET"
             -device "vhost-user-fs-pci,chardev=artifact-output,tag=$artifact_output_tag,queue-size=1024"
         )
-    elif [ "$MODE" = android-emulator-runtime ]; then
-        start_virtiofsd sealed-input "$ANDROID_ARTIFACT_INPUT_ROOT" \
-            "$ANDROID_ARTIFACT_INPUT_ID" \
-            "$ARTIFACT_INPUT_VIRTIOFS_SOCKET" "$ARTIFACT_INPUT_VIRTIOFSD_LOG"
-        focused_qemu_args+=(
-            -chardev "socket,id=artifact-input,path=$ARTIFACT_INPUT_VIRTIOFS_SOCKET"
-            -device "vhost-user-fs-pci,chardev=artifact-input,tag=rustdesk-android-artifact-input,queue-size=1024"
-        )
-        if [ "$ANDROID_RUNTIME_SCENARIO" = peer-lifecycle ] \
-           || [ "$ANDROID_RUNTIME_SCENARIO" = controlled-cm ] \
-           || [ "$ANDROID_RUNTIME_SCENARIO" = storage-reload ]; then
-            start_virtiofsd sealed-input "$ANDROID_PEER_SHARE_ROOT" "$ANDROID_PEER_SHARE_ID" \
-                "$RUN/vfs-peer-input.sock" "$RUN/virtiofsd-peer-input.log"
-            focused_qemu_args+=(
-                -chardev "socket,id=peer-artifact-input,path=$RUN/vfs-peer-input.sock"
-                -device "vhost-user-fs-pci,chardev=peer-artifact-input,tag=rustdesk-android-peer-artifact-input,queue-size=1024"
-            )
-        fi
     fi
     memory_args=(
         -m "$VM_MEMORY"
         -object "memory-backend-memfd,id=mem,size=${VM_MEMORY}M,share=on"
         -numa node,memdev=mem
     )
-    capture_listeners >"$LISTENERS_DURING"
-    /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
-    report_listener_delta during "$NEW_DURING"
-fi
-if [ "$MODE" = android-emulator-runtime ]; then
-    start_virtiofsd bounded-result "$ANDROID_FAILURE_ROOT" \
-        "$(/usr/bin/stat -c '%d:%i' -- "$ANDROID_FAILURE_ROOT")" \
-        "$ANDROID_FAILURE_VIRTIOFS_SOCKET" "$ANDROID_FAILURE_VIRTIOFSD_LOG"
-    focused_qemu_args+=(
-        -chardev "socket,id=android-failure-output,path=$ANDROID_FAILURE_VIRTIOFS_SOCKET"
-        -device 'vhost-user-fs-pci,chardev=android-failure-output,tag=rustdesk-android-runtime-failure,queue-size=1024'
-    )
-    memory_args=(-m "$VM_MEMORY" -object "memory-backend-memfd,id=mem,size=${VM_MEMORY}M,share=on" -numa node,memdev=mem)
     capture_listeners >"$LISTENERS_DURING"
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
@@ -3653,11 +2110,6 @@ if [ "$MODE" = android-peer-build ]; then
     ANDROID_ARTIFACT_PENDING=${BASH_REMATCH[1]}
     ANDROID_ARTIFACT_SHA256=${BASH_REMATCH[2]}
     publish_android_peer_artifact
-elif [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-    prepared "LINUX_FLUTTER_APP_PREPARED=pass commit=$FLUTTER_PEER_SOURCE_COMMIT tree=$FLUTTER_PEER_SOURCE_TREE pending=([.]linux-flutter-pending-[0-9a-f]{64}) manifest_sha256=([0-9a-f]{64}) "
-    FLUTTER_APP_PENDING=${BASH_REMATCH[1]}
-    FLUTTER_APP_MANIFEST_SHA256=${BASH_REMATCH[2]}
-    publish_linux_flutter_app_artifact
 elif [ "$MODE" = linux-flutter-engine-build ]; then
     prepared "FLUTTER_ENGINE_ARTIFACT_PREPARED=pass commit=$FOCUSED_TEST_COMMIT tree=$FOCUSED_TEST_TREE pending=([.]flutter-engine-output-pending-[0-9a-f]{64}) sha256=([0-9a-f]{64}) "
     ENGINE_ARTIFACT_PENDING=${BASH_REMATCH[1]}

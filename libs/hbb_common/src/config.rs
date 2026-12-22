@@ -20,6 +20,8 @@ use serde_json;
 use sodiumoxide::{base64, crypto::auth::hmacsha256};
 use tokio::sync::watch;
 
+#[cfg(target_os = "linux")]
+mod former_passwords;
 mod permanent_password;
 mod last_password;
 
@@ -5359,6 +5361,13 @@ impl Config {
         let value = get_or(&OVERWRITE_SETTINGS, &stored.options, &DEFAULT_SETTINGS, key)
             .unwrap_or_default();
         Ok(option2bool(key, &value))
+    }
+
+    /// Reads the options again after another process has stored some.
+    pub fn reload_options() -> crate::ResultType<()> {
+        let mut config = CONFIG2.write().unwrap();
+        *config = read_config_view(&Config2::file())?;
+        Ok(())
     }
 
     pub fn set_option(k: String, v: String) -> crate::ResultType<()> {

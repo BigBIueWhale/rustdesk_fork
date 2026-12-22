@@ -10,6 +10,7 @@
     scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
     scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test; without a file also the
         part of the window plugin that is in C++
+    scripts/fast [-C WORKTREE] kotlin                                         the parts of the Android app that need no phone
 
 It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
 network and no privileges, sees only the worktree and the pinned inputs, both read-only, and writes only to the build
@@ -22,6 +23,7 @@ server, a sound server, logind - are marked #[ignore] and run in the VM: smoke-v
 
 import fcntl
 import hashlib
+import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
@@ -122,8 +124,10 @@ CHECKS = {
     "windows": "exec python3 -I -S scripts/windows-check.py",
     "macos": "exec scripts/apple-check.sh macos",
     "ios": "exec scripts/apple-check.sh ios",
-    # Nothing is linked, so this machine's libsodium does for its build script.
-    "android": f"""export VCPKG_ROOT=/online/vcpkg PKG_CONFIG_ALLOW_CROSS=1 PATH=/online/cargo-ndk-tool/bin:$PATH
+    # Nothing is linked, so empty libraries do, and this machine's libsodium for its build script.
+    "android": f"""installed=/tmp/vcpkg/installed/arm64-android; mkdir -p $installed/lib
+ln -s /inputs/native-headers $installed/include; touch $installed/lib/lib{{vpx,yuv,opus}}.a
+export VCPKG_ROOT=/tmp/vcpkg PKG_CONFIG_ALLOW_CROSS=1 PATH=/online/cargo-ndk-tool/bin:$PATH
 sysroot=/online/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot
 export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$sysroot --target=aarch64-linux-android21"
 cargo ndk --platform 21 --target aarch64-linux-android {CHECK} flutter""",
@@ -141,6 +145,7 @@ def load_queue():
 queue = load_queue()
 STORE = queue.STORAGE_PROJECT / "build/fast"
 ONLINE = queue.STORAGE_PROJECT / "online"
+APPLE_IMAGE = ONLINE / "inputs/verifier-images/apple-check.docker.tar.gz"
 
 
 def lock(path, create=0):
@@ -312,9 +317,24 @@ def inside(image, pub):
             "--ro-bind", ONLINE / "inputs", "/online", "--tmpfs", "/online/pub-cache",
             *(word for name in ("hosted", "hosted-hashes", "git")
               for word in ("--ro-bind", pub / name, f"/online/pub-cache/{name}")),
-            "--ro-bind", ONLINE / "inputs/cargo-vendor-config.toml", "/tmp/cargo-home/config.toml",
-            "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
+            "--ro-bind", ONLINE / "inputs/cargo-vendor-config.toml", "/tmp/cargo-home/config.toml"]
 
+
+# The compiler and the libraries are those of the app. What imports nothing of Android runs here too, and the storage key with
+# stand-ins for the few things that it needs of Android.
+KOTLIN = r"""jar() { echo "/maven/org/jetbrains/$1/$2/${1##*/}-$2.jar"; }
+library=$(jar kotlin/kotlin-stdlib "$1"):$(jar annotations "$4")
+compiler=$library:$(jar kotlin/kotlin-reflect "$2"):$(jar kotlinx/kotlinx-coroutines-core-jvm "$3")
+for part in compiler-embeddable script-runtime daemon-embeddable; do compiler+=:$(jar "kotlin/kotlin-$part" "$1"); done
+cd /src/flutter/android/app/src; mkdir /tmp/classes
+mapfile -t sources < <(grep -rLE '^import (android|io\.flutter|com\.hjq|ffi)' main/kotlin test/kotlin)
+sources+=({main,test}/kotlin/com/carriez/flutter_hbb/*StorageKey*.kt test/android/*.kt)
+java -Xmx512m -cp "$compiler" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -Werror -jvm-target 1.8 \
+    -Xjdk-release=8 -classpath "$library" -d /tmp/classes "${sources[@]}"
+for test in $(cd test/kotlin; find . -name '*Test.kt' -printf '%P\n' | sort); do
+    test=${test%.kt}Kt; echo "kotlin: ${test##*/}"; java -ea -cp "/tmp/classes:$library" "${test//\//.}"
+done
+"""
 
 # Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
 WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
@@ -334,6 +354,8 @@ HOST = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink"
 
 
 def compare(archives):
+    if missing := [str(archive) for archive in archives if not Path(archive).exists()]:
+        sys.exit("\n".join(["fast: missing; scripts/README.md says under \"The first time\" where they come from:", *missing]))
     for archive, digest in archives.items():
         with open(archive, "rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
@@ -342,16 +364,15 @@ def compare(archives):
 
 def prepare_apple(pins):
     """Unpack the toolchain with Apple's standard library once. Only the check for macOS needs it."""
-    archive = ONLINE / "inputs/verifier-images/apple-check.docker.tar.gz"
     digest = pins["SHA256_APPLE_CHECK_IMAGE_ARCHIVE"]
     tools = STORE / f"apple-{digest[:12]}"
     held = lock(STORE / "images")
     if not tools.exists():
-        compare({archive: digest})
+        compare({APPLE_IMAGE: digest})
         new = STORE / "apple-new"
         remove(new)
         new.mkdir()
-        if sandbox("", [*HOST, "--ro-bind", archive, "/apple.tar.gz", "--bind", new, "/out"], UNPACK_APPLE):
+        if sandbox("", [*HOST, "--ro-bind", APPLE_IMAGE, "/apple.tar.gz", "--bind", new, "/out"], UNPACK_APPLE):
             sys.exit("fast: the toolchain for macOS could not be unpacked")
         new.rename(tools)
     os.close(held)
@@ -392,6 +413,42 @@ def prepare_image(pins, tree):
     return image, pub
 
 
+def prepare_headers(tree, image, pub):
+    """The headers of our C libraries, which the checks for other systems read. They are built like for the package, once for
+    every state of the sources."""
+    sources = [tree / "scripts/build-native-libraries.sh",
+               *sorted(path for path in (tree / "res/vcpkg").rglob("*") if path.is_file())]
+    headers = STORE / f"headers-{hashlib.sha256(b''.join(path.read_bytes() for path in sources)).hexdigest()[:12]}"
+    held = lock(STORE / "images")
+    if not headers.exists():
+        print("fast: building the C libraries, once for this state of res/vcpkg", flush=True)
+        new = STORE / "headers-new"
+        remove(new)
+        new.mkdir()
+        if sandbox("", [*inside(image, pub), "--ro-bind", tree, "/source", "--bind", new, "/mnt"],
+                   "CC=gcc CXX=g++ bash /source/scripts/build-native-libraries.sh x64-linux /online /mnt >/tmp/log 2>&1"
+                   " || { tail -n 60 /tmp/log; exit 1; }"):
+            sys.exit("fast: the C libraries could not be built")
+        (new / "installed/x64-linux/include").rename(headers)
+        remove(new)
+    os.close(held)
+    return ["--ro-bind", headers, "/inputs/native-headers"]
+
+
+def test_kotlin(tree, show):
+    loader = importlib.machinery.SourceFileLoader("build", str(SCRIPTS / "build"))
+    build = importlib.util.module_from_spec(importlib.util.spec_from_loader("build", loader))
+    loader.exec_module(build)
+    image = build.prepare_image("apk", build.checked_inputs())
+    versions = [build.PINS[f"ANDROID_KOTLIN_{name}"] for name in (
+        "VERSION", "COMPILER_REFLECT_VERSION", "COMPILER_COROUTINES_VERSION", "COMPILER_ANNOTATIONS_VERSION")]
+    for name, (_, digest) in build.fetch.wanted(build.PINS).items():
+        if name.startswith("maven/org/jetbrains/") and not build.fetch.matches(build.DOWNLOADS / name, digest):
+            sys.exit(f"fast: {name} is missing or damaged; run scripts/fetch-android-inputs")
+    return sandbox("", [*build.inside(image), "--ro-bind", build.DOWNLOADS / "maven", "/maven", "--ro-bind", tree, "/src"],
+                   KOTLIN, *versions, show=show)
+
+
 def features_of(tree):
     """The names of all features in the worktree, to tell them from the name of a test."""
     text = "".join(path.read_text() for path in (tree / "Cargo.toml", *tree.glob("libs/*/Cargo.toml")))
@@ -404,15 +461,18 @@ def main():
         tree, arguments = Path(arguments[1]).resolve(), arguments[2:]
     kind, rest = (arguments or ["-"])[0], arguments[1:]
     checks = (rest or list(CHECKS)) if kind == "check" else []
-    testing = kind not in ("check", "bridge", "flutter", "test")
+    if not rest and checks and not APPLE_IMAGE.exists():
+        checks = [name for name in checks if name not in ("macos", "ios")]
+        print("fast: without macOS and iOS, whose check needs an image that is not here", flush=True)
+    testing = kind not in ("check", "bridge", "flutter", "test", "kotlin")
     if testing and rest and not (rest[1:] and re.fullmatch(r"-|[a-z_-]+(,[a-z_-]+)*", rest[1])
                                  and set(rest[1].split(",")) <= {"-", *features_of(tree)}):
         rest.insert(1, FEATURES.get(kind, "-"))
-    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind == "test" and rest \
+    if kind.startswith("-") or set(checks) - set(CHECKS) or testing and not rest or kind in ("test", "kotlin") and rest \
             or not re.fullmatch(r"[\w./-]+", str(tree)):
         sys.exit(__doc__)
     os.umask(0o022)
-    queue.storage_device()  # Refuses when the SSD is not mounted.
+    queue.check_storage()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     pins = dict(re.findall(r'^(\w+)="([^"]*)"', (tree / "scripts/pins.env").read_text(), re.MULTILINE))
     image, pub = prepare_image(pins, tree)
@@ -469,6 +529,8 @@ def main():
     for name in checks:
         print(f"fast: check {name}", flush=True)
         more = prepare_apple(pins) if name in ("macos", "ios") else []
+        if name in ("windows", "macos", "ios", "android"):
+            more += prepare_headers(tree, image, pub)
         if sandbox(setup, [*mounts, *more], "cd /source; " + CHECKS[name], show=show, need=3 * GIB):
             failed.append(name)
     everything = {name: (CARGO_TEST, *words, *ONE_AT_A_TIME) for name, words in TESTS.items()}
@@ -479,6 +541,10 @@ def main():
         print(f"fast: test {name}", flush=True)
         if sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=NEED):
             failed.append(name)
+    if kind in ("test", "kotlin"):
+        print("fast: test the app in Kotlin", flush=True)
+        if test_kotlin(tree, show):
+            failed.append("the app in Kotlin")
     if failed:
         sys.exit(f"fast: failed: {', '.join(failed)}")
     if kind == "flutter":

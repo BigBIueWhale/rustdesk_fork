@@ -300,9 +300,10 @@ fn with_clipboard<T>(
 	static READS: AtomicU32 = AtomicU32::new(0);
 	let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
-	// The library tries this abstract socket of a display before the one in the file system.
+	// The library tries this abstract socket of a display before the one in the file system. It adds 6000 to
+	// the number for a port, so that a number above 59535 would not fit.
 	let display =
-		50_000 + std::process::id() % 1_000 * 10 + READS.fetch_add(1, Ordering::Relaxed);
+		40_000 + std::process::id() % 1_000 * 10 + READS.fetch_add(1, Ordering::Relaxed);
 	let address = SocketAddr::from_abstract_name(format!("/tmp/.X11-unix/X{display}")).unwrap();
 	let listener = UnixListener::bind_addr(&address).unwrap();
 	let requests = Arc::new(Mutex::new(Vec::new()));

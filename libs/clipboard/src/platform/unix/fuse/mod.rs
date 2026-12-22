@@ -46,7 +46,7 @@ fn mount_point_of(name: &str) -> String {
     let app = APP_NAME.read().unwrap();
     match unsafe { libc::geteuid() } {
         0 => format!("/run/{app}/{name}"),
-        uid => format!("/tmp/{app}-{uid}/{name}"),
+        uid => format!("/tmp/{app}-clipboard-{uid}/{name}"),
     }
 }
 

@@ -719,6 +719,14 @@ mod win {
         run_system_program("netsh.exe", &format!("{rule} program=\"{}\"", program.display()))
     }
 
+    /// The new service reserves its port, and the reservation stays if it is killed or the power fails. A former
+    /// release knows nothing of that and could not have the port.
+    pub(crate) fn remove_port_reservation(port: u16) {
+        let range = format!("protocol=tcp startport={port} numberofports=1");
+        // It fails if there is none.
+        run_system_program("netsh.exe", &format!("int ipv4 delete excludedportrange {range} store=persistent")).ok();
+    }
+
     /// The start menu of all users.
     pub(crate) fn common_programs_dir() -> Result<PathBuf, String> {
         let path = unsafe { SHGetKnownFolderPath(&FOLDERID_CommonPrograms, KF_FLAG_DEFAULT, None) }

@@ -553,6 +553,7 @@ impl Update {
             let command_line = format!("\"{}\" --service", program.display());
             create_service(RUSTDESK_SERVICE, w!("RustDesk Service"), &command_line)?;
         }
+        remove_port_reservation(PORT);
         let started = match open_service(RUSTDESK_SERVICE) {
             None => Err("the former service is not there".to_owned()),
             Some(service) => match unsafe { StartServiceW(service.0, None) } {

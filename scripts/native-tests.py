@@ -34,7 +34,7 @@ PROGRAMS = {
                  ("hbb_common", "", "--test=trusted_executable", "trusted_executable")],
     "logind": [("hbb_common", "", "--lib", "hbb_common")],
     "capture": [("scrap", "linux-pkg-config", "--lib", "scrap")],
-    "x11": [("rustdesk", "linux-pkg-config", "--lib", "rustdesk")],
+    "x11": [("rustdesk", "linux-pkg-config", "--lib", "rustdesk"), ("arboard", "", "--lib", "arboard")],
     "sound": [("rustdesk", "linux-pkg-config", "--lib", "rustdesk")],
     "whiteboard": [("rustdesk", "linux-pkg-config,linux-whiteboard-lifecycle-probe",
                     "--example=linux_whiteboard_lifecycle_probe", "whiteboard")],
@@ -159,6 +159,7 @@ def x11():
     with x_server() as environment:
         tests("rustdesk", *(LISTENER + name for name in (
             "a_display", "a_listener", "a_silent", "a_thread", "an_old", "the_last", "the_listener")), environment=environment)
+        tests("arboard", "tests::all_tests", environment=environment)
         tests("rustdesk", "clipboard::write_", "whiteboard::linux::", environment=environment)
         # Without the library XDO the state of the keyboard cannot be read, and held keys are released all the same.
         tests("rustdesk", "input_release_native_tests::physical_lease", environment=environment)

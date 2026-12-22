@@ -94,11 +94,12 @@ class _Fixture {
     });
   }
 
-  List<_ScheduledRetry> message({required bool retry, bool peerInfo = true}) {
+  List<_ScheduledRetry> message(
+      {required bool retry, bool peerInfo = true, String type = 'error'}) {
     session.model.pi.isSet.value = peerInfo;
     return captureTimers(() {
       session.model.handleMsgBox({
-        'type': 'error',
+        'type': type,
         'title': 'Connection Error',
         'text': 'Remote desktop is offline',
         'link': '',
@@ -167,6 +168,18 @@ void main() {
       expect(retry.duration, const Duration(seconds: 1));
       await tester.pump();
       expect(find.text('Reconnect (1s)'), findsOneWidget);
+    } finally {
+      await fixture.close(tester);
+    }
+  });
+
+  testWidgets('the window connects again by itself after a restart that was asked for',
+      (tester) async {
+    final fixture = _Fixture();
+    await fixture.mount(tester);
+    try {
+      expect(fixture.message(retry: false, type: 'restarting').single.duration,
+          const Duration(seconds: 1));
     } finally {
       await fixture.close(tester);
     }

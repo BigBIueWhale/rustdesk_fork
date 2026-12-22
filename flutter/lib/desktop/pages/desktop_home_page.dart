@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/permanent_password_dialog.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/administrator_window.dart';
 import 'package:flutter_hbb/desktop/pages/connection_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
@@ -670,7 +671,7 @@ final _permanentPasswordMutationCoordinator =
     PermanentPasswordMutationCoordinator();
 
 Future<void> setPasswordDialog() async {
-  if (!await canSetPermanentPassword()) {
+  if (!await canSetPermanentPassword() || await askForAdministratorWindow()) {
     return;
   }
   final passwordSet =

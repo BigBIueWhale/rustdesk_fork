@@ -1,3 +1,4 @@
+//! The channel between the service of Windows and its server process, over a socket pair of Linux.
 use super::*;
 use tokio::net::UnixStream;
 

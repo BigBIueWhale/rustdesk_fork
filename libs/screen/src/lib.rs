@@ -9,6 +9,8 @@ pub mod client;
 pub mod convert;
 pub mod layout;
 #[cfg(target_os = "linux")]
+pub mod read;
+#[cfg(target_os = "linux")]
 pub mod wire;
 
 pub const MAX_DISPLAYS: usize = 16;
@@ -239,4 +241,13 @@ impl Picture {
             .get(..self.count as usize)
             .map_or(false, |planes| planes.iter().all(known))
     }
+}
+
+/// The names of the kernel, without the letter that some compositors leave out: HDMI-A-1, HDMI-1.
+pub fn connector_name(kind: u32, number: u32) -> String {
+    const NAMES: [&str; 21] = [
+        "Unknown", "VGA", "DVI-I", "DVI-D", "DVI-A", "Composite", "SVIDEO", "LVDS", "Component", "DIN", "DP",
+        "HDMI", "HDMI-B", "TV", "eDP", "Virtual", "DSI", "DPI", "Writeback", "SPI", "USB",
+    ];
+    format!("{}-{number}", NAMES.get(kind as usize).unwrap_or(&"Unknown"))
 }

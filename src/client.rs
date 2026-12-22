@@ -158,8 +158,6 @@ enum ViewerKeyingError {
     CredentialDerivation,
     UnsupportedTransport,
     Handshake(hbb_common::cpace::HandshakeError),
-    /// The session waits so long before it proves the password again (`LostProofs`).
-    Silent(Duration),
 }
 
 const WRONG: ViewerKeyingError =
@@ -203,14 +201,6 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
-            }
-            // Here too.
-            Self::Silent(pause) => {
-                return write!(
-                    formatter,
-                    "The remote computer gave no answer after the password was proved to it, several times. Each proof lets a false computer try one password, so this window waits. It tries again in {} minutes. To try now, open a new connection.",
-                    pause.as_secs() / 60 + 1
-                );
             }
             // The viewer tries again by itself here too.
             Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
@@ -554,10 +544,6 @@ impl Client {
             }
         }
 
-        if let Some(pause) = lch.read().unwrap().lost_proofs.pause(std::time::Instant::now()) {
-            return Err(ViewerKeyingError::Silent(pause).into());
-        }
-
         let ticket = LocalConfig::get_ticket(&id);
         let prs = &derived_prs;
         let session = &lch;
@@ -663,21 +649,16 @@ impl Client {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        use hbb_common::cpace::{run_viewer, HandshakeError};
         let now = std::time::Instant::now;
         let Some(fs) = conn.as_framed_tcp_mut() else {
             return Err(ViewerKeyingError::UnsupportedTransport);
         };
         let mut may_prove = || session.write().unwrap().lost_proofs.may_go(now());
-        let result = run_viewer(fs, prs, ticket, &mut may_prove).await;
-        let lost_proofs = &mut session.write().unwrap().lost_proofs;
-        if result.is_ok() {
-            lost_proofs.one_was_right(now());
-        }
-        let (keys, next_ticket) = result.map_err(|error| match lost_proofs.pause(now()) {
-            Some(pause) if error == HandshakeError::Io => ViewerKeyingError::Silent(pause),
-            _ => ViewerKeyingError::Handshake(error),
-        })?;
+        let (keys, next_ticket) =
+            hbb_common::cpace::run_viewer(fs, prs, ticket, &mut may_prove)
+                .await
+                .map_err(ViewerKeyingError::Handshake)?;
+        session.write().unwrap().lost_proofs.one_was_right(now());
         conn.set_session_keys(keys);
         Ok(next_ticket)
     }
@@ -1550,21 +1531,23 @@ pub(crate) enum ViewModeChange {
     ShowMyCursor(bool),
 }
 
-/// The proofs of the password that led to no connection, one after the other.
+/// The proofs of the password that led to no connection.
 ///
 /// Each of them lets the other side try one password. A false computer that says nothing afterwards, or
-/// asks to come back later, would be asked again by a forgotten window all day.
+/// asks to come back later, would be asked again by a forgotten window all day. So a window has a store of
+/// proofs that fills up again. The false computer gets some 2,900 in a day, as many guesses as a host
+/// allows to one address (R-S10).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LostProofs {
-    count: u32,
-    last: Option<std::time::Instant>,
+    /// When the store is full again.
+    full: Option<std::time::Instant>,
     right: Option<std::time::Instant>,
 }
 
 impl LostProofs {
-    /// So many are what a bad network can cause.
-    const FEW: u32 = 5;
-    const PAUSE: Duration = Duration::from_secs(300);
+    /// On a train the network goes away in the middle of the exchange, again and again.
+    const STORE: u32 = 20;
+    const ONE_MORE_AFTER: Duration = Duration::from_secs(30);
     /// The other side has just shown that it knows the password. So the connections of a tunnel, which all
     /// return together, do not wait for each other.
     const TRUSTED: Duration = Duration::from_secs(5);
@@ -1572,26 +1555,19 @@ impl LostProofs {
     /// Whether a proof may go out now. It counts as lost from then on, so those that are under way at the
     /// same time and those that nobody waits for any more count too.
     fn may_go(&mut self, now: std::time::Instant) -> bool {
-        let may_go = self.pause(now).is_none();
+        if self.right.map_or(false, |right| now.duration_since(right) < Self::TRUSTED) {
+            return true;
+        }
+        let full = self.full.map_or(now, |full| full.max(now)) + Self::ONE_MORE_AFTER;
+        let may_go = full - now <= Self::ONE_MORE_AFTER * Self::STORE;
         if may_go {
-            self.count = self.count.saturating_add(1);
-            self.last = Some(now);
+            self.full = Some(full);
         }
         may_go
     }
 
     fn one_was_right(&mut self, now: std::time::Instant) {
-        *self = Self { right: Some(now), ..Self::default() };
-    }
-
-    /// How long this session still waits before it proves the password again.
-    fn pause(&self, now: std::time::Instant) -> Option<Duration> {
-        if self.right.map_or(false, |right| now.duration_since(right) < Self::TRUSTED) {
-            return None;
-        }
-        let last = self.last.filter(|_| self.count >= Self::FEW)?;
-        let rest = Self::PAUSE.checked_sub(now.duration_since(last))?;
-        (!rest.is_zero()).then_some(rest)
+        *self = Self { right: Some(now), full: None };
     }
 }
 
@@ -5185,7 +5161,6 @@ fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
     use hbb_common::cpace::HandshakeError;
     match error.downcast_ref::<ViewerKeyingError>() {
         Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
-        Some(ViewerKeyingError::Silent(_)) => true,
         Some(_) => false,
         None => !error.is::<NotPossible>(),
     }
@@ -5415,10 +5390,6 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
-                ViewerKeyingError::Silent(Duration::from_secs(300)),
-                ConnectionErrorPresentation::Error,
-            ),
-            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -5430,7 +5401,6 @@ mod tests {
                 let passes = matches!(
                     error,
                     ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
-                        | ViewerKeyingError::Silent(_)
                 );
                 assert_eq!(connection_error_passes(&erased), passes, "{error:?}");
             }
@@ -6002,22 +5972,23 @@ mod tests {
     }
 
     #[test]
-    fn a_computer_that_stays_silent_gets_a_few_proofs_and_then_one_at_a_time() {
+    fn a_silent_computer_gets_no_more_proofs_than_a_host_allows_guesses() {
         let start = std::time::Instant::now();
+        let second = Duration::from_secs(1);
         let mut lost = LostProofs::default();
-        let mut proofs = 0;
-        // The window tries again every 30 seconds, all day.
-        for round in 0..24 * 120 {
-            let now = start + Duration::from_secs(30) * round;
-            // Two attempts side by side.
-            proofs += u32::from(lost.may_go(now)) + u32::from(lost.may_go(now));
-        }
-        assert!((280..=295).contains(&proofs), "{proofs}");
-        lost.one_was_right(start);
-        assert!((0..100).all(|_| lost.may_go(start)));
-        assert!(!lost.may_go(start + LostProofs::TRUSTED));
-        lost.one_was_right(start);
-        assert!(lost.may_go(start + LostProofs::TRUSTED));
+        // A train, where one after the other is lost. The window does not stand still.
+        assert!((0..LostProofs::STORE).all(|number| lost.may_go(start + second * number)));
+        // Two attempts side by side in each second, all day.
+        let mut lost = LostProofs::default();
+        let day = (0..24 * 3600).flat_map(|number| [start + second * number; 2]);
+        let proofs = day.filter(|now| lost.may_go(*now)).count();
+        assert!((2890..=2910).contains(&proofs), "{proofs}");
+
+        let end = start + second * 24 * 3600;
+        lost.one_was_right(end);
+        assert!((0..100).all(|_| lost.may_go(end)));
+        let later = end + LostProofs::TRUSTED;
+        assert_eq!((0..100).filter(|_| lost.may_go(later)).count(), LostProofs::STORE as usize);
     }
 
     #[test]

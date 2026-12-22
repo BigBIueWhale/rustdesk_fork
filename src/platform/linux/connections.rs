@@ -5,7 +5,7 @@
 //! accepts each connection, reads nothing from it, and passes it on. A child gets nothing but the
 //! connections that are meant for it.
 
-use super::descriptors::{receive, send, wait, Question};
+use super::descriptors::{interrupt_waits, receive, send, wait, Question};
 use super::service_child::locked;
 use crate::direct_service::{door::DoorState, pause_after_accept_error};
 use hbb_common::{
@@ -24,13 +24,12 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::{
         fd::{AsFd as _, BorrowedFd},
-        unix::{net::UnixStream, thread::JoinHandleExt as _},
+        unix::net::UnixStream,
     },
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc, Mutex, OnceLock,
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -94,27 +93,6 @@ struct Desk {
 pub(super) struct Reception {
     desk: Arc<Mutex<Desk>>,
     wake: UnixStream,
-    thread: JoinHandle<()>,
-}
-
-/// Nobody else uses this signal here, and where nothing handles it, it does nothing.
-const INTERRUPTION: libc::c_int = libc::SIGURG;
-
-extern "C" fn only_interrupt(_: libc::c_int) {}
-
-fn allow_interruptions() -> io::Result<()> {
-    let handler: extern "C" fn(libc::c_int) = only_interrupt;
-    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-    action.sa_sigaction = handler as libc::sighandler_t;
-    match unsafe { libc::sigaction(INTERRUPTION, &action, std::ptr::null_mut()) } {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
-fn interrupt(thread: &JoinHandle<()>) {
-    // As long as nobody has joined the thread, its number belongs to it.
-    unsafe { libc::pthread_kill(thread.as_pthread_t(), INTERRUPTION) };
 }
 
 impl Reception {
@@ -123,21 +101,13 @@ impl Reception {
         let (wake, woken) = UnixStream::pair()?;
         wake.set_nonblocking(true)?;
         woken.set_nonblocking(true)?;
-        allow_interruptions()?;
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("rustdesk-reception".to_owned())
             .spawn({
                 let desk = Arc::clone(&desk);
                 move || receive_visitors(&desk, &woken)
             })?;
-        Ok(Self { desk, wake, thread })
-    }
-
-    /// In every round of the service. When root closes its copy of a connection, the one of the child
-    /// may be closed already. Then the kernel lets root wait for as long as the child has chosen
-    /// (SO_LINGER), also when the next child is there. Only a signal ends that.
-    pub(super) fn go_on(&self) {
-        interrupt(&self.thread);
+        Ok(Self { desk, wake })
     }
 
     /// Accept from these ports from now on. There are two at most.
@@ -199,7 +169,10 @@ fn receive_visitors(desk: &Mutex<Desk>, woken: &UnixStream) {
             },
             Some(connection) => match child.pass(connection) {
                 Ok(()) => {
+                    // The child may have closed its copy already, so this can be the last one.
+                    interrupt_waits(true);
                     held = None;
+                    interrupt_waits(false);
                     continue;
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -466,23 +439,35 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_child_cannot_let_root_wait_for_a_connection() {
-        allow_interruptions().unwrap();
+    /// A connection whose last close waits for an hour, because the visitor reads nothing.
+    pub(crate) fn lingering() -> (std::net::TcpStream, std::net::TcpStream) {
         let (listener, address) = open_port();
-        let _visitor = std::net::TcpStream::connect(address).unwrap();
+        let visitor = std::net::TcpStream::connect(address).unwrap();
         let (mut connection, _) = listener.accept().unwrap();
-        // What the child can do before root closes its copy. The visitor reads nothing.
         connection.set_nonblocking(true).unwrap();
         while connection.write(&[0; 65536]).is_ok() {}
         let an_hour = Some(Duration::from_secs(3600));
         socket2::SockRef::from(&connection).set_linger(an_hour).unwrap();
-        let root = std::thread::spawn(move || drop(connection));
-        std::thread::sleep(MOMENT);
-        assert!(!root.is_finished(), "this kernel lets nobody wait");
-        interrupt(&root);
-        std::thread::sleep(MOMENT);
-        assert!(root.is_finished());
+        (visitor, connection)
+    }
+
+    #[test]
+    fn a_child_cannot_let_root_wait_for_a_connection() {
+        let closes = |interrupts| {
+            // What the child can do before root closes its copy.
+            let (visitor, connection) = lingering();
+            let root = std::thread::spawn(move || {
+                interrupt_waits(interrupts);
+                drop(connection);
+            });
+            std::thread::sleep(MOMENT);
+            let is_closed = root.is_finished();
+            drop(visitor);
+            root.join().unwrap();
+            is_closed
+        };
+        assert!(!closes(false), "this kernel lets nobody wait");
+        assert!(closes(true));
     }
 
     #[tokio::test]

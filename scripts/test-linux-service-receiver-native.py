@@ -2399,7 +2399,7 @@ def service_session_handoff(commit, binary_sha, probe_sha):
         for suffix in ("_service", "_service_password"):
             path = Path("/run/RustDesk-service") / ("ipc" + suffix)
             st = path.lstat()
-            if not stat.S_ISSOCK(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o666):
+            if not stat.S_ISSOCK(st.st_mode) or (st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0o600):
                 raise RuntimeError("handoff endpoint authority differs")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(2)
@@ -2595,15 +2595,15 @@ def service_session_handoff(commit, binary_sha, probe_sha):
 
 
 def flood_service_sockets(blocking):
-    """Any local account may connect to the sockets of the root service. Do it as fast as possible, or wait for a
-    place in the full queue with many threads, which the kernel wakes in turn."""
+    """Only root and the user of the desktop can connect to the sockets of the root service. Try it as another
+    account as fast as possible, also with many threads."""
     guard_flood = Path("/run/rustdesk-verifier-vm").lstat()
     if os.geteuid() != 4002 or guard_flood.st_uid != 0:
         raise RuntimeError("the flood runs only as the other account of the owned VM")
     stopped = []
     signal.signal(signal.SIGTERM, lambda *_: stopped.append(True))
     paths = [f"/run/RustDesk-service/ipc{name}" for name in ("_service", "_service_password")]
-    counts = {"connected": 0, "full": 0, "absent": 0}
+    counts = {"connected": 0, "refused": 0, "full": 0, "absent": 0}
     held = []
 
     def wait_in_line(path):
@@ -2612,6 +2612,8 @@ def flood_service_sockets(blocking):
                 try:
                     peer.connect(path)
                     counts["connected"] += 1
+                except PermissionError:
+                    counts["refused"] += 1
                 except OSError:
                     counts["absent"] += 1
                     time.sleep(0.001)
@@ -2632,6 +2634,9 @@ def flood_service_sockets(blocking):
             except BlockingIOError:
                 peer.close()
                 counts["full"] += 1
+            except PermissionError:
+                peer.close()
+                counts["refused"] += 1
             except (FileNotFoundError, ConnectionRefusedError):
                 peer.close()
                 counts["absent"] += 1
@@ -2802,8 +2807,8 @@ def service_owner_access(commit, binary_sha, probe_sha):
             counts.append(json.loads(flood.communicate(timeout=10)[0]))
         print("LINUX_SERVICE_OWNER_ACCESS_OBSERVED=" + json.dumps(
             {"flood": counts, "login_seconds": logins, "listener": PUBLIC_LISTENER, "port": port_steps, "kernel": os.uname().release}, sort_keys=True), flush=True)
-        if any(count["connected"] < 1000 for count in counts) or max(logins) > 10:
-            raise RuntimeError("the flood did not reach the service or a login was slow")
+        if any(count["connected"] or count["refused"] < 1000 for count in counts) or max(logins) > 10:
+            raise RuntimeError("the flood reached the service, did not run, or a login was slow")
     except BaseException:
         print(run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout, flush=True)
         raise
@@ -3260,7 +3265,7 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
             endpoint = parent / ("ipc" + suffix)
             st = endpoint.lstat()
             if (not stat.S_ISSOCK(st.st_mode)
-                    or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o666)):
+                    or (st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0o600)):
                 raise RuntimeError("crash fixture service socket authority differs")
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(3)
@@ -3776,7 +3781,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                     for postfix in ("_service", "_service_password"):
                         endpoint = parent / ("ipc" + postfix)
                         st = endpoint.lstat()
-                        if (not stat.S_ISSOCK(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o666)):
+                        if (not stat.S_ISSOCK(st.st_mode) or (st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0o600)):
                             raise RuntimeError("ready service socket authority differs")
                         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                             peer.settimeout(5)

@@ -33,7 +33,8 @@ root. Our changes since then:
 - `paste()` leaves out control characters other than tab and line breaks, because
   a text with the end of a bracketed paste in it ran commands. Without that mode
   `confirmLines` is asked before a text with line breaks is sent. What an input
-  method inserts with control characters or line breaks inside is a paste, too.
+  method inserts with a control character or a line break is a paste, too, unless
+  it is the word that was being composed and the Enter key that ends it.
 - `utils/debugger*.dart` and `utils/byte_consumer.dart`, which nothing uses, are
   gone. Four key-table lines lost their trailing whitespace.
 

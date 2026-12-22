@@ -330,6 +330,8 @@ sessions take no keys.
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)
+- A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
+  (tested on Linux; the part in C is only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 
@@ -384,8 +386,8 @@ sessions take no keys.
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
   one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
-- A host can only list the folders that the viewer has asked for, and a list of deep paths or of files without names does not
-  fill the viewer's memory. (tested)
+- A host can only list the folders that the viewer has asked for, and a list of deep paths, of files without names or of more
+  than a million files does not fill the viewer's memory. (tested)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -419,7 +421,10 @@ sessions take no keys.
 - Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
   (tested)
 - A pasted text cannot end the paste by itself and run as a command. A program that does not know pastes, such as the command
-  prompt of Windows, gets several lines only after a question that shows them. (tested, not yet used)
+  prompt of Windows, gets a line break only after a question that shows the text and says how many lines it has. The same holds for a
+  clipboard that a keyboard on the screen inserts. (tested, not yet used)
+- A chat message of the host opens the chat in its own tab and is counted there. The window, the tab and the keyboard stay
+  where they are. (tested, not yet used)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 

@@ -140,11 +140,16 @@ class TerminalModel with ChangeNotifier {
   }
 
   static const int _kMaxShownPaste = 2000;
+  // Enter often follows a paste at once, and then it was meant for the program.
+  static const _kIgnoredEnter = Duration(seconds: 1);
 
   /// Any connected computer can replace the clipboard, so the user sees what would run here.
   Future<bool> _confirmLines(String text) async {
     if (!_isCurrent) return false;
     final start = text.characters.take(_kMaxShownPaste).string;
+    final lines = const LineSplitter().convert(text).length;
+    var takesEnter = false;
+    final wait = Timer(_kIgnoredEnter, () => takesEnter = true);
     final confirmed = await parent.dialogManager.show<bool>(
         (setState, close, context) => CustomAlertDialog(
               title: Text(_translate('Paste')),
@@ -153,6 +158,7 @@ class TerminalModel with ChangeNotifier {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(_translate('Each line runs as soon as it is pasted.')),
+                  Text(_translate('Lines: {$lines}')),
                   const SizedBox(height: 10),
                   Text(start.length < text.length ? '$start\u2026' : start,
                       style: const TextStyle(fontFamily: 'monospace')),
@@ -166,10 +172,12 @@ class TerminalModel with ChangeNotifier {
                 dialogButton('Paste',
                     onPressed: () => close(true), translateText: _translate),
               ],
-              onSubmit: () => close(true),
+              onSubmit: () {
+                if (takesEnter) close(true);
+              },
               onCancel: () => close(false),
             ),
-        tag: 'paste-$terminalId');
+        tag: 'paste-$terminalId').whenComplete(wait.cancel);
     return confirmed == true && _isCurrent;
   }
 

@@ -654,5 +654,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The remote computer is restarting. This window connects again as soon as it is back.", "L’ordinateur distant redémarre. Cette fenêtre se reconnectera dès qu’il sera de retour."),
         ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", "Les connexions du tunnel sont terminées, car l’ordinateur distant a été absent trop longtemps ou a redémarré. De nouvelles fonctionneront dès qu’il répondra."),
         ("Each line runs as soon as it is pasted.", "Chaque ligne s’exécute dès qu’elle est collée."),
+        ("Lines: {}", "Lignes : {}"),
     ].iter().cloned().collect();
 }

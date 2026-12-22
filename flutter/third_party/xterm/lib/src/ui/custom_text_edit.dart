@@ -61,6 +61,9 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   // change. This is the part of it that the terminal has already.
   String _sent = '';
 
+  /// The word that the input method has not finished.
+  String _composed = '';
+
   // Emptying that field is an order that takes effect later, and letters can come before. So it waits
   // for a pause, which also leaves input methods alone. While an order is on its way, the field holds
   // either what was sent or nothing.
@@ -233,7 +236,8 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
     final composing = value.composing;
     if (composing.isCollapsed) {
       widget.onComposing(null);
-      _send(text);
+      _send(text, composed: _composed);
+      _composed = '';
       if (text != _initEditingState.text && _emptyOrder == null) {
         // A keyboard that finds nothing to delete does not report Backspace any more.
         if (text.length < _initEditingState.text.length) {
@@ -243,21 +247,31 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
         }
       }
     } else {
-      widget.onComposing(composing.textInside(text));
+      _composed = composing.textInside(text);
+      widget.onComposing(_composed);
       final finished = composing.textBefore(text);
       if (finished.startsWith(_sent)) _send(finished);
     }
   }
 
-  /// Turns what the terminal has into [text], as a person would at the end of a line.
-  void _send(String text) {
+  /// Turns what the terminal has into [text], as a person would at the end of a line. [composed] is the word that
+  /// was not finished before.
+  void _send(String text, {String composed = ''}) {
     final same = _commonLength(_sent, text);
     final deleted = _sent.substring(same).characters.length;
     _sent = text;
     for (var i = 0; i < deleted; i++) {
       widget.onDelete();
     }
-    if (same < text.length) widget.onInsert(text.substring(same));
+    if (same == text.length) return;
+    final inserted = text.substring(same);
+    if (composed.isNotEmpty && inserted == '$composed\n') {
+      // The Enter key has finished the word. Every other text with a line break is a paste.
+      widget.onInsert(composed);
+      widget.onInsert('\n');
+    } else {
+      widget.onInsert(inserted);
+    }
   }
 
   static int _commonLength(String a, String b) {
@@ -295,6 +309,7 @@ class CustomTextEditState extends State<CustomTextEdit> with TextInputClient {
   void _fieldIsEmpty() {
     _currentEditingState = _initEditingState;
     _sent = _initEditingState.text;
+    _composed = '';
   }
 
   void _forgetOrder() {

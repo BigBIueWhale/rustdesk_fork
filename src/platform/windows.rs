@@ -4362,7 +4362,7 @@ fn take_former_settings() -> ResultType<()> {
     const NOTE: &str = "FormerSettings";
     let access = KEY_READ | KEY_WRITE | KEY_WOW64_64KEY;
     let key = RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(current_package_uninstall_subkey(), access);
+        .open_subkey_with_flags(format!(r"SOFTWARE\{} Update", crate::get_app_name()), access);
     let note = key.and_then(|key| Ok((key.get_value::<String, _>(NOTE)?, key)));
     let (settings, key) = match note {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),

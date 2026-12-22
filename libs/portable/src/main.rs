@@ -640,6 +640,7 @@ mod win {
         unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, kind, None, Some(value), Some(&mut size)) }.is_ok()
     }
 
+    const NOTE_KEY: &str = r"HKLM\SOFTWARE\RustDesk Update";
     const UNINSTALL_KEYS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
     fn open_machine_key(name: PCWSTR) -> windows::core::Result<HKEY> {
@@ -717,15 +718,16 @@ mod win {
 
     /// Tells the new service where the settings of the former release are. See take_former_settings in
     /// src/platform/windows.rs. Nothing in the package writes this, because an ordinary user may start a repair of the
-    /// package with values of his own.
+    /// package with values of his own. It is not in the list of programs, where Windows lets more than administrators
+    /// write.
     pub(crate) fn leave_note(settings: &Path) -> Result<(), String> {
-        set_uninstall_value("FormerSettings", "REG_SZ", &settings.display().to_string())
+        let value = format!("/v FormerSettings /t REG_SZ /d \"{}\"", settings.display());
+        run_system_program("reg.exe", &format!("add \"{NOTE_KEY}\" /f /reg:64 {value}"))
     }
 
     pub(crate) fn remove_note() {
-        // It fails if the service has deleted it, as it should.
-        let key = format!("HKLM\\{UNINSTALL_KEYS}\\RustDesk");
-        run_system_program("reg.exe", &format!("delete \"{key}\" /f /reg:64 /v FormerSettings")).ok();
+        // It fails if there is none.
+        run_system_program("reg.exe", &format!("delete \"{NOTE_KEY}\" /f /reg:64")).ok();
     }
 
     /// Windows goes on with it, or undoes it, at the next installation of any program.

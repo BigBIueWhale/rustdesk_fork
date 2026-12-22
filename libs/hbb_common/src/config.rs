@@ -2144,6 +2144,10 @@ pub struct PeerConfig {
     // Feed it to CPace without re-derivation; empty means no remembered credential.
     #[serde(default)]
     pub password_prs: Vec<u8>,
+    // What the file holds instead of `password_prs` if this computer cannot decrypt it. It stays in
+    // the file until the user saves another credential or forgets this one.
+    #[serde(skip)]
+    undecryptable_password_prs: Vec<u8>,
     #[serde(default)]
     pub size: Size,
     #[serde(default)]
@@ -2293,6 +2297,7 @@ impl Default for PeerConfig {
     fn default() -> Self {
         Self {
             password_prs: Default::default(), // R-S16 viewer twin
+            undecryptable_password_prs: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -2380,6 +2385,8 @@ fn patch(path: PathBuf) -> PathBuf {
     path
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod host_settings_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod option_tests;
 
@@ -3015,35 +3022,21 @@ mod windows_config_acl {
         }
     }
 
-    pub(super) fn prepare_config_path_for_load(path: &Path) -> Result<()> {
-        if !pin_parent(path, false)? {
-            return Ok(());
-        }
-        if let Some(parent) = path.parent() {
-            if parent.exists() {
-                harden_path(parent, true)?;
-            }
-        }
-        if path.exists() {
-            harden_path(path, false)?;
-        }
-        Ok(())
-    }
-
-    /// Reads a profile's configuration file through the handle on which its ACL was verified.
+    /// Reads a profile's configuration file through the handle on which its ACL was verified. A file
+    /// or directory of an earlier release, or a restored copy, gets that ACL first.
     pub(super) fn read_verified(path: &Path) -> Result<Option<Vec<u8>>> {
         if !pin_parent(path, false)? {
             return Ok(None);
         }
         if let Some(parent) = path.parent() {
             if parent.try_exists()? {
-                verify_hardened_path(parent, true)?;
+                open_adopted(parent, true, 0)?;
             }
         }
         if !path.try_exists()? {
             return Ok(None);
         }
-        let mut file = open_verified(path, false, FILE_GENERIC_READ)?;
+        let mut file = open_adopted(path, false, FILE_GENERIC_READ)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(Some(bytes))
@@ -3290,6 +3283,11 @@ mod windows_config_acl {
     /// other name, and owned by this user or the system. Otherwise the user's unelevated programs
     /// could have a protected file's ACL rewritten for them.
     fn open_config_object(path: &Path, directory: bool, access: DWORD) -> Result<File> {
+        open_object(path, directory, access, false)
+    }
+
+    /// `owned` requires a trusted owner for an ordinary process too.
+    fn open_object(path: &Path, directory: bool, access: DWORD, owned: bool) -> Result<File> {
         let elevated = is_split_elevated();
         let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
         if elevated {
@@ -3316,21 +3314,19 @@ mod windows_config_acl {
                 path.display()
             ));
         }
-        if elevated {
-            if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || (!directory && information.nNumberOfLinks != 1)
-            {
-                return Err(anyhow!(
-                    "Elevated access to linked config path '{}' was refused",
-                    path.display()
-                ));
-            }
+        if elevated
+            && (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || (!directory && information.nNumberOfLinks != 1))
+        {
+            return Err(anyhow!("Config path '{}' is a link", path.display()));
+        }
+        if elevated || owned {
             let owner = object_owner(handle)?;
             let user = current_user_sid_string()?;
             let trusted = [user.as_str(), "S-1-5-18", "S-1-5-32-544"];
             if !trusted.iter().any(|sid| owner.eq_ignore_ascii_case(sid)) {
                 return Err(anyhow!(
-                    "Elevated access to config path '{}' owned by {owner} was refused",
+                    "Config path '{}' belongs to {owner}",
                     path.display()
                 ));
             }
@@ -3380,6 +3376,35 @@ mod windows_config_acl {
 
     fn verify_hardened_path(path: &Path, inherit_to_children: bool) -> Result<()> {
         open_verified(path, inherit_to_children, 0).map(drop)
+    }
+
+    /// Opens a profile object and, if it lacks the expected ACL, sets that first.
+    ///
+    /// Releases before this ACL, other programs and a restored backup leave the ACL that the
+    /// directory passes on. Refusing such a file would cost the user every setting in it, and would
+    /// not undo what another account may have written to it before. A user may also have moved the
+    /// directory elsewhere and left a junction.
+    fn open_adopted(path: &Path, directory: bool, access: DWORD) -> Result<File> {
+        let unverified = match open_verified(path, directory, access) {
+            Ok(object) => return Ok(object),
+            Err(err) => err,
+        };
+        adopt(path, directory)
+            .map_err(|err| anyhow!("{unverified:#}. Its ACL could not be repaired: {err:#}"))?;
+        open_verified(path, directory, access)
+    }
+
+    fn adopt(path: &Path, directory: bool) -> Result<()> {
+        let user = current_user_sid_string()?;
+        let object = open_object(path, directory, WRITE_DAC, true)?;
+        let handle = object.as_raw_handle() as HANDLE;
+        // The new ACL admits this account and SYSTEM only, so SYSTEM must not take a user's file.
+        if user == "S-1-5-18" && !object_owner(handle)?.eq_ignore_ascii_case(&user) {
+            return Err(anyhow!("'{}' belongs to another account", path.display()));
+        }
+        let expected = windows_config_acl_sddl(&user, directory);
+        set_security(handle, 0, &SecurityDescriptor::from_sddl(&expected)?)?;
+        require_dacl(handle, path, &expected)
     }
 
     fn open_verified(path: &Path, directory: bool, access: DWORD) -> Result<File> {
@@ -3618,10 +3643,43 @@ fn open_existing_config_parent(path: &Path) -> crate::ResultType<Option<fs::File
     Ok(Some(parent))
 }
 
+#[derive(Debug)]
 enum ConfigReadFailure {
     Corrupt,
     Unreadable,
 }
+
+/// The saved settings of a host, or the user's defaults that they build on, could not be read. They
+/// may hold a choice that protects the user, such as view-only, so the caller must not pass over this.
+#[derive(Debug)]
+pub struct HostSettingsError {
+    path: PathBuf,
+    failure: ConfigReadFailure,
+}
+
+impl std::fmt::Display for HostSettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The saved settings for this host could not be read. The file was left as it is: {}. ",
+            self.path.display()
+        )?;
+        f.write_str(match self.failure {
+            ConfigReadFailure::Corrupt => "Its contents are damaged. ",
+            ConfigReadFailure::Unreadable if cfg!(unix) => {
+                "It must be a regular file that belongs to you and that nobody else can write to. "
+            }
+            ConfigReadFailure::Unreadable => "Its permissions do not allow RustDesk to trust it. ",
+        })?;
+        f.write_str(if cfg!(any(target_os = "android", target_os = "ios")) {
+            "Clearing the data of this app removes it."
+        } else {
+            "Repair it, restore it from a backup, or delete it to start again with the defaults."
+        })
+    }
+}
+
+impl std::error::Error for HostSettingsError {}
 
 struct ConfigFileRead<'a> {
     path: &'a Path,
@@ -3719,18 +3777,19 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
     let record = (|| -> io::Result<ConfigFileRead<'_>> {
         use std::os::unix::fs::MetadataExt;
 
-        fn verify_metadata(metadata: &fs::Metadata) -> io::Result<()> {
+        /// What others could write counts only if they could not reach it.
+        fn verify_metadata(metadata: &fs::Metadata, parent: &fs::Metadata) -> io::Result<()> {
             use std::os::unix::fs::MetadataExt;
 
+            let user = unsafe { crate::libc::geteuid() };
+            let parent_is_private = parent.uid() == user && parent.mode() & 0o077 == 0;
             if !metadata.is_file() || metadata.nlink() != 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Configuration is not a single-link regular file",
                 ));
             }
-            if metadata.uid() != unsafe { crate::libc::geteuid() }
-                || metadata.mode() & 0o022 != 0
-            {
+            if metadata.uid() != user || (metadata.mode() & 0o022 != 0 && !parent_is_private) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "Configuration ownership or write permissions are unsafe",
@@ -3778,7 +3837,7 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
             }
             let source = unsafe { fs::File::from_raw_fd(fd) };
             let metadata = source.metadata()?;
-            verify_metadata(&metadata)?;
+            verify_metadata(&metadata, &parent.metadata()?)?;
 
             let descriptors = fs::OpenOptions::new().read(true)
                 .custom_flags(crate::libc::O_PATH | crate::libc::O_DIRECTORY
@@ -3817,7 +3876,11 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
                 .custom_flags(crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
                 .open(path)?
         };
-        verify_metadata(&file.metadata()?)?;
+        #[cfg(target_os = "linux")]
+        let parent_metadata = parent.metadata()?;
+        #[cfg(not(target_os = "linux"))]
+        let parent_metadata = fs::metadata(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        verify_metadata(&file.metadata()?, &parent_metadata)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(ConfigFileRead {
@@ -3916,15 +3979,6 @@ fn load_path_with_status_after_read<T: serde::de::DeserializeOwned + Default>(
             }
         };
     }
-    #[cfg(windows)]
-    if let Err(err) = windows_config_acl::prepare_config_path_for_load(&file) {
-        log::error!(
-            "Config '{}' could not be secured before load: {err} - starting from defaults",
-            file.display()
-        );
-        return ConfigLoad::new(T::default(), ConfigLoadStatus::TransientError);
-    }
-
     let record = match read_config_record(&file) {
         Ok(record) => record,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -5520,6 +5574,15 @@ where
     Ok(true)
 }
 
+/// The choices of a host that protect the user, as far as its file states them.
+#[derive(Default, Deserialize)]
+struct ProtectingChoices {
+    view_only: Option<bool>,
+    disable_clipboard: Option<bool>,
+    #[serde(rename = "enable-file-copy-paste")]
+    enable_file_copy_paste: Option<bool>,
+}
+
 struct PeerConfigLoad {
     value: PeerConfig,
     status: ConfigLoadStatus,
@@ -5553,32 +5616,66 @@ fn normalize_custom_fps(value: &str) -> String {
 static PEER_STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl PeerConfig {
-    pub fn load(id: &str) -> PeerConfig {
-        let mut config = Self::load_with_status(id).into_value();
+    /// The settings of a host in the form that a session uses. A new host has the user's defaults.
+    pub fn load(id: &str) -> Result<PeerConfig, HostSettingsError> {
+        let mut config = Self::load_for_write_with_status(id)?.into_value();
         let key = keys::OPTION_CODEC_PREFERENCE;
         let value = config.options.remove(key).unwrap_or_default();
         config.options.insert(key.to_owned(), normalize_codec_preference(value));
         if let Some(value) = config.options.get_mut(keys::OPTION_CUSTOM_FPS) {
             *value = normalize_custom_fps(value);
         }
-        config
+        Ok(config)
     }
 
     pub fn load_for_write(id: &str) -> crate::ResultType<PeerConfig> {
         Ok(Self::load_for_write_with_status(id)?.into_value())
     }
 
-    fn load_for_write_with_status(id: &str) -> crate::ResultType<PeerConfigLoad> {
-        let loaded = Self::load_with_status(id);
-        if matches!(loaded.status, ConfigLoadStatus::Loaded | ConfigLoadStatus::NotFound) {
-            Ok(loaded)
-        } else {
-            Err(anyhow!("Failed to read peer settings"))
-        }
+    fn load_for_write_with_status(id: &str) -> Result<PeerConfigLoad, HostSettingsError> {
+        // Every field of a new host, and every field that an older file lacks, comes from these.
+        let defaults = UserDefaultConfig::refresh();
+        let path = Self::path(id);
+        let loaded = Self::load_path_with_status(path.clone());
+        let failure = match loaded.status {
+            ConfigLoadStatus::Loaded | ConfigLoadStatus::NotFound => {
+                let Err(err) = defaults else {
+                    return Ok(loaded);
+                };
+                let stated: ProtectingChoices = Self::read_view(&path).unwrap_or_default();
+                if stated.view_only.is_some()
+                    && stated.disable_clipboard.is_some()
+                    && stated.enable_file_copy_paste.is_some()
+                {
+                    log::error!("{err}");
+                    return Ok(loaded);
+                }
+                return Err(err);
+            }
+            ConfigLoadStatus::Corrupt => ConfigReadFailure::Corrupt,
+            ConfigLoadStatus::TransientError => ConfigReadFailure::Unreadable,
+        };
+        Err(HostSettingsError { path, failure })
     }
 
-    fn load_with_status(id: &str) -> PeerConfigLoad {
-        Self::load_path_with_status(Self::path(id))
+    /// For a session whose saved settings cannot be read. The user may have chosen any of these, and
+    /// can lift them in the session.
+    pub fn protective() -> Self {
+        let mut config = Self::default();
+        config.view_only.v = true;
+        config.disable_clipboard.v = true;
+        config.enable_file_copy_paste.v = false;
+        config
+    }
+
+    /// There is a saved credential, but not one that this computer can decrypt.
+    pub fn has_undecryptable_credential(&self) -> bool {
+        self.password_prs.is_empty() && !self.undecryptable_password_prs.is_empty()
+    }
+
+    pub fn forget_credential(&mut self) {
+        self.password_prs.clear();
+        self.undecryptable_password_prs.clear();
     }
 
     fn load_path_with_status(path: PathBuf) -> PeerConfigLoad {
@@ -5606,9 +5703,15 @@ impl PeerConfig {
             };
         }
         let _lock = CONFIG.read().unwrap();
-        let (password_prs, _, mut store) =
+        let (password_prs, is_decrypted, mut store) =
             decrypt_vec_or_original(&config.password_prs, PASSWORD_ENC_VERSION);
-        config.password_prs = password_prs;
+        // `store` without decryption means that the value was not encrypted at all.
+        if is_decrypted || store {
+            config.password_prs = password_prs;
+        } else {
+            config.password_prs.clear();
+            config.undecryptable_password_prs = password_prs;
+        }
         store = remove_retired_rdp_credential_options(&mut config.options) || store;
         if store {
             match Self::store_path(&path, &config, Some(&record_id)) {
@@ -5628,7 +5731,7 @@ impl PeerConfig {
     pub fn store(&self, id: &str) -> crate::ResultType<()> {
         let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut config = self.clone();
-        let saved = Self::load_with_status(id);
+        let saved = Self::load_path_with_status(Self::path(id));
         if matches!(saved.status, ConfigLoadStatus::Loaded) {
             config.transfer = saved.into_value().transfer;
         }
@@ -5655,12 +5758,15 @@ impl PeerConfig {
         } else {
             None
         };
-        let has_prs = !config.password_prs.is_empty();
         let mut config = config.clone();
-        config.password_prs =
-            encrypt_vec_or_original(&config.password_prs, ENCRYPT_MAX_LEN);
-        if has_prs && config.password_prs.is_empty() {
-            return Err(anyhow!("Failed to encrypt peer credentials"));
+        if config.password_prs.is_empty() {
+            config.password_prs = std::mem::take(&mut config.undecryptable_password_prs);
+        } else {
+            config.password_prs =
+                encrypt_vec_or_original(&config.password_prs, ENCRYPT_MAX_LEN);
+            if config.password_prs.is_empty() {
+                return Err(anyhow!("Failed to encrypt peer credentials"));
+            }
         }
         remove_retired_rdp_credential_options(&mut config.options);
         if let Some(id) = record_id {
@@ -5709,10 +5815,13 @@ impl PeerConfig {
     pub fn forget_password(id: &str) -> crate::ResultType<()> {
         let loaded = Self::load_for_write_with_status(id)?;
         let mut config = loaded.value;
-        if config.password_prs.is_empty() && !loaded.retired_password_present {
+        if config.password_prs.is_empty()
+            && config.undecryptable_password_prs.is_empty()
+            && !loaded.retired_password_present
+        {
             return Ok(());
         }
-        config.password_prs.clear();
+        config.forget_credential();
         config.store(id)
     }
 
@@ -5730,13 +5839,22 @@ impl PeerConfig {
         id: &str,
         mapping: &(i32, String, i32),
     ) -> crate::ResultType<(Vec<(i32, String, i32)>, bool)> {
+        let mut config = Self::load_for_write(id)?;
+        let changed = config.insert_port_forward(mapping)?;
+        if changed {
+            config.store(id)?;
+        }
+        Ok((config.port_forwards, changed))
+    }
+
+    /// Returns whether the mappings changed.
+    pub fn insert_port_forward(&mut self, mapping: &(i32, String, i32)) -> crate::ResultType<bool> {
         if !(1..=u16::MAX as i32).contains(&mapping.0) {
             return Err(anyhow!("Invalid local port-forward port"));
         }
-        let mut config = Self::load_for_write(id)?;
         let mut present = false;
         let mut changed = false;
-        config.port_forwards.retain_mut(|entry| {
+        self.port_forwards.retain_mut(|entry| {
             if entry.0 != mapping.0 {
                 return true;
             }
@@ -5752,18 +5870,15 @@ impl PeerConfig {
             true
         });
         if !present {
-            if config.port_forwards.len() >= MAX_OWNED_PORT_FORWARD_MAPPINGS {
+            if self.port_forwards.len() >= MAX_OWNED_PORT_FORWARD_MAPPINGS {
                 return Err(anyhow!(
                     "Port-forward mapping limit ({MAX_OWNED_PORT_FORWARD_MAPPINGS}) reached"
                 ));
             }
-            config.port_forwards.push(mapping.clone());
+            self.port_forwards.push(mapping.clone());
             changed = true;
         }
-        if changed {
-            config.store(id)?;
-        }
-        Ok((config.port_forwards, changed))
+        Ok(changed)
     }
 
     pub fn remove_port_forward(id: &str, port: i32) -> crate::ResultType<Vec<(i32, String, i32)>> {
@@ -6483,6 +6598,18 @@ impl UserDefaultConfig {
 
     pub fn get_option(key: &str) -> String {
         Self::read(key)
+    }
+
+    /// Reads the file now. `read` keeps the last known values if that fails, but before the first
+    /// success those are the defaults of the product and not the choices of the user.
+    fn refresh() -> Result<(), HostSettingsError> {
+        let path = Config::file_("_default");
+        let mut cfg = USER_DEFAULT_CONFIG.write().unwrap();
+        cfg.0 = read_config_file::<Self>(&path)
+            .map_err(|failure| HostSettingsError { path, failure })?
+            .unwrap_or_default();
+        cfg.1 = Instant::now();
+        Ok(())
     }
 
     pub fn load() -> UserDefaultConfig {
@@ -8687,7 +8814,7 @@ unrelated = "preserved"
         let peerconfig_id = "123456789";
         let cfg: PeerConfig = Default::default();
         cfg.store(&peerconfig_id).unwrap();
-        assert_eq!(PeerConfig::load(&peerconfig_id), cfg);
+        assert_eq!(PeerConfig::load(&peerconfig_id).unwrap(), cfg);
 
         #[cfg(not(windows))]
         {

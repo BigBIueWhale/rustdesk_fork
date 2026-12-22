@@ -123,12 +123,14 @@ fn a_host_reads_only_files_announced_to_its_session() {
     );
     assert_eq!(send(told, read_request()), served_read());
 
+    // The files stay announced, but the host has to ask for the list again.
     retire_file_exchange(told);
     assert_eq!(send(told, read_request()), refused_read());
-    assert_eq!(
+    assert_ne!(
         send(told, list_request(FILEDESCRIPTOR_FORMAT_ID)),
         refused_list()
     );
+    assert_eq!(send(told, read_request()), served_read());
 }
 
 #[test]

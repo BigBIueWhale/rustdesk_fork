@@ -6,28 +6,47 @@
 //! that are open. What appears or disappears meanwhile is found or not, as in any copy of a folder that
 //! is in use.
 //!
-//! The names of a directory are sorted. So an interrupted transfer finds its place again.
+//! Each directory gets the names under which the receiving system can store what is in it, and the walk
+//! follows their order. So a name always has the same place, whatever else is in the folder, and an
+//! interrupted transfer goes on at the name where it was. What is before that is not looked at again.
 
 use super::{explain, get_string, Directory, FileEntry, FileType, ListSize, ResultType, Task};
+use crate::path_style::{storable_paths, ChangedNames, PathStyle};
 use std::{
+    collections::VecDeque,
     ffi::OsString,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
+/// A file with the name that the receiver gets, relative to the path. A single file has none.
+#[derive(Debug)]
+pub(super) struct FoundFile {
+    pub(super) entry: FileEntry,
+    /// Its path here, if that is another one.
+    pub(super) here: Option<PathBuf>,
+}
+
 pub(super) enum Found {
-    /// Its name is relative to the path. A single file has none.
-    File(FileEntry),
-    /// A directory in which nothing was found, relative to the path.
+    File(FoundFile),
+    /// A directory in which nothing was found, as the receiver gets it.
     EmptyDirectory(String),
     /// Something that cannot be sent, and why.
     NotSent(String, String),
 }
 
+struct Name {
+    /// How the receiver stores it.
+    sent: String,
+    here: OsString,
+    is_directory: bool,
+}
+
 struct Level {
     directory: Directory,
     prefix: PathBuf,
-    names: std::vec::IntoIter<(OsString, bool)>,
+    sent: String,
+    names: std::vec::IntoIter<Name>,
     is_empty: bool,
 }
 
@@ -38,6 +57,12 @@ pub(super) struct Walk {
     include_hidden: bool,
     /// Whether what cannot be sent is reported as such, and not as a file.
     to_send: bool,
+    /// The systems of the sender and of the receiver, if the names are adapted here.
+    styles: Option<(PathStyle, PathStyle)>,
+    /// The names that lead from the directory `start_in` to the first file.
+    start: VecDeque<String>,
+    start_in: String,
+    changed_names: Option<ChangedNames>,
 }
 
 impl std::fmt::Debug for Walk {
@@ -46,9 +71,28 @@ impl std::fmt::Debug for Walk {
     }
 }
 
+fn joined(directory: &str, name: &str) -> String {
+    if directory.is_empty() { name.to_owned() } else { format!("{directory}/{name}") }
+}
+
 impl Walk {
     pub(super) fn new(path: &Path, include_hidden: bool, to_send: bool) -> ResultType<Self> {
-        let mut walk = Self { single: None, levels: Vec::new(), include_hidden, to_send };
+        Self::starting(path, include_hidden, to_send, None, "")
+    }
+
+    /// Goes on at the file that the receiver calls `start`, or at the first one after it.
+    pub(super) fn starting(path: &Path, include_hidden: bool, to_send: bool, styles: Option<(PathStyle, PathStyle)>,
+        start: &str) -> ResultType<Self> {
+        let mut walk = Self {
+            single: None,
+            levels: Vec::new(),
+            include_hidden,
+            to_send,
+            styles,
+            start: start.split('/').filter(|name| !name.is_empty()).map(str::to_owned).collect(),
+            start_in: String::new(),
+            changed_names: None,
+        };
         let found = std::fs::metadata(path)?;
         if found.is_file() {
             walk.single = Some(FileEntry {
@@ -58,37 +102,76 @@ impl Walk {
                 ..Default::default()
             });
         } else {
-            walk.enter(Directory::open(path)?, PathBuf::new())?;
+            walk.enter(Directory::open(path)?, PathBuf::new(), String::new())?;
         }
         Ok(walk)
     }
 
-    fn enter(&mut self, directory: Directory, prefix: PathBuf) -> std::io::Result<()> {
-        let names = directory.names()?.into_iter();
-        self.levels.push(Level { directory, prefix, names, is_empty: true });
+    fn names(&self, directory: &Directory) -> ResultType<Vec<Name>> {
+        let found = directory.names()?;
+        let mut names: Vec<_> = found.into_iter().map(|(here, is_directory)| {
+            Name { sent: here.to_string_lossy().into_owned(), here, is_directory }
+        }).collect();
+        if let Some((sender, receiver)) = self.styles {
+            // All names of the directory are known here, so two of them cannot meet.
+            let adapted = storable_paths(names.iter().map(|name| name.sent.as_str()), sender, receiver)?;
+            if let Some((adapted, _)) = adapted {
+                for (name, sent) in names.iter_mut().zip(adapted) { name.sent = sent; }
+            }
+        }
+        names.sort_unstable_by(|left, right| (&left.sent, &left.here).cmp(&(&right.sent, &right.here)));
+        Ok(names)
+    }
+
+    fn enter(&mut self, directory: Directory, prefix: PathBuf, sent: String) -> ResultType<()> {
+        let mut names = self.names(&directory)?;
+        if self.start_in != sent { self.start.clear(); }
+        if let Some(first) = self.start.pop_front() {
+            let before = names.partition_point(|name| name.sent < first);
+            names.drain(..before);
+            self.start_in = joined(&sent, &first);
+            // If it is gone, the walk goes on after its place.
+            if !names.first().map_or(false, |name| name.sent == first && name.is_directory) { self.start.clear(); }
+        }
+        self.levels.push(Level { directory, prefix, sent, names: names.into_iter(), is_empty: true });
         Ok(())
     }
 
+    /// The names that were changed since the last call.
+    pub(super) fn take_changed_names(&mut self) -> Option<ChangedNames> { self.changed_names.take() }
+
     /// The next files, up to the limits, and whether there can be more. Everything else that was found on
     /// the way goes to `other`.
-    pub(super) fn files(&mut self, limits: Limits, mut other: impl FnMut(Found)) -> ResultType<(Vec<FileEntry>, bool)> {
-        let (started, mut size, mut files) = (Instant::now(), limits.size, Vec::new());
+    pub(super) fn files(&mut self, limits: Limits, mut other: impl FnMut(Found)) -> ResultType<(Vec<FoundFile>, bool)> {
+        let (started, mut size, mut files, mut others) = (Instant::now(), limits.size, Vec::new(), 0);
         loop {
-            if files.len() >= limits.files || size.used >= limits.enough || started.elapsed() >= limits.time {
+            if files.len() + others >= limits.files || others >= limits.others || size.used >= limits.enough
+                || started.elapsed() >= limits.time {
                 return Ok((files, true));
             }
             match self.next() {
                 Some(Found::File(file)) => {
-                    size.add(&file.name)?;
+                    size.add(&file.entry.name)?;
                     files.push(file);
                 }
                 Some(found) => {
                     if let Found::EmptyDirectory(name) = &found { size.add(name)?; }
+                    others += 1;
                     other(found);
                 }
                 None => return Ok((files, false)),
             }
         }
+    }
+
+    fn note_change(&mut self, name: &Name) {
+        let here = name.here.to_string_lossy();
+        if here == name.sent.as_str() { return; }
+        let change = ChangedNames::new(&here, &name.sent);
+        self.changed_names = Some(match self.changed_names.take() {
+            Some(earlier) => earlier.and(Some(change)),
+            None => change,
+        });
     }
 }
 
@@ -96,34 +179,42 @@ impl Iterator for Walk {
     type Item = Found;
 
     fn next(&mut self) -> Option<Found> {
-        if let Some(file) = self.single.take() { return Some(Found::File(file)); }
+        if let Some(entry) = self.single.take() { return Some(Found::File(FoundFile { entry, here: None })); }
         loop {
             let level = self.levels.last_mut()?;
-            let Some((name, is_directory)) = level.names.next() else {
+            let Some(name) = level.names.next() else {
                 let level = self.levels.pop()?;
-                if level.is_empty { return Some(Found::EmptyDirectory(get_string(&level.prefix))); }
+                if level.is_empty { return Some(Found::EmptyDirectory(level.sent)); }
                 continue;
             };
-            let Some((mut entry, problem)) = level.directory.examine(&name, is_directory, self.include_hidden) else {
+            let Some((mut entry, problem)) = level.directory.examine(&name.here, name.is_directory, self.include_hidden) else {
                 continue;
             };
-            let path = level.prefix.join(&entry.name);
+            let here = level.prefix.join(&entry.name);
             if let (Some(problem), true) = (problem, self.to_send) {
-                return Some(Found::NotSent(path.to_string_lossy().into_owned(), problem));
+                return Some(Found::NotSent(here.to_string_lossy().into_owned(), problem));
             }
             level.is_empty = false;
+            // Without styles, the receiver gets the path in the form of this system.
+            let sent = match self.styles {
+                Some(_) => joined(&level.sent, &name.sent),
+                None => get_string(&here),
+            };
             match entry.entry_type.enum_value() {
                 Ok(FileType::File) => {
-                    entry.name = get_string(&path);
-                    return Some(Found::File(entry));
+                    self.note_change(&name);
+                    let is_same = Path::new(&sent) == here;
+                    entry.name = sent;
+                    return Some(Found::File(FoundFile { entry, here: (!is_same).then_some(here) }));
                 }
                 Ok(FileType::Dir) => {
-                    let entered = level.directory.open_child(&entry.name)
-                        .and_then(|child| self.enter(child, path.clone()));
+                    let entered = level.directory.open_child(&entry.name).map_err(Into::into)
+                        .and_then(|child| self.enter(child, here.clone(), sent));
                     match entered {
-                        Err(error) if error.kind() != std::io::ErrorKind::NotFound =>
-                            return Some(Found::NotSent(get_string(&path), explain(&error.into(), Task::Read))),
-                        _ => {}
+                        Ok(()) => self.note_change(&name),
+                        Err(error) if error.downcast_ref::<std::io::Error>()
+                            .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => {}
+                        Err(error) => return Some(Found::NotSent(get_string(&here), explain(&error, Task::Read))),
                     }
                 }
                 _ => {}
@@ -137,13 +228,15 @@ pub(super) struct Limits {
     size: ListSize,
     enough: usize,
     files: usize,
+    /// Empty folders and what cannot be sent. The receiver makes the folders before it does anything else.
+    others: usize,
     time: Duration,
 }
 
 impl Limits {
     /// Everything, for a computer that takes a list in one message only.
     pub(super) fn all() -> Self {
-        Self { size: ListSize::default(), enough: usize::MAX, files: usize::MAX, time: Duration::MAX }
+        Self { size: ListSize::default(), enough: usize::MAX, files: usize::MAX, others: usize::MAX, time: Duration::MAX }
     }
 
     /// Waiting a second at the start is worth it, because the total of a usual folder is known then.
@@ -152,12 +245,11 @@ impl Limits {
     pub(super) fn next_piece() -> Self { Self::piece(Duration::from_millis(250)) }
 
     fn piece(time: Duration) -> Self {
-        Self { size: ListSize::default(), enough: 4 * 1024 * 1024, files: 10_000, time }
-    }
-
-    #[cfg(test)]
-    pub(super) fn for_test(files: usize) -> Self {
-        Self { files, ..Self::piece(Duration::from_secs(60)) }
+        #[cfg(not(test))]
+        let files = 10_000;
+        #[cfg(test)]
+        let files = super::tests::PIECE_FILES.load(std::sync::atomic::Ordering::SeqCst);
+        Self { size: ListSize::default(), enough: 4 * 1024 * 1024, files, others: 1_000, time }
     }
 
     #[cfg(test)]

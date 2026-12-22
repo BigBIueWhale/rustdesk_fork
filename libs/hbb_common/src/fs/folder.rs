@@ -42,6 +42,18 @@ pub(super) struct Folder {
     owner: std::sync::OnceLock<Option<u32>>,
 }
 
+/// When a file was changed or came to its place. Its time of change alone can be copied from another one.
+pub(super) fn touched(found: &std::fs::Metadata) -> Option<std::time::SystemTime> {
+    #[cfg(unix)]
+    let other = {
+        use std::os::unix::fs::MetadataExt;
+        u64::try_from(found.ctime()).ok().map(|seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+    };
+    #[cfg(not(unix))]
+    let other = found.created().ok();
+    found.modified().ok().into_iter().chain(other).max()
+}
+
 /// Not every filesystem has permissions.
 pub(super) fn set_mode(file: &File, mode: u32) {
     #[cfg(unix)]
@@ -62,8 +74,18 @@ impl Folder {
         let (selected, drive) = open_selected(drive,
             || super::open_folder(selected, Path::new(""), create && drive.is_none()),
             |selected| Ok(selected.metadata()?.dev()))?;
-        let directory = super::open_folder_in(selected, below, create)?;
+        let directory = super::open_folder_in(selected, below, create, true)?;
         Ok(Self { directory, drive, owner: std::sync::OnceLock::new() })
+    }
+
+    /// Makes an empty folder and returns its drive. It is not worth waiting for the drive to write it.
+    pub(super) fn make(selected: &Path, below: &Path, drive: Option<u64>) -> io::Result<u64> {
+        use std::os::unix::fs::MetadataExt;
+        let (selected, drive) = open_selected(drive,
+            || super::open_folder(selected, Path::new(""), drive.is_none()),
+            |selected| Ok(selected.metadata()?.dev()))?;
+        super::open_folder_in(selected, below, true, false)?;
+        Ok(drive)
     }
 
     pub(super) fn drive(&self) -> u64 { self.drive }
@@ -172,6 +194,9 @@ impl Folder {
         Ok(Some(Existing {
             size: found.st_size as u64,
             modified: u64::try_from(found.st_mtime).unwrap_or(0),
+            // The second one also notices a file that somebody has moved here or copied with its time.
+            touched: std::iter::once(found.st_mtime).chain(Some(found.st_ctime)).filter_map(|time| u64::try_from(time).ok()).max()
+                .map(|seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds)),
             mode: is_own_file.then(|| u32::from(found.st_mode) & 0o777),
         }))
     }
@@ -252,6 +277,10 @@ impl Folder {
     }
 
     pub(super) fn drive(&self) -> u64 { self.drive }
+
+    pub(super) fn make(selected: &Path, below: &Path, drive: Option<u64>) -> io::Result<u64> {
+        Self::open(selected, below, true, drive).map(|folder| folder.drive)
+    }
 
     pub(super) fn identity(&self) -> io::Result<(u64, u64)> { super::nt_nofollow::identity(&self.directory) }
 

@@ -1752,6 +1752,18 @@ class JobController {
     return true;
   }
 
+  /// Comes just before the end of a job.
+  void jobNote(Map<String, dynamic> evt, SessionID expectedSessionId) {
+    if (!isCurrentSession(expectedSessionId)) return;
+    final id = _eventInt(evt['id'], minimum: 1);
+    final note = evt['note'];
+    if (id == null || note is! String) return;
+    final jobIndex = getJob(id);
+    if (jobIndex == -1) return;
+    jobTable[jobIndex].note = note;
+    jobTable.refresh();
+  }
+
   void jobError(Map<String, dynamic> evt, SessionID expectedSessionId) {
     if (!isCurrentSession(expectedSessionId)) return;
     final id = _eventInt(evt['id'], minimum: 1);
@@ -2802,6 +2814,8 @@ class JobProgress {
   var to = "";
   var showHidden = false;
   var err = "";
+  // What the user should know about the result, such as names that had to be changed.
+  var note = "";
   int lastTransferredSize = 0;
 
   double get percent =>
@@ -2826,6 +2840,7 @@ class JobProgress {
     remote = "";
     to = "";
     err = "";
+    note = "";
   }
 
   String display() {
@@ -2907,17 +2922,13 @@ class JobProgress {
         }
         res += sizePercentStr;
       }
+      if (note.isNotEmpty) {
+        res += ". $note";
+      }
       return res;
     }
     return '';
   }
-}
-
-class _PathStat {
-  final String path;
-  final int modifiedTime;
-
-  _PathStat(this.path, this.modifiedTime);
 }
 
 class PathUtil {
@@ -3037,87 +3048,38 @@ class SelectedItems {
   }
 }
 
-// edited from [https://github.com/DevsOnFlutter/file_manager/blob/c1bf7f0225b15bcb86eba602c60acd5c4da90dd8/lib/file_manager.dart#L22]
+/// Folders and drives come first and have no size or type to sort by. Only dates sort them together
+/// with the files. "Ascending" is what the first click asks for: from A to Z, but the newest and the
+/// largest first.
 List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
-  if (sortType == SortBy.name) {
-    // making list of only folders.
-    final dirs = list
-        .where((element) => element.isDirectory || element.isDrive)
-        .toList();
-    // sorting folder list by name.
-    dirs.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    // making list of only flies.
-    final files = list.where((element) => element.isFile).toList();
-    // sorting files list by name.
-    files.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    // first folders will go to list (if available) then files will go to list.
-    return ascending
-        ? [...dirs, ...files]
-        : [...dirs.reversed.toList(), ...files.reversed.toList()];
-  } else if (sortType == SortBy.modified) {
-    // making the list of Path & modified time
-    List<_PathStat> pathStat = [];
-    for (Entry e in list) {
-      pathStat.add(_PathStat(e.name, e.modifiedTime));
+  int byName(Entry a, Entry b) =>
+      a.name.toLowerCase().compareTo(b.name.toLowerCase());
+  String extension(Entry entry) => entry.name.toLowerCase().split('.').last;
+  int compare(Entry a, Entry b) {
+    switch (sortType) {
+      case SortBy.name:
+        return byName(a, b);
+      case SortBy.modified:
+        return b.modifiedTime.compareTo(a.modifiedTime);
+      case SortBy.type:
+        return extension(a).compareTo(extension(b));
+      case SortBy.size:
+        return b.size.compareTo(a.size);
     }
-
-    // sort _pathStat according to date
-    pathStat.sort((b, a) => a.modifiedTime.compareTo(b.modifiedTime));
-
-    // sorting [list] according to [_pathStat]
-    list.sort((a, b) => pathStat
-        .indexWhere((element) => element.path == a.name)
-        .compareTo(pathStat.indexWhere((element) => element.path == b.name)));
-    return ascending ? list : list.reversed.toList();
-  } else if (sortType == SortBy.type) {
-    // making list of only folders.
-    final dirs = list.where((element) => element.isDirectory).toList();
-
-    // sorting folders by name.
-    dirs.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    // making the list of files
-    final files = list.where((element) => element.isFile).toList();
-
-    // sorting files list by extension.
-    files.sort((a, b) => a.name
-        .toLowerCase()
-        .split('.')
-        .last
-        .compareTo(b.name.toLowerCase().split('.').last));
-    return ascending
-        ? [...dirs, ...files]
-        : [...dirs.reversed.toList(), ...files.reversed.toList()];
-  } else if (sortType == SortBy.size) {
-    // create list of path and size
-    Map<String, int> sizeMap = {};
-    for (Entry e in list) {
-      sizeMap[e.name] = e.size;
-    }
-
-    // making list of only folders.
-    final dirs = list.where((element) => element.isDirectory).toList();
-    // sorting folder list by name.
-    dirs.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-
-    // making list of only flies.
-    final files = list.where((element) => element.isFile).toList();
-
-    // creating sorted list of [_sizeMapList] by size.
-    final List<MapEntry<String, int>> sizeMapList = sizeMap.entries.toList();
-    sizeMapList.sort((b, a) => a.value.compareTo(b.value));
-
-    // sort [list] according to [_sizeMapList]
-    files.sort((a, b) => sizeMapList
-        .indexWhere((element) => element.key == a.name)
-        .compareTo(sizeMapList.indexWhere((element) => element.key == b.name)));
-    return ascending
-        ? [...dirs, ...files]
-        : [...dirs.reversed.toList(), ...files.reversed.toList()];
   }
-  return [];
+
+  List<Entry> sorted(Iterable<Entry> entries, Comparator<Entry> comparator) =>
+      entries.toList()
+        ..sort((a, b) {
+          final order = comparator(a, b);
+          return ascending ? order : -order;
+        });
+
+  if (sortType == SortBy.modified) return sorted(list, compare);
+  return [
+    ...sorted(list.where((entry) => !entry.isFile), byName),
+    ...sorted(list.where((entry) => entry.isFile), compare),
+  ];
 }
 
 /// Define a general queue which can accepts different dialog type.

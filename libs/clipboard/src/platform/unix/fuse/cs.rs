@@ -1118,6 +1118,34 @@ mod fuse_test {
         assert_eq!(nodes[0].list(&nodes, 99).count(), 0);
     }
 
+    /// Linux allows 85 of these characters in a name, and Windows three times as many.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn long_names_that_differ_only_at_the_end_stay_apart() {
+        let long = |end: &str| "名".repeat(100) + end;
+        let (first, second) = (long("1"), long("2"));
+        let files = vec![
+            desc_gen(&first, FileType::Directory),
+            desc_gen(&format!("{first}/{}", long("a.txt")), FileType::File),
+            desc_gen(&format!("{first}/{}", long("b.txt")), FileType::File),
+            desc_gen(&second, FileType::Directory),
+            desc_gen(&format!("{second}/{}", long("a.txt")), FileType::File),
+        ];
+        let files = FileDescription::sanitize_relative_names(files).unwrap();
+        let nodes = FuseNode::build_tree(files).unwrap();
+        let mut found = Vec::new();
+        for folder in &nodes[0].children {
+            let folder = &nodes[*folder as usize - 1];
+            assert!(nodes[0].child(folder.name.as_ref(), &nodes).is_some());
+            for file in &folder.children {
+                let name = &nodes[*file as usize - 1].name;
+                assert!(name.len() <= MAX_NAME_LEN && name.ends_with(".txt"), "{name}");
+                found.push(folder.child(name.as_ref(), &nodes).unwrap().index);
+            }
+        }
+        assert_eq!(found, [1, 2, 4], "every file is the one that was copied");
+    }
+
     fn build_single_file(prefix: &str) {
         let raw_name = "simple_test_file.txt";
         let f_name = if prefix == "" {

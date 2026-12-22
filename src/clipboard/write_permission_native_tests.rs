@@ -17,9 +17,7 @@ fn change_permission(reenable: bool) {
     let mut login = LoginConfigHandler::default();
     let peer = if reenable { "127.0.0.1:21112" } else { "127.0.0.1:21111" };
     login.initialize(peer.to_owned(), ConnType::DEFAULT_CONN, None);
-    let mut config = login.load_config();
-    config.disable_clipboard.v = false;
-    login.save_config(config);
+    login.update_config(|config| config.disable_clipboard.v = false).unwrap();
     set_native_clipboard_data(
         vec![ClipboardData::Text("clipboard-before-permission-change".to_owned())],
         ClipboardSide::Client,
@@ -30,10 +28,10 @@ fn change_permission(reenable: bool) {
     let native_lock = ARBOARD_MTX.lock().unwrap();
     login.queue_peer_clipboard(&writer, text("clipboard-from-old-permission"));
     let completion = wait_for_native_lock();
-    assert!(login.toggle_option("disable-clipboard".to_owned()).is_some());
+    assert!(login.toggle_option("disable-clipboard".to_owned()).0.is_some());
     assert!(login.disable_clipboard.v);
     if reenable {
-        assert!(login.toggle_option("disable-clipboard".to_owned()).is_some());
+        assert!(login.toggle_option("disable-clipboard".to_owned()).0.is_some());
         assert!(!login.disable_clipboard.v);
     }
     drop(native_lock);

@@ -2169,11 +2169,26 @@ pub struct CmFileListPiece {
     pub size_before: u64,
     pub more: bool,
     pub empty_dirs: Vec<String>,
+    /// How many names were changed, and one of them before and after that.
+    pub changed_names: Option<(i32, String, String)>,
+}
+
+/// How a viewer wants the list of a download, see `FileTransferSendRequest`.
+#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]
+pub struct CmPieces {
+    pub for_windows: bool,
+    pub start_at: String,
 }
 
 impl From<hbb_common::message_proto::FileListPiece> for CmFileListPiece {
     fn from(piece: hbb_common::message_proto::FileListPiece) -> Self {
-        Self { first: piece.first, size_before: piece.size_before, more: piece.more, empty_dirs: piece.empty_dirs }
+        Self {
+            first: piece.first,
+            size_before: piece.size_before,
+            more: piece.more,
+            empty_dirs: piece.empty_dirs,
+            changed_names: piece.changed_names.into_option().map(|names| (names.count, names.name, names.stored)),
+        }
     }
 }
 
@@ -2184,6 +2199,9 @@ impl From<CmFileListPiece> for hbb_common::message_proto::FileListPiece {
             size_before: piece.size_before,
             more: piece.more,
             empty_dirs: piece.empty_dirs,
+            changed_names: piece.changed_names.map(|(count, name, stored)| hbb_common::message_proto::ChangedNames {
+                count, name, stored, ..Default::default()
+            }).into(),
             ..Default::default()
         }
     }
@@ -2323,6 +2341,13 @@ pub enum CmFileResponseKind {
         file_num: i32,
         error: String,
     },
+    /// This file could not be saved, and the job goes on.
+    WriteSkipped {
+        id: i32,
+        generation: u64,
+        file_num: i32,
+        reason: String,
+    },
     WriteCancelled {
         id: i32,
         generation: u64,
@@ -2406,6 +2431,8 @@ pub enum FS {
         conn_id: i32,
         generation: u64,
     },
+    /// Every second while there are write jobs, see `TransferJob::tick`.
+    WriteTick,
     CancelWrite {
         id: i32,
         conn_id: i32,
@@ -2474,7 +2501,7 @@ pub enum FS {
         conn_id: i32,
         overwrite_detection: bool,
         // The viewer takes the list in pieces.
-        pieces: bool,
+        pieces: Option<CmPieces>,
         generation: u64,
     },
     CancelRead {

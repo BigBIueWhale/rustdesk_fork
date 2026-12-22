@@ -2728,7 +2728,7 @@ async fn handle_fs(
                 overwrite_detection,
             );
             if let Err(e) = job.take_list(received_files(files), piece.map(Into::into)).await {
-                log::warn!("Reject the transfer file list for {}: {}", path, e);
+                log::warn!("Reject the transfer file list for {}: {}", hbb_common::log_field(&path), e);
                 reject_write_job(responder, id, generation, file_num, fs::explain(&e, fs::Task::Write))?;
                 return Ok(None);
             }
@@ -2862,6 +2862,18 @@ async fn handle_fs(
                 generation,
                 result,
             })?;
+        }
+        ipc::FS::WriteTick => {
+            let mut failed = Vec::new();
+            for transfer in write_jobs.iter_mut() {
+                if let Err(error) = transfer.job.tick().await {
+                    failed.push((transfer.job.id(), transfer.job.conn_id, transfer.job.file_num(), transfer.generation,
+                        fs::explain(&error, fs::Task::Write)));
+                }
+            }
+            for (id, conn_id, file_num, generation, error) in failed {
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
+            }
         }
         ipc::FS::WriteList { id, files, piece, conn_id, generation } => {
             let (file_num, taken) = match get_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
@@ -3117,6 +3129,12 @@ async fn handle_fs(
             read_all_files(path, include_hidden, piece, id, request_id, responder).await?;
         }
     }
+    for transfer in write_jobs.iter_mut() {
+        for (file_num, reason) in transfer.job.take_untold_failures() {
+            responder.send(ipc::CmFileResponseKind::WriteSkipped {
+                id: transfer.job.id(), generation: transfer.generation, file_num, reason })?;
+        }
+    }
     Ok(job_log)
 }
 
@@ -3138,7 +3156,7 @@ async fn start_read_job(
     conn_id: i32,
     generation: u64,
     overwrite_detection: bool,
-    pieces: bool,
+    pieces: Option<ipc::CmPieces>,
     read_jobs: &mut Vec<CmTransferJob>,
     responder: CmFileResponder<'_>,
 ) -> Result<(), CmEgressAdmissionError> {
@@ -3176,9 +3194,11 @@ async fn start_read_job(
     let result = spawn_blocking(move || -> ResultType<fs::TransferJob> {
         let source_path = PathBuf::from(&path);
         let generic = fs::JobType::Generic;
-        if pieces {
+        if let Some(pieces) = pieces {
+            let styles = (hbb_common::path_style::PathStyle::LOCAL,
+                hbb_common::path_style::PathStyle::new(pieces.for_windows));
             fs::TransferJob::new_read_in_pieces(id, generic, String::new(), source_path, file_num, include_hidden,
-                true, overwrite_detection, None)
+                true, overwrite_detection, fs::Pieces { styles, start_at: pieces.start_at })
         } else {
             fs::TransferJob::new_read(id, generic, String::new(), source_path, file_num, include_hidden, true,
                 overwrite_detection)
@@ -3256,8 +3276,9 @@ async fn handle_read_jobs_tick(
         Ok(None) => {}
         Err(err) => {
             let file_num = job.file_num();
-            let continues = job.skip_sent_file();
-            let error = if continues { fs::explain_skipped(&err) } else { fs::explain(&err, fs::Task::Read) };
+            let skipped = job.skip_failed_file(&err);
+            let continues = skipped.is_some();
+            let error = skipped.unwrap_or_else(|| fs::explain(&err, fs::Task::Read));
             let log = serialize_transfer_job(job, false, false, &error);
             responder.send(ipc::CmFileResponseKind::ReadError {
                 id: job.id,
@@ -3277,8 +3298,9 @@ async fn handle_read_jobs_tick(
     let (response, job_log) = match job.read().await {
         Err(err) => {
             let file_num = job.file_num();
-            let continues = job.skip_sent_file();
-            let error = if continues { fs::explain_skipped(&err) } else { fs::explain(&err, fs::Task::Read) };
+            let skipped = job.skip_failed_file(&err);
+            let continues = skipped.is_some();
+            let error = skipped.unwrap_or_else(|| fs::explain(&err, fs::Task::Read));
             let log = serialize_transfer_job(job, false, false, &error);
             (
                 Some(ipc::CmFileResponseKind::ReadError {
@@ -4054,7 +4076,7 @@ mod tests {
                 cm_auth_token: "test-token".to_owned(),
                 fs: ipc::FS::ReadFile {
                     path: source.to_string_lossy().into_owned(), id: 17, file_num: 0,
-                    include_hidden: true, conn_id: id, pieces: false, overwrite_detection: false,
+                    include_hidden: true, conn_id: id, pieces: None, overwrite_detection: false,
                     generation: 4,
                 },
             }).await.unwrap();
@@ -4436,7 +4458,7 @@ mod tests {
         let request = Data::AuthorizedFS {
             cm_auth_token: "test-token".to_owned(),
             fs: ipc::FS::ReadFile { path: get_string(&source), id: 17, file_num: 0,
-                include_hidden: true, conn_id: id, pieces: false, overwrite_detection: false, generation: 4 },
+                include_hidden: true, conn_id: id, pieces: None, overwrite_detection: false, generation: 4 },
         };
         let (task, mut peer, observer, ui) = admitted_cm_native_output_test(id).await;
         let generation = CLIENTS.read().unwrap().clients[&id].registry_generation;
@@ -4755,7 +4777,7 @@ mod tests {
                 file_num: 0,
                 include_hidden: false,
                 conn_id: id,
-                pieces: false, overwrite_detection: false,
+                pieces: None, overwrite_detection: false,
                 generation: 1,
             },
         })
@@ -6633,6 +6655,12 @@ mod tests {
         )
         .await
         .expect("Done must publish the missing file");
+        // The sender learns it at once, and at the end.
+        match next_response(&mut rx).await {
+            ipc::CmFileResponseKind::WriteSkipped { id: 78, generation: 17, file_num: 1, reason } =>
+                assert!(reason.contains("second.bin: a directory"), "{reason}"),
+            response => panic!("unexpected response: {response:?}"),
+        }
         match next_response(&mut rx).await {
             ipc::CmFileResponseKind::WriteFinalized {
                 id,
@@ -6846,7 +6874,7 @@ mod tests {
         let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
         // One connection manager sends to another. Between them is what the server and the viewer do.
         handle_fs(ipc::FS::ReadFile { path: get_string(&from), id: 80, file_num: 0, include_hidden: true, conn_id: 56,
-            overwrite_detection: false, pieces: true, generation: 16 }, &mut write_jobs, &mut read_jobs, responder, false)
+            overwrite_detection: false, pieces: Some(ipc::CmPieces { for_windows: false, start_at: String::new() }), generation: 16 }, &mut write_jobs, &mut read_jobs, responder, false)
             .await.unwrap();
         let mut lists = Vec::new();
         loop {
@@ -7069,7 +7097,7 @@ mod tests {
             44,
             10,
             false,
-            false,
+            None,
             &mut read_jobs,
             CmFileResponder {
                 tx: &tx,

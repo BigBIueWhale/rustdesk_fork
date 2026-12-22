@@ -123,6 +123,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
+  measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
 
@@ -139,8 +141,6 @@ while input still worked is corrected: it needed a slow viewer without texture r
   should ask the running encoder for a key frame.
 - On macOS a display stream that the system ends looks like a screen that does not change
   (`libs/scrap/src/quartz/capturer.rs`).
-- A viewer that needs more than a second to decode a key frame shows nothing, and after a slow period its frame rate
-  takes 10 to 30 seconds to recover (`src/client.rs`).
 - Dart runs on the thread of the windows, so every slow call into Rust stops all of them. The worst are
   `session_take_latest_rgba` (copies 8 MB for each software frame; phones draw all frames this way),
   `session_set_connect_password` (waits for the former connection without a limit), and settings that are written with
@@ -207,19 +207,18 @@ sessions take no keys.
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
+- Any number of selected items. 32 run at a time in each direction, and the others wait, also over a lost connection. (tested,
+  not yet used)
+- A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
+  would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
+  folder ends the item. (tested on Linux for both systems, not yet used)
+- Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
 
-- More than 32 selected items fail from the 33rd on. The viewer has to let the rest wait (`src/client/io_loop.rs`).
-- A name that Windows does not allow (`aux.c`, `a:b`, a trailing dot) stops the whole folder, and in a paste the whole paste.
-  The character should be replaced. Only a name that leaves the chosen folder may end the item.
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
-- If more than 33 files that had been copied already are deleted at the source before an interrupted transfer goes on, as many
-  later ones can be left out without notice, because the transfer remembers a number and not a name.
-- If the host has not noticed a lost connection yet, up to 30 seconds, a new window starts the current file from the beginning.
+- A file that a program rewrites in place while it is sent arrives as a mix, as in any copy.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
-- Sorting a folder by size or date searches the whole list for each comparison, so a large folder freezes the window, and
-  descending order is lost on refresh. Five tests in `flutter/test/file_navigation_sort_test.dart` fail for this reason.
 - Never run: NTFS and shares on Windows, SMB and NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
@@ -358,6 +357,16 @@ and files without the permission for all files.
 **Works.** The password itself is not stored. The host keeps a value derived from it with Argon2id (64 MiB, two passes), readable
 only by the service. (read, tested on Linux)
 
+- If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
+  name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
+- A saved password that this computer cannot decrypt is asked for again. (tested)
+- A record in the log is one line of at most 16 KiB, and a value from the other computer takes at most 256 bytes of it. The
+  logs of one program stay below about 130 MiB. (tested)
+- Other accounts cannot enter the directory of the logs on Linux and macOS, nor that of the settings on Linux. (the
+  function is tested, its call at the start is read)
+- Windows: settings of older releases or from a backup get the right permissions when they are first read, also if their owner
+  has moved the directory by a junction. (compiled)
+
 **Accepted.** Whoever reads that value can log in to this computer and to every other one with the same password. A symmetric
 password proof needs that. Use a different password for each computer.
 
@@ -365,12 +374,6 @@ password proof needs that. Use a different password for each computer.
 
 - The viewer encrypts remembered passwords with the ID of the computer, which every program on it can read. That is
   obfuscation. On Windows and macOS the system's own key store should hold the key.
-- If the saved settings of a host cannot be read, the viewer connects with defaults and overwrites them. A saved view-only is
-  lost without a word.
-- A hostile computer can fill the viewer's disk, and a peer that of the host, by messages that are written to the log in full.
-  Records have to name single fields and have a maximum length.
-- On Linux and macOS other accounts can list and read the logs, which contain addresses and names of files.
-- Windows: settings of releases up to `hardened.4` or from a backup have other permissions and are refused instead of repaired.
 - Passwords that releases up to `hardened.5` stored in the profiles of system accounts on Windows and macOS stay there. A new
   password makes them useless, unless it is the same.
 

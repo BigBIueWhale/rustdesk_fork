@@ -70,6 +70,7 @@ use video_peer::VideoPeer;
 use hbb_common::{
     config::{self, keys, Config},
     fs::{self, can_enable_overwrite_detection, JobType},
+    path_style::PathStyle,
     futures::{
         future::{BoxFuture, OptionFuture},
         stream::FuturesUnordered,
@@ -7039,6 +7040,13 @@ impl Connection {
                     }
                 },
                 _ = second_timer.tick() => {
+                    // The peer can be gone without a notice. Its files are saved, and its next session finds
+                    // the unfinished one free.
+                    if !conn.cm_write_jobs.is_empty() {
+                        if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
+                            log::warn!("#{id}: the files in progress are not looked after: {error}");
+                        }
+                    }
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(target_os = "linux")]
@@ -8619,7 +8627,11 @@ impl Connection {
                 true
             }
             Ok(Err(e)) => {
-                log::warn!("Port forward connect failed for {}: {}", addr, e);
+                log::warn!(
+                    "Port forward connect failed for {}: {}",
+                    hbb_common::log_field(&addr),
+                    e
+                );
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
@@ -8631,7 +8643,11 @@ impl Connection {
                 false
             }
             Err(e) => {
-                log::warn!("Port forward connect timed out for {}: {}", addr, e);
+                log::warn!(
+                    "Port forward connect timed out for {}: {}",
+                    hbb_common::log_field(&addr),
+                    e
+                );
                 if is_rdp {
                     addr = "RDP".to_owned();
                 }
@@ -8870,7 +8886,7 @@ impl Connection {
         if let Some(message::Union::Misc(misc)) = &msg.union {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
-                log::info!("receive close reason: {}", s);
+                log::info!("receive close reason: {}", hbb_common::log_field(s));
                 self.on_close("Peer close", true).await;
                 return false;
             }
@@ -9675,7 +9691,7 @@ impl Connection {
                                         Err(err) => {
                                             log::error!(
                                                 "Failed to get recursive files for {}: {}",
-                                                f.path,
+                                                hbb_common::log_field(&f.path),
                                                 err
                                             );
                                             self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
@@ -9727,7 +9743,10 @@ impl Connection {
                                                 include_hidden: s.include_hidden,
                                                 conn_id: self.inner.id(),
                                                 overwrite_detection: od,
-                                                pieces: s.pieces,
+                                                pieces: s.pieces.then(|| ipc::CmPieces {
+                                                    for_windows: s.for_windows,
+                                                    start_at: s.start_at.clone(),
+                                                }),
                                                 generation,
                                             })
                                             .await
@@ -9739,6 +9758,10 @@ impl Connection {
                                             }
                                         } else {
                                             // Handle file reading in Connection on non-Windows
+                                            let pieces = s.pieces.then(|| fs::Pieces {
+                                                styles: (PathStyle::LOCAL, PathStyle::new(s.for_windows)),
+                                                start_at: s.start_at,
+                                            });
                                             let source_path = PathBuf::from(&path);
                                             self.create_and_start_read_job(
                                                 id,
@@ -9747,7 +9770,7 @@ impl Connection {
                                                 s.file_num,
                                                 s.include_hidden,
                                                 od,
-                                                s.pieces,
+                                                pieces,
                                             )
                                             .await;
                                         }
@@ -11288,7 +11311,7 @@ impl Connection {
     }
 
     async fn update_options(&mut self, o: &OptionMessage) -> ResultType<()> {
-        log::info!("Option update: {:?}", o);
+        log::info!("Option update: {}", crate::peer_text::option_message_for_log(o));
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -12405,6 +12428,11 @@ impl Connection {
                 ))
                 .await;
             }
+            ipc::CmFileResponseKind::WriteSkipped { id, generation, file_num, reason } => {
+                if self.cm_write_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+                    self.send(fs::new_file_error(id, Self::valid_cm_file_error(reason), file_num)).await;
+                }
+            }
             ipc::CmFileResponseKind::WriteCancelled {
                 id,
                 generation,
@@ -12786,7 +12814,7 @@ impl Connection {
         file_num: i32,
         include_hidden: bool,
         overwrite_detection: bool,
-        pieces: bool,
+        pieces: Option<fs::Pieces>,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -12799,9 +12827,9 @@ impl Connection {
                 return;
             }
         };
-        let listed = tokio::task::spawn_blocking(move || if pieces {
+        let listed = tokio::task::spawn_blocking(move || if let Some(pieces) = pieces {
             fs::TransferJob::new_read_in_pieces(id, job_type, String::new(), source_path, file_num, include_hidden,
-                false, overwrite_detection, None)
+                false, overwrite_detection, pieces)
         } else {
             fs::TransferJob::new_read(id, job_type, String::new(), source_path, file_num, include_hidden, false,
                 overwrite_detection)

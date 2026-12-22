@@ -173,3 +173,50 @@ fn run_with_limits(mut command: Command, timeout: Duration, output_limit: usize)
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    /// No child of this process is left, running or dead.
+    fn assert_reaped(pid: &str) {
+        let pid: libc::pid_t = pid.trim().parse().unwrap();
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    }
+
+    #[test]
+    fn a_command_ends_with_its_output_and_its_status() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = run(shell("echo $$; sleep 0.05; echo done; exit 7")).unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.ends_with("\ndone\n"));
+        assert_reaped(text.lines().next().unwrap());
+        assert_eq!(run(shell("kill -TERM $$")).unwrap().status.signal(), Some(libc::SIGTERM));
+    }
+
+    #[test]
+    fn a_command_that_hangs_or_floods_is_ended() {
+        let note = std::env::temp_dir().join(format!("command-test-{}", std::process::id()));
+        let place = note.to_str().unwrap();
+        for (script, limit, kind) in [
+            (format!("echo $$ >{place}; exec sleep 60"), OUTPUT_LIMIT, io::ErrorKind::TimedOut),
+            (format!("echo $$ >{place}; exec cat /dev/zero"), 100_000, io::ErrorKind::InvalidData),
+        ] {
+            let started = Instant::now();
+            let error = run_with_limits(shell(&script), Duration::from_millis(400), limit).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert!(started.elapsed() < Duration::from_secs(3));
+            assert_reaped(&std::fs::read_to_string(&note).unwrap());
+        }
+        std::fs::remove_file(note).unwrap();
+    }
+}

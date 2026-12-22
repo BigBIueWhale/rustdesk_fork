@@ -2555,35 +2555,7 @@ async fn run_io_runtime<T: InvokeUiSession>(
                 }
             }
         } else {
-            let pfs = {
-                let lc = handler.lc.read().unwrap();
-                (lc.port_forwards.len() <= MAX_OWNED_PORT_FORWARD_MAPPINGS)
-                    .then(|| lc.port_forwards.clone())
-            };
-            if let Some(pfs) = pfs {
-                let mut seen = HashSet::new();
-                let duplicates: HashSet<_> = pfs
-                    .iter()
-                    .filter_map(|entry| (!seen.insert(entry.0)).then_some(entry.0))
-                    .collect();
-                for d in pfs {
-                    let port = d.0;
-                    let result = if duplicates.contains(&port) {
-                        Err("Duplicate saved tunnel mapping".to_owned())
-                    } else {
-                        supervisor.add(d.into()).await
-                    };
-                    if let Err(err) = result {
-                        handler.on_error(&format!(
-                            "Failed to start tunnel on local port {port}: {err}"
-                        ));
-                    }
-                }
-            } else {
-                handler.on_error(&format!(
-                    "Saved tunnel mapping limit ({MAX_OWNED_PORT_FORWARD_MAPPINGS}) exceeded"
-                ));
-            }
+            start_saved_port_forwards(&handler, &supervisor).await;
             loop {
                 match receiver.recv().await {
                     Some(Ok(Data::SavedPortForward(request))) => {
@@ -2944,6 +2916,43 @@ async fn run_port_forward_supervisor<T: InvokeUiSession>(
     drain_owned_port_forwards(&mut mappings).await;
 }
 
+/// One tunnel that cannot start keeps none of the others back.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn start_saved_port_forwards<T: InvokeUiSession>(
+    handler: &Session<T>,
+    supervisor: &PortForwardSupervisorOwner,
+) {
+    let pfs = {
+        let lc = handler.lc.read().unwrap();
+        (lc.port_forwards.len() <= MAX_OWNED_PORT_FORWARD_MAPPINGS)
+            .then(|| lc.port_forwards.clone())
+    };
+    if let Some(pfs) = pfs {
+        let mut seen = HashSet::new();
+        let duplicates: HashSet<_> = pfs
+            .iter()
+            .filter_map(|entry| (!seen.insert(entry.0)).then_some(entry.0))
+            .collect();
+        for d in pfs {
+            let port = d.0;
+            let result = if duplicates.contains(&port) {
+                Err("Duplicate saved tunnel mapping".to_owned())
+            } else {
+                supervisor.add(d.into()).await
+            };
+            if let Err(err) = result {
+                handler.on_error(&format!(
+                    "Failed to start tunnel on local port {port}: {err}"
+                ));
+            }
+        }
+    } else {
+        handler.on_error(&format!(
+            "Saved tunnel mapping limit ({MAX_OWNED_PORT_FORWARD_MAPPINGS}) exceeded"
+        ));
+    }
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn reap_finished_port_forwards(mappings: &mut HashMap<i32, OwnedPortForwardMapping>) {
     let finished: Vec<i32> = mappings
@@ -2956,6 +2965,10 @@ async fn reap_finished_port_forwards(mappings: &mut HashMap<i32, OwnedPortForwar
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "ui_session_interface/saved_tunnel_tests.rs"]
+mod saved_tunnel_tests;
 
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod port_forward_mapping_tests {

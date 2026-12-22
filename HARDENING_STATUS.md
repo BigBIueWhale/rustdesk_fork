@@ -623,8 +623,9 @@ measured.
 **Works.**
 
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows, macOS
-  and Android, the bridge to Dart, and all Flutter tests. What needs a display, a second account or a sound server runs in a VM with
-  `--native-tests`, and so does what installs or starts the program ([`scripts/README.md`](scripts/README.md)).
+  and Android, the bridge to Dart, and all Flutter tests. `scripts/fast test` runs every test that needs no VM. What needs a display,
+  a second account or a sound server runs in a VM with `--native-tests`, and so does what installs or starts the program
+  ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
@@ -643,8 +644,8 @@ measured.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
   places.
-- Some old tests (`scripts/run-*-tests.py`) cut functions out of the source and compile them against stand-ins, and nothing runs
-  them any more. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
+- Two old tests (`scripts/run-android-key-modifier-tests.py`, `scripts/test-*tunnel*.rs`) cut functions out of the source, and nothing
+  runs them. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
 - `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
   packages that exist, with their checksums.
 

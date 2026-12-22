@@ -10,6 +10,8 @@ mod screen;
 mod systemd;
 mod wallpaper;
 mod xrandr_query;
+#[cfg(test)]
+mod resolution_tests;
 mod xrandr_command;
 mod window_focus;
 mod x11_context;
@@ -3351,6 +3353,10 @@ fn trusted_command_path(paths: &'static [&'static str]) -> Option<PathBuf> {
 }
 
 fn xrandr_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = resolution_tests::XRANDR.lock().unwrap().clone() {
+        return Some(path);
+    }
     trusted_command_path(&XRANDR_PATHS)
 }
 

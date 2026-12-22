@@ -1394,7 +1394,7 @@ elif [ "$MODE" = android-owner-tests ]; then
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = debian-maintainer-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=150
+    readonly VM_TIMEOUT_SECONDS=420
     readonly OVERLAY_SIZE=6G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = libyuv-port-tests ]; then
@@ -5012,6 +5012,16 @@ elif [ "$MODE" = debian-maintainer-tests ]; then
         || fail 'Debian prerm baseline digest differs'
     /usr/bin/chmod 400 "$debian_prerm_baseline"
     lifecycle_payload_grafts+=("repo/res/DEBIAN/prerm-before=$debian_prerm_baseline")
+    # The package scripts and the unit of 1.4.7-hardened.6, the last release that stopped the service for an update.
+    for script in preinst postinst prerm postrm unit; do
+        released_path=res/DEBIAN/$script
+        [ "$script" != unit ] || released_path=res/rustdesk.service
+        (set -o noclobber; git_closed -C "$REPO_ROOT" show \
+            "57bcb529e0fa7477bb8a5ed542e013dfbb7bb56f:$released_path" >"$VM_TRANSIENT/debian-released-$script") \
+            || fail 'cannot export the released Debian scripts'
+        /usr/bin/chmod 400 "$VM_TRANSIENT/debian-released-$script"
+        lifecycle_payload_grafts+=("repo/res/DEBIAN/released-$script=$VM_TRANSIENT/debian-released-$script")
+    done
 elif [ "$MODE" = libyuv-port-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("deb-builder.docker.tar.gz=$DEB_BUILDER_ARCHIVE"
@@ -6603,6 +6613,7 @@ elif [ "$MODE" = debian-package-tests ]; then
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian package guest completion'
     printf '%s\n' "$debian_package_receipt"
 elif [ "$MODE" = debian-maintainer-tests ]; then
+    require_exact_fixed_receipt 'DEBIAN_UPDATE_NATIVE=pass hardened.6=service-down documented-way=ok dpkg=ok apt=ok unconfigured=finished killed=old-goes-on hangup=service-up power-cut=new-runs programs=actual product=unexecuted' 'updates from the RustDesk terminal'
     require_exact_fixed_receipt 'DEBIAN_UNIT_MOUNT_NATIVE=pass former=hidden shipped=visible sudo=root systemd=actual' 'mounts of the shipped unit on the desktop'
     require_exact_fixed_receipt 'DEBIAN_MAINTAINER_NATIVE=pass baseline=disabled-state-lost candidate=disabled-state-preserved remove-purge=ok deconfigure=ok tools=actual package=fixture service=oneshot product=unexecuted' 'Debian maintainer native regression'
     require_exact_fixed_receipt "DEBIAN_MAINTAINER_VM=pass fixture_sha256=$(/usr/bin/sha256sum "$SCRIPT_DIR/test-debian-maintainer-native.py" | /usr/bin/awk '{print $1}') prerm_sha256=$(/usr/bin/sha256sum "$REPO_ROOT/res/DEBIAN/prerm" | /usr/bin/awk '{print $1}') source=readonly network=none docker=retired cleanup=joined" 'Debian maintainer finality'
@@ -9532,8 +9543,8 @@ elif [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
             'retained Linux application packaged by the production Debian constructor'
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 5 ]; then
         require_exact_fixed_receipt \
-            "LINUX_DEBIAN_CONCURRENT_STOP_NATIVE=pass cases=3 app_commit=$FLUTTER_APP_COMMIT manifest_sha256=$FLUTTER_APP_EXPECTED_MANIFEST_SHA256 dependencies=apt-checked install=dpkg replace=unpack-configure clients=actual-root-cli service=actual queued=2 shutdown=package-prerm barrier=ptrace stop_deadline=extended outcomes=Applied post_stop=refused restart=retained cpace=3 stale_refusals=1 reinstall=same-version remove=preserved purge=retired cleanup=joined" \
-            'dependency-complete package replacement drains concurrent credential changes'
+            "LINUX_DEBIAN_CONCURRENT_STOP_NATIVE=pass cases=3 app_commit=$FLUTTER_APP_COMMIT manifest_sha256=$FLUTTER_APP_EXPECTED_MANIFEST_SHA256 dependencies=apt-checked install=dpkg replace=install clients=actual-root-cli service=actual queued=2 shutdown=systemctl barrier=ptrace stop_deadline=extended outcomes=Applied post_stop=refused restart=retained cpace=3 stale_refusals=1 reinstall=same-version remove=preserved purge=retired cleanup=joined" \
+            'installed service drains concurrent credential changes before it stops'
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
         require_exact_fixed_receipt \
             'LINUX_INSTALLED_RECORDING_GRAPHICAL=pass cancellation=gtk-selection-and-password cancelled=2 fresh_authorizations=4 helpers=reaped protected=preserved profile=unchanged retry=same-gui-and-agent enabled=confirmed disabled=confirmed' \

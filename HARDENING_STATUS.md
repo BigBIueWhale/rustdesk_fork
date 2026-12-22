@@ -234,9 +234,13 @@ control only. (tested on Linux; read elsewhere)
   or a call brings it to the front.
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
   every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
-  changed, or some more if a round trip takes longer than half a second. (three: tested)
+  changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
+  once, also from several windows; within 30 seconds of a right proof, each of those that connect at the same moment makes the first
+  mistake for itself. (tested) Two computers behind one router make three each, and the host lets their address wait 30 seconds
+  after the fifth. (read)
 - A refusal cannot be proved, so a session whose password was right believes only the third one, some 4 seconds after the first. One
-  or two that somebody forges on the way, or a forged pause, end nothing. (tested) If he stays longer, the window asks for the password.
+  or two that somebody forges on the way, or a forged pause, end nothing. (used) If he stays longer, the window asks for the password.
+  A right proof clears the refusals before it, and after 20 minutes they are forgotten. (tested)
 - A program at either end of a tunnel gets a reset if its connection was cut, and the regular end only when the other end has said that
   this was all. (tested) With hardened.6 or older on the other side it cannot tell.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.

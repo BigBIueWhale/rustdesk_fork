@@ -5921,6 +5921,19 @@ requirement and verifier traceability; it does not upgrade source evidence into 
 - Open: all of it on an installed Windows; an update started in the RustDesk terminal, whose programs belong to the
   job that ends with the service; a listener that hangs while the local IPC of its process still answers.
 
+### A damaged settings file does not lock the owner out (R-S0, R-S9); installed test OPEN
+
+- The last password that was set also lies in `<App>_password.toml` beside the settings
+  (`libs/hbb_common/src/config/last_password.rs`). It is used when the settings are empty, cut off, damaged, gone or
+  sealed with a former machine ID, and the owner of the password repairs both files at its start.
+- An older password never comes back. A change writes the new settings, syncs them and reads them back, then removes
+  the copy, then replaces the settings, then writes the new copy. A change that fails leaves both as they were.
+- On desktops the copy also holds the machine ID that sealed it. Every program can read that ID, so sealing with it
+  kept nobody out who can read the file. Phones keep their key in the key store only.
+- A damaged options file is moved aside. Before, it refused every later change of an option.
+- Open: a full disk, a power cut during a change and a new machine ID on installed systems; if the copy could not be
+  written, the next attempt is at the next start.
+
 ### Credential action authority — R-S11ia through R-S11io
 
 **Source implemented; complete installed/native acceptance remains OPEN for all fifteen actions.**

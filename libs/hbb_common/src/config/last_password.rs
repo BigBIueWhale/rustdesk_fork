@@ -113,9 +113,10 @@ impl Config {
 
     /// Stores these settings, which hold another password than before, or none.
     pub(super) fn store_password(&self) -> crate::ResultType<()> {
+        let former = read();
         if let Err(err) = self.store_result_without(Some(&file())) {
             // The former password stays in force, and its copy may be gone already.
-            keep_copy_of(Self::load_::<Config>("").readable_password());
+            keep_copy_of(former);
             return Err(err);
         }
         keep_copy_of(self.readable_password());
@@ -125,19 +126,23 @@ impl Config {
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
-        // Excludes a change in this process.
+        // Excludes a change in this process. Another one may still change the password meanwhile, so
+        // only the files count, and not what this process knows.
         let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.read().unwrap();
-        let config = CONFIG.read().unwrap().clone();
-        let Some(prs) = config.readable_password() else {
-            return;
-        };
-        if Self::load_::<Config>("").readable_password().as_ref() != Some(&prs) {
+        let stored = || Self::load_::<Config>("").readable_password();
+        if stored().is_none() {
+            let mut config = CONFIG.read().unwrap().clone();
+            if read().and_then(|prs| config.hold_password(&prs)).is_none() {
+                return;
+            }
             match config.store_result() {
                 Ok(()) => log::info!("Repaired '{}'", Self::file().display()),
                 Err(err) => log::error!("Could not repair '{}': {err}", Self::file().display()),
             }
         }
-        keep_copy_of(Some(prs));
+        // The second time only for a password that was changed while the first copy was made.
+        keep_copy_of(stored());
+        keep_copy_of(stored());
     }
 }
 
@@ -243,9 +248,21 @@ mod tests {
             Config::repair_stored_password();
             assert_eq!(read(), prs("new password"));
 
+            // A second process that still knows the former password does not bring it back.
+            let mut stale = CONFIG.read().unwrap().clone();
+            stale.hold_password(&prs("leaked password").unwrap()).unwrap();
+            *CONFIG.write().unwrap() = stale;
+            Config::repair_stored_password();
+            assert_eq!(after_restart(), prs("new password"));
+            assert_eq!(read(), prs("new password"));
+
             // No password is a password that was set, too.
             set("");
             assert!(!file().exists());
+            let mut stale = CONFIG.read().unwrap().clone();
+            stale.hold_password(&prs("new password").unwrap()).unwrap();
+            *CONFIG.write().unwrap() = stale;
+            Config::repair_stored_password();
             store_path_bytes(settings, "damaged");
             assert_eq!(after_restart(), None);
         });
@@ -268,6 +285,19 @@ mod tests {
             assert_eq!([settings, &file()].map(|file| fs::read(file).unwrap()), before);
             assert_eq!(after_restart(), prs("password in force"));
         });
+    }
+
+    #[test]
+    fn a_damaged_options_file_does_not_refuse_later_changes() {
+        let _lock = CONFIG_STATE_TEST_LOCK.lock().unwrap();
+        let file = Config2::file();
+        let _guard = ConfigFileRestoreGuard::new(file.clone());
+        for damaged in [&b"[options]\nkept = 'y"[..], b"\xff\0garbage"] {
+            store_config_bytes_transaction(&file, damaged, ConfigStoreFault::None).unwrap();
+            assert!(Config2::load().options.is_empty());
+            Config::set_option("audio-input".to_owned(), "a microphone".to_owned()).unwrap();
+            assert_eq!(Config2::load().options["audio-input"], "a microphone");
+        }
     }
 
     #[test]

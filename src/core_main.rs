@@ -412,9 +412,12 @@ pub fn core_main() -> Option<Vec<String>> {
         } else if service_supervisor_role == crate::common::ServiceSupervisorRole::Exact {
             log::info!("start --service");
             #[cfg(target_os = "linux")]
-            if let Err(err) = crate::start_os_service() {
-                log::error!("Linux service lifecycle authority failed closed: {err}");
-                std::process::exit(1);
+            {
+                config::Config::repair_stored_password();
+                if let Err(err) = crate::start_os_service() {
+                    log::error!("Linux service lifecycle authority failed closed: {err}");
+                    std::process::exit(1);
+                }
             }
             return None;
         } else if args[0] == "--server" {

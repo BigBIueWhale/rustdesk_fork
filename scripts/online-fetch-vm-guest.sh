@@ -38,6 +38,8 @@ readonly EXPECTED_SOURCE_COMMIT=${26}
 readonly EXPECTED_SOURCE_TREE="$(/usr/bin/cat /mnt/rustdesk-online-fetch-inputs/source.tree)"
 readonly EXPECTED_SOURCE_BUNDLE_SHA256="$(/usr/bin/cat /mnt/rustdesk-online-fetch-inputs/source.bundle.sha256)"
 REQUEST="$(/usr/bin/cat /mnt/rustdesk-online-fetch-inputs/request)"
+mapfile -t HOST_ADDRESSES </mnt/rustdesk-online-fetch-inputs/host.addresses
+readonly HOST_ADDRESSES
 
 readonly ROOT=/opt/rustdesk-online-fetch-vm
 readonly BIN=$ROOT/bin
@@ -606,8 +608,9 @@ mapfile -t acquisition_interfaces < <(
 [ "${#acquisition_interfaces[@]}" -eq 1 ] \
     || fail 'fixed acquisition NIC is absent or ambiguous'
 readonly ACQUISITION_INTERFACE="${acquisition_interfaces[0]}"
-# QEMU passes connections to its gateway address on to the host's loopback, and connections to
-# private addresses on to the host's networks. An acquisition needs neither, only the name server.
+# QEMU passes connections to its gateway address on to the host's loopback, and all others on to
+# where the host itself would connect: its own addresses and its networks included. An acquisition
+# needs none of these, only the name server. The interface is still unconfigured here.
 /usr/sbin/iptables --wait -N HOST-NETWORKS \
     && /usr/sbin/iptables --wait -A HOST-NETWORKS -d 10.0.2.3/32 -p tcp -m tcp --dport 53 -j RETURN \
     && /usr/sbin/iptables --wait -A HOST-NETWORKS \
@@ -615,10 +618,20 @@ readonly ACQUISITION_INTERFACE="${acquisition_interfaces[0]}"
         -j REJECT --reject-with icmp-port-unreachable \
     && /usr/sbin/iptables --wait -I OUTPUT 2 -o "$ACQUISITION_INTERFACE" -j HOST-NETWORKS \
     || fail 'cannot deny guest-originated connections to the host and its networks'
+[ "${#HOST_ADDRESSES[@]}" -gt 0 ] || fail "the host's own addresses are absent"
+for address in "${HOST_ADDRESSES[@]}"; do
+    [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || fail "an address of the host is malformed"
+    /usr/sbin/iptables --wait -A HOST-NETWORKS -d "$address/32" -j REJECT --reject-with icmp-port-unreachable \
+        || fail 'cannot deny an address of the host'
+done
 HOST_NETWORKS_FILTER="$(/usr/sbin/iptables -S HOST-NETWORKS)"
 readonly HOST_NETWORKS_FILTER
-[ "$(/usr/bin/grep -c -- '-j REJECT' <<<"$HOST_NETWORKS_FILTER")" -eq 8 ] \
+[ "$(/usr/bin/grep -c -- '-j REJECT' <<<"$HOST_NETWORKS_FILTER")" -eq "$((8 + ${#HOST_ADDRESSES[@]}))" ] \
     || fail 'the filter for the host and its networks differs'
+
+host_networks_rejections() {
+    /usr/sbin/iptables -nvx -L HOST-NETWORKS | /usr/bin/awk '$3 == "REJECT" {sum += $1} END {print sum + 0}'
+}
 
 acquisition_filter_is_exact() {
     local chain expected
@@ -1078,6 +1091,20 @@ run_authority_smoke() {
     docker_client rm "$CONTAINER_ID" >/dev/null \
         || fail 'cannot retire the focused acquisition container'
     CONTAINER_ID=
+    # The same image must not reach the host. QEMU would refuse this closed port as well, so the
+    # failure alone proves nothing: the rule must have counted the attempt.
+    local rejections_before rejections_after host_status=0
+    rejections_before="$(host_networks_rejections)"
+    docker_client run --rm --name rustdesk-online-fetch-authority-probe \
+        --pull=never --network=bridge --read-only \
+        --user "$ACQUISITION_UID:$ACQUISITION_GID" --cap-drop=ALL --security-opt=no-new-privileges \
+        --pids-limit=64 --memory=256m --memory-swap=256m --cpus=1 \
+        "$PROBE_IMAGE_ID" /usr/bin/curl --disable --proto '=http' --silent --show-error \
+        --max-time 10 "http://$EXPECTED_GATEWAY:9/" >/dev/null 2>"$ROOT/host-probe.err" || host_status=$?
+    rejections_after="$(host_networks_rejections)"
+    # 7: curl could not connect.
+    [ "$host_status" -eq 7 ] && [ "$rejections_after" -gt "$rejections_before" ] \
+        || fail "a container's connection to the host was not rejected by the filter: status=$host_status rejections=$rejections_before..$rejections_after $(/usr/bin/head -c 512 "$ROOT/host-probe.err")"
     docker_client image rm "$PROBE_IMAGE_ID" >/dev/null \
         || fail 'cannot retire the focused acquisition probe image'
     PROBE_IMAGE_ID=
@@ -1090,7 +1117,7 @@ run_authority_smoke() {
         "$REPO/.harness-state/debian-systemd-smoke" \
         || fail 'focused acquisition cache-transport write failed'
     /usr/bin/setpriv --reuid="$ACQUISITION_UID" --regid="$ACQUISITION_GID" --clear-groups \
-        /bin/bash -c 'printf "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=%s https=sha256 cache=virtiofs-atomic cleanup=joined\n" "$1" >>"$2"' \
+        /bin/bash -c 'printf "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=%s https=sha256 cache=virtiofs-atomic cleanup=joined\n" "$1" >>"$2"' \
         smoke-result "$ACQUISITION_UID" "$RESULT_STDOUT" \
         || fail 'cannot record the focused acquisition runtime result'
 }

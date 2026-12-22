@@ -502,7 +502,7 @@ prepare_success_receipt() {
     buildx_line="ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate"
     runtime_line=not-applicable
     if [ "$MODE" = authority-smoke ]; then
-        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
+        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
     fi
     outer_line="ONLINE_FETCH_VM_OUTER=pass host_uid=$HOST_UID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=$elapsed_seconds receipt=$SUCCESS_RECEIPT_FINAL"
     {
@@ -718,7 +718,11 @@ if [ "$ONLINE_GROWTH_GIB" -gt 0 ]; then
     # Acquired files stay on this file system, which other work on this machine shares.
     online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
     [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 30))" ] \
-        || fail "this run adds up to $ONLINE_GROWTH_GIB GiB to online/ and must leave 30 GiB free; $online_free_gib GiB are free"
+        || {
+            printf 'this run adds up to %s GiB to online/ and must leave 30 GiB free; %s GiB are free\n' \
+                "$ONLINE_GROWTH_GIB" "$online_free_gib" >&2
+            vm_refuse 75 'the root disk is too full'
+        }
 fi
 admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
@@ -887,6 +891,7 @@ readonly SEED=$VM_TRANSIENT/seed.iso
 readonly SOURCE_BUNDLE=$VM_TRANSIENT/source.bundle
 readonly REQUEST_FILE=$RUN/request
 readonly SOURCE_TREE_FILE=$RUN/source.tree
+readonly HOST_ADDRESSES_FILE=$RUN/host.addresses
 readonly SOURCE_BUNDLE_SHA_FILE=$RUN/source.bundle.sha256
 readonly SERIAL_SOCKET=$RUN/serial.sock
 readonly QMP_SOCKET=$RUN/qmp.sock
@@ -1015,7 +1020,11 @@ SOURCE_BUNDLE_SHA256="$(/usr/bin/sha256sum "$SOURCE_BUNDLE" | /usr/bin/awk '{pri
 /usr/bin/printf '%s\n' "$REQUEST" >"$REQUEST_FILE"
 /usr/bin/printf '%s\n' "$SOURCE_TREE" >"$SOURCE_TREE_FILE"
 /usr/bin/printf '%s\n' "$SOURCE_BUNDLE_SHA256" >"$SOURCE_BUNDLE_SHA_FILE"
-/usr/bin/chmod 0400 "$REQUEST_FILE" "$SOURCE_TREE_FILE" "$SOURCE_BUNDLE_SHA_FILE"
+# The guest denies itself these as well, because a public address of the host is in no fixed range.
+/usr/sbin/ip -4 -o address show \
+    | /usr/bin/awk '{sub(/\/.*/, "", $4); print $4}' | LC_ALL=C /usr/bin/sort -u >"$HOST_ADDRESSES_FILE"
+/usr/bin/grep -Fxq 127.0.0.1 "$HOST_ADDRESSES_FILE" || fail "cannot read the host's own addresses"
+/usr/bin/chmod 0400 "$REQUEST_FILE" "$SOURCE_TREE_FILE" "$SOURCE_BUNDLE_SHA_FILE" "$HOST_ADDRESSES_FILE"
 vm_source_command /usr/bin/qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OVERLAY" "$OVERLAY_SIZE"
 [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$OVERLAY")" = "$HOST_UID:$HOST_GID:600:1" ] \
     || fail 'pass-private acquisition overlay metadata differs'
@@ -1052,7 +1061,7 @@ vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_ONLINE
     "docker-buildx=$BUILDX_BINARY" "buildkit.tgz=$BUILDKIT_BUNDLE" \
     "git.deb=$GIT_PACKAGE" \
     "source.bundle=$SOURCE_BUNDLE" "request=$REQUEST_FILE" \
-    "source.tree=$SOURCE_TREE_FILE" \
+    "source.tree=$SOURCE_TREE_FILE" "host.addresses=$HOST_ADDRESSES_FILE" \
     "source.bundle.sha256=$SOURCE_BUNDLE_SHA_FILE"
 /usr/bin/chmod 0400 "$PAYLOAD"
 /usr/bin/mkdir "$RUN/seed"
@@ -1298,7 +1307,7 @@ fi
     || fail 'online-fetch Buildx authority receipt is absent'
 if [ "$MODE" = authority-smoke ]; then
     /usr/bin/grep -Fq \
-        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
+        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
         "$RESULT_EXPORT/transaction.stdout" \
         || fail 'focused acquisition runtime receipt is absent'
     for export_root in "$CACHE_EXPORT/inputs" "$CACHE_EXPORT/retired" "$SYSTEMD_EXPORT"; do

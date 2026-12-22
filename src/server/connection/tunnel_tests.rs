@@ -31,6 +31,20 @@ struct Tunnel {
 
 impl Tunnel {
     async fn new(at_viewer: bool) -> Self {
+        Self::over(at_viewer, keyed_pair(2 * TUNNEL_MESSAGE).await).await
+    }
+
+    /// Its session outlives its connection.
+    async fn moving(at_viewer: bool) -> Self {
+        use crate::common::moving_kind::TUNNEL;
+        let (mut viewer, mut host) = keyed_pair(2 * TUNNEL_MESSAGE).await;
+        let generation = Config::read_permanent_password_credential_snapshot().generation();
+        host.move_as_host(TUNNEL, Config::permanent_password_in_force_at(generation).unwrap()).unwrap();
+        viewer.move_as_viewer(TUNNEL).unwrap();
+        Self::over(at_viewer, (viewer, host)).await
+    }
+
+    async fn over(at_viewer: bool, (viewer, host): (FramedStream, FramedStream)) -> Self {
         // Buffers that hold much less than a message.
         let listener = TcpSocket::new_v4().unwrap();
         listener.set_recv_buffer_size(64 * 1024).unwrap();
@@ -42,7 +56,6 @@ impl Tunnel {
         let (socket, program) = tokio::join!(socket.connect(address), listener.accept());
         let socket = Framed::new(socket.unwrap(), BytesCodec::new());
 
-        let (viewer, host) = keyed_pair(2 * TUNNEL_MESSAGE).await;
         let cancellation = CancellationToken::new();
         let cancelled = cancellation.clone();
         let (peer, manager, relay) = if at_viewer {
@@ -175,5 +188,29 @@ async fn a_tunnel_begins_a_session_that_outlives_its_connection() {
         assert!(answer.login_response().has_peer_info());
         assert_eq!(answer.login_response().can_move, can_move);
         assert_eq!(conn.stream.can_move(), can_move);
+    }
+}
+
+/// A program sends its last megabytes and closes, while the network takes them slowly. This took two seconds at most, and
+/// then the rest was lost without a word.
+#[tokio::test]
+async fn what_a_program_has_sent_arrives_although_it_has_closed() {
+    let _turn = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    put_in_force(0x72);
+    renew_lease();
+    for at_viewer in [false, true] {
+        let mut tunnel = Tunnel::moving(at_viewer).await;
+        // More than the kernel keeps, and less than the session does.
+        let sent: Vec<u8> = (0..7 * TUNNEL_MESSAGE).map(|index| (index % 251) as u8).collect();
+        time::timeout(SOON, tunnel.program.write_all(&sent)).await.unwrap().unwrap();
+        tunnel.program.shutdown().await.unwrap();
+        time::sleep(Duration::from_millis(2500)).await;
+        if tunnel.relay.is_finished() {
+            panic!("at the viewer: {at_viewer}, and the peer has not taken it yet: {}", tunnel.end().await);
+        }
+        tunnel.peer_gets(&sent).await;
+        assert!(time::timeout(SOON, tunnel.peer.next()).await.unwrap().is_none(), "and then the end");
+        tunnel.peer.flush_writer().await.unwrap();
+        assert_ne!(tunnel.end().await, "it goes on");
     }
 }

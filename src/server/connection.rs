@@ -8844,10 +8844,14 @@ impl Connection {
             let relay = async {
                 loop {
                     // Read EOF must not discard a write already admitted to the local target.
-                    // What it had still sent waits for the next connection if there is none.
-                    if local_read_closed && local_writer.is_some() && !stream.is_lost() {
-                        stream.flush_writer().await?;
-                        bail!("Forward reset by the peer");
+                    // The viewer gets all that the target had sent, however slow the network is, or away.
+                    let is_ending = local_read_closed && local_writer.is_some();
+                    if is_ending {
+                        stream.tcp().say_end();
+                        if signals.is_delivered() && !stream.is_lost() {
+                            stream.flush_writer().await?;
+                            bail!("Forward reset by the peer");
+                        }
                     }
                     let takes_message = local_writer.is_some();
                     tokio::select! {
@@ -8899,6 +8903,7 @@ impl Connection {
                             }
                         },
                         _ = signals.moved() => last_recv_time = Instant::now(),
+                        _ = signals.delivered(), if is_ending && !signals.is_delivered() => {}
                         _ = idle_timer.tick() => {
                             if let Some(session) = authed_conn_id.as_ref() {
                                 session.set_silent(stream.is_lost());

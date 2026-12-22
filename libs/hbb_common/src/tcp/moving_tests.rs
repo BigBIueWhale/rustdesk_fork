@@ -206,6 +206,11 @@ async fn a_host_waits_for_its_viewer_only_for_a_while_and_not_after_a_word() {
     assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
     assert_eq!(next(&mut viewer, &mut host).await, "last");
     assert!(viewer.next().await.is_none());
+    // It hears that the viewer has understood, and does not wait for it.
+    viewer.flush_writer().await.unwrap();
+    drop(viewer);
+    let started = Instant::now();
+    assert!(host.next().await.is_none() && started.elapsed() < CONTROL.keep);
 }
 
 /// A router, a proxy or a killed program ends a connection too, regularly or with a reset. And after a reset

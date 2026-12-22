@@ -769,10 +769,14 @@ pub(crate) async fn run_forward(
     stream.tcp().expect_at_most(TUNNEL_MESSAGE);
     let relay = async {
         loop {
-            // Read EOF retires the relay only after its admitted local write completes.
-            // What it had still sent waits for the next connection if there is none.
-            if local_read_closed && local_writer.is_some() && !stream.is_lost() {
-                return stream.flush_writer().await;
+            // Read EOF retires the relay only after its admitted local write completes, and after the host has all
+            // that the program had sent, however slow the network is, or away.
+            let is_ending = local_read_closed && local_writer.is_some();
+            if is_ending {
+                stream.tcp().say_end();
+                if signals.is_delivered() && !stream.is_lost() {
+                    return stream.flush_writer().await;
+                }
             }
             let takes_message = local_writer.is_some();
             let last = stream.remote_addr();
@@ -788,6 +792,7 @@ pub(crate) async fn run_forward(
                     pending_write.set(None);
                 }
                 _ = signals.moved() => {}
+                _ = signals.delivered(), if is_ending && !signals.is_delivered() => {}
                 // The program waits while the session keeps enough of it for the next connection.
                 res = async {
                     signals.room().await;

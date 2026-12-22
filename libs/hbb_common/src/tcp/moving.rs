@@ -98,6 +98,8 @@ pub struct Signals(Arc<State>);
 struct State {
     has_room: AtomicBool,
     room: Notify,
+    is_delivered: AtomicBool,
+    delivered: Notify,
     moved: Notify,
 }
 
@@ -106,6 +108,8 @@ impl Signals {
         Self(Arc::new(State {
             has_room: AtomicBool::new(true),
             room: Notify::new(),
+            is_delivered: AtomicBool::new(true),
+            delivered: Notify::new(),
             moved: Notify::new(),
         }))
     }
@@ -118,6 +122,29 @@ impl Signals {
                 return;
             }
             changed.await;
+        }
+    }
+
+    /// Whether the peer's program has taken everything that has to arrive.
+    pub fn is_delivered(&self) -> bool {
+        self.0.is_delivered.load(Ordering::Acquire)
+    }
+
+    /// Returns when `is_delivered`. Until then the end of the session would lose something.
+    pub async fn delivered(&self) {
+        loop {
+            let changed = self.0.delivered.notified();
+            if self.is_delivered() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    fn set_delivered(&self, is_delivered: bool) {
+        self.0.is_delivered.store(is_delivered, Ordering::Release);
+        if is_delivered {
+            self.0.delivered.notify_waiters();
         }
     }
 
@@ -684,7 +711,7 @@ impl FramedStream {
                 continue;
             }
             if moving.has_ended {
-                self.poison = true;
+                // This side can still answer with its own end. Otherwise the peer would wait for it.
                 return None;
             }
             if let Err(error) = self.step().await {
@@ -876,14 +903,20 @@ impl FramedStream {
         receipt
     }
 
-    /// Writes what is waiting and that the session is over. The program ends it now.
-    pub(super) async fn flush_moving(&mut self) -> ResultType<()> {
+    /// Says that the session is over, behind all that was sent. It goes on until the program drops it, so that
+    /// this arrives, on another connection if necessary.
+    pub fn say_end(&mut self) {
         if let Some(moving) = &mut self.moving {
             let is_first = !std::mem::replace(&mut moving.has_said_end, true);
             if is_first && matches!(self.state, StreamState::Keyed(_)) {
                 self.transmit(Frame::End, None);
             }
         }
+    }
+
+    /// Writes what is waiting and that the session is over, as far as that takes no time. The program ends it now.
+    pub(super) async fn flush_moving(&mut self) -> ResultType<()> {
+        self.say_end();
         let written = async {
             loop {
                 match (&self.moving, &mut self.state) {
@@ -906,6 +939,7 @@ impl Moving {
     fn keep_account(&mut self) {
         self.share.set(self.half.kept_bytes());
         self.signals.set_room(self.share.has_room());
+        self.signals.set_delivered(self.half.kept_bytes() == 0);
     }
 }
 

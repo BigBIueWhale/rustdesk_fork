@@ -1238,7 +1238,7 @@ impl Clipboard {
 				self.get_file_urls(source, room).map(ClipboardData::FileUrl)
 			}
 			ClipboardFormat::Special(name) => self
-				.get_special(name, selection, room)
+				.get_special(name, source, room)
 				.map(|data| ClipboardData::Special((name.to_string(), data))),
 		})?;
 		if mark.is_some() && items.is_some() && self.inner.owner(selection)? != owner {

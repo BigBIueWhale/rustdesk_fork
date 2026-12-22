@@ -1461,6 +1461,14 @@ class RustdeskImpl {
     throw UnimplementedError("mainGetDataDirIos");
   }
 
+  String mainPasswordWeakness({required String password, dynamic hint}) {
+    throw UnimplementedError("mainPasswordWeakness");
+  }
+
+  String mainSuggestPassword({dynamic hint}) {
+    throw UnimplementedError("mainSuggestPassword");
+  }
+
   Future<PasswordMutationOutcome> mainSetPermanentPasswordWithResult(
       {required String password, dynamic hint}) {
     throw UnimplementedError("mainSetPermanentPasswordWithResult");

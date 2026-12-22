@@ -1813,6 +1813,16 @@ pub fn main_set_permanent_password_with_result(password: String) -> PasswordMuta
     ui_interface::set_permanent_password_with_result(password)
 }
 
+/// Why this must not become the permanent password, or an empty text if it may.
+pub fn main_password_weakness(password: String) -> SyncReturn<String> {
+    use crate::password_rules::{names, weakness};
+    SyncReturn(weakness(&password, &names()).unwrap_or_default().to_owned())
+}
+
+pub fn main_suggest_password() -> SyncReturn<String> {
+    SyncReturn(crate::password_rules::suggestion())
+}
+
 pub fn cm_get_clients_state() -> String {
     crate::ui_cm_interface::get_clients_state()
 }
@@ -2407,6 +2417,12 @@ pub fn main_get_common(key: String) -> String {
         return crate::platform::linux::has_gnome_shortcuts_inhibitor_permission().to_string();
         #[cfg(not(target_os = "linux"))]
         return false.to_string();
+    } else if key == "permanent-password-is-common" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::is_permanent_password_common()
+            .map_or_else(String::new, |common| common.to_string());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "".to_owned();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "permanent-password-user-owned-writable" {

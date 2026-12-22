@@ -124,7 +124,8 @@ sudo /usr/bin/rustdesk --password
 ```
 
 Enter and confirm a strong password at the hidden terminal prompts; do not put the
-secret in command arguments. In installed mode, this command requests the privileged
+secret in command arguments. A password that is easy to guess is refused, with the reason
+and an example of a good one. In installed mode, this command requests the privileged
 service-owned credential transaction. It does not write a substitute user-profile
 credential when the service is unavailable or rejects authorization. The durable
 value is a memory-hard CPace password-equivalent (PRS), never the plaintext password.

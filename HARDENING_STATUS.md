@@ -656,7 +656,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The fork refuses to install over the original RustDesk and the other way round.
 - Only the setup program replaces `hardened.1` to `.6`, not the MSI. A service of its own does the work: the new release has to answer a viewer
   within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. (used) After such a way back the
-  former release has no shortcuts and does not open `rustdesk://` links until setup has run again.
+  former release has no shortcuts and does not open `rustdesk://` links until setup has run again. An update from `hardened.2`, `.3` or `.4`,
+  which were never published, was not tried.
 - After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)
 
 **Open.** In this order:

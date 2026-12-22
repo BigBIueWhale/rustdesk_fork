@@ -11,8 +11,9 @@ access, and commit the new record; online-fetch.sh refuses a list that has none:
         --output windows-vs-layout-record.tsv
 
 CERTIFICATES.pem holds the roots of ROOT_SHA256 and the intermediate certificates that packages do not carry.
-Only the roots are trusted. They were compared with the pinned Windows medium, not with the host that served the
-layout: they are in SystemCertificates/ROOT of the SOFTWARE hive in image 2 of its sources/boot.wim.
+Only the roots are trusted. On 2026-12-22 they were compared with a Windows 11 ISO that Microsoft publishes, with SHA-256
+bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38, and not with the host that served the layout: they are
+in SystemCertificates/ROOT of the SOFTWARE hive in image 2 of its sources/boot.wim.
 
 The checks for each file:
 
@@ -57,7 +58,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
-# Microsoft's product roots of 1997, 2001, 2010, 2011 and 2014 (time stamps). The medium also carries development
+# Microsoft's product roots of 1997, 2001, 2010, 2011 and 2014 (time stamps). The ISO also carries development
 # and test roots, in the stores FlightRoot and TestSignRoot. They must never count.
 ROOT_SHA256 = {
     "f38406e540d7a9d90cb4a9479299640ffb6df9e224ecc7a01c0d9558d8dad77d",

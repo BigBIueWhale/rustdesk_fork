@@ -12362,19 +12362,18 @@ and `cpu-features`, whose ports download their sources from GitHub. The guest ha
 provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
 cannot be built until those archives are pinned and staged.
 
-The old Windows ISO and Build Tools layout were captured by hand, and both are gone. Their pins now name
-files that anyone can fetch again (2026-12-22): the Windows 11 Enterprise Evaluation 26H2 ISO, whose SHA-256
-Microsoft publishes, and a Build Tools 17.14.47 layout made from 647 listed files. `online-fetch.sh
---windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+The old Windows ISO, golden image and Build Tools layout are gone. The pins of the first two are unset, so
+everything that needs them refuses. The third is now a Build Tools 17.14.47 layout made from 647 listed files that
+anyone can fetch again. `online-fetch.sh --windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
 library for a type check of the Windows code on Linux. A research download outside the acquisition VM
-matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects the old media:
-`win11.iso` in `online/inputs`, a product key for Windows 11 Pro, recommended components that the layout omits,
-and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
+matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects recommended components that the
+layout omits and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program
+did not write is untested.
 
 *Origin of the Build Tools files, checked 2026-12-22.* `scripts/authenticate-windows-vs-layout.py` accepted 645 of the
 647 files and wrote `scripts/windows-vs-layout-record.tsv`. `online-fetch.sh --windows-golden-inputs` refuses a list
-that has no such record. Microsoft's roots were compared with the certificate store on the Windows medium, not taken
-from the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
+that has no such record. Microsoft's roots were compared with the certificate store on a Windows ISO, not taken from
+the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
 files, and it refused each. Both ran on the host; no gate runs them, because they need the 2.3 GB layout.
 
 - 640 files have a valid signature with a time stamp by one of three Microsoft names: 316 Authenticode and 324
@@ -12392,17 +12391,19 @@ so a false one could misuse genuine files. It is also what the packages and MSIs
 with older files that fit it would pass. Only the programs, the installer, .NET and, through `winsdksetup.exe`, the
 SDK are compared with versions noted in the tool. Revocation was not checked.
 
-**No golden image from the evaluation copy — DECIDED 2026-12-22**, not even for compile checks and tests. Its licence
-(`license.rtf` in `install.wim`, section 5) allows use only when "the software has been properly activated", and our
-guest has no network to activate it. No build uses its pins or its request `--windows-evaluation-media`; the medium
-goes to `online/candidates`, outside the digest of all inputs. OPEN: which Windows can lawfully be used instead.
+**Windows licence — DECIDED 2026-12-22, OPEN until the owner provides it.** The Windows guest is made from one Windows
+11 Pro full retail licence, activated offline once in the golden image, and never gets a network card. No Windows
+guest is installed before. Microsoft's evaluation copy is excluded: its licence allows use only when it is activated,
+for which our guest has no network, and not "for commercial, non-profit, or revenue-generating activities". A person
+fetches the multi-edition ISO, because Microsoft's links last 24 hours, and compares its SHA-256 with the list on
+Microsoft's page before it is pinned.
 
 The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
 is implemented, and `requirements.html` §12.2 still describes libvirt.
 
 **Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks, in the Linux
-verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select. `scripts/README.md` lists what it
-cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
+verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select.
+`scripts/README.md` lists what it cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
 `clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
 build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
 
@@ -12412,7 +12413,7 @@ build silently left out the native code and gave `scrap` the X11 capture code. O
 - `build.rs` still compiles `macos.mm` only on a Mac.
 
 **Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB
-on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows medium about 8 GB.
+on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows ISO about 8 GB.
 
 - *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
   the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space

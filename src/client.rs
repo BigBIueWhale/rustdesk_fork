@@ -3682,9 +3682,9 @@ pub fn handle_login_error(err: &str, interface: &impl Interface) -> bool {
             false
         }
     } else if err.starts_with("No permission of") {
-        // R-G6: the login was right, but the peer does not offer this kind of session: a stock peer
-        // has it switched off, or a phone of this fork may not access its files. The title says so
-        // instead of "Login Error", and the body is the reason that the peer gave.
+        // R-G6: the login was right, but the peer does not offer this kind of session, for example
+        // because a stock peer has it switched off. The title says so instead of "Login Error", and
+        // the body is the reason that the peer gave.
         interface.msgbox("error", "Not available on the remote device", err, "");
         false
     } else {

@@ -9,8 +9,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Wrong Password", "Wrong password"),
         ("Connection Error", "Connection error"),
         ("Login Error", "Login error"),
-        // R-G6: direct-only error/status copy. A capability the peer disabled is surfaced with a
-        // SPECIFIC "disabled on the peer" title (not a generic/confusing connect failure); an
+        // R-G6: direct-only error/status copy. A session type the peer does not offer gets a
+        // title of its own (not a generic/confusing connect failure); an
         // unreachable host gets actionable guidance, since there is no relay fallback in this
         // direct-only build (R-SV4/R-D4).
         ("Not available on the remote device", "Not available on the remote device"),

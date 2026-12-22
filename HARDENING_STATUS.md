@@ -3264,21 +3264,6 @@ the last monitor. **Open defects of this area:**
   at most once per frame it receives, and so does one that drops and renews its subscription. A second,
   slower viewer therefore disturbs the first, and a hostile one can do so on purpose. The remedy is a
   key-frame request to the running encoder, not a slower restart.
-- A dead connection keeps one of the 16 places. A session holds it for its 30-second silence limit and its
-  cleanup. A tunnel holds it until TCP keepalive fails after about 60 seconds, or, with data in flight, until
-  retransmission gives up, which takes minutes. At the cap the owner's reconnect gets the login error "Too
-  many active sessions", and the viewer retries only connection errors (`check_if_retry`). R-F5 requires
-  recovery without a manual reconnect.
-- A dead `Remote` or `ViewCamera` session limits every viewer to 2 frames per second from the third second
-  until its 30-second timeout, because one overdue latency probe caps the shared rate
-  (`VideoQoS::adjust_fps`). R-F5.
-- On Windows the connection manager registers a file-clipboard route for every session type
-  (`src/ui_cm_interface.rs:1626`). When files are copied locally, a session whose peer has not enabled the
-  file clipboard sets one process-wide stop flag (`:2089`), and a `Remote` session's paste that is waiting for
-  its peer is then abandoned (`wf_cliprdr.c:1733`). Only `Remote` sessions should have a route.
-- A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
-  (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
-  R-F5.
 
 **Sessions that the host ends, voice calls and the macOS login window — source corrected; Linux unit tests
 pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).**
@@ -3290,8 +3275,10 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
   whose user left the console is refused by the root service and ends its sessions within about a second; if
   the root service is silent, they end 60 seconds after the lease. launchd restarts that service within
   seconds, and the clock (`CLOCK_UPTIME_RAW`) stops while the Mac sleeps. The credential reaches the serving
-  process as before, so this does not depend on how the Linux child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
-  its automatic reconnect. A persistent terminal keeps running and needs the new password to be reached.
+  process as before, so this does not depend on how the Linux child receives it. The session loses its
+  authority first; then the viewer gets the reason, which also stops its automatic reconnect. A persistent
+  terminal keeps running for ten minutes. It then stops, unless a session with the new password has attached
+  to it (`terminal_service.rs`, `stop_services_of_former_password`).
 - *Privacy mode.* The host ends every other `Remote` session and waits until each has stopped, for at most
   5 seconds, before it reports privacy mode as on. If one does not stop, privacy mode is turned off again and
   reported as failed. A login in progress looks at privacy mode again after it has entered the registry.
@@ -3304,7 +3291,8 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
 At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
-this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
+this area and four `config_it` tests passed in the verifier VM. The Linux server built there too
+(`--linux-service-artifact-build`), but nothing ran it. The tests run the session loop and a tunnel's relay
 over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
 time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
 the subscriptions of a call, the late release of its lease, and the device that each audio service requests
@@ -3322,10 +3310,53 @@ the macOS login window. **Open defects of this area:**
 - On Android the recorder leaves the microphone only when the connection manager has handled the end of the
   call. The system sound stays paused until that message is on its way and for one second more. The second is a
   guess and not a proof. The Kotlin side has to label its samples.
-- Persistent terminals that an intruder left behind keep their processes, and their places among the
-  `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
-  owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell
-  can leave processes behind without them. The owner has no list of these terminals to end them by hand.
+- For ten minutes after a password change, 100 terminals of the former password can still refuse every new
+  Terminal login. A program that has detached itself from its terminal survives the terminal.
+
+**Dead sessions, stopped captures, vanished displays and the Windows clipboard route — source corrected;
+Linux unit tests pass; other compiles and native acceptance OPEN (R-F5, R-T1(a), R-S19).**
+
+- *Dead session.* A session whose peer has sent nothing for five periods of the latency probe is silent
+  (`LatencyProbe::peer_is_silent`). The periods are counted, so a session that was busy itself does not blame
+  its peer. A silent session no longer paces the shared capture while another viewer answers.
+- *Reconnect.* A login ends the silent session of the same viewer and type and gets its place
+  (`src/server/connection/session_place.rs`), also below the cap, because that session can hold privacy mode or
+  a persistent terminal. The viewer is recognized by the 64-bit session ID that it draws at random and sends
+  only in its login. Only the host finds the silence. So a peer cannot end the session of another one. At the
+  cap up to four connections may wait with their login. The others get a reason after which the viewer tries
+  again, and so does a login that finds an earlier session still attached to its terminal, or still in privacy
+  mode.
+- *Capture.* When the Android owner ends the screen sharing, the video run ends. The run used to repeat its last
+  picture. Each start of the capture has a number, and neither the run nor the queue of a session hands out a
+  frame of an earlier one. The next run waits for the capture before it creates an encoder.
+- *Displays.* A refresh, switch or capture request for a display that was announced to the viewer takes effect
+  without a new listing, so it is neither lost nor fatal if the display has just vanished or the displays cannot
+  be listed. A display that was never announced still ends the session.
+- *Retry.* The viewer's delay between two attempts starts again at one second only after a login, and no longer
+  after the keying that comes before a refusal.
+- *Windows clipboard.* Only `Remote` sessions get a file-clipboard route in the connection manager.
+
+At `8194ea8e` the library compiled for Linux with the file clipboard and without Flutter, and 153 tests of this
+area and its neighbours passed in the verifier VM. They cover the silence of a peer, the takeover with two
+session loops over loopback sockets, the rate next to a silent viewer, an encoder whose capture stops, requests
+for vanished displays, and the ten minutes of a terminal. The Linux server built there too, but nothing ran it. No
+test loses a real network, unplugs a display or logs in through the connection manager. The Android capture state and the Windows route, with its test, have not been
+compiled.
+
+**Still required:** Windows, macOS, Android and Flutter compiles; a viewer that loses its network at the session
+cap, in privacy mode and in a persistent terminal; ending the screen sharing on a phone while a viewer watches,
+also over a stalled network;
+and unplugging a display while a viewer switches to it. **Open defects of this area:**
+
+- A dead tunnel cannot be found silent, because it carries only the bytes of its target. It keeps its place
+  until TCP keepalive fails after about 60 seconds or, with data in flight, until retransmission gives up, which
+  takes minutes. `TCP_USER_TIMEOUT` on the accepted socket (`src/direct_service.rs`) would bound that.
+- A viewer that was restarted has a new session ID, so its dead sessions stay until their 30-second limit.
+- On macOS a display stream that the system itself stops looks like an unchanged screen. The capturer keeps the
+  status `Stopped` to itself (`libs/scrap/src/quartz/capturer.rs`), so the run goes on and the viewer keeps the
+  last picture. The capturer has to return an error, which ends the run.
+- On Windows two `Remote` sessions still share the process-wide stop flag. If files are copied on the host
+  while one of them has the file clipboard off, the waiting paste of the other one is abandoned.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -12730,43 +12761,50 @@ sandbox implementation and checker-repair history remain in Git.
   and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
   of `deactivateServer` followed by a second Stop.
 
-- **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; the
-  path rule has Rust unit tests; of the Kotlin code only `RecordingCopy.kt` compiled and tested; no device evidence.**
-  Findings 10, 13, 15 and 18 of the Android audit of 2026-12-22.
-  - *Logs.* The text of key events was gone already. The coordinates of every tap were still logged, which spell out a
-    PIN on the lock screen; they and the cursor positions in other apps' fields are gone.
-  - *Files that others could read.* Recordings and log files went to `RustDesk/` on the shared storage, where every app
-    with the ordinary video permission can read recordings. They now go to the app's own directory,
-    `Android/data/com.carriez.flutter_hbb/files`, which no file app on the phone can open. The settings list the
-    recordings, save a copy of one through the dialog of the system, and delete one. The page says that Android
-    deletes them with the app and that older ones lie in the shared folder. A peer with a file transfer reaches the new
-    directory as well: recordings and log files, which name addresses and times of connections.
-    An incomplete copy is deleted, and carries `.part` until it is whole. A storage provider that cannot rename does not
-    show this; if the process ends during such a copy, an incomplete file keeps its final name. The app sees only that a
-    copy left it: a cloud service can still fail to upload it, and the text on the page says to check that. A file that
-    the person chose to replace is kept until writing begins. If the copy fails later, it is gone, and the page says so.
+- **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; of the
+  Kotlin code only `RecordingCopy.kt` compiled and tested; no device evidence.** Findings 10, 13, 15 and 18 of the Android
+  audit of 2026-12-22.
+  - *Logs.* The coordinates of a peer's taps spell out a PIN on the lock screen. They are no longer logged, nor are the
+    cursor positions in other apps' fields.
+  - *Recordings and log files* lay in `RustDesk/` on the shared storage, where every app with the ordinary video
+    permission can read recordings. They now go to `Android/data/com.carriez.flutter_hbb/files`. The settings list the
+    recordings, save a copy through the dialog of the system, and delete one; a file transfer reaches them as well.
+    Android deletes them with the app. Older ones stay in the shared folder. A copy carries `.part` until it is whole, if
+    the chosen place can rename, and a cloud service can still fail to upload it; the page says so.
   - *Windows of other apps.* From Android 13 on the accessibility service no longer asks for their content.
-  - *Private files.* A file-transfer peer could delete or replace the configuration of the app and the envelope of its
-    storage key. `phone_files.rs` now refuses every path outside the shared storage, which includes USB drives.
-  - *A service that started at boot* has the clipboard manager and the start directory of file transfers from the start of
-    the process, and asks for the directory for recordings until Android names it. It had none of them until someone
-    opened the app.
-  - *Deleted:* the path on which a controlled phone would have sent its clipboard. It had no caller, and Android does
-    not show the clipboard to an app in the background.
+  - *Key events* no longer hold up the other peers and the removal of a connection while an app delays its nodes. A
+    removed peer starts no new event: taking an event and checking its owner is one step under the monitor that the
+    removal takes, and the owner is asked again before each request to the app.
+  - *A service that started at boot* has the clipboard manager, the start directory of file transfers and the directory
+    for recordings, without anyone opening the app.
+  - *Private files.* A peer that may only transfer files could delete or replace the configuration of the app, and nobody
+    could log in to the phone again. `phone_files.rs` lets a peer write to the shared storage only, memory cards and USB
+    drives included. An app can write nowhere else but there and in its private directory, so no function is lost.
+    Reading stays open everywhere; the private files are encrypted, and a transfer cannot read the memory of the app,
+    because it takes no offset beyond the reported size, which is 0 there.
 
   Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
-  recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, over a
-  longer existing file, cancelled, and cut short by a full storage and by the end of the process; the Activity recreated
-  while the dialog is open; a clip and a file transfer after a reboot without opening the app; a
-  path outside the shared storage; and an SD card and a USB drive.
+  recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, over a longer
+  existing file, cancelled, and cut short by a full storage and by the end of the process; the Activity recreated while
+  the dialog is open; and a clip and a file transfer after a reboot without opening the app.
 
-- **Android storage access refused (R-X6, R-D7a) — OPEN; corrected in source; not compiled, no device evidence.**
-  A phone without all-files access that opens a file transfer explains why it did not start and offers the setting
-  again; it used to return silently. A controlled phone without that access refuses the login of a file transfer, and
-  the peer reads why and what the person at the phone has to do. It used to accept it and show folders with only the
-  files of the app itself. The person at the phone gets a notice that opens the app.
-  Open in an emulator: both refusals, the notice, a new attempt after the grant, and the access withdrawn while files
-  are being transferred.
+- **Clips from a phone — OPEN, a missing function.** A controlled phone receives clips but does not send its own. That
+  ended when the floating window was removed; the code for it had no caller since and is deleted. Android shows the
+  clipboard only to the app in the foreground and to the keyboard. A way that needs nobody at the phone: when the peer
+  asks for it, for example with Ctrl+C, `InputService`, which may start Activities from the background, opens a transparent
+  Activity for a moment, reads the clip and sends it to that peer.
+
+- **An unattended phone after a reboot or a crash — OPEN, missing functions.** The screen comes back only after somebody
+  at the phone has answered the capture prompt, because the input of a peer is kept away from it (R-S14). The service
+  comes back after a reboot but not after a crash (R-D7a). Both rules have to be weighed again: the peer that they stop
+  knows the password and controls the phone otherwise.
+
+- **Android without access to all files (R-X6, R-D7a) — OPEN; corrected in source; Kotlin not compiled, no device
+  evidence.** A phone as viewer explains why a file transfer did not start and offers the setting again. A controlled
+  phone accepts the transfer for the part that Android allows: files that RustDesk made, and new files in folders such as
+  Download. The peer is told about the limit, and a notice on the phone offers the setting. Between two landings on
+  2026-12-22 the login was refused instead; that took a function away and stopped nobody.
+  Open in an emulator: both messages, sending into Download without the access, and the full view after the grant.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

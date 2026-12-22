@@ -37,7 +37,7 @@ pub mod terminal_helper;
 pub mod terminal_service;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipboard_service;
-// A controlled phone never sends its clipboard. Android shows it only to the app in the foreground.
+// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clips from a phone").
 #[cfg(target_os = "android")]
 mod clipboard_service {
     pub use crate::clipboard::CLIPBOARD_NAME as NAME;

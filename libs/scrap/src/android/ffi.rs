@@ -73,11 +73,9 @@ pub fn get_video_raw(
     read_video_frame(&VIDEO_RAW, generation, size, seen, dst)
 }
 
-pub fn is_video_raw_enabled_for_generation(generation: u64) -> bool {
-    VIDEO_RAW
-        .lock()
-        .map(|raw| raw.is_enabled(generation))
-        .unwrap_or(false)
+/// The screen capture that is running, if one is. Each start of the capture has another number.
+pub fn video_capture_for_generation(generation: u64) -> Option<u64> {
+    VIDEO_RAW.lock().ok()?.current_capture(generation)
 }
 
 pub fn screen_size_for_generation(generation: u64) -> Option<(u16, u16, u16)> {
@@ -859,7 +857,7 @@ pub fn call_main_service_admit_controlled_connection_for_generation(
     )
 }
 
-/// Whether this phone lets the app see all files. If not, the service tells the person at the phone.
+/// Whether this phone lets the app see all files. If not, the service also tells a person there.
 pub fn call_main_service_has_file_access_for_generation(generation: u64) -> JniResult<bool> {
     let jvm = JVM.read().unwrap();
     let context = MAIN_SERVICE_CTX.read().unwrap();

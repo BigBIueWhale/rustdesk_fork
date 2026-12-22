@@ -1,9 +1,9 @@
-//! Which paths of a controlled phone a peer may use.
+//! Where on a controlled phone a peer may write.
 //!
-//! The app can write to the shared storage, for which the person at the phone gave it access, and to
-//! its own private directory. File transfer is about the first. The second holds the configuration
-//! and the envelope of the key that encrypts it: a peer that deleted or replaced them would change
-//! or lose the password of the phone past every check of the settings.
+//! The app can write to two places: the shared storage, which file transfer is about, and its own
+//! private directory. The second holds the configuration and the envelope of the key that encrypts
+//! it. A peer that may only transfer files could delete or replace them, and nobody could log in to
+//! an unattended phone again. Reading is not limited: what lies there is encrypted.
 
 use hbb_common::{
     fs,
@@ -11,15 +11,15 @@ use hbb_common::{
 };
 use std::path::{Component, Path};
 
-const REFUSAL: &str = "This path is not in the shared storage of the phone.";
+const REFUSAL: &str = "RustDesk can write only to the shared storage of the phone.";
 
 /// Whether `path` names something in the shared storage.
 ///
 /// The name decides it: `..` is refused, and no symbolic link leads out of there. Android's FUSE
 /// layer behind `/storage` cannot make one, and the drives below `/mnt/media_rw`, which an app with
-/// access to all files reads directly, are FAT or exFAT, which have none. `/sdcard` is a link of the
-/// system to the storage of the current user.
-pub(super) fn is_shared(path: &str) -> bool {
+/// access to all files reads directly, are FAT or exFAT, which have none. `/sdcard` and
+/// `/mnt/sdcard` are links of the system to the storage of the current user.
+fn is_shared(path: &str) -> bool {
     let names: Option<Vec<&str>> = Path::new(path)
         .components()
         .skip(1)
@@ -31,22 +31,17 @@ pub(super) fn is_shared(path: &str) -> bool {
     path.starts_with('/')
         && matches!(
             names.as_deref(),
-            Some(["storage" | "sdcard", ..] | ["mnt", "media_rw", ..])
+            Some(["storage" | "sdcard", ..] | ["mnt", "media_rw" | "sdcard", ..])
         )
 }
 
-/// The answer to an action outside the shared storage, or `None` if it may go on.
+/// The answer to an action that would write outside the shared storage, or `None` if it may go on.
 pub(super) fn refuse(action: &FileAction) -> Option<Message> {
     use file_action::Union::*;
     let (path, id, file_num) = match action.union.as_ref()? {
+        ReadDir(_) | ReadEmptyDirs(_) | AllFiles(_) | Send(_) => return None,
         // These name a job whose path was checked when it began.
         Cancel(_) | SendConfirm(_) => return None,
-        // No path means the start directory, but only here: elsewhere it would mean "/".
-        ReadDir(read) if read.path.is_empty() => return None,
-        ReadDir(read) => (read.path.as_str(), 0, 0),
-        ReadEmptyDirs(read) => (read.path.as_str(), 0, 0),
-        AllFiles(read) => (read.path.as_str(), read.id, -1),
-        Send(send) => (send.path.as_str(), send.id, send.file_num),
         Receive(receive) => (receive.path.as_str(), receive.id, receive.file_num),
         Create(create) => (create.path.as_str(), create.id, 0),
         RemoveDir(remove) => (remove.path.as_str(), remove.id, 0),
@@ -63,11 +58,12 @@ mod tests {
     use super::*;
     use hbb_common::message_proto::*;
 
-    const PRIVATE: [&str; 19] = [
+    const ELSEWHERE: [&str; 20] = [
         "",
         "/",
         ".",
         "storage/emulated/0",
+        "/data/data",
         "/data/data/com.carriez.flutter_hbb/app_flutter/RustDesk.toml",
         "/data/user/0/com.carriez.flutter_hbb",
         "/data/user_de/0/com.carriez.flutter_hbb",
@@ -92,8 +88,7 @@ mod tests {
         }
     }
 
-    /// Every action that names a path.
-    fn actions_on(path: &str) -> Vec<FileAction> {
+    fn reads(path: &str) -> Vec<FileAction> {
         let path = path.to_owned();
         vec![
             action(file_action::Union::ReadDir(ReadDir {
@@ -109,9 +104,15 @@ mod tests {
                 ..Default::default()
             })),
             action(file_action::Union::Send(FileTransferSendRequest {
-                path: path.clone(),
+                path,
                 ..Default::default()
             })),
+        ]
+    }
+
+    fn writes(path: &str) -> Vec<FileAction> {
+        let path = path.to_owned();
+        vec![
             action(file_action::Union::Receive(FileTransferReceiveRequest {
                 path: path.clone(),
                 ..Default::default()
@@ -136,7 +137,7 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_reaches_the_shared_storage_and_nothing_else_of_a_phone() {
+    fn a_peer_writes_to_the_shared_storage_only_and_reads_everywhere() {
         for path in [
             "/storage/emulated/0",
             "/storage/emulated/0/",
@@ -144,35 +145,36 @@ mod tests {
             "/storage/12AB-34CD/DCIM/..hidden",
             "/storage/self/primary/Music",
             "/sdcard/Documents",
+            "/mnt/sdcard/Documents",
             "/mnt/media_rw",
             "/mnt/media_rw/12AB-34CD/a file",
         ] {
             assert!(is_shared(path), "{path}");
-            for action in actions_on(path) {
+            for action in reads(path).into_iter().chain(writes(path)) {
                 assert!(refuse(&action).is_none(), "{action:?}");
             }
         }
-        for path in PRIVATE {
+        for path in ELSEWHERE {
             assert!(!is_shared(path), "{path}");
-            for action in actions_on(path) {
-                let start = matches!(&action.union, Some(file_action::Union::ReadDir(_)));
-                assert_eq!(
-                    refuse(&action).is_none(),
-                    start && path.is_empty(),
-                    "{action:?}"
-                );
+            for action in reads(path) {
+                assert!(refuse(&action).is_none(), "{action:?}");
+            }
+            for action in writes(path) {
+                assert!(refuse(&action).is_some(), "{action:?}");
             }
         }
     }
 
     #[test]
     fn a_refusal_names_the_job_and_admitted_jobs_go_on() {
-        let refusal = refuse(&action(file_action::Union::Send(FileTransferSendRequest {
-            id: 7,
-            path: "/data/data".to_owned(),
-            file_num: 3,
-            ..Default::default()
-        })))
+        let refusal = refuse(&action(file_action::Union::Receive(
+            FileTransferReceiveRequest {
+                id: 7,
+                path: "/data/data".to_owned(),
+                file_num: 3,
+                ..Default::default()
+            },
+        )))
         .unwrap();
         let Some(message::Union::FileResponse(response)) = refusal.union else {
             panic!("not a file response");

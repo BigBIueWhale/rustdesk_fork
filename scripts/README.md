@@ -31,7 +31,7 @@ still holds the run's lock, and a VM whose monitor or supervisor dies is stopped
 
 ### The run queue
 
-The launchers queue by themselves, for up to six hours. At most two runs overlap.
+The launchers queue by themselves, for up to six hours. At most four runs overlap.
 `bash scripts/smoke-verifier-vm-authority.sh --queue` shows who runs, who waits and
 why, since when, and the reserved and available memory.
 
@@ -40,18 +40,22 @@ A run starts when all of these hold:
 - Its memory fits: guest memory plus 1 GiB for QEMU and its helpers, on top of what
   the active runs reserved but have not used yet, while 6 GiB stay free for the
   machine's other workloads.
-- Its disk limits fit on the SSD beside those of the active run and 64 GiB of headroom.
-- No earlier run could start instead. Later runs may pass an earlier one for 15 minutes;
+- Its disk limits fit on the SSD beside those of the active runs and 64 GiB of headroom.
+- No earlier run could start instead. Later runs may pass an earlier one for 10 minutes;
   then no later run starts, and the active ones finish. This protects one run at a time:
   the first that would fit if nothing else ran, or did so within the last minute. A run
   that would not fit even alone holds up no other run, nor does one whose launcher is
   stopped (Ctrl-Z). A stopped run can still keep an exclusive job (see below) waiting.
 - It is alone, if it changes what the others read (every acquisition, and the run in the
-  main checkout that publishes the boot cache) or if the noise of a second guest could
-  hide what it looks for (the PAKE timing comparisons).
+  main checkout that publishes the boot cache) or if the noise of another guest could
+  hide what it looks for (the PAKE timing comparisons). When nothing is active, such runs
+  start before the others, one after the other, for at most those 10 minutes. So queue the
+  next step of a chain of acquisitions before the previous one ends, if it needs no new
+  commit: then the other runs have to finish only once for several steps.
 
-If memory or disk falls below the headroom, the younger run stops first. The older one
-gives it ten seconds to return its memory, unless half of the headroom is gone.
+If memory or disk falls below the headroom for three seconds, runs stop, the youngest first,
+and only as many as it takes. The next one gives the younger ones ten seconds each to return
+their memory. With half of the headroom gone, it is at once and two seconds.
 
 Every process of a run inherits the lock on its ticket in `vm/queue/`. The reservation
 counts as long as that lock is held, so it ends with the last process of the run and
@@ -73,7 +77,7 @@ only wait for them.
   `--queue` says "it would not fit alone either". If that lasts for six hours, the run ends
   with status 75.
 - Once it would fit alone, and earlier runs that also would have had their turn, small runs
-  may pass it for 15 more minutes. Then no run that came later starts, and it starts when
+  may pass it for 10 more minutes. Then no run that came later starts, and it starts when
   the active runs are over. That usually takes minutes, but a long build may still have hours
   to go. If its memory is gone for a minute, small runs pass again until it is back.
 - If other projects take the memory back before its guest starts, it ends with status 75 and
@@ -149,7 +153,7 @@ per test. `matched=` counts only tests that can run; ignored ones are counted in
 A failed build or test prints its errors at once, and the first lines of every failed group again at the
 end. The launcher shows only the last 240 lines; its failure message names the file with all of them.
 
-It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes, all groups
+It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after about 20 minutes, all groups
 together. Within that, the build of a group may take 10 minutes and the tests of each target 2 minutes.
 The whole `rustdesk` library takes about 4 minutes to build. The tests run one at a
 time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or

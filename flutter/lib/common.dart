@@ -1166,7 +1166,12 @@ class CustomAlertDialog extends StatefulWidget {
 
 class _CustomAlertDialogState extends State<CustomAlertDialog> {
   final FocusScopeNode _scopeNode = FocusScopeNode();
+  // After Tab, Enter belongs to the button that has the focus, but still submits from a text field.
   bool _tabTapped = false;
+  bool get _isTyping =>
+      FocusManager.instance.primaryFocus?.context
+          ?.findAncestorWidgetOfExactType<EditableText>() !=
+      null;
 
   @override
   void initState() {
@@ -1198,7 +1203,7 @@ class _CustomAlertDialogState extends State<CustomAlertDialog> {
             widget.onCancel?.call();
           }
           return KeyEventResult.handled; // avoid TextField exception on escape
-        } else if (!_tabTapped &&
+        } else if ((!_tabTapped || _isTyping) &&
             widget.onSubmit != null &&
             (key.logicalKey == LogicalKeyboardKey.enter ||
                 key.logicalKey == LogicalKeyboardKey.numpadEnter)) {

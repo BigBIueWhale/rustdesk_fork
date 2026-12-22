@@ -3652,7 +3652,7 @@ impl TransferJob {
 
     /// The files of the source that are not in the list, for the receiver. Returns them once.
     pub fn take_not_sent(&mut self) -> Option<String> {
-        std::mem::take(&mut self.not_transferred).message()
+        std::mem::take(&mut self.not_transferred).list()
     }
 
     // Only for generic job and file stream
@@ -6958,7 +6958,7 @@ mod tests {
             let (mut sender, _) = start_in_pieces(&from, &to, &meta, 10).await;
             assert_eq!((sender.file_num(), sender.file(7).unwrap().name.as_str()), (7, first), "{start_at}");
             let not_sent = sender.take_not_sent().unwrap_or_default();
-            assert_eq!(not_sent, missing.map_or(String::new(), |folder| format!("not transferred: {folder}: this folder is gone")),
+            assert_eq!(not_sent, missing.map_or(String::new(), |folder| format!("{folder}: this folder is gone")),
                 "{start_at}");
         }
         PIECE_FILES.store(10_000, Ordering::SeqCst);

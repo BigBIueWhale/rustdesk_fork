@@ -52,7 +52,8 @@ abstract class FlutterKeyboardInputBackend {
 class NativeFlutterKeyboardInputBackend implements FlutterKeyboardInputBackend {
   const NativeFlutterKeyboardInputBackend();
   @override
-  bool get useFlutterInput => isInputSourceFlutter;
+  // Phones have no other input source and name none.
+  bool get useFlutterInput => isMobile || isInputSourceFlutter;
   @override
   Future<String> readRound(SessionID sessionId, SessionID clientOwnerId) =>
       bind.sessionKeyboardInputRound(sessionId: sessionId, clientOwnerId: clientOwnerId);

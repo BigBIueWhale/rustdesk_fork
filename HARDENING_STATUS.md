@@ -12719,6 +12719,9 @@ sandbox implementation and checker-repair history remain in Git.
   - *To run on each platform:* two sessions under load; every image conversion ends, also in the background; every
     reported frame is drawn; the foreground brings a frame; the keyboard (`RawKeyboard` is deprecated); and closing
     the macOS application.
+  - *Closed textures on Linux.* Our engine now holds a reference to a texture until the raster thread has released the
+    image that uses it; not built yet. The stock engine does not, so the texture plugin keeps closed textures for
+    ten seconds. That goes when the Debian build takes our engine, and not before.
   - *Windows.* No golden image was built with this SDK, and Pub has not checked the probe's new lock.
   - *Apple.* The engine needs iOS 15 and macOS 12, so the projects do too. Only `pod install` on a Mac can renew both
     `Podfile.lock` files; Swift Package Manager and `UIScene` are new defaults to check there.

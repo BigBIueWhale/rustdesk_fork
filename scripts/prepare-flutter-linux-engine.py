@@ -829,6 +829,8 @@ raise SystemExit(subprocess.call([
                        "fl_view_accessible_test.cc", "fl_settings_portal.cc",
                        "fl_compositor_opengl.cc", "fl_compositor_opengl.h",
                        "fl_compositor_opengl_test.cc", "fl_view_renderer.cc",
+                       "fl_engine.cc", "fl_texture_registrar.cc", "fl_texture_registrar_private.h",
+                       "fl_texture_registrar_test.cc",
                        "testing/mock_epoxy.cc")]
     changed = command(git + ["diff", "--name-only", "--", "engine/src/flutter/shell/platform/linux"],
                       framework, env, deadline).decode().splitlines()
@@ -838,7 +840,7 @@ raise SystemExit(subprocess.call([
     require(sorted(changed) == sorted(expected_paths), "retirement patch source scope differs")
     command(git + ["diff", "--check"], framework, env, deadline)
     print("ENGINE_ACCESSIBLE_RETIREMENT_PATCH=applied sha256="
-          + hashlib.sha256(patch_bytes).hexdigest() + " files=21 sdk_archive=unchanged", flush=True)
+          + hashlib.sha256(patch_bytes).hexdigest() + " files=25 sdk_archive=unchanged", flush=True)
     settings_test(False)
     objects.append("obj/flutter/shell/platform/linux/flutter_linux_sources.fl_semantics_generation.o")
     upstream_tests = {

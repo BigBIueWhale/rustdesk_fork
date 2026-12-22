@@ -1831,15 +1831,9 @@ fn check_privacy_mode_changed(
     ci: &CapturerInfo,
     #[cfg(target_os = "android")] android_generation: u64,
 ) -> ResultType<ControlFlow<()>> {
-    let privacy_mode_id_2 = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
-    if ci.privacy_mode_id != privacy_mode_id_2 {
-        if privacy_mode_id_2 != INVALID_PRIVACY_MODE_CONN_ID {
-            let msg_out = crate::common::make_privacy_mode_msg(
-                back_notification::PrivacyModeState::PrvOnByOther,
-                "".to_owned(),
-            );
-            sp.send_to_others(msg_out, privacy_mode_id_2);
-        }
+    // Only the capture depends on privacy mode here. Who may still see the screen is decided where
+    // privacy mode is turned on (`connection::host_end`).
+    if ci.privacy_mode_id != get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID) {
         log::info!("switch due to privacy mode changed");
         let _ = try_broadcast_display_changed(
             &sp,

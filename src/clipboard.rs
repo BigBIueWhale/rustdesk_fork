@@ -21,6 +21,8 @@ mod write_native_tests;
 mod write_permission_native_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod write_screenshot_native_tests;
+#[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
+pub(crate) mod file_exchange_tests;
 use limits::{
     clipboard_content_for_native, native_clipboard_payload_within_limit,
     sanitize_multi_clipboards_for_native_proto, CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET,
@@ -733,6 +735,17 @@ fn try_empty_clipboard_files_(_side: ClipboardSide, _conn_id: i32) {
 
     #[cfg(target_os = "macos")]
     {
+        // Only the connection whose files are on the pasteboard may take them off.
+        let mut offered = true;
+        if let Err(error) = clipboard::ContextSend::proc(|context| -> ResultType<()> {
+            offered = context.empty_clipboard(_conn_id)?;
+            Ok(())
+        }) {
+            log::error!("Failed to empty the macOS file clipboard: {error}");
+        }
+        if !offered {
+            return;
+        }
         let mut ctx = CLIPBOARD_CTX.lock().unwrap();
         if ctx.is_none() {
             match ClipboardContext::new() {
@@ -748,12 +761,6 @@ fn try_empty_clipboard_files_(_side: ClipboardSide, _conn_id: i32) {
         #[allow(unused_mut)]
         if let Some(mut ctx) = ctx.as_mut() {
             ctx.try_empty_clipboard_files(_side);
-            // No need to make sure the context is enabled.
-            clipboard::ContextSend::proc(|context| -> ResultType<()> {
-                context.empty_clipboard(_conn_id).ok();
-                Ok(())
-            })
-            .ok();
         }
     }
 }

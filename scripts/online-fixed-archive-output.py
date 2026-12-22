@@ -205,6 +205,7 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "flutter-3.24.5.tar.xz",
                 "rust-1.75.tar.xz",
                 "rust-std-1.75-x86_64-linux-android.tar.xz",
+                "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz",
             )
         ):
             fail("the one-entry fixed-archive manifest has a noncanonical destination")

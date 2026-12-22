@@ -74,19 +74,6 @@ verify_android_sdk_root() {
         --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
 }
 
-verify_gradle_maven_projection() {
-    [ "$#" -eq 4 ] || die 'internal Gradle Maven verifier argument mismatch'
-    local source=$1 projection=$2 source_id=$3 projection_id=$4
-    local source_device source_inode projection_device projection_inode
-    IFS=: read -r source_device source_inode <<<"$source_id"
-    IFS=: read -r projection_device projection_inode <<<"$projection_id"
-    python3 -I -S "$SCRIPT_DIR/online-gradle-output.py" verify-maven-projection \
-        --source "$source" --projection "$projection" \
-        --uid "$BUILD_UID" --gid "$BUILD_GID" \
-        --source-device "$source_device" --source-inode "$source_inode" \
-        --projection-device "$projection_device" --projection-inode "$projection_inode"
-}
-
 verify_flutter_maven_root() {
     [ "$#" -eq 2 ] || die 'internal Flutter Maven verifier argument mismatch'
     local root=$1 layout=$2 version=$FLUTTER_ANDROID_MAVEN_VERSION
@@ -331,9 +318,6 @@ readonly TEST_APK=$WORKSPACE/rustdesk-x86_64-instrumentation-test.apk
 readonly GRADLE_SDK_PROJECTION_ROOT=$WORKSPACE/gradle-sdk-projection
 readonly GRADLE_SDK_PROJECTION=$GRADLE_SDK_PROJECTION_ROOT/android-sdk
 readonly GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE=$GRADLE_SDK_PROJECTION_ROOT/android-cmdline-tools.zip
-readonly GRADLE_MAVEN_SOURCE=$ONLINE_DIR/cargo-vendor/rustls-platform-verifier-android-0.1.1/maven
-readonly GRADLE_MAVEN_PROJECTION_ROOT=$WORKSPACE/gradle-maven-projection
-readonly GRADLE_MAVEN_PROJECTION=$GRADLE_MAVEN_PROJECTION_ROOT/maven
 readonly FLUTTER_MAVEN_PROJECTION_ROOT=$WORKSPACE/flutter-maven-projection
 readonly FLUTTER_MAVEN_PROJECTION=$FLUTTER_MAVEN_PROJECTION_ROOT/flutter-maven
 mkdir "$SOURCE_AUTHORITY" "$BUILD_SOURCE"
@@ -349,8 +333,7 @@ chmod -R u=rwX,go=rX "$BUILD_SOURCE"
 python3 -I -S "$SOURCE_AUTHORITY/scripts/verify-android-build-source.py" \
     --reference "$SOURCE_AUTHORITY" --candidate "$BUILD_SOURCE"
 
-mkdir "$GRADLE_SDK_PROJECTION_ROOT" "$GRADLE_MAVEN_PROJECTION_ROOT" \
-    "$FLUTTER_MAVEN_PROJECTION_ROOT"
+mkdir "$GRADLE_SDK_PROJECTION_ROOT" "$FLUTTER_MAVEN_PROJECTION_ROOT"
 /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
     --no-preserve=ownership,xattr \
     -- "$ONLINE_DIR/android-sdk" "$GRADLE_SDK_PROJECTION" \
@@ -360,34 +343,22 @@ mkdir "$GRADLE_SDK_PROJECTION_ROOT" "$GRADLE_MAVEN_PROJECTION_ROOT" \
     -- "$ONLINE_DIR/android-cmdline-tools.zip" \
        "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" \
     || die 'cannot project the Android command-line-tools archive onto guest-local storage'
-/usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
-    --no-preserve=ownership,xattr \
-    -- "$GRADLE_MAVEN_SOURCE" "$GRADLE_MAVEN_PROJECTION" \
-    || die 'cannot project the exact Android Maven repository onto guest-local storage'
 project_flutter_maven_root "$FLUTTER_MAVEN_SOURCE" "$FLUTTER_MAVEN_PROJECTION"
-GRADLE_MAVEN_SOURCE_ID="$(stat -c '%d:%i' -- "$GRADLE_MAVEN_SOURCE")" \
-    || die 'cannot identify the canonical Android Maven repository'
 FLUTTER_MAVEN_SOURCE_ID="$(stat -c '%d:%i' -- "$FLUTTER_MAVEN_SOURCE")" \
     || die 'cannot identify the canonical Flutter Maven repository'
 GRADLE_SDK_PROJECTION_ID="$(stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION")" \
     || die 'cannot identify the guest-local Android SDK projection'
-GRADLE_MAVEN_PROJECTION_ID="$(stat -c '%d:%i' -- "$GRADLE_MAVEN_PROJECTION")" \
-    || die 'cannot identify the guest-local Android Maven projection'
 FLUTTER_MAVEN_PROJECTION_ID="$(stat -c '%d:%i' -- "$FLUTTER_MAVEN_PROJECTION")" \
     || die 'cannot identify the guest-local Flutter Maven projection'
 ONLINE_DEVICE="$(stat -c '%d' -- "$ONLINE_DIR")" \
     || die 'cannot identify the canonical online-input filesystem'
-readonly GRADLE_MAVEN_SOURCE_ID FLUTTER_MAVEN_SOURCE_ID GRADLE_SDK_PROJECTION_ID \
-    GRADLE_MAVEN_PROJECTION_ID FLUTTER_MAVEN_PROJECTION_ID ONLINE_DEVICE
+readonly FLUTTER_MAVEN_SOURCE_ID GRADLE_SDK_PROJECTION_ID \
+    FLUTTER_MAVEN_PROJECTION_ID ONLINE_DEVICE
 [ "${GRADLE_SDK_PROJECTION_ID%%:*}" != "$ONLINE_DEVICE" ] \
-    && [ "${GRADLE_MAVEN_PROJECTION_ID%%:*}" != "$ONLINE_DEVICE" ] \
     && [ "${FLUTTER_MAVEN_PROJECTION_ID%%:*}" != "$ONLINE_DEVICE" ] \
     || die 'Gradle JVM input projection is not guest-local storage'
 verify_android_sdk_root \
     "$GRADLE_SDK_PROJECTION_ROOT" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE"
-verify_gradle_maven_projection \
-    "$GRADLE_MAVEN_SOURCE" "$GRADLE_MAVEN_PROJECTION" \
-    "$GRADLE_MAVEN_SOURCE_ID" "$GRADLE_MAVEN_PROJECTION_ID"
 verify_flutter_maven_root "$FLUTTER_MAVEN_PROJECTION" repository
 
 BUILD_CONTAINER="$(vm_docker create \
@@ -422,7 +393,6 @@ BUILD_CONTAINER="$(vm_docker create \
     --mount "type=bind,source=$SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/online/android-sdk,readonly,bind-recursive=disabled" \
-    --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/cargo-vendor/rustls-platform-verifier-android-0.1.1/maven,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$FLUTTER_MAVEN_PROJECTION,target=/flutter-storage,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$CANDIDATE_ROOT,target=/android-candidate,readonly,bind-recursive=disabled" \
     --workdir /src \
@@ -448,9 +418,6 @@ vm_docker rm "$BUILD_CONTAINER" >/dev/null
 BUILD_CONTAINER=
 verify_android_sdk_root \
     "$GRADLE_SDK_PROJECTION_ROOT" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE"
-verify_gradle_maven_projection \
-    "$GRADLE_MAVEN_SOURCE" "$GRADLE_MAVEN_PROJECTION" \
-    "$GRADLE_MAVEN_SOURCE_ID" "$GRADLE_MAVEN_PROJECTION_ID" >/dev/null
 verify_flutter_maven_root "$FLUTTER_MAVEN_SOURCE" flat
 verify_flutter_maven_root "$FLUTTER_MAVEN_PROJECTION" repository
 [ "$(stat -c '%d:%i' -- "$FLUTTER_MAVEN_SOURCE")" = \

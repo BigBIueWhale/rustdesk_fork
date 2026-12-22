@@ -76,12 +76,22 @@ const PRIVACY_MODE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_VIEWER_FILE_WRITES: usize = 256;
 const MAX_PENDING_VIEWER_FILE_WRITE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2;
 const VIEWER_FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+const CLIPBOARD_RESPONSE_FAIL: i32 = 0x2;
 
 #[cfg(all(test, target_os = "linux", feature = "flutter"))]
 mod file_resume_tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod recording_status_tests;
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    feature = "flutter",
+    feature = "unix-file-copy-paste"
+))]
+mod hostile_host_tests;
 
 #[derive(Default)]
 struct VideoFrameReceiptTracker {
@@ -1761,27 +1771,10 @@ impl<T: InvokeUiSession> Remote<T> {
             } => {
                 self.handler.msgbox(&r#type, &title, &text, "");
             }
+            // Only names on this computer. The host has no use for them.
+            clipboard::ClipboardFile::Files { .. } => {}
             clip => {
-                let is_stopping_allowed = clip.is_stopping_allowed();
-                let server_file_transfer_enabled =
-                    *self.handler.server_file_transfer_enabled.read().unwrap();
-                let file_transfer_enabled =
-                    self.handler.lc.read().unwrap().enable_file_copy_paste.v;
-                let view_only = self.handler.lc.read().unwrap().view_only.v;
-                let stop = is_stopping_allowed
-                    && (view_only
-                        || !self.is_connected
-                        || !(server_file_transfer_enabled && file_transfer_enabled));
-                log::debug!(
-                        "Process clipboard message from system, stop: {}, is_stopping_allowed: {}, view_only: {}, server_file_transfer_enabled: {}, file_transfer_enabled: {}",
-                        stop, is_stopping_allowed, view_only, server_file_transfer_enabled, file_transfer_enabled
-                );
-                if stop {
-                    #[cfg(target_os = "windows")]
-                    {
-                        ContextSend::set_is_stopped();
-                    }
-                } else {
+                if self.is_connected && self.file_clipboard_open() {
                     #[cfg(target_os = "windows")]
                     if let Err(e) = ContextSend::make_sure_enabled() {
                         log::error!("failed to restart clipboard context: {}", e);
@@ -1790,8 +1783,84 @@ impl<T: InvokeUiSession> Remote<T> {
                     log::debug!("Send system clipboard message to remote");
                     let msg = crate::clipboard_file::clip_2_msg(clip);
                     allow_err!(peer.send(&msg).await);
+                    return;
+                }
+                log::debug!("The file clipboard is closed; dropping a local clipboard message");
+                match &clip {
+                    clipboard::ClipboardFile::FormatList { .. } => {
+                        clipboard::retire_file_announcement(self.client_conn_id);
+                    }
+                    // A paste on this computer is waiting for the host.
+                    clipboard::ClipboardFile::FormatDataRequest { .. } => {
+                        self.retire_file_clipboard();
+                        clipboard::forget_unsent_list_request(self.client_conn_id);
+                    }
+                    clipboard::ClipboardFile::FileContentsRequest { .. } => {
+                        self.retire_file_clipboard();
+                    }
+                    // The host is waiting for content it may no longer have.
+                    clipboard::ClipboardFile::FormatDataResponse { .. } => {
+                        let refusal = clipboard::ClipboardFile::FormatDataResponse {
+                            msg_flags: CLIPBOARD_RESPONSE_FAIL,
+                            format_data: Vec::new(),
+                        };
+                        allow_err!(peer.send(&crate::clipboard_file::clip_2_msg(refusal)).await);
+                    }
+                    clipboard::ClipboardFile::FileContentsResponse { stream_id, .. } => {
+                        let refusal = clipboard::ClipboardFile::FileContentsResponse {
+                            msg_flags: CLIPBOARD_RESPONSE_FAIL,
+                            stream_id: *stream_id,
+                            requested_data: Vec::new(),
+                        };
+                        allow_err!(peer.send(&crate::clipboard_file::clip_2_msg(refusal)).await);
+                    }
+                    _ => {}
                 }
             }
+        }
+    }
+
+    /// Whether files may cross this session's clipboard now, in either direction.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    fn file_clipboard_open(&self) -> bool {
+        #[cfg(feature = "unix-file-copy-paste")]
+        if !crate::is_support_file_copy_paste_num(self.handler.lc.read().unwrap().version) {
+            return false;
+        }
+        self.handler.is_file_clipboard_required()
+    }
+
+    /// Withdraws everything announced to or asked of the host. Opening the file clipboard again
+    /// starts from the next copy.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    fn retire_file_clipboard(&self) {
+        let _paste_waiting = clipboard::retire_file_exchange(self.client_conn_id);
+        #[cfg(target_os = "windows")]
+        if _paste_waiting {
+            ContextSend::set_is_stopped();
+        }
+    }
+
+    /// Follows a clipboard option change in the order the host sees it.
+    #[allow(unused_variables)]
+    fn apply_clipboard_options(&self, msg: &Message) {
+        let Some(message::Union::Misc(misc)) = msg.union.as_ref() else {
+            return;
+        };
+        let Some(misc::Union::Option(option)) = misc.union.as_ref() else {
+            return;
+        };
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        if option.enable_file_transfer.enum_value() == Ok(BoolOption::No) {
+            self.retire_file_clipboard();
+        }
+        #[cfg(all(feature = "flutter", not(target_os = "ios")))]
+        if option.disable_clipboard.enum_value() != Ok(BoolOption::NotSet) {
+            crate::flutter::update_text_clipboard_required();
+        }
+        #[cfg(all(feature = "flutter", feature = "unix-file-copy-paste"))]
+        if option.enable_file_transfer.enum_value() != Ok(BoolOption::NotSet) {
+            crate::flutter::update_file_clipboard_required();
         }
     }
 
@@ -2011,7 +2080,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     );
                 }
                 match peer.send(&msg).await {
-                    Ok(()) => self.record_pending_privacy_mode_request(&msg),
+                    Ok(()) => {
+                        self.apply_clipboard_options(&msg);
+                        self.record_pending_privacy_mode_request(&msg)
+                    }
                     Err(err) => {
                         log::error!("failed to send viewer command to peer: {err}");
                         return false;
@@ -2107,6 +2179,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
                         Ok(job) => {
+                            if let Err(err) =
+                                self.handler.check_transferred_files(job.files(), false)
+                            {
+                                self.handle_job_status(id, -1, Some(err.to_string()));
+                                return true;
+                            }
                             log::debug!(
                                 "New job {}, read {} to remote {}, {} files",
                                 id,
@@ -2180,6 +2258,12 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handle_job_status(id, -1, Some(err.to_string()));
                         }
                         Ok(mut job) => {
+                            if let Err(err) =
+                                self.handler.check_transferred_files(job.files(), false)
+                            {
+                                self.handle_job_status(id, -1, Some(err.to_string()));
+                                return true;
+                            }
                             log::debug!(
                                 "new read waiting job {}, read {} to remote {}, {} files",
                                 id,
@@ -3195,10 +3279,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Some(crate::client::ClientClipboardContext {
                                         cfg: self.handler.get_permission_config(),
                                         tx: self.sender.clone(),
-                                        #[cfg(feature = "unix-file-copy-paste")]
-                                        is_file_supported: crate::is_support_file_copy_paste(
-                                            &peer_version,
-                                        ),
                                     }),
                                 )
                             });
@@ -3266,9 +3346,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             .queue_peer_clipboard(writer, vec![cb]);
                     }
                     #[cfg(any(target_os = "android", target_os = "ios"))]
-                    if self.handler.is_default()
-                        && !self.handler.lc.read().unwrap().disable_clipboard.v
-                    {
+                    if self.handler.lc.read().unwrap().text_clipboard_allowed() {
                         #[cfg(target_os = "android")]
                         crate::clipboard::handle_msg_clipboard(cb);
                         #[cfg(target_os = "ios")]
@@ -3290,9 +3368,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             .queue_peer_clipboard(writer, _mcb.clipboards);
                     }
                     #[cfg(any(target_os = "android", target_os = "ios"))]
-                    if self.handler.is_default()
-                        && !self.handler.lc.read().unwrap().disable_clipboard.v
-                    {
+                    if self.handler.lc.read().unwrap().text_clipboard_allowed() {
                         #[cfg(target_os = "android")]
                         crate::clipboard::handle_msg_multi_clipboards(_mcb);
                         #[cfg(target_os = "ios")]
@@ -3311,6 +3387,14 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::FileResponse(fr)) => {
                     match fr.union {
                         Some(file_response::Union::EmptyDirs(res)) => {
+                            // An honest listing stops at the same limit.
+                            if res.empty_dirs.len() > fs::DEFAULT_FILE_TRANSFER_MAX_FILES {
+                                log::warn!(
+                                    "dropping a peer listing of {} empty directories",
+                                    res.empty_dirs.len()
+                                );
+                                return true;
+                            }
                             self.handler.update_empty_dirs(res);
                         }
                         Some(file_response::Union::Dir(fd)) => {
@@ -3337,7 +3421,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             let mut set_files_err = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
                                 log::info!("job set_files: {:?}", entries);
-                                if let Err(err) = job.set_files(entries) {
+                                if let Err(err) = self
+                                    .handler
+                                    .check_transferred_files(&entries, true)
+                                    .and_then(|()| job.set_files(entries))
+                                {
                                     set_files_err = Some(err.to_string());
                                 } else {
                                     job.set_finished_size_on_resume();
@@ -3350,9 +3438,16 @@ impl<T: InvokeUiSession> Remote<T> {
                                     );
                                 }
                             } else if let Some(job) = self.remove_jobs.get_mut(&fd.id) {
-                                // Intentionally keep raw entries here:
-                                // - remote remove flow executes deletions on peer side;
-                                // - local remove flow is populated from local get_recursive_files().
+                                if !job.is_remote {
+                                    // This computer listed the files of a local deletion itself. A
+                                    // peer must not choose what is deleted here.
+                                    log::warn!(
+                                        "dropping a peer listing for local delete job {}",
+                                        fd.id
+                                    );
+                                    return true;
+                                }
+                                // The peer performs these deletions, so its names stay as sent.
                                 job.files = entries;
                                 self.handler
                                     .update_folder_files(fd.id, &job.files, fd.path, false, false);
@@ -3699,6 +3794,13 @@ impl<T: InvokeUiSession> Remote<T> {
                         match p.permission.enum_value() {
                             Ok(Permission::Keyboard) => {
                                 *self.handler.server_keyboard_enabled.write().unwrap() = p.enabled;
+                                #[cfg(any(
+                                    target_os = "windows",
+                                    feature = "unix-file-copy-paste"
+                                ))]
+                                if !p.enabled {
+                                    self.retire_file_clipboard();
+                                }
                                 #[cfg(feature = "flutter")]
                                 #[cfg(not(target_os = "ios"))]
                                 crate::flutter::update_text_clipboard_required();
@@ -3719,6 +3821,13 @@ impl<T: InvokeUiSession> Remote<T> {
                             Ok(Permission::File) => {
                                 *self.handler.server_file_transfer_enabled.write().unwrap() =
                                     p.enabled;
+                                #[cfg(any(
+                                    target_os = "windows",
+                                    feature = "unix-file-copy-paste"
+                                ))]
+                                if !p.enabled {
+                                    self.retire_file_clipboard();
+                                }
                                 if !p.enabled && self.handler.is_file_transfer() {
                                     return true;
                                 }
@@ -4332,79 +4441,90 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_cliprdr_msg(
         &mut self,
         clip: hbb_common::message_proto::Cliprdr,
-        _peer: &mut Stream,
+        peer: &mut Stream,
     ) {
         log::debug!("handling cliprdr msg from server peer");
-        #[cfg(feature = "flutter")]
-        if let Some(hbb_common::message_proto::cliprdr::Union::FormatList(_)) = &clip.union {
-            if self.client_conn_id
-                != clipboard::current_cliprdr_viewer_id(&crate::flutter::get_cur_peer_id())
-                    .unwrap_or(0)
-            {
-                return;
-            }
-        }
-
         let Some(clip) = crate::clipboard_file::msg_2_clip(clip) else {
             log::warn!("failed to decode cliprdr msg from server peer");
             return;
         };
 
-        let is_stopping_allowed = clip.is_beginning_message();
-        let file_transfer_enabled = self.handler.is_file_clipboard_required();
-        let stop = is_stopping_allowed && !file_transfer_enabled;
-        log::debug!(
-                "Process clipboard message from server peer, stop: {}, is_stopping_allowed: {}, file_transfer_enabled: {}",
-                stop, is_stopping_allowed, file_transfer_enabled);
-        if !stop {
-            #[cfg(any(
-                target_os = "windows",
-                all(target_os = "macos", feature = "unix-file-copy-paste")
-            ))]
-            if let Err(e) = ContextSend::make_sure_enabled() {
-                log::error!("failed to restart clipboard context: {}", e);
-            };
-            #[cfg(target_os = "windows")]
-            {
-                let _ = ContextSend::proc(|context| -> ResultType<()> {
+        // Every message is subject to the live session: the kinds that answer or read are as
+        // powerful as the ones that begin an exchange.
+        if !self.is_connected || !self.file_clipboard_open() {
+            log::debug!("The file clipboard is closed; refusing a peer clipboard message");
+            // An answer still spends its request, or it would later be expected of another one. The
+            // paste that asked is stopped first, because the option message may not be handled yet.
+            if matches!(
+                clip,
+                clipboard::ClipboardFile::FormatDataResponse { .. }
+                    | clipboard::ClipboardFile::FileContentsResponse { .. }
+            ) {
+                self.retire_file_clipboard();
+                let _ = clipboard::admit_peer_message(self.client_conn_id, &clip);
+            }
+            if self.handler.is_default() {
+                if let Some(refusal) = crate::clipboard_file::refusal_msg(&clip) {
+                    allow_err!(peer.send(&refusal).await);
+                }
+            }
+            return;
+        }
+        #[cfg(feature = "flutter")]
+        if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
+            && clipboard::current_cliprdr_viewer_id(&crate::flutter::get_cur_peer_id())
+                != Some(self.client_conn_id)
+        {
+            return;
+        }
+
+        #[cfg(any(
+            target_os = "windows",
+            all(target_os = "macos", feature = "unix-file-copy-paste")
+        ))]
+        if let Err(e) = ContextSend::make_sure_enabled() {
+            log::error!("failed to restart clipboard context: {}", e);
+        };
+        #[cfg(target_os = "windows")]
+        {
+            let _ = ContextSend::proc(|context| -> ResultType<()> {
+                context
+                    .server_clip_file(self.client_conn_id, clip)
+                    .map_err(|e| e.into())
+            });
+        }
+        #[cfg(feature = "unix-file-copy-paste")]
+        {
+            let mut out_msgs = vec![];
+
+            #[cfg(target_os = "macos")]
+            if clipboard::platform::unix::macos::should_handle_msg(&clip) {
+                if let Err(e) = ContextSend::proc(|context| -> ResultType<()> {
                     context
                         .server_clip_file(self.client_conn_id, clip)
                         .map_err(|e| e.into())
-                });
+                }) {
+                    log::error!("failed to handle cliprdr msg: {}", e);
+                }
+            } else {
+                out_msgs = unix_file_clip::serve_clip_messages(
+                    ClipboardSide::Client,
+                    clip,
+                    self.client_conn_id,
+                );
             }
-            #[cfg(feature = "unix-file-copy-paste")]
-            if crate::is_support_file_copy_paste_num(self.handler.lc.read().unwrap().version) {
-                let mut out_msgs = vec![];
 
-                #[cfg(target_os = "macos")]
-                if clipboard::platform::unix::macos::should_handle_msg(&clip) {
-                    if let Err(e) = ContextSend::proc(|context| -> ResultType<()> {
-                        context
-                            .server_clip_file(self.client_conn_id, clip)
-                            .map_err(|e| e.into())
-                    }) {
-                        log::error!("failed to handle cliprdr msg: {}", e);
-                    }
-                } else {
-                    out_msgs = unix_file_clip::serve_clip_messages(
-                        ClipboardSide::Client,
-                        clip,
-                        self.client_conn_id,
-                    );
-                }
+            #[cfg(not(target_os = "macos"))]
+            {
+                out_msgs = unix_file_clip::serve_clip_messages(
+                    ClipboardSide::Client,
+                    clip,
+                    self.client_conn_id,
+                );
+            }
 
-                #[cfg(not(target_os = "macos"))]
-                {
-                    out_msgs = unix_file_clip::serve_clip_messages(
-                        ClipboardSide::Client,
-                        clip,
-                        self.client_conn_id,
-                    );
-                }
-
-                for msg in out_msgs.into_iter() {
-                    allow_err!(_peer.send(&msg).await);
-                }
+            for msg in out_msgs.into_iter() {
+                allow_err!(peer.send(&msg).await);
             }
         }
     }

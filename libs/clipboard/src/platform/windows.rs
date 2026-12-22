@@ -6,6 +6,9 @@
 #![allow(deref_nullptr)]
 
 use crate::{
+    admit_peer_message,
+    exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
+    paste_names::check_descriptor_names,
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE,
@@ -381,9 +384,6 @@ pub type pcCliprdrTempDirectory = ::std::option::Option<
 pub type pcNotifyClipboardMsg = ::std::option::Option<
     unsafe extern "C" fn(connID: UINT32, msg: *const NOTIFICATION_MESSAGE) -> UINT,
 >;
-pub type pcHandleClipboardFiles = ::std::option::Option<
-    unsafe extern "C" fn(connID: UINT32, nFiles: size_t, fileNames: *mut *mut WCHAR) -> UINT,
->;
 pub type pcCliprdrClientFormatList = ::std::option::Option<
     unsafe extern "C" fn(
         context: *mut CliprdrClientContext,
@@ -495,7 +495,6 @@ pub struct _cliprdr_client_context {
     pub MonitorReady: pcCliprdrMonitorReady,
     pub TempDirectory: pcCliprdrTempDirectory,
     pub NotifyClipboardMsg: pcNotifyClipboardMsg,
-    pub HandleClipboardFiles: pcHandleClipboardFiles,
     pub ClientFormatList: pcCliprdrClientFormatList,
     pub ServerFormatList: pcCliprdrServerFormatList,
     pub ClientFormatListResponse: pcCliprdrClientFormatListResponse,
@@ -521,6 +520,7 @@ extern "C" {
     pub(crate) fn init_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn uninit_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
+    pub(crate) fn release_cliprdr_files(context: *mut CliprdrClientContext, connID: UINT32);
 }
 
 unsafe impl Send for CliprdrClientContext {}
@@ -533,7 +533,6 @@ impl CliprdrClientContext {
         enable_others: bool,
         response_wait_timeout_secs: u32,
         notify_callback: pcNotifyClipboardMsg,
-        handle_clipboard_files: pcHandleClipboardFiles,
         client_format_list: pcCliprdrClientFormatList,
         client_format_list_response: pcCliprdrClientFormatListResponse,
         client_format_data_request: pcCliprdrClientFormatDataRequest,
@@ -552,7 +551,6 @@ impl CliprdrClientContext {
             MonitorReady: None,
             TempDirectory: None,
             NotifyClipboardMsg: notify_callback,
-            HandleClipboardFiles: handle_clipboard_files,
             ClientFormatList: client_format_list,
             ServerFormatList: None,
             ClientFormatListResponse: client_format_list_response,
@@ -611,6 +609,10 @@ impl CliprdrServiceContext for CliprdrClientContext {
     }
 
     fn cancel(&mut self) {}
+
+    fn release_files(&mut self, conn_id: i32) {
+        unsafe { release_cliprdr_files(self, conn_id as u32) }
+    }
 }
 
 fn ret_to_result(ret: u32) -> Result<(), CliprdrError> {
@@ -628,11 +630,39 @@ pub fn empty_clipboard(context: &mut CliprdrClientContext, conn_id: i32) -> bool
     unsafe { TRUE == empty_cliprdr(context, conn_id as u32) }
 }
 
+/// `CB_RESPONSE_FAIL`, which ends the wait of a peer whose request is refused.
+const RESPONSE_FAIL: i32 = 2;
+
+fn refusal(msg: &ClipboardFile) -> Option<ClipboardFile> {
+    match msg {
+        ClipboardFile::FormatDataRequest { .. } => Some(ClipboardFile::FormatDataResponse {
+            msg_flags: RESPONSE_FAIL,
+            format_data: Vec::new(),
+        }),
+        ClipboardFile::FileContentsRequest { stream_id, .. } => {
+            Some(ClipboardFile::FileContentsResponse {
+                msg_flags: RESPONSE_FAIL,
+                stream_id: *stream_id,
+                requested_data: Vec::new(),
+            })
+        }
+        _ => None,
+    }
+}
+
 pub fn server_clip_file(
     context: &mut CliprdrClientContext,
     conn_id: i32,
     msg: ClipboardFile,
 ) -> u32 {
+    if let Err(error) = admit_peer_message(conn_id, &msg) {
+        log::debug!("refused a clipboard file message from conn {conn_id}: {error}");
+        if let Some(refusal) = refusal(&msg) {
+            allow_err!(send_data(conn_id, refusal));
+        }
+        // Handled: the message had no effect, and late answers are ordinary on a slow connection.
+        return CHANNEL_RC_OK;
+    }
     let mut ret = 0;
     match msg {
         ClipboardFile::NotifyCallback { .. } => {
@@ -653,6 +683,17 @@ pub fn server_clip_file(
                 conn_id,
                 &format_list
             );
+            if descriptor_format_id(&format_list).is_none() {
+                log::debug!("ignored a clipboard format list without files from conn {conn_id}");
+                return CHANNEL_RC_OK;
+            }
+            // Registered format names are never freed, so a peer may only name the two file formats.
+            let format_list = format_list
+                .into_iter()
+                .filter(|(_, name)| {
+                    name == FILE_GROUP_DESCRIPTOR_FORMAT || name == FILE_CONTENTS_FORMAT
+                })
+                .collect();
             send_data_exclude(conn_id as _, ClipboardFile::TryEmpty);
             ret = server_format_list(context, conn_id, format_list);
             log::debug!(
@@ -682,12 +723,35 @@ pub fn server_clip_file(
                 requested_format_id,
                 ret
             );
+            // The peer has its answer, including when the files could not be read.
+            ret = CHANNEL_RC_OK;
         }
         ClipboardFile::FormatDataResponse {
             msg_flags,
             format_data,
         } => {
             log::debug!("server_format_data_response called");
+            let checked = if msg_flags == RESPONSE_FAIL {
+                Ok(())
+            } else {
+                check_descriptor_names(&format_data)
+            };
+            let (msg_flags, format_data) = match checked {
+                Ok(()) => (msg_flags, format_data),
+                Err(reason) => {
+                    log::warn!("refused a clipboard file list from conn {conn_id}: {reason}");
+                    allow_err!(send_data(
+                        conn_id,
+                        ClipboardFile::NotifyCallback {
+                            r#type: "custom-error-nocancel-nook-hasclose".to_owned(),
+                            title: "Clipboard".to_owned(),
+                            text: format!("These files cannot be pasted here: {reason}"),
+                        }
+                    ));
+                    // The paste is still waiting, so end it instead of leaving it to time out.
+                    (RESPONSE_FAIL, Vec::new())
+                }
+            };
             ret = server_format_data_response(context, conn_id, msg_flags, format_data);
             log::debug!(
                 "server_format_data_response called, conn_id {}, msg_flags: {}, return {}",
@@ -730,6 +794,8 @@ pub fn server_clip_file(
                 clip_data_id,
                 ret
             );
+            // The peer has its answer, including when the files could not be read.
+            ret = CHANNEL_RC_OK;
         }
         ClipboardFile::FileContentsResponse {
             msg_flags,
@@ -972,7 +1038,6 @@ pub fn create_cliprdr_context(
         enable_others,
         response_wait_timeout_secs,
         Some(notify_callback),
-        Some(handle_clipboard_files),
         Some(client_format_list),
         Some(client_format_list_response),
         Some(client_format_data_request),
@@ -1020,61 +1085,6 @@ extern "C" fn notify_callback(conn_id: UINT32, msg: *const NOTIFICATION_MESSAGE)
                 return ERR_CODE_INVALID_PARAMETER;
             }
         }
-    };
-    // no need to handle result here
-    allow_err!(send_data(conn_id as _, data));
-
-    0
-}
-
-extern "C" fn handle_clipboard_files(
-    conn_id: UINT32,
-    n_files: size_t,
-    file_names: *mut *mut WCHAR,
-) -> UINT {
-    if n_files == 0 {
-        return 0;
-    }
-
-    let data = unsafe {
-        let mut files = Vec::new();
-        use std::ffi::OsString;
-        use std::os::windows::ffi::OsStringExt;
-        for i in 0..n_files {
-            let file_name_ptr = *file_names.offset(i as isize);
-            if !file_name_ptr.is_null() {
-                let mut len = 0;
-                while *file_name_ptr.offset(len) != 0 {
-                    len += 1;
-                }
-                let slice = std::slice::from_raw_parts(file_name_ptr, len as usize);
-                let os_string = OsString::from_wide(slice);
-                match os_string.to_str() {
-                    Some(n) => match std::fs::metadata(n) {
-                        Ok(meta) => {
-                            if meta.is_file() {
-                                files.push((n.to_owned(), meta.len()));
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!(
-                                "handle_clipboard_files: Failed to get metadata for file '{}': {}",
-                                n,
-                                e
-                            );
-                        }
-                    },
-                    None => {
-                        log::warn!("handle_clipboard_files: Failed to convert file name to UTF-8");
-                    }
-                };
-            }
-        }
-        if files.is_empty() {
-            return 0;
-        }
-
-        ClipboardFile::Files { files }
     };
     // no need to handle result here
     allow_err!(send_data(conn_id as _, data));

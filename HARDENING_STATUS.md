@@ -16992,13 +16992,14 @@ sandbox implementation and checker-repair history remain in Git.
   session for about 30 seconds, and the host ends a session whose peer is silent for 30 seconds (`expiry_reason` in
   `connection.rs`). OPEN: that read must leave the network loop.
 
-  At `ffb5f746` 33 tests of `libs/arboard` pass in the verifier VM, with the Wayland module compiled in. They cover
+  At `ac3e0d389` 34 tests of `libs/arboard` pass in the verifier VM, with the Wayland module compiled in. They cover
   the budget, the conversions, a PNG with a large colour profile, hostile X11 owners in simulated time, and Unix
-  sockets in place of the Wayland pipe. Three reads go through the real X11 client library to a small server
-  written for the test: only the items that a hostile owner spoils are lost, and nothing is read from a clipboard
-  that is ours or whose owner does not answer for the mark. The main crate compiles, and 54 clipboard and `common`
-  tests pass. That build had no `flutter` feature, so the bridge and the code behind it were not compiled. Next:
-  `--windows-rust-check` and `--apple-conform` on this code, then a copy between two programs on a real desktop.
+  sockets in place of the Wayland pipe. Reads also go through the real X11 client library to a small server written
+  for the tests, with owners that refuse like SDL2, answer every request with the same text, list their formats
+  under another type, answer late or change during the read. The main crate compiles, and 55 clipboard and
+  `common` tests pass. The Flutter bridge generator succeeds on the same commit; the code behind the `flutter`
+  feature was not compiled. Next: `--windows-rust-check` and `--apple-conform` on this code, then a copy between
+  two programs on a real desktop.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by

@@ -9687,23 +9687,13 @@ else
   echo "  ok  R-SV1 hbbs_http/downloader.rs module file absent"
 fi
 ra6_clean 'hbbs_http::downloader|mod downloader|fn do_download' 'R-SV1 downloader call-path/module/worker' || rc=1
-# R-SV1 / R-D6 / §18: peer-avatar remote-image egress is CLOSED. A CPace-authenticated peer's
-# LoginRequest.avatar (src/server/connection.rs -> CM Client) is rendered by buildAvatarWidget; its
-# former http(s) branch issued an unconditioned remote GET (Flutter NetworkImage) to a peer-NAMED
-# host — a first-party, attacker-influenceable outbound fetch at odds with "dial nobody / defensible
-# with no firewall" (deanonymization / SSRF-lite). The network branch is removed; only inline
-# `data:image/` (base64, no egress) renders. NetworkImage is the sole such sink, so we gate it to zero
-# across the whole flutter UI (not just common.dart) — any reintroduction anywhere is an egress vector.
+# R-SV1 / R-D6 / §18: Flutter's NetworkImage fetches a picture from whatever host its URL names. Nothing in
+# the UI needs that, and with a peer's string it would dial out for the peer.
 if grep -RIn 'NetworkImage' flutter/lib --include='*.dart' >/dev/null 2>&1; then
-  echo "  FAIL R-SV1: NetworkImage (peer-avatar / remote-image egress) present in flutter/lib:"
+  echo "  FAIL R-SV1: NetworkImage (remote-image egress) present in flutter/lib:"
   grep -RIn 'NetworkImage' flutter/lib --include='*.dart' | sed 's/^/      /'; rc=1
 else
-  echo "  ok  R-SV1 no NetworkImage egress in flutter UI (peer avatar renders inline data: only)"
-fi
-if grep -q "startsWith('data:image/')" flutter/lib/common.dart && grep -q 'Widget? buildAvatarWidget' flutter/lib/common.dart; then
-  echo "  ok  R-SV1 buildAvatarWidget still renders inline data:image/ avatars (not silently deleted)"
-else
-  echo "  FAIL R-SV1: buildAvatarWidget/data:image inline handling missing (unexpected regression)"; rc=1
+  echo "  ok  R-SV1 no NetworkImage egress in flutter UI"
 fi
 # R-SV1 / R-D6 / §18: peer-fed msgbox text must NOT be auto-linkified into a tappable launchUrl.
 # A peer's MessageBox.text / LoginResponse.error reaches createDialogContent (common.dart); its former
@@ -11409,7 +11399,6 @@ if git grep -nE 'DeployResult|deploy_device|main_deploy_device|mainDeployDevice|
 fi
 grep -qF 'LocalConfig::get_option("user_info")' src/client.rs && r_sv6a="$r_sv6a stale-user-info-consumer-present"
 grep -Eq 'no_register_device|OPTION_REGISTER_DEVICE|OPTION_ALLOW_HTTPS_21114' libs/hbb_common/src/config.rs && r_sv6a="$r_sv6a account-config-key-present"
-grep -qF 'let avatar = get_builtin_option(keys::OPTION_AVATAR).trim().to_owned();' src/client.rs || r_sv6a="$r_sv6a local-avatar-source-not-exact"
 r_sv6a_status_options=$(awk '/^pub enum MainStatusOptionKey \{/{capture=1} capture{print} capture && /^pub struct MainStatusOption \{/{exit}' src/ipc.rs)
 if grep -qE 'ApiServer|OPTION_API_SERVER' <<<"$r_sv6a_status_options"; then
   r_sv6a="$r_sv6a api-server-main-status-contract-present"

@@ -8857,7 +8857,6 @@ impl Connection {
             conn_type: cm_conn_type,
             peer_id,
             name,
-            avatar: self.lr.avatar.clone(),
             authorized,
             connected_at: self.connected_at,
             keyboard: self.keyboard,

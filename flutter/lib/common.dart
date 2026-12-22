@@ -1236,7 +1236,7 @@ Widget createDialogContent(String text) {
   // malicious peer (e.g. a server this box connects to as a viewer) could embed
   // `http://attacker/leak` in the text and a single operator tap would make this
   // sovereign box open an outbound GET to an attacker-NAMED host (deanonymization /
-  // phishing / drive-by) — the SAME egress class as the avatar bug, and a bypass of the
+  // phishing / drive-by), and a bypass of the
   // HELPER_URL allowlist that already blanks MessageBox.link for exactly this reason.
   // Render plain, selectable text only: a URL stays visible and copyable, but is never
   // one-tap navigable. Do NOT re-add a linkifier / TapGestureRecognizer -> launchUrl here.
@@ -3988,48 +3988,4 @@ String mouseButtonsToPeer(int buttons) {
     default:
       return '';
   }
-}
-
-/// Build an avatar widget from an avatar URL or data URI string.
-/// Returns [fallback] if avatar is empty or cannot be decoded.
-/// [borderRadius] defaults to [size]/2 (circle).
-Widget? buildAvatarWidget({
-  required String avatar,
-  required double size,
-  double? borderRadius,
-  Widget? fallback,
-}) {
-  final trimmed = avatar.trim();
-  if (trimmed.isEmpty) return fallback;
-
-  ImageProvider? imageProvider;
-  if (trimmed.startsWith('data:image/')) {
-    final comma = trimmed.indexOf(',');
-    if (comma > 0) {
-      try {
-        imageProvider = MemoryImage(base64Decode(trimmed.substring(comma + 1)));
-      } catch (_) {}
-    }
-  }
-  // Sovereignty (R-SV1 "dial nobody" / R-D6): a client avatar string is
-  // attacker-controlled (peer LoginRequest.avatar -> connection.rs -> CM Client).
-  // Render ONLY an inline `data:image/` (base64, no egress). We deliberately do
-  // NOT fetch remote http(s) avatars: a remote-image fetch here would let an
-  // authenticated peer make this sovereign box issue an outbound GET to an
-  // attacker-named host (deanonymization / SSRF-lite). Do NOT re-add a network
-  // branch — non-inline avatars fall through to [fallback].
-
-  if (imageProvider == null) return fallback;
-
-  final radius = borderRadius ?? size / 2;
-  return ClipRRect(
-    borderRadius: BorderRadius.circular(radius),
-    child: Image(
-      image: imageProvider,
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      errorBuilder: (_, __, ___) => fallback ?? SizedBox.shrink(),
-    ),
-  );
 }

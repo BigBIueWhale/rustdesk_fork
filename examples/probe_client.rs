@@ -2842,7 +2842,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hbb_common::message_proto::PeerInfo;
+    use hbb_common::{message_proto::PeerInfo, tokio};
     use std::io::Cursor;
 
     #[cfg(unix)]

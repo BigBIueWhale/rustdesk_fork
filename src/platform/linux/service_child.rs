@@ -171,8 +171,14 @@ impl ServiceChild {
         locked(&self.process).id()
     }
 
+    /// Another process can have a copy of what a child had that was taken over. So whatever ends the
+    /// child, nothing goes that way any more.
     pub(super) fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
-        locked(&self.process).try_wait()
+        let status = locked(&self.process).try_wait()?;
+        if status.is_some() {
+            self.connections.close();
+        }
+        Ok(status)
     }
 
     pub(super) fn signal(&self, signal: libc::c_int) -> io::Result<()> {
@@ -224,6 +230,7 @@ impl ServiceChild {
         let Err(err) = self.update(door, stored_state) else {
             return Ok(());
         };
+        self.connections.close();
         // After this signal, the child never runs its own code again.
         self.signal(libc::SIGKILL)
             .map_err(|kill| anyhow!("The server child may still use the former state: {kill}"))?;
@@ -418,6 +425,25 @@ mod tests {
         update_service_child(|| Ok(state("", false))).unwrap();
         assert!(began.elapsed() < ANSWER_LIMIT + Duration::from_secs(1));
         assert!(exits(&child));
+    }
+
+    #[test]
+    fn a_copy_of_what_the_child_had_gets_no_connection_after_its_end() {
+        let _one = locked(&ONE_AT_A_TIME);
+        const LEAVES_A_COPY: &str = "exec 3<&0; sleep 20 & exec sleep 20";
+        // After a change of the password that it does not take.
+        let child = launch(LEAVES_A_COPY);
+        assert!(child.connections.ask().is_ok());
+        update_service_child(|| Ok(state("", false))).unwrap();
+        assert!(child.connections.ask().is_err());
+        // After any other end, as soon as root has seen it.
+        let child = launch(LEAVES_A_COPY);
+        std::thread::sleep(Duration::from_millis(200));
+        child.signal(libc::SIGKILL).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(child.connections.ask().is_ok(), "nobody has a copy");
+        assert!(exits(&child));
+        assert!(child.connections.ask().is_err());
     }
 
     #[test]

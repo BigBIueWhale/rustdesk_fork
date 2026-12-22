@@ -12365,11 +12365,11 @@ cannot be built until those archives are pinned and staged.
 The old Windows ISO and Build Tools layout were captured by hand, and both are gone. Their pins now name
 files that anyone can fetch again (2026-12-22): the Windows 11 Enterprise Evaluation 26H2 ISO, whose SHA-256
 Microsoft publishes, and a Build Tools 17.14.47 layout made from 647 listed files. `online-fetch.sh
---windows-golden-inputs` acquires them with `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+--windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
 library for a type check of the Windows code on Linux. A research download outside the acquisition VM
 matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects the old media:
-a product key for Windows 11 Pro, recommended components that the layout omits, and a vcpkg bootstrap that
-downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
+`win11.iso` in `online/inputs`, a product key for Windows 11 Pro, recommended components that the layout omits,
+and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
 
 *Origin of the Build Tools files, checked 2026-12-22.* `authenticate-windows-vs-layout.py` accepted 645 of the 647
 files. Microsoft's roots were compared with the certificate store on the Windows medium, not taken from the host that
@@ -12386,44 +12386,27 @@ served the files. The tool refused all 12 altered files that it was given, and g
 - Not proven: the catalog and the channel manifest. The catalog says which of these files setup runs and how, so
   a false one could still misuse genuine files. Revocation was not checked.
 
-*Licence of the evaluation copy, read 2026-12-22* (`license.rtf` in `install.wim`, "Last updated April 2024").
-OPEN, a person has to decide before the image is built:
-
-- Section 5: "You are authorized to use this software only if you are properly licensed and the software has been
-  properly activated with a genuine product key or by other authorized method." Our guest has no network, so the
-  copy would never be activated. This concerns compile checks and tests too.
-- Section 14.d: no use "for commercial, non-profit, or revenue-generating activities"; for evaluation, "you may not
-  sell the software, use it in a live operating environment, or use it after the evaluation period".
-- Section 2.d(iv): one instance on one device, physical or virtual.
-
-Until then the plan stays: compile checks and tests only, no release build in this image, and its clock and
-activation are never touched. A licensed Windows would settle all three points.
-
-OPEN: how long a golden image stays usable. Microsoft says that the copy shuts down every hour when it is not
-activated or its 90 days are over, and our guest has no network to activate it. So 90 days after its installation
-is the upper limit, and the hourly shutdown may start much earlier or at once. Therefore:
-
-- The first installation records the licence state, the remaining grace period and the time of the first forced
-  shutdown. Every later run reads the first two when it starts and refuses if the rest is shorter than its stage.
-- Every stage in this guest gets at most 40 minutes and saves its result. `build-windows-vm.sh` allows one build
-  two hours, so it does not fit this image as it is.
-- The image is made again from its pinned inputs when it runs out.
+**No golden image from the evaluation copy — DECIDED 2026-12-22**, not even for compile checks and tests. Its licence
+(`license.rtf` in `install.wim`, section 5) allows use only when "the software has been properly activated", and our
+guest has no network to activate it. No build uses its pins or its request `--windows-evaluation-media`; the medium
+goes to `online/candidates`, outside the digest of all inputs. OPEN: which Windows can lawfully be used instead.
 
 The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
 is implemented, and `requirements.html` §12.2 still describes libvirt.
 
-**Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks the Rust code
-of the Windows library, setup and privacy cover in the Linux verifier VM. `scripts/README.md` lists what it
+**Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks, in the Linux
+verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select. `scripts/README.md` lists what it
 cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
 `clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
 build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
 
-- That correction also changes `--apple-conform`: for macOS, `scrap` now compiles its Quartz code instead of X11,
-  which no run has checked.
+- `--apple-conform` is the only existing mode that this correction changes: for macOS, `scrap` now selects its Quartz
+  code instead of X11. OPEN: no run has checked it. The mode stops at the first missing Apple header, so even a
+  passing run may not have reached that code.
 - `build.rs` still compiles `macos.mm` only on a Mac.
 
-**Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB, and the
-golden inputs add 10 GB to a root disk that must keep 30 GB free.
+**Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB
+on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows medium about 8 GB.
 
 - *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
   the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space

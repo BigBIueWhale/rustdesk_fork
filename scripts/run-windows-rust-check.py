@@ -5,7 +5,8 @@ Usage, only inside the focused-test container of the verifier VM:
     run-windows-rust-check.py
 
 `cargo check` for x86_64-pc-windows-msvc compiles no machine code and links nothing, so it needs neither
-Windows nor Microsoft's compiler. The check covers names, types, borrows, `cfg` branches and features.
+Windows nor Microsoft's compiler. It covers names, types and borrows in the code that the features of each step
+and this target select. Code behind another `cfg` is not reported.
 Some build scripts want native parts, and get them as follows:
 
 - Headers for bindgen (libvpx, libyuv, opus): the real headers of the pinned native libraries, parsed for

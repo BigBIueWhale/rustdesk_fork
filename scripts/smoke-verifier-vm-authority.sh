@@ -1071,7 +1071,7 @@ case "$#:${1:-}" in
         printf 'PAKE secret encoding allocations: %s --pake-allocation-tests\n' "${0##*/}" >&2
         printf 'Production translation and locale selection: %s --language-selection-tests\n' "${0##*/}" >&2
         printf 'Windows pointer arithmetic (Linux component): %s --windows-pointer-tests\n' "${0##*/}" >&2
-        printf 'Type check of all Rust code of the Windows release, on Linux: %s --windows-rust-check\n' "${0##*/}" >&2
+        printf 'Type check, on Linux, of the Rust code that the features and target of the Windows release select: %s --windows-rust-check\n' "${0##*/}" >&2
         printf 'Focused whiteboard presentation state tests: %s --android-rust-lifecycle-tests --whiteboard-presentation\n' "${0##*/}" >&2
         printf 'Focused whiteboard client state tests: %s --android-rust-lifecycle-tests --whiteboard-client\n' "${0##*/}" >&2
         printf 'Native Linux whiteboard display ownership: %s --android-rust-lifecycle-tests --whiteboard-display-lifetime\n' "${0##*/}" >&2

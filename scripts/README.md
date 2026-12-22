@@ -161,9 +161,9 @@ root. Tests that need more have their own modes.
 bash scripts/smoke-verifier-vm-authority.sh --windows-rust-check
 ```
 
-checks all Rust code of the Windows release with `cargo check` for `x86_64-pc-windows-msvc`: the library with
-the `flutter` feature and the generated bridge, the setup program and the privacy cover. If they pass, it also
-checks the tests and probes that `build-windows.ps1` compiles. It uses the release profile where the Windows
+runs `cargo check` for `x86_64-pc-windows-msvc` on the library with the `flutter` feature and the generated bridge,
+on the setup program and on the privacy cover. If they pass, it also checks the tests and probes that
+`build-windows.ps1` compiles. It sees the code that these features and this target select. It uses the release profile where the Windows
 build does, and one cargo call per package, so that a missing feature shows. It needs the input that
 `online-fetch.sh --windows-check-inputs` acquires, and 13 GiB of available RAM (a 6 GiB guest). The checks may take
 25 minutes and the VM 40; these limits are estimates until a run has been measured.
@@ -171,7 +171,8 @@ build does, and one cargo call per package, so that a missing feature shows. It 
 The run fails if a step fails, or if the compiler did not read the Windows source files that
 [run-windows-rust-check.py](./run-windows-rust-check.py) names for it. On failure it ends with one
 `WINDOWS_CHECK_ERROR` line per compiler error. On success it lists every native source that was not compiled
-(`WINDOWS_CHECK_NOT_COMPILED`) and every Rust file that was not read (`WINDOWS_CHECK_NOT_READ`).
+(`WINDOWS_CHECK_NOT_COMPILED`) and every Rust file that was not read (`WINDOWS_CHECK_NOT_READ`). Files outside that
+list may stay unread without failing the run, and code behind an inactive `cfg` in a file that was read is not reported.
 
 It is not a Windows build. It cannot see:
 
@@ -208,8 +209,9 @@ and, for the verifier launcher, an empty marker of the same name in
 
 ### Interrupted downloads
 
-A download that is interrupted starts again from the beginning, also the 8 GB Windows medium. What it had written
-stays in a private directory `online/inputs/.rustdesk-*.XXXXXXXXXX`, and the next run of the same request removes it.
+A download that is interrupted starts again from the beginning. What it had written stays in a private directory
+`.rustdesk-*.XXXXXXXXXX` in `online/inputs`, or in the directory of its candidate below `online/candidates`, and the next
+run of the same request removes it.
 That run refuses instead if the pins or `online-fixed-archive-output.py` have changed in the meantime, because it
 cannot judge a directory that another version left. Then remove the directory by hand, from the main checkout and
 with no run active or queued:
@@ -221,7 +223,7 @@ python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$PWD
 ```
 
 Nothing is lost but the download. A finished file leaves that directory in one step, and the next run checks
-every file in `online/inputs` against its pin.
+every file that is in place against its pin.
 
 ## Inputs and run order
 

@@ -211,6 +211,8 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "rust-std-1.75-x86_64-linux-android.tar.xz",
                 "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz",
                 "vs-buildtools.layout.tar",
+                "win/vcpkg.exe",
+                "win11.iso",
             )
         ):
             fail("the one-entry fixed-archive manifest has a noncanonical destination")
@@ -225,11 +227,10 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
             "x86_64-34_r04.zip",
         )
         next_flutter = ("flutter-3.47.9.tar.xz", "flutter-windows-3.47.9.zip")
-        windows_golden = ("win/vcpkg.exe", "win11.iso")
-        if names not in (dart_audit, android_emulator, next_flutter, windows_golden):
+        if names not in (dart_audit, android_emulator, next_flutter):
             fail(
                 "the two-entry manifest is not the exact Dart-audit, Android-emulator "
-                "runtime, Flutter SDK or golden Windows image source"
+                "runtime or Flutter SDK source"
             )
         return
     if len(specs) == 3:
@@ -1642,15 +1643,16 @@ def test_windows_archive_specs() -> None:
             ]
         )
 
-    vcpkg = ("win/vcpkg.exe", 1)
-    parse(vcpkg, ("win11.iso", MAX_LARGE_ARCHIVE_BYTES))
-    parse(("vs-buildtools.layout.tar", MAX_LARGE_ARCHIVE_BYTES))
-    parse(("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES))
+    for name in LARGE_ARCHIVES:
+        parse((name, MAX_LARGE_ARCHIVE_BYTES))
+    for name in ("win/vcpkg.exe", "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz"):
+        parse((name, MAX_ARCHIVE_BYTES))
     for entries in (
-        (vcpkg, ("win11.iso", MAX_LARGE_ARCHIVE_BYTES + 1)),
-        (("win/vcpkg.exe", MAX_ARCHIVE_BYTES + 1), ("win11.iso", 1)),
+        (("win11.iso", MAX_LARGE_ARCHIVE_BYTES + 1),),
+        (("win/vcpkg.exe", MAX_ARCHIVE_BYTES + 1),),
         (("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES + 1),),
-        (("win11.iso", 1),),
+        (("win/vcpkg.exe", 1), ("win11.iso", 1)),
+        (("win12.iso", 1),),
     ):
         try:
             parse(*entries)

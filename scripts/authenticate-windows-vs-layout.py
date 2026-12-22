@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Authenticate every file of the Visual Studio layout by its own signature (R-B12).
 
+NOT ACCEPTED YET: its review found files that it should refuse. Nothing in the repository relies on it.
+
 windows-vs-layout.tsv takes its digests from Microsoft's catalog, and the catalog's signature does not
 verify. So each file has to prove its origin itself. Run this when the manifest changes, on a machine without
 network access:

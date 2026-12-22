@@ -650,13 +650,13 @@ This is where a mistake is most likely. In order of who can reach them:
 | Who | Library | In front of it | State |
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
-| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
+| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested with random messages |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). The C code of VP8 has been read without finding one, except for threads and the assembler code. See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Windows programs | our `libs/clipboard/src/dropped_files.rs` (copied files) | the size of the clipboard's block | tested on Linux; its caller in C is only read |
-| Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
+| Programs, any side, and a peer | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux, the pictures also with damaged data; macOS read |
 | A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
 | A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
@@ -664,14 +664,14 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
   it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
   what changed there. It does not look at the Java libraries of the Android app.
 - Rust 1.75 is three years old. The newest version of 81 of the 288 linked packages from crates.io needs a newer one, among
   them `curve25519-dalek`, `rpassword`, `fuser`, `image` and the GTK bindings, so a hole that is found there could not be closed
-  quickly. The next step is Rust 1.92, which opens nearly all of them; packages are renewed only after it, one by one.
+  quickly. The next step is Rust 1.99.1, which opens all of them; `scripts/online-fetch.sh --next-rust` stores it. Packages are
+  renewed only after it, one by one.
 
 **Accepted.** The decoders for video, sound and compression run inside of the viewer's process. A hole in one of them would give a
 hostile host the rights of the viewer. A process of its own for them existed and was removed because of its cost and complexity.

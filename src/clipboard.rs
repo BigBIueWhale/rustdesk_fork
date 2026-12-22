@@ -2335,6 +2335,8 @@ pub mod clipboard_listener {
         cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none()
     }
 
+    const WATCH: &str = "clip-age";
+
     /// Keeps a listener running, so that this program knows how old a clip is when a session begins. It only
     /// notes when something changes.
     pub(crate) fn watch() {
@@ -2343,7 +2345,7 @@ pub mod clipboard_listener {
         let work = || {
             let mut pause = Duration::from_secs(1);
             loop {
-                match subscribe("clip-age".to_owned()) {
+                match subscribe(WATCH.to_owned()) {
                     Ok((_subscription, receiver)) => {
                         pause = Duration::from_secs(1);
                         while matches!(receiver.recv_timeout(LONGEST_PAUSE), None | Some(CallbackResult::Next)) {}
@@ -2385,9 +2387,11 @@ pub mod clipboard_listener {
             CallbackResult::Next
         }
 
-        /// macOS does not tell when the clipboard changes. The user may paste right after the copy.
+        /// macOS does not tell when the clipboard changes. The user may paste right after the copy. Without a
+        /// session only the age of the clip counts.
         fn sleep_interval(&self) -> Duration {
-            Duration::from_millis(100)
+            let is_in_use = self.subscribers.lock().unwrap().subscribers.keys().any(|name| name != WATCH);
+            Duration::from_millis(if is_in_use { 100 } else { 1_000 })
         }
 
         fn on_clipboard_error(&mut self, error: io::Error) -> CallbackResult {

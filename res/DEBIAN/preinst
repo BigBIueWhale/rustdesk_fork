@@ -128,10 +128,14 @@ refuse_other_manager() {
 # See /usr/lib/rustdesk-fork/way-back. An update that is still on trial leaves the version before it in its place.
 keep_former() {
     former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former
-    if [ -e "$former" ] && [ -e "$state" ]; then return 0; fi
+    if [ -e "$former" ] && [ -e "$state" ]; then
+        echo "$1" >"$state/version" || true
+        return 0
+    fi
     rm -rf "$former" "$former.new" "$former.deleted" "$state" "$state.deleted" /usr/share/rustdesk.failed \
         /run/rustdesk/failures-after-update
     mkdir -m 700 "$state" &&
+        echo "$1" >"$state/version" &&
         cp -p /usr/lib/systemd/system/rustdesk.service "$state/unit" &&
         if [ -d /root/.config/rustdesk ]; then cp -a /root/.config/rustdesk "$state/settings"; fi &&
         cp -al /usr/share/rustdesk "$former.new" && sync && mv "$former.new" "$former"
@@ -139,7 +143,7 @@ keep_former() {
 
 case "$1" in
     upgrade)
-        if [ -d /run/systemd/system ] && ! keep_former; then
+        if [ -d /run/systemd/system ] && ! keep_former "$3"; then
             rm -rf /usr/share/rustdesk-former.new /var/lib/rustdesk-former
             echo 'rustdesk: the former version cannot be kept, so there is no way back if the new one does not serve' >&2
         fi

@@ -117,9 +117,7 @@ pub(crate) fn forget_former_settings() -> std::io::Result<()> {
 pub fn failed_update() -> Option<String> {
     let program = std::env::current_exe().ok()?;
     let version = std::fs::read_to_string(program.with_file_name("failed-update")).ok()?;
-    // A power cut can end an update before the package counts as the new one.
-    Some(version.trim().to_owned())
-        .filter(|version| !version.is_empty() && version != env!("RUSTDESK_FORK_VERSION"))
+    Some(version.trim().to_owned()).filter(|version| !version.is_empty())
 }
 
 #[cfg(test)]

@@ -706,8 +706,6 @@ measured.
 **Open.**
 
 - **First.** The Windows build has not been started.
-- The VM mode for the phone's storage key reads an old Gradle cache and cannot run. It should use the downloads of
-  `scripts/fetch-android-inputs`.
 - No mode uses two finished programs with each other, on Linux or in the Android emulator (`scripts/build apk-x86_64`, a VM of 6 GiB).
   That is done by hand. The earlier modes could only read programs of an old Flutter version, and are gone.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults

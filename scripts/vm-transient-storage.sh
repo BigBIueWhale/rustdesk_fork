@@ -43,11 +43,11 @@ elif [[ "${MODE:-}:${LINUX_RECEIVER_PROFILE:-}" = linux-service-receiver-tests:a
     readonly VM_STORAGE_PROFILE=linux-service-receiver
 elif [ "${MODE:-}" = linux-flutter-engine-prepare ] || [ "${MODE:-}" = linux-flutter-engine-build ]; then
     readonly VM_STORAGE_PROFILE="$MODE"
-elif [ "${MODE:-}:${ANDROID_STORAGE_TESTS:-0}" = android-emulator-boot:1 ]; then
+elif [ "${MODE:-}" = android-storage-key-tests ]; then
     readonly VM_STORAGE_PROFILE=android-storage-key
 else
     case "${MODE:-}" in
-        android-emulator-boot|cm-file-replay|dart-audit|\
+        cm-file-replay|dart-audit|\
         debian-systemd-lifecycle|harness-tests|\
         linux-service-receiver-tests|rust-audit|rust-tests|transaction)
             readonly VM_STORAGE_PROFILE=standard

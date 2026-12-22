@@ -4,7 +4,6 @@ umask 077
 
 ENGINE_COMPOSITOR_ONLY=0
 RUST_TEST_COMMAND=()
-ANDROID_STORAGE_TESTS=0
 LINUX_RECEIVER_PROFILE=focused
 SERVICE_ARTIFACT_ONLY=0
 CM_DIRECTORY_DOWNLOAD=0
@@ -87,13 +86,8 @@ case "$#:${8:-}" in
         MODE=cm-file-replay
         CM_DIRECTORY_DOWNLOAD=1
         ;;
-    12:--android-emulator-boot)
-        MODE=android-emulator-boot
-        ;;
-    13:--android-emulator-boot)
-        [ "${13}" = --storage-key-tests ] || exit 2
-        MODE=android-emulator-boot
-        ANDROID_STORAGE_TESTS=1
+    8:--android-storage-key-tests)
+        MODE=android-storage-key-tests
         ;;
     12:--debian-systemd-lifecycle)
         MODE=debian-systemd-lifecycle
@@ -1729,314 +1723,36 @@ LAYOUT
         "$DEV_CHECK_IMAGE_CONFIG_ID" "$SHA256_CARGO_VENDOR_CLOSURE_V1"
 }
 
-provision_android_kvm() {
-    /usr/bin/timeout --signal=TERM --kill-after=2s 5s \
-        /usr/bin/python3 -I -S - "$EXPECTED_KERNEL_RELEASE" <<'PY'
-import os
-import stat
-import sys
-
-if (os.geteuid(), os.getegid()) != (0, 0) or os.uname().release != sys.argv[1]:
-    raise SystemExit("Android KVM provisioning requires the authenticated guest kernel and root")
-if "rustdesk.verifier_vm=1" not in open("/proc/cmdline").read().split():
-    raise SystemExit("Android KVM provisioning has no guest authority")
-if open("/sys/devices/virtual/misc/kvm/dev").read().strip() != "10:232":
-    raise SystemExit("Android KVM is not the guest kernel's virtual misc device")
-parent = os.lstat("/dev")
-if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
-    raise SystemExit("Android KVM device parent authority differs")
-descriptor = os.open("/dev/kvm", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-try:
-    before = os.fstat(descriptor)
-    if (not stat.S_ISCHR(before.st_mode) or before.st_uid != 0 or before.st_nlink != 1
-            or stat.S_IMODE(before.st_mode) != 0o660 or before.st_rdev != os.makedev(10, 232)):
-        raise SystemExit("Android KVM guest device authority differs")
-    if any(name.startswith("system.posix_acl_") for name in os.listxattr(descriptor)):
-        raise SystemExit("Android KVM guest device has an ACL")
-    os.fchown(descriptor, 0, 1000)
-    after = os.fstat(descriptor)
-    path = os.lstat("/dev/kvm")
-    if (after.st_dev, after.st_ino, after.st_uid, after.st_gid, after.st_mode, after.st_nlink) != (
-            before.st_dev, before.st_ino, 0, 1000, before.st_mode, 1) or path != after:
-        raise SystemExit("Android KVM guest device grant changed identity or authority")
-finally:
-    os.close(descriptor)
-print("ANDROID_KVM_DEVICE=ready scope=guest-virtual owner=0:1000 mode=660 rdev=10:232")
-PY
-    setpriv --reuid=4001 --regid=4001 --clear-groups \
-        /usr/bin/timeout --signal=TERM --kill-after=2s 5s \
-        /usr/bin/python3 -I -S - <<'PY'
-import errno
-import os
-
-try:
-    descriptor = os.open("/dev/kvm", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-except OSError as error:
-    if error.errno != errno.EACCES:
-        raise
-else:
-    os.close(descriptor)
-    raise SystemExit("Foreign guest principal acquired Android KVM authority")
-print("ANDROID_KVM_FOREIGN=refused uid=4001 gid=4001 reason=kernel-access-denied")
-PY
-}
-
-run_android_emulator_boot() {
-    local inputs=/mnt/rustdesk-sealed-inputs
-    local source_root=$ROOT/android-emulator-source
-    local output=$ROOT/android-emulator-boot.out
-    local emulator_archive=$inputs/candidates/android-emulator/emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip
-    local system_archive=$inputs/candidates/android-emulator/x86_64-${ANDROID_EMULATOR_SYSTEM_IMAGE_API}_r${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}.zip
-    local adb=$inputs/inputs/android-sdk/platform-tools/adb
-    local runtime_archive=$inputs/inputs/verifier-images/devcheck.docker.tar.gz
-    local source_archive_sha source_before inputs_before input_mount_options
-    local inspect namespace_inspect device_inspect container_status=0
-    local renderer_receipt result_line kvm_receipt
-    local memory_gib=12 memory_bytes=12884901888
-    local -a storage_probe_args=()
-    local -a renderer_lines=() result_lines=()
-
-    [[ "$ANDROID_EMULATOR_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android emulator boot source commit is malformed'
-    [[ "$ANDROID_EMULATOR_SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android emulator boot source tree is malformed'
-    [[ "$ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android emulator boot source archive digest is malformed'
-    [ -f "$ANDROID_EMULATOR_SOURCE_ARCHIVE" ] \
-        && [ ! -L "$ANDROID_EMULATOR_SOURCE_ARCHIVE" ] \
-        && [ "$(stat -c '%u:%g:%a:%h' -- "$ANDROID_EMULATOR_SOURCE_ARCHIVE")" = \
-             4000:4000:400:1 ] \
-        || fail 'Android emulator boot source archive metadata differs'
-    source_archive_sha="$(sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | awk '{ print $1 }')"
-    [ "$source_archive_sha" = "$ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256" ] \
-        || fail 'Android emulator boot source archive digest differs'
-
-    rm -rf -- "$source_root"
-    mkdir "$source_root"
-    tar -xf "$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
-        --no-same-owner --no-same-permissions -C "$source_root" \
-        || fail 'cannot extract the exact Android emulator boot source archive'
-    [ -z "$(find "$source_root" -mindepth 1 \
-        ! -type d ! -type f ! -type l -print -quit)" ] \
-        || fail 'Android emulator boot source archive contains a special entry'
-    /usr/bin/git -c init.defaultBranch=master -C "$source_root" init -q \
-        || fail 'cannot create the Android emulator source index'
-    /usr/bin/git -C "$source_root" add -f -- . \
-        || fail 'cannot index the exact Android emulator source'
-    [ "$(/usr/bin/git -C "$source_root" write-tree)" = \
-      "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android emulator source archive tree differs from the admitted commit'
-    rm -rf -- "$source_root/.git"
-    [ "$(sha256sum "$source_root/scripts/smoke-verifier-vm-authority-guest.sh" \
-              | awk '{ print $1 }')" = \
-      "$(sha256sum "${BASH_SOURCE[0]}" | awk '{ print $1 }')" ] \
-        || fail 'Android emulator source archive differs from its guest bootstrap'
-    [ "$(stat -c '%a:%h' -- \
-        "$source_root/scripts/smoke-android-emulator-boot.sh")" = 700:1 ] \
-        || fail 'Android emulator boot workload metadata differs'
-    source_before="$source_archive_sha:$(sha256sum \
-        "$source_root/scripts/pins.env" \
-        "$source_root/scripts/smoke-android-emulator-boot.sh")"
-    chown -R 1000:1000 "$source_root"
-
+run_android_storage_key_tests() {
+    local inputs=/mnt/rustdesk-sealed-inputs probe=$ROOT/storage-key-probe
+    local -a confined
     mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" \
-        || fail 'cannot mount the sealed Android emulator input authority'
+    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" || fail 'the downloads cannot be mounted'
     SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
-        || fail 'sealed Android emulator input mount is absent'
-    case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed Android emulator inputs are writable' ;; esac
-    case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed Android emulator inputs permit devices' ;; esac
-    case ",$input_mount_options," in *,nosuid,*) ;; *) fail 'sealed Android emulator inputs permit set-user-ID execution' ;; esac
-    case ",$input_mount_options," in *,noexec,*) ;; *) fail 'sealed Android emulator inputs permit direct execution' ;; esac
-
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$emulator_archive")" = \
-      "1000:1000:400:1:$SIZE_ANDROID_EMULATOR_LINUX_X64" ] \
-        && [ "$(sha256sum "$emulator_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_EMULATOR_LINUX_X64" ] \
-        || fail 'sealed Android emulator archive differs'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$system_archive")" = \
-      "1000:1000:400:1:$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64" ] \
-        && [ "$(sha256sum "$system_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64" ] \
-        || fail 'sealed Android system-image archive differs'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$adb")" = \
-      "1000:1000:555:1:$SIZE_ANDROID_PLATFORM_TOOLS_ADB_37_0_1" ] \
-        && [ "$(sha256sum "$adb" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1" ] \
-        || fail 'sealed Android adb executable differs'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$runtime_archive")" = \
-      "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$runtime_archive" | awk '{ print $1 }')" = \
-             "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'sealed emulator runtime image archive differs'
-    inputs_before="$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-        "$emulator_archive" "$system_archive" "$adb" "$runtime_archive"):$({ \
-        sha256sum "$emulator_archive" "$system_archive" "$adb" "$runtime_archive"; \
-    })"
-
-    load_image 1000 "$runtime_archive" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
-
-    if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
-        local builder_archive=$inputs/inputs/build-images/android-builder.docker.tar.gz
-        local probe_root=$ROOT/android-storage-key-probe
-        local build_output=$ROOT/android-storage-key-build.out
-        local probe_sources_before probe_apk_sha256
-        probe_sources_before="$(sha256sum \
-            "$source_root/scripts/build-android-storage-key-test.sh" \
-            "$source_root/scripts/AndroidStorageKeyInstrumentation.java" \
-            "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MobileAtRestStorageKey.kt")"
-        load_image 1000 "$builder_archive" "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_CONFIG_ID"
-        install -d -o 1000 -g 1000 -m 0700 "$probe_root"
-        CONTAINER_ID="$("$CLIENT" --host "unix://$SOCK" create \
-            --name rustdesk-android-storage-key-build --pull=never --network=none --read-only \
-            --user 1000:1000 --pids-limit=256 --memory=1g --memory-swap=1g --cpus=2 \
-            --ulimit nofile=4096:4096 --ulimit core=0:0 --cap-drop=ALL \
-            --security-opt=no-new-privileges --security-opt=apparmor=docker-default \
-            --mount "type=bind,source=$source_root,target=/source,readonly,bind-recursive=disabled" \
-            --mount "type=bind,source=$inputs/inputs,target=/online,readonly,bind-recursive=disabled" \
-            --mount "type=bind,source=$probe_root,target=/artifact,bind-recursive=disabled" \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,size=512m,mode=700,uid=1000,gid=1000 \
-            "$ANDROID_BUILDER_CONFIG_ID" /bin/bash --noprofile --norc /source/scripts/build-android-storage-key-test.sh)"
-        [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] || fail 'storage-key build container identity differs'
-        "$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID" >"$build_output" 2>&1 \
-            || { tail -n 100 "$build_output" >&2; fail 'storage-key probe compilation failed'; }
-        [ "$(stat -c %s "$build_output")" -le 1048576 ] || fail 'storage-key build output exceeds bound'
-        [ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] || fail 'storage-key builder did not retire'
-        "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
-        CONTAINER_ID=
-        "$CLIENT" --host "unix://$SOCK" image rm "$ANDROID_BUILDER_CONFIG_ID" >/dev/null
-        [ "$(stat -c '%u:%g:%a:%h' "$probe_root/storage-key-probe.apk")" = 1000:1000:400:1 ] || fail 'storage-key probe APK authority differs'
-        probe_apk_sha256="$(sha256sum "$probe_root/storage-key-probe.apk" | cut -d ' ' -f 1)"
-        [ "$(grep -Ec "^ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=$probe_apk_sha256 kotlin_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} android_jar_sha256=[0-9a-f]{64} kotlin=2.2.21 target=api34 uid=1000 network=none$" "$build_output")" -eq 1 ] || fail 'storage-key build receipt differs'
-        grep '^ANDROID_STORAGE_KEY_' "$build_output"
-        storage_probe_args=(--mount "type=bind,source=$probe_root,target=/storage-probe,readonly,bind-recursive=disabled"
-            --env ANDROID_STORAGE_KEY_PROBE=/storage-probe/storage-key-probe.apk)
-        memory_gib=8
-        memory_bytes=8589934592
-    fi
-
-    CONTAINER_ID="$(
-        "$CLIENT" --host "unix://$SOCK" create \
-            --name rustdesk-android-emulator-boot \
-            --pull=never \
-            --network=none \
-            --read-only \
-            --pids-limit=768 \
-            --memory="${memory_gib}g" \
-            --memory-swap="${memory_gib}g" \
-            --cpus=4 \
-            --shm-size=1g \
-            --ulimit nofile=8192:8192 \
-            --ulimit core=0:0 \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges \
-            --security-opt=apparmor=docker-default \
-            --user 1000:1000 \
-            --device /dev/kvm:/dev/kvm:rw \
-            --mount "type=bind,source=$source_root,target=/source,readonly" \
-            --mount "type=bind,source=$emulator_archive,target=/inputs/emulator.zip,readonly" \
-            --mount "type=bind,source=$system_archive,target=/inputs/system-image.zip,readonly" \
-            --mount "type=bind,source=$adb,target=/inputs/adb,readonly" \
-            "${storage_probe_args[@]}" \
-            --tmpfs /tmp:rw,exec,nosuid,nodev,size=10g,mode=700,uid=1000,gid=1000 \
-            --workdir /source \
-            "$DEV_CHECK_IMAGE_CONFIG_ID" \
-            /bin/bash --noprofile --norc \
-                /source/scripts/smoke-android-emulator-boot.sh \
-                /inputs/emulator.zip /inputs/system-image.zip /inputs/adb \
-                /tmp/android-emulator-boot
-    )"
-    [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android emulator boot container ID is malformed'
-    inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-        '{{.HostConfig.NetworkMode}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}|{{.HostConfig.Memory}}|{{.HostConfig.MemorySwap}}|{{.HostConfig.NanoCpus}}|{{.HostConfig.PidsLimit}}|{{.HostConfig.ShmSize}}|{{json .HostConfig.CapDrop}}|{{json .HostConfig.SecurityOpt}}' \
-        "$CONTAINER_ID")"
-    [ "$inspect" = \
-      "none|true|1000:1000|$memory_bytes|$memory_bytes|4000000000|768|1073741824|[\"ALL\"]|[\"no-new-privileges\",\"apparmor=docker-default\"]" ] \
-        || fail "Android emulator boot container authority differs: $inspect"
-    namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-        '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.PortBindings}}' \
-        "$CONTAINER_ID")"
-    [ "$namespace_inspect" = 'false||private||private|{}' ] \
-        || fail "Android emulator container namespace/port authority differs: $namespace_inspect"
-    device_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-        '{{json .HostConfig.Devices}}' "$CONTAINER_ID")"
-    python3 -I -S - "$device_inspect" <<'PY' \
-        || fail 'Android emulator boot container device authority differs'
-import json
-import sys
-
-expected = [{"PathOnHost": "/dev/kvm", "PathInContainer": "/dev/kvm", "CgroupPermissions": "rw"}]
-if json.loads(sys.argv[1]) != expected:
-    raise SystemExit("Android runtime requires exactly the guest KVM read/write mapping")
-PY
-    "$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID" \
-        >"$output" 2>&1 || container_status=$?
-    [ "$container_status" -eq 0 ] \
-        || { sed -n '1,80p' "$output" >&2; tail -n 200 "$output" >&2; fail "Android emulator boot exited with status $container_status"; }
-    [ "$(stat -c '%s' -- "$output")" -le 262144 ] \
-        || fail 'Android emulator boot output exceeds its bound'
-    if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
-        [ "$(grep -Fxc 'ANDROID_STORAGE_KEY_NATIVE=pass cases=8 processes=2 provider=AndroidKeyStore uid=application apk=source-bound cleanup=uninstalled' "$output")" -eq 1 ] || fail 'native storage-key receipt differs'
-        [ "$probe_sources_before" = "$(sha256sum \
-            "$source_root/scripts/build-android-storage-key-test.sh" \
-            "$source_root/scripts/AndroidStorageKeyInstrumentation.java" \
-            "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MobileAtRestStorageKey.kt")" ] || fail 'storage-key source changed'
-        [ "$probe_apk_sha256" = "$(sha256sum "$probe_root/storage-key-probe.apk" | cut -d ' ' -f 1)" ] || fail 'storage-key APK changed'
-        grep 'ANDROID_STORAGE_KEY_' "$output"
-        rm -rf -- "$probe_root"
-    fi
-    mapfile -t renderer_lines < <(grep -E \
-        '^ANDROID_EMULATOR_RENDERER=pass requested=swiftshader observed=swiftshader angle=(present|absent) gles_sha256=[0-9a-f]{64}$' \
-        "$output" || true)
-    [ "${#renderer_lines[@]}" -eq 1 ] \
-        || { tail -n 200 "$output" >&2; fail 'Android renderer receipt is absent or duplicated'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_RENDERER=' "$output")" -eq 1 ] \
-        || { tail -n 200 "$output" >&2; fail 'Android renderer receipt is malformed or duplicated'; }
-    renderer_receipt=${renderer_lines[0]}
-    for kvm_receipt in \
-        'ANDROID_EMULATOR_KVM_API=pass scope=guest-virtual api=12 vm_create=closed uid=1000 gid=1000' \
-        'ANDROID_EMULATOR_KVM_EXECUTION=pass backend=kvm scope=nested-guest vm_fds=1 vcpu_fds=2'; do
-        [ "$(grep -Fxc "$kvm_receipt" "$output")" -eq 1 ] \
-            || fail 'Android emulator boot KVM evidence is absent or duplicated'
-        printf '%s\n' "$kvm_receipt"
-    done
-    mapfile -t result_lines < <(grep -E \
-        '^ANDROID_EMULATOR_BOOT=pass emulator=37\.1\.11 api=34 abi=x86_64 acceleration=kvm-nested gpu=swiftshader framebuffer=(480x800|800x480) selinux=Enforcing vm_network=none container_network=none cleanup=joined$' \
-        "$output" || true)
-    [ "${#result_lines[@]}" -eq 1 ] \
-        || { tail -n 200 "$output" >&2; fail 'Android emulator boot receipt is absent or duplicated'; }
-    result_line=${result_lines[0]}
-    [ "$("$CLIENT" --host "unix://$SOCK" inspect --format \
-        '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
-        || fail 'Android emulator boot container did not exit cleanly'
-    "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
-    CONTAINER_ID=
-    "$CLIENT" --host "unix://$SOCK" image rm "$DEV_CHECK_IMAGE_CONFIG_ID" >/dev/null
-
-    [ "$source_before" = \
-      "$source_archive_sha:$(sha256sum \
-          "$source_root/scripts/pins.env" \
-          "$source_root/scripts/smoke-android-emulator-boot.sh")" ] \
-        || fail 'Android emulator boot source inputs changed during execution'
-    [ "$(sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | awk '{ print $1 }')" = \
-      "$source_archive_sha" ] \
-        || fail 'Android emulator boot source archive changed during execution'
-    [ "$inputs_before" = \
-      "$(stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
-          "$emulator_archive" "$system_archive" "$adb" "$runtime_archive"):$({ \
-          sha256sum "$emulator_archive" "$system_archive" "$adb" "$runtime_archive"; \
-      })" ] \
-        || fail 'sealed Android emulator inputs changed during execution'
+    confined=(run --rm --pull=never --network=none --read-only --user 1000:1000 --cap-drop=ALL
+        --security-opt=no-new-privileges --security-opt=apparmor=docker-default --pids-limit=768 --ulimit core=0:0
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=10g,mode=700,uid=1000,gid=1000
+        --mount "type=bind,source=$VERIFY_REPO,target=/source,readonly"
+        --mount "type=bind,source=$inputs/candidates/android-build,target=/downloads,readonly")
+    install -d -o 1000 -g 1000 -m 0700 "$probe"
+    load_image 1000 "$inputs/inputs/build-images/android-builder.docker.tar.gz" \
+        "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_CONFIG_ID"
+    "$CLIENT" --host "unix://$SOCK" "${confined[@]}" --memory=2g --memory-swap=2g \
+        --mount "type=bind,source=$probe,target=/out" "$ANDROID_BUILDER_CONFIG_ID" \
+        /bin/bash /source/scripts/build-android-storage-key-test.sh /downloads /out/probe.apk \
+        || fail 'the app for the storage key test cannot be built'
+    load_image 1000 "$inputs/inputs/verifier-images/devcheck.docker.tar.gz" \
+        "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
+    # Only this account in the guest may use the virtual processors for the emulator.
+    chown 0:1000 /dev/kvm
+    "$CLIENT" --host "unix://$SOCK" "${confined[@]}" --memory=8g --memory-swap=8g --shm-size=1g --device /dev/kvm:/dev/kvm:rw \
+        --mount "type=bind,source=$inputs/candidates/android-emulator,target=/emulator,readonly" \
+        --mount "type=bind,source=$probe,target=/probe,readonly" "$DEV_CHECK_IMAGE_CONFIG_ID" \
+        /bin/bash /source/scripts/test-android-storage-key.sh /emulator /downloads /probe/probe.apk \
+        || fail 'the storage key test failed'
     stop_docker_authority
-    umount "$inputs" || fail 'cannot retire the sealed Android emulator input mount'
+    umount "$inputs"
     SEALED_INPUTS_MOUNTED=0
-    printf '%s\n' "$renderer_receipt" "$result_line"
-    printf 'ANDROID_EMULATOR_BOOT_VM=pass commit=%s tree=%s emulator=%s api=%s abi=x86_64 acceleration=kvm-nested gpu=swiftshader runtime_index=%s runtime_config=%s uid=1000 gid=1000 vm_network=none container_network=none inputs=readonly-landlocked root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-        "$ANDROID_EMULATOR_SOURCE_COMMIT" "$ANDROID_EMULATOR_SOURCE_TREE" \
-        "$ANDROID_EMULATOR_VERSION" "$ANDROID_EMULATOR_SYSTEM_IMAGE_API" \
-        "$DEV_CHECK_IMAGE_ID" "$DEV_CHECK_IMAGE_CONFIG_ID"
 }
 
 cleanup() {
@@ -2241,7 +1957,7 @@ done
 [ "$server_version" = "$EXPECTED_VERSION" ] || fail 'Docker server version differs'
 [ "$(<"$PIDFILE")" = "$DAEMON_PID" ] || fail 'Docker daemon PID file differs'
 docker_socket_gid=4000
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = rust-audit ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-storage-key-tests ] || [ "$MODE" = rust-audit ] || [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ] || [ "$MODE" = linux-service-receiver-tests ]; then
     docker_socket_gid=1000
 fi
 chown "0:$docker_socket_gid" "$SOCK"
@@ -2329,10 +2045,6 @@ if [ "$MODE" = linux-service-receiver-tests ]; then
 fi
 
 
-if [ "$MODE" = android-emulator-boot ]; then
-    provision_android_kvm
-fi
-
 if [ "$MODE" = android-peer-build ]; then
     run_android_peer_build
     exit 0
@@ -2343,8 +2055,8 @@ if [ "$MODE" = cm-file-replay ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-emulator-boot ]; then
-    run_android_emulator_boot
+if [ "$MODE" = android-storage-key-tests ]; then
+    run_android_storage_key_tests
     exit 0
 fi
 

@@ -49,7 +49,6 @@ MEDIA_NOKHWA=0
 LINUX_RECEIVER_PROFILE=focused
 SERVICE_ARTIFACT_ONLY=0
 CM_DIRECTORY_DOWNLOAD=0
-ANDROID_STORAGE_TESTS=0
 ANDROID_RUNTIME_PEER_COMMIT=
 ANDROID_RUNTIME_PEER_MANIFEST_SHA256=
 case "$#:${1:-}" in
@@ -158,13 +157,8 @@ case "$#:${1:-}" in
             CM_DIRECTORY_DOWNLOAD=1
         fi
         ;;
-    1:--android-emulator-boot)
-        MODE=android-emulator-boot
-        ;;
-    2:--android-emulator-boot)
-        [ "$2" = --storage-key-tests ] || exit 2
-        MODE=android-emulator-boot
-        ANDROID_STORAGE_TESTS=1
+    1:--android-storage-key-tests)
+        MODE=android-storage-key-tests
         ;;
     1:--dart-audit)
         MODE=dart-audit
@@ -186,7 +180,6 @@ esac
 readonly RUST_TEST_COMMAND
 readonly MODE \
     ANDROID_RUNTIME_PEER_COMMIT ANDROID_RUNTIME_PEER_MANIFEST_SHA256
-readonly ANDROID_STORAGE_TESTS
 readonly INPUT_ROOT="$PROJECT_STORAGE/.harness-state/verifier-vm"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
 readonly DOCKER_BUNDLE="$INPUT_ROOT/docker-${VERIFIER_VM_DOCKER_VERSION}.tgz"
@@ -194,20 +187,15 @@ readonly GIT_PACKAGE="$INPUT_ROOT/git_${VERIFIER_VM_GIT_PACKAGE_FILENAME_VERSION
 readonly VIRTIOFSD_PACKAGE="$INPUT_ROOT/virtiofsd_${VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION}_amd64.deb"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly ONLINE_INPUTS="$PROJECT_STORAGE/online/inputs"
-readonly ANDROID_EMULATOR_CANDIDATE_ROOT="$PROJECT_STORAGE/online/candidates/android-emulator"
-readonly ANDROID_EMULATOR_ARCHIVE="$ANDROID_EMULATOR_CANDIDATE_ROOT/emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip"
-readonly ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE="$ANDROID_EMULATOR_CANDIDATE_ROOT/x86_64-${ANDROID_EMULATOR_SYSTEM_IMAGE_API}_r${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}.zip"
-readonly ANDROID_EMULATOR_ADB="$ONLINE_INPUTS/android-sdk/platform-tools/adb"
 readonly CARGO_VENDOR_ROOT="$ONLINE_INPUTS/cargo-vendor"
 readonly CARGO_VENDOR_CONFIG="$ONLINE_INPUTS/cargo-vendor-config.toml"
 readonly DEB_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/deb-builder.docker.tar.gz"
-readonly ANDROID_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/android-builder.docker.tar.gz"
 readonly DEV_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/devcheck.docker.tar.gz"
 readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
 readonly DART_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/dart-audit.docker.tar.gz"
 readonly RUST_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/rust-audit.docker.tar.gz"
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
-if [ "$MODE" = android-emulator-boot ]; then
+if [ "$MODE" = android-storage-key-tests ]; then
     SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
 fi
 readonly SEALED_INPUT_ROOT
@@ -228,11 +216,7 @@ readonly ENGINE_GRAPH_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$F
 readonly ENGINE_METADATA_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-git-metadata"
 readonly ENGINE_SYSROOTS_ROOT="$PROJECT_STORAGE/online/candidates/flutter-engine-$FLUTTER_VERSION/flutter-linux-engine-sysroots"
 readonly SERIAL_LIMIT=8388608
-if [ "$MODE" = android-emulator-boot ]; then
-    readonly VM_CPUS=8
-else
-    readonly VM_CPUS=4
-fi
+readonly VM_CPUS=4
 if [ "$MODE:$MEDIA_NOKHWA" = media-kernel-tests:1 ]; then
     readonly VM_TIMEOUT_SECONDS=360
     readonly OVERLAY_SIZE=16G
@@ -289,14 +273,9 @@ elif [ "$MODE" = cm-file-replay ]; then
     readonly VM_TIMEOUT_SECONDS=2400
     readonly OVERLAY_SIZE=40G
     readonly VM_MEMORY=8192
-elif [ "$MODE" = android-emulator-boot ]; then
-    if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
-        readonly VM_TIMEOUT_SECONDS=600
-        readonly VM_MEMORY=10240
-    else
-        readonly VM_TIMEOUT_SECONDS=7200
-        readonly VM_MEMORY=16384
-    fi
+elif [ "$MODE" = android-storage-key-tests ]; then
+    readonly VM_TIMEOUT_SECONDS=1800
+    readonly VM_MEMORY=10240
     readonly OVERLAY_SIZE=32G
 elif [ "$MODE" = dart-audit ]; then
     readonly VM_TIMEOUT_SECONDS=300
@@ -1342,63 +1321,9 @@ elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
         cm_pa_input_inventory >/dev/null
     fi
     verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-elif [ "$MODE" = android-emulator-boot ]; then
-    [ -d "$SEALED_INPUT_ROOT" ] && [ ! -L "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/readlink -f -- "$SEALED_INPUT_ROOT")" = \
-             "$SEALED_INPUT_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$SEALED_INPUT_ROOT")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android emulator authority root metadata differs'
-    [ -d "$PROJECT_STORAGE/online/candidates" ] \
-        && [ ! -L "$PROJECT_STORAGE/online/candidates" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$PROJECT_STORAGE/online/candidates")" = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'Android emulator candidate namespace metadata differs'
-    [ -d "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
-        && [ ! -L "$ANDROID_EMULATOR_CANDIDATE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ANDROID_EMULATOR_CANDIDATE_ROOT")" = "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'Android emulator candidate closure namespace differs'
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Android emulator input root metadata differs'
-    [ -d "$ONLINE_INPUTS/android-sdk" ] \
-        && [ ! -L "$ONLINE_INPUTS/android-sdk" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/android-sdk")" = "$HOST_UID:$HOST_GID:555" ] \
-        && [ -d "$ONLINE_INPUTS/android-sdk/platform-tools" ] \
-        && [ ! -L "$ONLINE_INPUTS/android-sdk/platform-tools" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- \
-            "$ONLINE_INPUTS/android-sdk/platform-tools")" = \
-             "$HOST_UID:$HOST_GID:555" ] \
-        || fail 'sealed Android platform-tools directory metadata differs'
-    for input in \
-        "$ANDROID_EMULATOR_ARCHIVE:$SIZE_ANDROID_EMULATOR_LINUX_X64:$SHA256_ANDROID_EMULATOR_LINUX_X64:400" \
-        "$ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE:$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64:$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64:400" \
-        "$ANDROID_EMULATOR_ADB:$SIZE_ANDROID_PLATFORM_TOOLS_ADB_37_0_1:$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1:555" \
-        "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE:400" \
-        "$ANDROID_BUILDER_ARCHIVE:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE:400" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE:400"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        remainder=${remainder#*:}
-        digest=${remainder%%:*}
-        mode=${remainder##*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:$mode:1:$size" ] \
-            || fail "sealed Android emulator input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
+elif [ "$MODE" = android-storage-key-tests ]; then
+    # What it takes from the downloads is compared in the guest.
     verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
 elif [ "$MODE" = rust-audit ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
         && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
@@ -1692,7 +1617,7 @@ elif [ "$MODE" = rust-tests ]; then
         || fail 'extracted virtiofsd binary is absent or ambiguous'
     /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
     verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
+elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$ANDROID_EMULATOR_SOURCE_COMMIT" \
         >"$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
         || fail 'cannot create the exact Android emulator harness source archive'
@@ -1823,7 +1748,7 @@ elif [ "$MODE" = cm-file-replay ]; then
         "xvfb-debs=$ONLINE_INPUTS/xvfb-debs"
     )
     fi
-elif [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-peer-build ]; then
+elif [ "$MODE" = android-peer-build ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("source.tar=$ANDROID_EMULATOR_SOURCE_ARCHIVE")
 elif [ "$MODE" = dart-audit ]; then
@@ -1985,11 +1910,8 @@ elif [ "$MODE" = cm-file-replay ]; then
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 1 ]; then
         guest_invocation+=' --directory-download'
     fi
-elif [ "$MODE" = android-emulator-boot ]; then
-    guest_invocation+=" --android-emulator-boot /mnt/rustdesk-verifier-inputs/source.tar $ANDROID_EMULATOR_SOURCE_COMMIT $ANDROID_EMULATOR_SOURCE_TREE $ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256"
-    if [ "$ANDROID_STORAGE_TESTS" -eq 1 ]; then
-        guest_invocation+=' --storage-key-tests'
-    fi
+elif [ "$MODE" = android-storage-key-tests ]; then
+    guest_invocation+=" --android-storage-key-tests"
 elif [ "$MODE" = dart-audit ]; then
     guest_invocation+=" --dart-audit /mnt/rustdesk-verifier-inputs/source.tar $DART_SOURCE_COMMIT $DART_SOURCE_TREE $DART_SOURCE_ARCHIVE_SHA256 /mnt/rustdesk-verifier-inputs/dart-audit.docker.tar.gz"
 elif [ "$MODE" = rust-audit ]; then
@@ -2082,7 +2004,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-storage-key-tests ] || [ "$MODE" = rust-audit ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"

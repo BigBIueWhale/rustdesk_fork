@@ -180,6 +180,11 @@ A new test needs only the mark, and its name in [native-tests.py](./native-tests
 `scripts/build deb` has made, or the one that you name behind it, on Debian in a VM. It starts, restarts, kills, removes and purges the service, looks as whom each
 process runs, and a portable RustDesk beside it has to survive all that.
 
+### The key of the phone
+
+`bash scripts/smoke-verifier-vm-authority.sh --android-storage-key-tests` starts Android 14 in an emulator in a VM and tries our class for
+the key that protects the stored passwords: damaged and missing parts, a refused key, and reading it in another process.
+
 ### Type check of the Windows code
 
 `scripts/fast check windows` runs `cargo check` for Windows on the program, the setup program, the privacy cover, and the tests

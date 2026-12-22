@@ -35,6 +35,10 @@ mod latency_probe;
 use latency_probe::LatencyProbe;
 mod old_viewer;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod cm_backlog;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use cm_backlog::CmBacklog;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod paste_hold;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use paste_hold::PasteHold;
@@ -14065,7 +14069,7 @@ pub(crate) async fn connect_authenticated_cm(
 // - Resolve target CM socket (headless/non-headless, optional UID-scoped path on Linux).
 // - Start CM when missing, then bridge bidirectional messages between this task and CM IPC.
 async fn start_ipc(
-    mut rx_to_cm: mpsc::Receiver<ipc::Data>,
+    rx_to_cm: mpsc::Receiver<ipc::Data>,
     mut cm_terminal: oneshot::Receiver<crate::ui_cm_interface::CmConnectionTerminal>,
     tx_from_cm: crate::ui_cm_interface::CmEgressSender,
     #[cfg(target_os = "linux")] rx_desktop_ready: oneshot::Receiver<()>,
@@ -14076,6 +14080,7 @@ async fn start_ipc(
     bootstrap_complete: oneshot::Sender<()>,
 ) -> ResultType<()> {
     use hbb_common::anyhow::anyhow;
+    let mut rx_to_cm = CmBacklog::new(rx_to_cm);
 
     // On a normal desktop the connection-manager (`--cm`) runs in the console user's session, so we
     // wait until that user has logged in (`is_prelogin()` clears) before spawning it. But on a
@@ -14096,7 +14101,7 @@ async fn start_ipc(
         if !crate::platform::is_prelogin() {
             break false;
         }
-        sleep(1.).await;
+        rx_to_cm.sleep(1.).await;
     };
     #[cfg(not(target_os = "linux"))]
     let headless_cm = false;
@@ -14221,7 +14226,7 @@ async fn start_ipc(
                                 res = Some(err);
                             }
                         }
-                        sleep(1.).await;
+                        rx_to_cm.sleep(1.).await;
                     }
                     if let Some(err) = res {
                         return Err(err);
@@ -14256,7 +14261,7 @@ async fn start_ipc(
                 if rx_to_cm.is_closed() {
                     bail!("connection owner closed while waiting for connection-manager startup");
                 }
-                sleep(0.3).await;
+                rx_to_cm.sleep(0.3).await;
                 #[cfg(target_os = "linux")]
                 {
                     if let Some(uid) = cm_uid {

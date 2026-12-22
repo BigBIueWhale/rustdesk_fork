@@ -49,6 +49,7 @@ FLUTTER_VERSION, FLUTTER_SHA256 = PINS["FLUTTER_VERSION"], PINS["SHA256_FLUTTER_
 FLUTTER_TOOLS_LOCK = PINS["SHA256_FLUTTER_TOOLS_LOCK"]
 FLUTTER, PUB_CACHE, PUB_CACHE_SHA256 = fast.flutter_inputs(PINS)
 fetch = load("fetch-android-inputs")
+DOWNLOADS = fast.queue.STORAGE_PROJECT / fetch.PLACE
 GRADLE = f"gradle-{PINS['ANDROID_GRADLE_WRAPPER']}-bin.zip"
 TEST_KEY = fast.queue.STORAGE_PROJECT / ".harness-state/android-test-key"
 # What each .apk is for: the ABI, the target of our C libraries, that of Rust and that of Flutter.
@@ -193,17 +194,16 @@ def checked_inputs():
 
 def checked_downloads():
     """The mounts for Gradle: itself where its wrapper expects it, and the files that it may use."""
-    root = fast.ONLINE / "android"
     for name, (_, digest) in fetch.wanted(PINS).items():
-        if not fetch.matches(root / name, digest):
-            sys.exit(f"build: {root / name} is missing or damaged; run scripts/fetch-android-inputs")
+        if not fetch.matches(DOWNLOADS / name, digest):
+            sys.exit(f"build: {DOWNLOADS / name} is missing or damaged; run scripts/fetch-android-inputs")
     address = fetch.wanted(PINS)[GRADLE][0]
     number, name = int.from_bytes(hashlib.md5(address.encode()).digest()), ""
     while number:
         number, digit = divmod(number, 36)
         name = "0123456789abcdefghijklmnopqrstuvwxyz"[digit] + name
-    return ["--ro-bind", root / "maven", "/maven",
-            "--ro-bind", root / GRADLE, f"/gradle/wrapper/dists/{GRADLE.removesuffix('.zip')}/{name}/{GRADLE}"]
+    return ["--ro-bind", DOWNLOADS / "maven", "/maven",
+            "--ro-bind", DOWNLOADS / GRADLE, f"/gradle/wrapper/dists/{GRADLE.removesuffix('.zip')}/{name}/{GRADLE}"]
 
 
 def inside(image):
@@ -228,7 +228,7 @@ def prepare_image(kind, inputs):
             std["x86_64-linux-android"]: PINS["SHA256_RUST_STD_ANDROID_X86_64_1_75"],
             INPUTS / "android-ndk-r28c.zip": PINS["SHA256_ANDROID_NDK_R28C"],
         }
-        archives |= {fast.ONLINE / "android" / name: PINS[pin] for name, (pin, _) in fetch.SDK.items()}
+        archives |= {DOWNLOADS / name: PINS[pin] for name, (pin, _) in fetch.SDK.items()}
         unpack, finish = UNPACK_ANDROID, FINISH_FLUTTER + FINISH_ANDROID
     else:
         archives = {INPUTS / "build-images/deb-builder.docker.tar.gz": PINS["SHA256_DEB_BUILDER_IMAGE_ARCHIVE"], **archives}
@@ -253,7 +253,7 @@ def prepare_image(kind, inputs):
             for target, archive in std.items():
                 host += ["--ro-bind", archive, f"/std/{target}"]
             tools += ["--ro-bind", INPUTS / "android-ndk-r28c.zip", "/online/android-ndk-r28c.zip",
-                      "--ro-bind", fast.ONLINE / "android", "/tmp/android"]
+                      "--ro-bind", DOWNLOADS, "/tmp/android"]
         if fast.sandbox("", host, unpack) or fast.sandbox("", [*inside(new / "root"), *inputs, *tools], finish,
                                                           FLUTTER_VERSION, FLUTTER_TOOLS_LOCK, environment=ENVIRONMENT):
             sys.exit("build: the tools could not be unpacked")

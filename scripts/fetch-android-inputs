@@ -4,8 +4,8 @@
     scripts/fetch-android-inputs
 
 Each file has one fixed public address and one SHA-256, in flutter/android/gradle/verification-metadata.xml or pins.env.
-A file gets its name in online/android/ on the SSD only when its bytes match. They are stored and never run here, so this
-needs no VM. Files that are there already are compared again, so it can be repeated at any time.
+A file gets its name in online/candidates/android-build/ on the SSD only when its bytes match. They are stored and never
+run here, so this needs no VM. Files that are there already are compared again, so it can be repeated at any time.
 """
 
 import concurrent.futures
@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ElementTree
 
 SCRIPTS = Path(__file__).resolve().parent
 LIST = SCRIPTS.parent / "flutter/android/gradle/verification-metadata.xml"
+PLACE = "online/candidates/android-build"
 LARGEST = 512 * 1024 ** 2
 SPACE = "{https://schema.gradle.org/dependency-verification}"
 # The list says for each file where its publisher has it.
@@ -97,7 +98,7 @@ def main():
     queue = importlib.import_module("vm-transient-storage")
     queue.storage_device()  # Refuses when the SSD is not mounted.
     os.umask(0o022)
-    root = queue.STORAGE_PROJECT / "online/android"
+    root = queue.STORAGE_PROJECT / PLACE
     pins = dict(re.findall(r'^(\w+)="([^"]*)"', (SCRIPTS / "pins.env").read_text(), re.MULTILINE))
     files, sizes, failed = wanted(pins), [], []
     with concurrent.futures.ThreadPoolExecutor(6) as pool:

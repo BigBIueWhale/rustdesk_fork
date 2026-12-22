@@ -3475,8 +3475,10 @@ fn windows_whiteboard_launch_environment(postfix: &str) -> Vec<(OsString, OsStri
 fn windows_connection_manager_launch_environment(
     parent: ipc::WindowsProcessIdentityKey,
     parent_handle: Option<HANDLE>,
+    endpoint: &str,
 ) -> ResultType<Vec<(OsString, OsString)>> {
     let mut environment = vec![
+        (OsString::from(crate::common::CM_ENDPOINT_ENV), OsString::from(endpoint)),
         (
             OsString::from(crate::common::CM_LAUNCH_PARENT_ENV),
             OsString::from(parent.pid.to_string()),
@@ -3548,11 +3550,15 @@ mod process_launch_tests {
 
         let parent_identity = ipc::current_windows_process_identity_key().unwrap();
         let environment =
-            windows_connection_manager_launch_environment(parent_identity, None)
+            windows_connection_manager_launch_environment(parent_identity, None, "_cm_1")
                 .unwrap();
         assert_eq!(
             environment,
             vec![
+                (
+                    OsString::from(crate::common::CM_ENDPOINT_ENV),
+                    OsString::from("_cm_1"),
+                ),
                 (
                     OsString::from(crate::common::CM_LAUNCH_PARENT_ENV),
                     OsString::from(parent_identity.pid.to_string()),
@@ -3571,6 +3577,7 @@ mod process_launch_tests {
         let inherited_environment = windows_connection_manager_launch_environment(
             parent_identity,
             Some(inherited_parent),
+            "_cm_1",
         )
         .unwrap();
         assert_eq!(
@@ -3612,9 +3619,15 @@ struct WindowsConnectionManagerProcessHandle {
 pub(crate) struct WindowsConnectionManagerProcess {
     handle: WindowsConnectionManagerProcessHandle,
     identity: ipc::WindowsProcessIdentityKey,
+    endpoint: String,
 }
 
 impl WindowsConnectionManagerProcess {
+    /// The name of its pipe.
+    pub(crate) fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
     pub(crate) fn identity(&self) -> ipc::WindowsProcessIdentityKey {
         self.identity
     }
@@ -3831,11 +3844,13 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
     } else {
         None
     };
+    let endpoint = ipc::new_windows_cm_endpoint();
     let envs = windows_connection_manager_launch_environment(
         parent,
         inherited_parent
             .as_ref()
             .map(ServiceOwnedWindowsHandle::raw),
+        &endpoint,
     )
     .map_err(|err| {
         anyhow!("Failed to prepare the Windows connection-manager launch proof: {err:#}")
@@ -3908,6 +3923,7 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
     Ok(WindowsConnectionManagerProcess {
         handle: WindowsConnectionManagerProcessHandle { _job: job, process },
         identity,
+        endpoint,
     })
 }
 

@@ -15,7 +15,8 @@ sha256sum rustdesk-1.4.7-hardened.7.deb
 On Windows: `Get-FileHash rustdesk-1.4.7-hardened.7-setup.exe` in PowerShell. Every character has to be the same.
 
 **Build it yourself** from the commit that the release names, and compare. The release says which packages were built twice with the same
-result; those have to be equal to yours. How to build is in [scripts/README.md](../scripts/README.md).
+result. How to build is in [scripts/README.md](../scripts/README.md). So far only we can expect the same bytes: the images with the compilers
+are not published, and nobody has tried yet what an image of one's own gives. If your package differs, that alone proves nothing against ours.
 
 ## Android
 
@@ -28,5 +29,11 @@ apksigner verify --verbose --print-certs rustdesk-1.4.7-hardened.7-arm64-v8a.apk
 
 The SHA-256 of the certificate has to be the value `ANDROID_SIGNING_CERT_SHA256` in `scripts/pins.env` of that commit, which you got in
 the way described above.
+
+An app that you have built yourself is signed with another key, so the whole files always differ. This compares everything else:
+
+```sh
+scripts/compare-apps.py rustdesk-1.4.7-hardened.7-arm64-v8a.apk rustdesk-1.4.7-hardened.7-arm64-v8a-TEST-KEY.apk
+```
 
 Packages for Debian and Windows are not signed.

@@ -50,13 +50,33 @@ not finished.
   first tries to attack the product without it, and if that works, it stays.
 - **Security is not a joke** (the user, the same day). These computers are open to the whole internet and nobody sits
   in front of them. Whoever gets in has everything. A good product is secure and complete, never one of the two.
-- This holds for old decisions too. Reductions made in earlier sessions are examined in the same way and undone when
-  their reason does not hold.
 
-The other half is just as binding: **no local privilege escalation**. An unprivileged local actor must not obtain
-root or SYSTEM authority, protected credentials or unauthorized privileged effects through IPC, settings, files,
-helpers, loaders, installation, process or session identity, or races. Never accept a known escalation to keep a
-feature: find the design that keeps the feature without it.
+## Binding product requirement: no local privilege escalation
+
+The user, on 2026-12-22:
+
+> Local privilege escalation is a serious issue as well you know, and much of the reason for the work we're doing,
+> stability and performance too.
+
+- **Nobody on the computer gets more rights through us**: neither another account, nor a program that runs as the owner
+  without administrator rights. Neither obtains root or SYSTEM, a protected credential, another account's desktop or
+  files, or any other privileged effect, through IPC, settings, files, helpers, loaders, installation, update, process or
+  session identity, or races.
+- Whoever changes a service, a helper, IPC, an installer or a file that several accounts can reach asks this question of
+  every step, and so does the reviewer.
+- Never accept a known escalation to keep a feature, and never drop the feature: find the design that has both.
+
+## Binding product requirement: stable and fast (R-F5)
+
+- **It runs for months without anybody looking after it.** No crash, no hang, no growing memory, no session that slowly
+  gets worse. A fault in one session ends neither the others nor the service.
+- **It is at least as fast as the original**: rate and freshness of the picture, reaction to input, copying, processor
+  and memory on both sides. A protection that costs noticeable speed is not finished.
+- **The picture is never behind.** After a slowdown or a complete loss of the network, picture and input are as fresh as
+  before within an explicit deadline, without a manual reconnect or restart, also after many hours. Input that works
+  while the picture stays behind is a correctness failure. No periodic restarts or forced reconnects as a mask.
+- **Measured, not felt**: with real peers on desktop and mobile, a reproducibly bad network and long runs, against limits
+  that were set beforehand and against the last release.
 
 ## Where the real danger is: the libraries
 
@@ -94,7 +114,6 @@ Design it correctly from the start; do not paper over a wrong design with specia
   service-owned state.
 - Name operations by their real authority. If an API encodes the wrong authority, replace it.
 - One correct way of doing a thing. No insecure fallback, no parallel old path, no compatibility scar tissue.
-- Keep changes small and in scope. Do not refactor unrelated code, and do not build abstractions without need.
 - Research in primary sources: official documentation, upstream source, advisories. Put nothing personal into a request.
 
 ## Knowing that it works
@@ -128,7 +147,8 @@ account the no non-127.0.0.1 network policy, and do not interfere with the host 
 ## Choosing work
 
 1. What the user has just said.
-2. Confirmed security holes, by reach and severity; lost functions; faults that lock the owner out or lose data.
+2. Confirmed security holes, local privilege escalation included, by reach and severity; lost functions; faults that
+   lock the owner out or lose data; crashes, hangs and slowness.
 3. Whatever brings finished, working programs of the current code nearer.
 4. The libraries that handle foreign data, and other suspected weaknesses.
 5. Open requirements, and deleting what only gets in the way.
@@ -160,32 +180,14 @@ git -C /home/user/Desktop/rustdesk_fork worktree add --detach \
 - Never commit secrets, passwords, IP addresses, email addresses or personal names. Publish, change or delete a release
   only when the user says so.
 
-## Binding product requirement: R-F5, a picture that is never behind
+## Documents of a sane size
 
-- After a slowdown or a complete loss of the network, the picture and the reaction to input are as fresh as before
-  within an explicit deadline, without a manual reconnect or restart. The same holds after many hours of use.
-- Input that works while the picture stays behind is a correctness failure.
-- Queues, backpressure, dropping of obsolete frames and recovery to the current picture are designed together, from
-  capture to presentation. No periodic restarts or forced reconnects as a mask.
-- It is closed by real peers on desktop and mobile, with reproducible impairment and long runs, measured from capture
-  to what is really shown, against limits that were set beforehand.
+The user, on 2026-12-22: "You shouldn't be afraid to delete things."
 
-## Binding work item: documents of a sane size
-
-The user, on 2026-12-22, about cleaning up the far too large documents: "I absolutely agree with. That's actually a
-great instinct. You shouldn't be afraid to delete things."
-
-- `requirements.html` is a short, timeless, public specification: what the product must do and must never do. Out go
-  progress, dates, commits, receipts, hashes, implementation walk-throughs and anything personal. A requirement that
-  needlessly forbids a function goes too.
-- `HARDENING_STATUS.md` is the current state and the open work, nothing else: at most about 400,000 tokens, and
-  better far below.
-- `PRIVILEGE-SECURITY-DEEP-AUDIT.md` is reduced to findings that are still open and decisions that are still needed.
-  Nobody has to append a narrative to it.
+- `requirements.html` is a short, timeless, public specification: what the product must do and must never do.
+  `HARDENING_STATUS.md` is the current state and the open work. No progress, dates, commits, receipts or stories in either.
 - **Delete without fear.** Git history is the archive. Keep only what states a live requirement, a true current state
-  or an open risk. Age, size, effort and a green check are no reasons to keep anything, and no check may force text to
-  stay. Do not replace what you delete with a placeholder.
-- Work in coherent slices of their own, and see that no live security rule, open risk or required function gets lost.
+  or an open risk, and see that none of these gets lost. No check may force text to stay.
 
 ## Changing these files
 

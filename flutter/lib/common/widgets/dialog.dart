@@ -239,7 +239,11 @@ void enterConnectPasswordDialog(
     int credentialPromptRound,
     OverlayDialogManager dialogManager,
     {String reason = '',
+    bool connectsAtOnce = true,
     required VoidCallback onCancel}) async {
+  // A program that tries its tunnel every second must not empty the field.
+  final tag = 'connect-password-$sessionId-$credentialPromptRound';
+  if (dialogManager.existing(tag)) return;
   dialogManager.dismissAll();
   try {
     await dialogManager.show((setState, close, context) => ConnectPasswordDialog(
@@ -254,9 +258,13 @@ void enterConnectPasswordDialog(
           ),
           close: close,
           onCancel: onCancel,
-          onAccepted: () => dialogManager.showLoading(translate('Connecting...'),
-              onCancel: onCancel),
-        ));
+          onAccepted: () {
+            if (connectsAtOnce) {
+              dialogManager.showLoading(translate('Connecting...'),
+                  onCancel: onCancel);
+            }
+          },
+        ), tag: tag);
   } catch (error) {
     debugPrint('Connect password dialog failed: ${error.runtimeType}');
   }

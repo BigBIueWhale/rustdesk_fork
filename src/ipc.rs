@@ -4764,8 +4764,42 @@ const WHITEBOARD_ENDPOINT_POSTFIX_PREFIX: &str = "_whiteboard_";
 
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 pub(crate) fn whiteboard_ipc_postfix_is_valid(postfix: &str) -> bool {
+    is_random_postfix(WHITEBOARD_ENDPOINT_POSTFIX_PREFIX, postfix)
+}
+
+/// All accounts of a Windows share the names of its pipes, so another account could take a fixed name first
+/// and keep the owner out. Each connection manager gets a name of its own instead.
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_CM_ENDPOINT_PREFIX: &str = "_cm_";
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn new_windows_cm_endpoint() -> String {
+    new_random_postfix(WINDOWS_CM_ENDPOINT_PREFIX)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_windows_cm_endpoint(postfix: &str) -> bool {
+    is_random_postfix(WINDOWS_CM_ENDPOINT_PREFIX, postfix)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_cm_endpoint_from_env() -> ResultType<String> {
+    match std::env::var(crate::common::CM_ENDPOINT_ENV) {
+        Ok(endpoint) if is_windows_cm_endpoint(&endpoint) => Ok(endpoint),
+        _ => bail!("no server has started this connection manager"),
+    }
+}
+
+/// Nobody can guess it, and so nobody can take it first.
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn new_random_postfix(prefix: &str) -> String {
+    format!("{prefix}{:032x}", hbb_common::rand::random::<u128>())
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn is_random_postfix(prefix: &str, postfix: &str) -> bool {
     postfix
-        .strip_prefix(WHITEBOARD_ENDPOINT_POSTFIX_PREFIX)
+        .strip_prefix(prefix)
         .is_some_and(|suffix| {
             suffix.len() == 32
                 && suffix
@@ -4777,10 +4811,7 @@ pub(crate) fn whiteboard_ipc_postfix_is_valid(postfix: &str) -> bool {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// A new name for the endpoint of a whiteboard. Nobody can take it before the whiteboard does.
 pub(crate) fn new_whiteboard_endpoint_postfix() -> String {
-    format!(
-        "{WHITEBOARD_ENDPOINT_POSTFIX_PREFIX}{:032x}",
-        hbb_common::rand::random::<u128>()
-    )
+    new_random_postfix(WHITEBOARD_ENDPOINT_POSTFIX_PREFIX)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4821,10 +4852,11 @@ impl LinuxWhiteboardListener {
 #[cfg(target_os = "windows")]
 pub(crate) async fn connect_authenticated_windows_cm(
     ms_timeout: u64,
+    endpoint: &str,
     expected_arg: &str,
     expected_identity: ipc_auth::WindowsProcessIdentityKey,
 ) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let stream = connect(ms_timeout, "_cm").await?;
+    let stream = connect(ms_timeout, endpoint).await?;
     authenticate_windows_cm_endpoint(&stream, expected_arg, expected_identity)?;
     Ok(stream)
 }
@@ -4897,6 +4929,11 @@ fn linux_pkcheck_authorizes_service_action(
 ) -> bool {
     use std::os::fd::AsRawFd;
 
+    // polkit allows everything to root as well. In a container or beside another init system there may be
+    // none, and then nobody could set a password there.
+    if identity.uid() == 0 {
+        return !cancelled();
+    }
     let Some(pkcheck) = trusted_linux_pkcheck_path() else {
         log::warn!(
             "Rejected service action: no trusted pkcheck executable at {}",
@@ -6150,7 +6187,7 @@ async fn connect_with_path(
         } else {
             ConnectionTmpl::new(client)
         };
-        if postfix == "_cm" {
+        if is_windows_cm_endpoint(postfix) {
             connection.set_max_packet_length(CM_IPC_MAX_FRAME_BYTES);
         }
         return Ok(connection);
@@ -10704,6 +10741,21 @@ mod test {
         assert!(linux_proc_stat_start_time(123, stat.as_bytes()).is_err());
     }
 
+    /// There is no polkit where this runs, like in a container.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn root_needs_no_polkit() {
+        assert!(trusted_linux_pkcheck_path().is_none(), "this proves nothing here");
+        let allowed = |uid, cancelled: bool| {
+            let asking = PeerProcessIdentity::for_test(std::process::id(), uid, "1".into(), Vec::new());
+            [LinuxServiceAction::SetUnattendedPassword, LinuxServiceAction::SetPublicPort { port: 443 }]
+                .map(|action| linux_pkcheck_authorizes_service_action(&asking, action, &|| cancelled))
+        };
+        assert_eq!(allowed(0, false), [true, true]);
+        assert_eq!(allowed(0, true), [false, false]);
+        assert_eq!(allowed(1000, false), [false, false]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_pkcheck_child_excludes_inherited_environment() {
@@ -10790,7 +10842,8 @@ mod test {
                 );
             }
         }
-        for postfix in [password::USER_PASSWORD_IPC_POSTFIX, "_cm", "_url"] {
+        let manager = new_windows_cm_endpoint();
+        for postfix in [password::USER_PASSWORD_IPC_POSTFIX, &manager, "_url"] {
             assert_eq!(windows_ipc_owner(postfix, true), WindowsIpcOwner::User);
         }
         assert_eq!(windows_ipc_owner("", true), WindowsIpcOwner::Service);

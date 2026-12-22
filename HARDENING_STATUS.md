@@ -12672,6 +12672,54 @@ sandbox implementation and checker-repair history remain in Git.
   The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
   the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
 
+- **Linux viewer keyboard grab (R-F5, R-S11es) — OPEN; corrected in source; no evidence from a real desktop yet.**
+  Moving the pointer into or out of a remote picture took and released the X11 grab on the Dart thread. rdev sleeps
+  50 ms for each, so a handover between two sessions cost 100 ms, and up to 150 ms while an earlier release was still
+  running. With Flutter 3.47.9 all windows stand still for that time.
+  - `src/keyboard/grab.rs` replaces rdev's grab on Linux. A window records which session should have the keyboard and
+    returns. One thread owns the X11 connection, takes and releases the grab, reads the keys and sends them.
+  - A key goes to the session that has the keyboard at the moment of sending, or to nobody. Before, a key typed up to
+    350 ms after a short visit still went to the session that was left, and a quick handover released its pressed
+    keys on the wrong session.
+  - A grab that another program refuses is repeated every 200 ms. rdev ignored the refusal, so the keys stayed local
+    until the pointer left and came back.
+  - Closing a session ends its grab, also when its page never reported the leave. So does moving its tab to another window.
+  - Pictures of a camera take no keys any more, and `main_init_input_source` no longer sleeps 100 ms.
+
+  What the user sees: until the grab is active, which takes one round trip to the X server, keys stay where they
+  were. After leaving, keys reach nobody until the grab has ended. That is immediate, except after a visit of less than
+  100 ms, where it takes the rest of these 100 ms. A key that is held during a handover is released on the old session; its
+  repetitions go to the new one, but a modifier has to be pressed again there.
+
+  Windows and macOS keep rdev's hook. There `session_enter_or_leave` changes a flag and sends the releases, without a sleep.
+  **OPEN there:** if the new window reports first, the keys that are down on the old session are released on the new one;
+  and choosing input source 1 enters the session even if the pointer is not in its picture.
+  **OPEN on all three:** with input source 1 a view-only session still takes the keyboard and sends the keys. The peer
+  drops them, but what is typed over such a picture leaves this computer. Input source 2 does not send them.
+
+  Open on a real Linux desktop: the time of the call and of the first key after a handover; two windows side by side and on
+  two monitors; Alt+Tab, a menu of the window manager and a screen lock during a visit; and whether any window manager
+  answers the grab with a pointer leave. Upstream reports such a loop on MATE (rustdesk/rustdesk#14836) and therefore ignored
+  a leave for 300 ms. Neither the X11 protocol nor the code of Flutter 3.24.5 and 3.47.9 has a path for it. If it exists,
+  the log shows "[grab] taken" and "[grab] released" about ten times per second.
+  Known limit: Flutter ignores a pointer leave that a grab of the window manager causes (`fl_view.cc`,
+  `GDK_CROSSING_NORMAL`). If such a grab ends over another window, the session keeps the keyboard until the pointer
+  comes back, as before.
+
+  **Other synchronous calls that block the Dart thread, in the order in which they should go:**
+  1. `session_take_latest_rgba`: copies every software frame, 8 MB at 1920x1080, and waits for the decoder's lock. It runs for each
+     picture, so it is the only constant load.
+  2. `session_set_connect_password`: joins the former network thread without a limit. Rare, but the only one without a bound.
+  3. `main_set_peer_flutter_option_sync`: reads and writes a settings file with `fsync`, once per tab after each move or
+     resize of a remote window (`_saveSessionWindowPosition` in `common.dart`).
+  4. `session_add_sync`: the same kind of write, once per connection.
+  5. `main_get_displays`, `main_get_main_display`: ask for all monitors when a window or a menu opens; an installed Windows
+     without a monitor may plug in a virtual one.
+  6. `main_get_peer_option_sync`: reads a settings file for the label of a tab.
+  7. `main_is_installed_daemon`: compares two files on macOS whenever the home page is built.
+  8. `main_set_cursor_position`: one X11 request per movement in relative mouse mode.
+  9. `main_get_common_sync`: up to one second, but no desktop page calls it.
+
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and

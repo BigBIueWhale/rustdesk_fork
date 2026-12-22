@@ -155553,3 +155553,77 @@ Rust 1.75, Linux x86_64):
 
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
+
+## 2026-12-22 — Linux viewer: keyboard grab off the Dart thread
+
+`session_enter_or_leave` is a synchronous bridge call. On Linux with input source 1 it took and released the X11 grab
+through rdev, which sleeps. This entry records what was there, the replacement and its limits.
+
+**Before (`19252530`).** Callers of `InputModel.enterOrLeave`: the pointer region of the remote page and of the camera page
+(Linux, macOS), a focus change (Windows), the cleanup of a page, and `change_input_source` in Rust. A tab change, an overlay
+and a lost connection reach it through the pointer region. Closing a window goes through the cleanup.
+
+- `change_grab_status` held `GRAB_OP_LOCK` over `rdev::enable_grab` and `disable_grab`. Both queue a request for rdev's
+  control thread and then sleep 50 ms on the caller (`src/linux/grab.rs`, `send_grab_control`, rdev `f9b60b1d`). The control thread
+  sleeps another 50 ms after each request. No commit says why; the function has no answer to wait for, because
+  the result of `XGrabKeyboard` is thrown away. A handover did both, 100 ms, and waited up to 50 ms more for a
+  delayed release that held the lock.
+- The releases of pressed keys were encoded on the Dart thread too, which asks the X server for lock keys and modifiers.
+- A leave within 300 ms of the enter was put off for up to 350 ms. The session stayed the owner and got every key until then.
+- The callback of the Linux loop never asked whether the keyboard was grabbed. It sent each key to `CUR_SESSION_ID`, which
+  the new window had set before the grab was handed over. rdev also selects key events on the root window. By the
+  X11 protocol it gets keys without a grab whenever the root window has the focus.
+- If the new window entered before the old one left, the leave was ignored as stale and the pressed keys were not
+  released on the old session. The next leave released them on the new one.
+- A leave looked up its session first. Once the session was gone, the leave was lost and the root grab stayed: all keys of the
+  desktop went nowhere until the next visit to a picture. A tab that moved to another window never sent the leave,
+  because Flutter does not call `onExit` for a region that is removed.
+- `change_input_source` entered the session although the pointer was in the toolbar menu.
+
+**Design.** `Route` holds one wish: the session, a generation and whether the input source is selected. `enter`, `leave`,
+`select` and `revoke` change it under a mutex and then write to an eventfd. The mutex covers a few assignments on both sides.
+`Grabber`, on its own thread, repeats one turn: follow the wish, make the grab match it, then take one key or wait
+for the eventfd, the X11 socket or a time limit.
+
+- *One owner.* The grab, the reading, the encoding, the sending and the set of pressed keys belong to that thread. No second
+  thread can overtake a step.
+- *The rule for a key.* The thread encodes it, compares the generation again and queues it. If the generation has
+  changed, it first releases the old session's keys and then decides again for the same key. A key that is typed after
+  `leave` has returned is read later than that, so the comparison sees the new generation. A key whose comparison came
+  before the leave was typed before it, and its queueing may end just after the leave returns.
+- *No lost wish.* The generation is written before the eventfd, and the thread empties the eventfd before it reads the
+  generation. A change after that reading makes the next wait return at once. Only the latest wish counts, so nothing piles up.
+- *No grab without an owner.* Each turn compares both. A session that is gone or takes no keys is revoked when it is
+  adopted and at each key; `session_close` also withdraws the wish. When the thread or the process ends, its X11
+  connection closes, and the server ends the grab with it.
+- *Balanced keys.* A release is sent only to the session that got the press, and leaving releases what is down.
+- *No stray keys.* The connection selects no events, so the server sends it keys only during the grab. After
+  `UngrabKeyboard` the thread waits for the answer to `GetInputFocus` and drops what came before.
+- *A hung X server* blocks only this thread, in the answer to a request. It holds no lock then.
+- *Feedback.* Each grab takes the focus from the focused window, for GTK as well. In case a window manager answers that with a
+  pointer leave, a grab lasts at least 100 ms, which limits a loop to ten rounds per second. During that time
+  a session that was left gets nothing. Upstream (#14836) kept sending to it for 300 ms instead. No path from the
+  grab to a leave was found: a keyboard grab produces focus events and no crossing events, Flutter's Linux view turns
+  only crossings of the mode `NORMAL` into a leave, and `onWindowBlur` does not call `enterOrLeave` on Linux.
+
+*Why not a thread around rdev.* It would have removed the pause from the Dart thread with less code. It could not see a refused
+grab, would still receive keys of the root window, and rdev's loop registers its socket edge-triggered while another
+thread reads from the same connection, so a key that arrives with the answer to the grab can wait there for the next one. The
+sleep itself would have to go inside rdev: `grab_keys` would return the status, and `send_grab_control` would wait for it or
+not at all. The pin stays; Linux only uses rdev's key tables and its translation to text.
+
+**Handover between two quick windows.** L is a leave and E an enter, A the old session and B the new one:
+
+| Order as the thread sees it | Result |
+| --- | --- |
+| L(A), then E(B) | A's keys are released, the grab ends (after its 100 ms) and starts again for B, or simply stays if E(B) comes first |
+| L(A) and E(B) together | One change of owner without a new grab; A's keys are released first |
+| E(B), then L(A) | The same; L(A) names another session than the owner and changes nothing |
+| E(B) while a key for A is encoded | The comparison fails; A gets its releases, B gets the key |
+| L(A) while a key for A is encoded | The comparison fails; the key is dropped |
+| E(A), L(A), E(A) before a turn | A new generation of the same session; its keys are released and the grab stays |
+| E(B) while the grab for A is requested | The grab belongs to the process; it serves B |
+| A closes or vanishes in any of these | Its keys are released if its connection still exists; no grab for it |
+
+**Windows and macOS.** `rdev::grab` installs a hook once. `change_grab_status` sets `KEYBOARD_HOOKED` and sends the releases;
+neither sleeps. Their behavior is unchanged. Three defects there are in the ledger.

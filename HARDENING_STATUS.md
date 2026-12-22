@@ -12790,7 +12790,7 @@ sandbox implementation and checker-repair history remain in Git.
   [MsiInstallProductW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiinstallproductw),
   [MsiSetInternalUI](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msisetinternalui),
   and [REBOOT policy](https://learn.microsoft.com/en-us/windows/win32/msi/reboot).
-  `--installer-package-tests` passed at `29b6c443`: 18 Linux tests of the encoder, decoder and command line. They do
+  `--installer-package-tests` passed at `30931616`: 18 Linux tests of the encoder, decoder and command line. They do
   not compile the Windows half of `main.rs`.
   **OPEN:** a Windows compile and link of setup, with the import check; a planted `msi.dll` beside it in a
   Windows VM, before and after the change; current Windows interactive/silent install, repair, upgrade,
@@ -12841,7 +12841,7 @@ sandbox implementation and checker-repair history remain in Git.
     the PID in the same boot, the service refuses to start ("identity mismatch") until a reboot or until
     `/run/rustdesk/service-child.record` is deleted. The `linux-service-child` slice removes this: it discards
     a record whose start time differs.
-  - *Tested* with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these scripts and a
+  - *Tested* at `30931616` with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these scripts and a
     harmless unit): removal, also a second attempt, and upgrade are refused while another process holds the
     lease; so is a downgrade; the package stays installed; upgrade, removal and purge then work.
   - *Open:* the same with the real package and supervisor, and under SysV, OpenRC and runit.

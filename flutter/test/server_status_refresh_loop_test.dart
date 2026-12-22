@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/models/server_status_refresh_loop.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -219,5 +220,75 @@ void main() {
     await tester.pump();
     await loop.close();
     expect(loop.start, throwsStateError);
+  });
+
+  testWidgets('rests while nobody needs it and goes on when it is woken',
+      (tester) async {
+    var isNeeded = false;
+    var turns = 0;
+    var release = Completer<void>()..complete();
+    final loop = ServerStatusRefreshLoop(
+      interval: interval,
+      isNeeded: () => isNeeded,
+      refresh: () async {
+        turns += 1;
+        await release.future;
+      },
+      onError: (error, stackTrace) => fail('unexpected error: $error'),
+    );
+    loop.wake();
+    loop.start();
+    await tester.pump(Duration.zero);
+    await tester.pump(const Duration(hours: 1));
+    expect(turns, 1, reason: 'the first turn finds out what is there');
+
+    // It is woken while the last turn has not ended yet.
+    release = Completer<void>();
+    loop.wake();
+    await tester.pump(Duration.zero);
+    expect(turns, 2);
+    isNeeded = true;
+    loop.wake();
+    release.complete();
+    await tester.pump();
+    await tester.pump(interval);
+    expect(turns, 3);
+    loop.wake();
+    await tester.pump(Duration.zero);
+    expect(turns, 3, reason: 'the next turn is planned already');
+    await loop.close();
+    loop.wake();
+    await tester.pump(interval);
+    expect(turns, 3);
+  });
+
+  testWidgets('a window that nobody can see refreshes nothing', (tester) async {
+    final binding = tester.binding;
+    var turns = 0;
+    final loop = ServerStatusRefreshLoop(
+      interval: interval,
+      isNeeded: () => canBeSeen,
+      refresh: () async => turns += 1,
+      onError: (error, stackTrace) => fail('unexpected error: $error'),
+    );
+    final visibility = wakeWhenVisible(loop);
+    loop.start();
+    await tester.pump(Duration.zero);
+    await tester.pump(interval);
+    expect(turns, 2);
+
+    // Without the keyboard it can still be seen.
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(interval);
+    expect(turns, 3);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.pump(interval);
+    await tester.pump(const Duration(hours: 1));
+    expect(turns, 4, reason: 'only what was planned before');
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump(Duration.zero);
+    expect(turns, 5, reason: 'at once when it is seen again');
+    visibility.dispose();
+    await loop.close();
   });
 }

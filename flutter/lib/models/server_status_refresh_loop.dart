@@ -1,22 +1,42 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
+/// Whether somebody can see this window or, on a phone, this app. Before the first message about that,
+/// yes.
+bool get canBeSeen =>
+    WidgetsBinding.instance.lifecycleState != AppLifecycleState.hidden &&
+    WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
+
+/// For a loop that is needed only while [canBeSeen]. Whoever closes the loop disposes this too.
+AppLifecycleListener wakeWhenVisible(ServerStatusRefreshLoop loop) =>
+    AppLifecycleListener(onStateChange: (_) {
+      if (canBeSeen) loop.wake();
+    });
+
 /// Owns one controlled-side status refresh schedule.
 ///
 /// A refresh turn is never overlapped by a timer tick: the next one-shot timer
 /// is armed only after the complete current turn has settled. [close] cancels a
 /// pending timer and waits for an in-flight turn before retirement completes.
+///
+/// It rests while [isNeeded] says that nobody sees what it refreshes. Whatever
+/// changes that answer calls [wake], and the next turn begins at once.
 class ServerStatusRefreshLoop {
   ServerStatusRefreshLoop({
     required Duration interval,
     required Future<void> Function() refresh,
     required void Function(Object error, StackTrace stackTrace) onError,
+    bool Function()? isNeeded,
   })  : _interval = interval,
         _refresh = refresh,
-        _onError = onError;
+        _onError = onError,
+        _isNeeded = isNeeded;
 
   final Duration _interval;
   final Future<void> Function() _refresh;
   final void Function(Object error, StackTrace stackTrace) _onError;
+  final bool Function()? _isNeeded;
 
   Timer? _timer;
   Future<void>? _activeTurn;
@@ -32,6 +52,12 @@ class ServerStatusRefreshLoop {
     }
     _started = true;
     _arm(Duration.zero, initialReady);
+  }
+
+  void wake() {
+    if (_started && _timer == null && _activeTurn == null) {
+      _arm(Duration.zero, null);
+    }
   }
 
   Future<void> close() async {
@@ -62,7 +88,7 @@ class ServerStatusRefreshLoop {
       if (identical(_activeTurn, turn)) {
         _activeTurn = null;
       }
-      if (!_closed) {
+      if (!_closed && (_isNeeded?.call() ?? true)) {
         _arm(_interval, null);
       }
     }));

@@ -21,6 +21,7 @@ pub(crate) fn get() -> IncomingRecordingSetting {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let mut setting = {
         super::start_main_status_sync();
+        desktop::SHOWN.notify_one();
         *desktop::SETTING.lock().unwrap()
     };
     #[cfg(target_os = "android")]
@@ -81,6 +82,8 @@ pub(super) mod desktop {
     pub(super) static SETTING: Mutex<IncomingRecordingSetting> = Mutex::new(IncomingRecordingSetting {
         enabled: None, pending: false,
     });
+    /// A settings page asks for the value (`get`) again and again as long as it shows it.
+    pub(super) static SHOWN: tokio::sync::Notify = tokio::sync::Notify::const_new();
     static COMMANDS: OnceLock<tokio::sync::mpsc::Sender<Command>> = OnceLock::new();
 
     pub(crate) struct Command {
@@ -144,7 +147,15 @@ pub(super) mod desktop {
         ipc::set_user_incoming_recording(enabled).await
     }
 
-    pub(crate) async fn run(mut receiver: tokio::sync::mpsc::Receiver<Command>) {
+    pub(crate) async fn run(receiver: tokio::sync::mpsc::Receiver<Command>) {
+        run_with(receiver, read).await
+    }
+
+    /// Reads once at the start, and then again only while somebody looks. The service has to find out who asks.
+    async fn run_with<R>(mut receiver: tokio::sync::mpsc::Receiver<Command>, read: impl Fn() -> R)
+    where
+        R: std::future::Future<Output = ResultType<IncomingRecordingSetting>>,
+    {
         loop {
             // Reads and changes share one owner: an older poll can never publish
             // after a newer acknowledgement. No config I/O holds the cache lock.
@@ -166,7 +177,47 @@ pub(super) mod desktop {
                     }
                     drop(command);
                 }
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = async {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    SHOWN.notified().await;
+                } => {}
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::cell::Cell;
+
+        #[tokio::test]
+        async fn the_setting_is_read_only_while_a_page_shows_it() {
+            let reads = Cell::new(0);
+            let read = || {
+                reads.set(reads.get() + 1);
+                async { Ok(IncomingRecordingSetting::default()) }
+            };
+            let (_commands, receiver) = tokio::sync::mpsc::channel(1);
+            let page = async {
+                let wait = |milliseconds| tokio::time::sleep(Duration::from_millis(milliseconds));
+                wait(2500).await;
+                assert_eq!(reads.get(), 1, "the one at the start");
+                SHOWN.notify_one();
+                wait(200).await;
+                assert_eq!(reads.get(), 2, "at once");
+                for _ in 0..3 {
+                    SHOWN.notify_one();
+                    wait(500).await;
+                }
+                assert_eq!(reads.get(), 3, "once a second");
+                wait(1500).await;
+                let last = reads.get();
+                wait(2500).await;
+                assert_eq!(reads.get(), last);
+            };
+            tokio::select! {
+                () = run_with(receiver, read) => unreachable!(),
+                () = page => {}
             }
         }
     }

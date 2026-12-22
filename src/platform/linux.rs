@@ -5,8 +5,8 @@ mod native_context;
 mod public_port;
 mod service_child;
 mod gnome_displays;
-mod kde_displays;
 mod monitor;
+mod plasma;
 mod service_child_account;
 mod screen;
 mod systemd;
@@ -2640,7 +2640,7 @@ fn xrandr_query() -> ResultType<String> {
 
 pub fn resolutions(name: &str) -> Vec<Resolution> {
     if !is_x11() {
-        let resolutions = if kde_displays::is_plasma() { kde_displays::resolutions(name) } else { gnome_displays::resolutions(name) };
+        let resolutions = if plasma::is_plasma() { plasma::resolutions(name) } else { gnome_displays::resolutions(name) };
         return resolutions.unwrap_or_else(|err| {
             log::warn!("The resolutions of {name} are unknown: {err}");
             Vec::new()
@@ -2715,7 +2715,7 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
 
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
     if !is_x11() {
-        return if kde_displays::is_plasma() { kde_displays::current_resolution(name) } else { gnome_displays::current_resolution(name) };
+        return if plasma::is_plasma() { plasma::current_resolution(name) } else { gnome_displays::current_resolution(name) };
     }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
@@ -2733,8 +2733,8 @@ pub fn current_resolution(name: &str) -> ResultType<Resolution> {
 
 pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> ResultType<()> {
     if !is_x11() {
-        return if kde_displays::is_plasma() {
-            kde_displays::change_resolution(name, width, height)
+        return if plasma::is_plasma() {
+            plasma::change_resolution(name, width, height)
         } else {
             gnome_displays::change_resolution(name, width, height)
         };
@@ -4138,6 +4138,11 @@ pub fn clear_gnome_shortcuts_inhibitor_permission() -> ResultType<()> {
             }
         }
     }
+}
+
+/// Plasma closes every window before it ends the desktop. Other desktops leave them alone.
+pub fn is_desktop_ending() -> bool {
+    plasma::is_ending()
 }
 
 /// Check if GNOME shortcuts inhibitor permission exists.

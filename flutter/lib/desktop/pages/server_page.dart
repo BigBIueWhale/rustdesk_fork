@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -52,19 +53,37 @@ class _DesktopServerPageState extends State<DesktopServerPage>
 
   @override
   void onWindowClose() {
-    gFFI.serverModel.closeAll().then((_) => gFFI.close()).then((_) {
-      if (isMacOS) {
-        RdPlatformChannel.instance.terminate();
-      } else {
-        windowManager.setPreventClose(false);
-        windowManager.close();
-      }
-    }).catchError((Object error) {
+    _close().catchError((Object error) {
       debugPrint('CM close request failed: ${error.runtimeType}');
       if (mounted) showToast(translate('Failed'));
     });
     super.onWindowClose();
   }
+
+  Future<void> _close() async {
+    if (await _isDesktopEnding()) {
+      // Nobody wants to disconnect: the desktop closes every window before it ends, and the viewer
+      // goes on at the login screen or after the restart.
+      await hideCmWindow();
+      while (await _isDesktopEnding()) {
+        await Future.delayed(const Duration(seconds: 2));
+      }
+      // Somebody has cancelled it.
+      if (gFFI.serverModel.clients.isNotEmpty) await showCmWindow();
+      return;
+    }
+    await gFFI.serverModel.closeAll();
+    await gFFI.close();
+    if (isMacOS) {
+      RdPlatformChannel.instance.terminate();
+    } else {
+      windowManager.setPreventClose(false);
+      windowManager.close();
+    }
+  }
+
+  Future<bool> _isDesktopEnding() async =>
+      isLinux && await bind.mainGetCommon(key: 'desktop-ending') == 'true';
 
   @override
   Widget build(BuildContext context) {

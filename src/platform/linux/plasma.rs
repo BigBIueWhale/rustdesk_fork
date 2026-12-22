@@ -1,4 +1,5 @@
-//! The resolution of the monitors of a Plasma desktop on Wayland. Plasma always brings `kscreen-doctor`.
+//! What only a Plasma desktop answers: whether it is about to end, and the resolution of its monitors on Wayland.
+//! Plasma always brings `kscreen-doctor`.
 //!
 //! KWin stores every change, also for the next start. `display_service` takes it back at the end of the session.
 
@@ -79,14 +80,26 @@ impl Output {
 }
 
 /// Another account can be logged in with another desktop, so the bus of this one is asked.
-pub(super) fn is_plasma() -> bool {
-    let is_there = || -> Result<bool, dbus::Error> {
+fn ask(to: [&str; 3], method: &str, arguments: impl dbus::arg::AppendAll) -> bool {
+    let answer = || -> Result<bool, dbus::Error> {
         let connection = dbus::blocking::Connection::new_session()?;
-        let bus = connection.with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", Duration::from_secs(1));
-        let (is_there,): (bool,) = bus.method_call("org.freedesktop.DBus", "NameHasOwner", ("org.kde.KWin",))?;
-        Ok(is_there)
+        let proxy = connection.with_proxy(to[0], to[1], Duration::from_secs(1));
+        let (answer,): (bool,) = proxy.method_call(to[2], method, arguments)?;
+        Ok(answer)
     };
-    is_there().unwrap_or(false)
+    answer().unwrap_or(false)
+}
+
+pub(super) fn is_plasma() -> bool {
+    let bus = ["org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus"];
+    ask(bus, "NameHasOwner", ("org.kde.KWin",))
+}
+
+/// True from the wish to log out, restart or shut down until the end, or until somebody cancels it.
+pub(super) fn is_ending() -> bool {
+    let sessions = ["org.kde.ksmserver", "/KSMServer", "org.kde.KSMServerInterface"];
+    // Asked on Plasma only: elsewhere D-Bus might start KDE's program for the answer.
+    is_plasma() && ask(sessions, "isShuttingDown", ())
 }
 
 fn run(arguments: &[String]) -> ResultType<Vec<u8>> {

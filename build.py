@@ -47,6 +47,7 @@ DEBIAN_DATA_EXECUTABLES = {
     "usr/share/rustdesk/files/openrc/rustdesk",
     "usr/share/rustdesk/files/runit/run",
     "usr/share/rustdesk/rustdesk",
+    "usr/share/rustdesk/rustdesk-screen",
     "usr/share/rustdesk/rustdesk-service-child",
 }
 DEBIAN_DATA_MODES = {name: 0o755 for name in DEBIAN_DATA_EXECUTABLES}
@@ -116,6 +117,7 @@ DEBIAN_DATA_REQUIRED_FILES = {
     "usr/share/rustdesk/files/native-xdo-COPYRIGHT",
     "usr/share/rustdesk/files/native-xdo-SOURCE.txt",
     "usr/share/rustdesk/rustdesk",
+    "usr/share/rustdesk/rustdesk-screen",
     "usr/share/rustdesk/rustdesk-service-child",
 }
 DEBIAN_DATA_REQUIRED_FILES.update(DEBIAN_FLUTTER_LIBRARIES)
@@ -534,6 +536,7 @@ def ffi_bindgen_function_refactor():
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
+        system2('cargo build --locked --package rustdesk-screen --release')
         ffi_bindgen_function_refactor()
     os.chdir('flutter')
     system2('/bin/rm -rf build/linux')
@@ -576,6 +579,7 @@ def package_flutter_deb(version, bundle, staging, destination):
             ('com.carriez.RustDesk.policy', 'usr/share/polkit-1/actions/com.carriez.RustDesk.policy')):
         shutil.copyfile(resources / source, staging / target)
     shutil.copyfile(application / 'rustdesk', application / 'rustdesk-service-child')
+    shutil.copyfile(SOURCE_ROOT / 'target/release/rustdesk-screen', application / 'rustdesk-screen')
     os.symlink('../share/rustdesk/rustdesk', staging / 'usr/bin/rustdesk')
     stage_debian_control_files(version, resources / 'DEBIAN', staging / 'DEBIAN')
     finalize_debian_package_tree(staging)

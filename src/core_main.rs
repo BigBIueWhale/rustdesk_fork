@@ -438,6 +438,11 @@ pub fn core_main() -> Option<Vec<String>> {
             return None;
         } else if args[0] == "--server" {
             log::info!("start --server with user {}", crate::username());
+            #[cfg(target_os = "linux")]
+            if let Err(err) = crate::platform::linux::wayland::take_screen_link() {
+                log::error!("The server process cannot show this Wayland desktop: {err}");
+                std::process::exit(1);
+            }
             #[cfg(windows)]
             if crate::common::is_service_owned_server_process() {
                 if !crate::platform::is_root() {

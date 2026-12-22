@@ -43,6 +43,7 @@ DATA_EXECUTABLES = {
     "./usr/share/rustdesk/files/openrc/rustdesk",
     "./usr/share/rustdesk/files/runit/run",
     "./usr/share/rustdesk/rustdesk",
+    "./usr/share/rustdesk/rustdesk-screen",
     "./usr/share/rustdesk/rustdesk-service-child",
 }
 FLUTTER_LIBRARIES = {
@@ -107,6 +108,7 @@ DATA_REQUIRED_FILES = {
     "./usr/share/rustdesk/files/native-xdo-COPYRIGHT",
     "./usr/share/rustdesk/files/native-xdo-SOURCE.txt",
     "./usr/share/rustdesk/rustdesk",
+    "./usr/share/rustdesk/rustdesk-screen",
     "./usr/share/rustdesk/rustdesk-service-child",
 }
 DATA_REQUIRED_FILES.update(FLUTTER_LIBRARIES)

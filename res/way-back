@@ -52,7 +52,7 @@ go_back() {
         if is_being_changed; then exit 1; fi
         mv "$state/version" "$state/back" || : >"$state/back"
         sync -f "$state"
-        echo "The version $(cat "$state/back") does not serve. The former one takes its place."
+        echo "The update to $(cat "$state/back") did not work. The former version takes its place."
     fi
     if [ -d "$former" ]; then
         if [ -e "$program" ]; then

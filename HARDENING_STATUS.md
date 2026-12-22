@@ -3323,8 +3323,9 @@ Linux unit tests and all native acceptance OPEN (R-F5, R-T1(a), R-S19).**
   (`src/server/connection/session_place.rs`), also below the cap, because that session can hold privacy mode or
   a persistent terminal. The viewer is recognized by the 64-bit session ID that it draws at random and sends
   only in its login. Only the host finds the silence. So a peer cannot end the session of another one. At the
-  cap up to four connections may wait with their login. The others, and a login that finds the former session
-  still attached, get a reason after which the viewer tries again.
+  cap up to four connections may wait with their login. The others get a reason after which the viewer tries
+  again, and so does a login that finds an earlier session still attached to its terminal, or still in privacy
+  mode.
 - *Capture.* When the Android owner ends the screen sharing, the video run ends and no frame from before is
   sent. The run used to repeat its last picture. The next run waits for the capture before it creates an
   encoder.
@@ -3341,6 +3342,9 @@ area:**
   until TCP keepalive fails after about 60 seconds or, with data in flight, until retransmission gives up, which
   takes minutes. `TCP_USER_TIMEOUT` on the accepted socket (`src/direct_service.rs`) would bound that.
 - A viewer that was restarted has a new session ID, so its dead sessions stay until their 30-second limit.
+- On macOS a display stream that the system itself stops looks like an unchanged screen. The capturer keeps the
+  status `Stopped` to itself (`libs/scrap/src/quartz/capturer.rs`), so the run goes on and the viewer keeps the
+  last picture. The capturer has to return an error, which ends the run.
 - On Windows two `Remote` sessions still share the process-wide stop flag. If files are copied on the host
   while one of them has the file clipboard off, the waiting paste of the other one is abandoned.
 

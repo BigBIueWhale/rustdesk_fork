@@ -155455,7 +155455,9 @@ or be attached to a persistent terminal, and both refusals were login errors too
 A login now names its viewer by the session ID in `LoginRequest`, together with the peer's ID, name and the
 session type. If a session with the same four values is silent, the host ends it, waits at most 5 seconds until
 it is gone, and gives its place to the login. At the cap up to four connections may wait with their login, each
-for 10 seconds. If the former session is not silent yet, the viewer gets a reason after which it tries again.
+for 10 seconds. If the former session is not silent yet and still holds the terminal or privacy mode, the viewer
+gets a reason after which it tries again. It gets the same one while a worker is still turning off the privacy
+mode of an ended session.
 
 *Can a peer use this against another one?* All four values come from the peer, so they prove nothing by
 themselves. Two facts protect a healthy session:

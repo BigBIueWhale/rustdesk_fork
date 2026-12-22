@@ -483,6 +483,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
   tested)
+- Another account cannot become the desktop with an SSH login that it calls one. Nor can it hide the desktop with thousands of
+  short logins, or with files where X servers have theirs. A second X server in the session, Xephyr for example, changes
+  nothing. (tested without an installed service)
+- Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
+  process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
+  of the user can)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)
@@ -547,6 +553,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
+  account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC

@@ -60,8 +60,7 @@ What was found there and is still wrong:
 
 - While a text console is in front on the remote computer, its picture is black, without a word.
 
-Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
-covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 

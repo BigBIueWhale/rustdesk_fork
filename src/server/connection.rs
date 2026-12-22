@@ -518,12 +518,6 @@ async fn enqueue_controlled_file_transfer_step(
     Ok(log)
 }
 
-// R-T1(a) (§20): a self-enforced hard cap on concurrent KEYED sessions, logged in or not — the
-// post-key population the pre-key handshake semaphore (R-T1(b)) does not cover. Bounds a
-// descriptor/session runaway (a leak, or a password-knower looping reconnects) under ANY launcher,
-// not only the systemd cgroup. A single owner never has this many concurrent sessions.
-const MAX_AUTHED_SESSIONS: usize = 16;
-
 static NEXT_AUTHED_CONN_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn next_authed_conn_generation() -> ResultType<u64> {
@@ -574,7 +568,7 @@ mod authed_conn_registry_tests {
     use super::{
         ensure_authed_conn_registry_admission, mark_exact_authed_conn_retiring,
         publish_exact_authed_conn, remove_exact_authed_conn, AuthConnType, AuthedConn,
-        SessionKey, MAX_AUTHED_SESSIONS,
+        SessionKey,
     };
 
     fn registry_entry(conn_id: i32, registry_generation: u64) -> AuthedConn {
@@ -623,11 +617,6 @@ mod authed_conn_registry_tests {
         assert!(publish_exact_authed_conn(&mut registry, 8, 12));
         assert!(registry[0].is_live());
         assert!(!publish_exact_authed_conn(&mut registry, 8, 12));
-
-        let full = (1..=MAX_AUTHED_SESSIONS)
-            .map(|offset| registry_entry(100 + offset as i32, 100 + offset as u64))
-            .collect::<Vec<_>>();
-        assert!(ensure_authed_conn_registry_admission(&full, 999).is_err());
     }
 }
 
@@ -7415,16 +7404,10 @@ impl Connection {
 
     /// How long the peer may take to log in, or `None` if it has.
     fn login_limit(&self) -> Option<Duration> {
-        if self.authorized {
-            None
-        } else if self.session_place.as_ref().map_or(false, SessionPlace::is_waiting) {
-            Some(session_place::WAITING_LOGIN_LIMIT)
-        } else {
-            Some(SEC30)
-        }
+        (!self.authorized).then_some(SEC30)
     }
 
-    /// Refuses the login if every place is taken and none passes to this viewer.
+    /// Refuses the login if every place for it is taken and none passes to this viewer.
     async fn settle_session_place(&mut self) -> bool {
         let conn_type = AuthConnType::requested_by(&self.lr);
         let viewer = self.session_key();
@@ -14594,9 +14577,6 @@ fn ensure_authed_conn_registry_admission(
 ) -> ResultType<()> {
     if conn_id <= 0 {
         bail!("authenticated connection ID must be positive");
-    }
-    if authed_conns.len() >= MAX_AUTHED_SESSIONS {
-        bail!("too many active authenticated sessions");
     }
     if authed_conns.iter().any(|conn| conn.conn_id == conn_id) {
         bail!("authenticated connection ID is already reserved");

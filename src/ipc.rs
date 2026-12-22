@@ -298,7 +298,9 @@ const MAIN_PASSWORD_IPC_TRANSACTION_BUDGET: usize = 16;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 static MAIN_PASSWORD_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-const MAIN_IPC_TRANSACTION_BUDGET: usize = 16;
+// The connection manager asks once for each connection that logs in, and a tunnel can open dozens
+// at the same time.
+const MAIN_IPC_TRANSACTION_BUDGET: usize = 64;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 static MAIN_IPC_TRANSACTION_SLOTS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

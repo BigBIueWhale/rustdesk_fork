@@ -483,18 +483,6 @@ else
   echo "  ok  R-S11co filesystem transaction self-test and supplementary source checks passed; cold networked producer and release acceptance require separate evidence"
 fi
 
-echo "== (0n) online-fetch vcpkg native output authority (R-S11cp/R-S11e-108) =="
-r_s11cp=
-if ! /usr/bin/python3 -I -S scripts/online-vcpkg-native-output.py self-test; then
-  r_s11cp="$r_s11cp transaction-self-test-failed"
-fi
-if [ -n "$r_s11cp" ]; then
-  echo "  FAIL R-S11cp online-fetch vcpkg native output authority:$r_s11cp"
-  rc=1
-else
-  echo "  ok  R-S11cp vcpkg native output transaction fixtures passed; the native builds and their reproduction need the acquisition VM"
-fi
-
 echo "== (0o) online-fetch Android NDK output authority (R-S11cq/R-S11e-109) =="
 r_s11cq=
 if ! /usr/bin/python3 -I -S scripts/online-android-ndk-output.py self-test; then

@@ -359,6 +359,9 @@ message Clipboard {
   ClipboardFormat format = 5;
   // Special format name, only used when format is Special.
   string special_name = 6;
+  // The app that made the clip wants it to be hidden, for example a password. A receiver passes this
+  // on to its own clipboard, where a clipboard history respects it.
+  bool sensitive = 7;
 }
 
 message MultiClipboards { repeated Clipboard clipboards = 1; }

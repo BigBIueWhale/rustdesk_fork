@@ -593,8 +593,6 @@ impl Client {
 
     #[cfg(not(target_os = "ios"))]
     pub(crate) fn acquire_clipboard_session() -> ClientClipboardSession {
-        #[cfg(target_os = "android")]
-        crate::clipboard::android_viewer::round_started();
         let mut state = CLIPBOARD_STATE.lock().unwrap();
         #[cfg(target_os = "windows")]
         let was_empty = state.leases.is_empty();
@@ -778,7 +776,7 @@ impl Client {
     #[cfg(not(target_os = "ios"))]
     fn release_clipboard_session(lease: u64) {
         #[cfg(target_os = "android")]
-        crate::clipboard::android_viewer::round_ended();
+        crate::clipboard::android_viewer::sessions_changed();
         let retired_worker = {
             let mut state = CLIPBOARD_STATE.lock().unwrap();
             match state.leases.release(lease) {

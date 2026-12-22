@@ -1,5 +1,6 @@
 //! A viewer session that may get what the user copies on this phone.
 
+use super::viewer_clip::Round;
 use crate::{
     client::ViewerCommandSender,
     ui_session_interface::{InvokeUiSession, Session},
@@ -9,15 +10,25 @@ use crate::{
 pub(crate) struct ClipboardSession {
     /// The command channel of the round, which is its identity.
     pub sender: ViewerCommandSender,
-    /// View-only mode may turn the clipboard off and on again between two looks at the permissions.
-    pub view_mode_revision: u64,
+    viewer: u64,
+    peer: String,
     pub peer_version: String,
     pub peer_platform: String,
 }
 
 impl PartialEq for ClipboardSession {
     fn eq(&self, other: &Self) -> bool {
-        self.sender.same_round(&other.sender) && self.view_mode_revision == other.view_mode_revision
+        self.sender.same_round(&other.sender)
+    }
+}
+
+impl Round for ClipboardSession {
+    fn viewer(&self) -> u64 {
+        self.viewer
+    }
+
+    fn peer(&self) -> &str {
+        &self.peer
     }
 }
 
@@ -38,7 +49,8 @@ impl ClipboardSession {
         let peer = config.peer_info.as_ref()?;
         Some(Self {
             sender,
-            view_mode_revision: config.view_mode_revision,
+            viewer: config.session_id,
+            peer: config.get_id().to_owned(),
             peer_version: peer.version.clone(),
             peer_platform: peer.platform.clone(),
         })
@@ -128,14 +140,15 @@ mod tests {
     }
 
     #[test]
-    fn a_reconnect_or_a_change_of_view_only_mode_is_another_session() {
+    fn a_reconnect_is_another_round_of_the_same_viewer() {
         let (session, _receiver) = logged_in();
+        session.lc.write().unwrap().session_id = 7;
         let first = ClipboardSession::of(&session).unwrap();
-        session.lc.write().unwrap().view_mode_revision += 1;
-        let after_view_only = ClipboardSession::of(&session).unwrap();
-        assert!(first != after_view_only);
         let (sender, _next_receiver) = viewer_command_channel();
         *session.sender.write().unwrap() = Some(sender);
-        assert!(ClipboardSession::of(&session).unwrap() != after_view_only);
+        let second = ClipboardSession::of(&session).unwrap();
+        assert!(first != second);
+        assert_eq!((first.viewer(), second.viewer()), (7, 7));
+        assert_eq!(first.peer(), second.peer());
     }
 }

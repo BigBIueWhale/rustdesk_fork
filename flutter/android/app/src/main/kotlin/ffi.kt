@@ -34,6 +34,6 @@ object FFI {
     external fun updateScreenInfo(generation: Long, width: Int, height: Int, scale: Int): Boolean
     external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean
     external fun setAudioFrameRawEnable(value: Boolean)
-    external fun admitViewerClip(copiedAt: Long): Long
-    external fun onViewerClip(session: Long, copiedAt: Long, clips: ByteBuffer)
+    external fun admitViewerClip(copiedAt: Long, peerClip: Long, returned: Boolean): Boolean
+    external fun onViewerClip(copiedAt: Long, clips: ByteBuffer?)
 }

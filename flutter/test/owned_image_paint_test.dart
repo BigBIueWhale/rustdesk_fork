@@ -47,14 +47,20 @@ class _ImageSession implements FFI {
   bool isCurrentSessionOwner(SessionID session, SessionID owner) =>
       isCurrentSession(session) && owner == clientOwnerId;
 
-  Future<bool> publish(int publication) => imageModel.onRgba(
+  Future<bool> publish(int publication) async =>
+      await imageModel.onRgba(
         sessionId,
         0,
-        Uint8List(16)..fillRange(0, 16, publication == 1 ? 255 : 127),
+        RgbaFrame(
+            2,
+            2,
+            Uint8List(16)
+              ..fillRange(0, 16, publication == 1 ? 255 : 127)),
         publication: publication,
         expectedDisplayTopologyRevision: 0,
         expectedPresentationRevision: imageModel.presentationRevision,
-      );
+      ) ==
+      RgbaOutcome.committed;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

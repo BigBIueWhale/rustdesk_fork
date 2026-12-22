@@ -90,11 +90,16 @@ async fn reap(mut child: Child, result: ResultType<()>) -> ResultType<()> {
     Ok(())
 }
 
+/// The helper closes its listener when it has accepted its parent, which is a moment after the parent has connected.
 async fn require_listener_refused(address: &str) -> ResultType<()> {
-    match tokio::time::timeout(Duration::from_secs(1), tokio::net::UnixStream::connect(address)).await? {
-        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => Ok(()),
-        _ => bail!("admitted helper retained its listener"),
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::net::UnixStream::connect(address).await {
+            Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => return Ok(()),
+            _ => tokio::time::sleep(Duration::from_millis(5)).await,
+        }
     }
+    bail!("admitted helper retained its listener")
 }
 
 async fn wrong_parent() -> ResultType<()> {

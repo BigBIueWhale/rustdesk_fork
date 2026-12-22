@@ -9,6 +9,7 @@ mod platform {
 mod native_context;
 #[path = "/source/src/platform/linux/window_focus.rs"]
 mod window_focus;
+use std::time::{Duration, Instant};
 use window_focus::{FocusError, WindowFocus};
 
 extern "C" {
@@ -21,6 +22,12 @@ extern "C" {
 }
 fn descriptors() -> usize { std::fs::read_dir("/proc/self/fd").unwrap().count() }
 fn threads() -> usize { std::fs::read_dir("/proc/self/task").unwrap().count() }
+/// A thread that has been joined leaves /proc a moment later.
+fn assert_threads(expected: usize) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while threads() != expected && Instant::now() < until { std::thread::sleep(Duration::from_millis(1)); }
+    assert_eq!(threads(), expected);
+}
 fn workers() -> Vec<String> {
     std::fs::read_dir("/proc/self/task").unwrap().map(|entry| entry.unwrap())
         .filter(|entry| std::fs::read_to_string(entry.path().join("comm")).unwrap() == "x11-focus-timer\n")
@@ -48,7 +55,7 @@ fn main() {
             assert_eq!(unsafe { focus_fixture_errors() }, u32::from(mode == 12));
             unsafe { focus_fixture_balanced(); }
             assert_eq!(descriptors(), baseline + 3);
-            assert_eq!(threads(), baseline_threads + 1);
+            assert_threads(baseline_threads + 1);
             let workers = workers();
             assert_eq!(workers.len(), 1);
             if let Some(previous) = worker_identity.as_ref() {
@@ -60,18 +67,18 @@ fn main() {
     }
     drop(focus);
     assert_eq!(descriptors(), baseline + 1);
-    assert_eq!(threads(), baseline_threads);
+    assert_threads(baseline_threads);
     std::env::set_var("DISPLAY", ":00098.0001");
     assert_eq!(WindowFocus::default().center().unwrap(), None);
     assert_eq!(descriptors(), baseline + 1);
-    assert_eq!(threads(), baseline_threads);
+    assert_threads(baseline_threads);
     std::env::set_var("DISPLAY", ":98");
     for fault in 1..=7 {
         unsafe { focus_fixture_fault(fault); }
         let result = WindowFocus::default().center();
         assert!(matches!(result, Err(FocusError::InvalidReply)), "setup fault {fault}: {result:?}");
         assert_eq!(descriptors(), baseline + 1);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         unsafe { focus_fixture_balanced(); }
     }
     unsafe { focus_fixture_fault(0); focus_fixture_case(1); }
@@ -81,7 +88,7 @@ fn main() {
         std::env::set_var("DISPLAY", display);
         assert!(matches!(WindowFocus::default().center(), Err(FocusError::InvalidDisplay)));
         assert_eq!(descriptors(), baseline + 1);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
     }
     std::env::remove_var("DISPLAY");
     assert!(matches!(WindowFocus::default().center(), Err(FocusError::InvalidDisplay)));
@@ -89,7 +96,7 @@ fn main() {
     std::env::set_var("DISPLAY", std::ffi::OsString::from_vec(vec![0xff]));
     assert!(matches!(WindowFocus::default().center(), Err(FocusError::InvalidDisplay)));
     assert_eq!(descriptors(), baseline + 1);
-    assert_eq!(threads(), baseline_threads);
+    assert_threads(baseline_threads);
     std::env::set_var("DISPLAY", ":98");
     for _ in 0..16 {
         std::thread::spawn(move || {
@@ -97,7 +104,7 @@ fn main() {
             assert_eq!(focus.center().unwrap(), Some((164, 92)));
         }).join().unwrap();
         assert_eq!(descriptors(), baseline + 1);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         unsafe { focus_fixture_balanced(); }
     }
     let mut focus = WindowFocus::default();
@@ -105,12 +112,12 @@ fn main() {
     for _ in 0..16 {
         assert!(matches!(focus.center(), Err(FocusError::Connection(error)) if error != 0));
         assert_eq!(descriptors(), baseline + 1);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
     }
     std::env::set_var("DISPLAY", ":00098.0000");
     assert_eq!(focus.center().unwrap(), Some((164, 92)));
     drop(focus);
     unsafe { focus_fixture_balanced(); focus_fixture_close(); }
     assert_eq!(descriptors(), baseline);
-    assert_eq!(threads(), baseline_threads);
+    assert_threads(baseline_threads);
 }

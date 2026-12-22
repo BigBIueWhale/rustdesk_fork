@@ -103,6 +103,9 @@ def build(groups):
                         "-Wl,-z,defs", "-Wl,-Bsymbolic-functions", SOURCE / "scripts/test-input-lifetime-provider.c",
                         "-lX11", "-lX11-xcb", "-lxcb", "-lXtst", "-ldl", "-pthread",
                         "-o", MADE / "xdo/hooks/libxdo.so.3"], check=True)
+        (MADE / "xdo/complete").mkdir()
+        subprocess.run(["python3", "-I", "-S", SOURCE / "libs/libxdo-sys-stub/native/build.py",
+                        "--output", MADE / "xdo/complete/libxdo.so.3"], check=True)
     if set(groups) & set(X11_GROUPS):
         x11_programs().build(groups)
     # The guest itself, where `root` runs, has no libsodium.
@@ -198,8 +201,7 @@ def x11_cookies():
 
 def x11_with_hooks():
     with x_server() as environment:
-        tests("rustdesk", "cursor_lifetime_native_tests::", "connection_workers_native_tests::",
-              "input_release_native_tests::keyboard_disable", environment=environment)
+        tests("rustdesk", "cursor_lifetime_native_tests::", "connection_workers_native_tests::", environment=environment)
         for fault in ("map", "key"):
             tests("rustdesk", "input_lifetime_native_tests::", environment=dict(environment, INPUT_LIFETIME_FAULT=fault))
 
@@ -270,13 +272,18 @@ def library(state):
     """The library XDO is where the package has it, in one of its states."""
     if state == "hooks":
         x11_with_hooks()
-    else:
+        return
+    if state == "complete" and (MADE / "xdo/hooks").exists():
+        with x_server() as environment:
+            tests("rustdesk", "input_release_native_tests::keyboard_disable", environment=environment)
+    if (MADE / "loader_native").exists():
         x11_programs().library(state)
 
 
 # ---- root, in the guest
 
 def root(groups):
+    os.umask(0o022)
     os.environ.update(LD_LIBRARY_PATH=str(MADE), HOME="/root", PATH="/usr/sbin:/usr/bin:/sbin:/bin")
     if "accounts" in groups:
         work = Path("/tmp/receive-authority")

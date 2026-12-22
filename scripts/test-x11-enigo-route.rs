@@ -156,6 +156,13 @@ unsafe extern "C" fn __wrap_XCloseDisplay(display: *mut Display) -> c_int {
     status
 }
 fn descriptors() -> usize { std::fs::read_dir("/proc/self/fd").unwrap().count() }
+fn threads() -> usize { std::fs::read_dir("/proc/self/task").unwrap().count() }
+/// A thread that has been joined leaves /proc a moment later.
+fn assert_threads(expected: usize) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while threads() != expected && Instant::now() < until { std::thread::sleep(Duration::from_millis(1)); }
+    assert_eq!(threads(), expected);
+}
 fn tasks() -> usize { std::fs::read_dir("/proc/self/task").unwrap().count() }
 fn retired(baseline: usize) { assert_eq!(descriptors(), baseline); assert_eq!(tasks(), 1); }
 

@@ -149,11 +149,18 @@ fn retry(scenario: &str) {
     });
     worker.join().unwrap();
     assert_eq!(descriptors(), baseline);
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
+    assert_threads(tasks);
     assert_eq!(retirements(), if xdo { (0, 1) } else { (1, 0) });
 }
 
 fn descriptors() -> usize { std::fs::read_dir("/proc/self/fd").unwrap().count() }
+fn threads() -> usize { std::fs::read_dir("/proc/self/task").unwrap().count() }
+/// A thread that has been joined leaves /proc a moment later.
+fn assert_threads(expected: usize) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while threads() != expected && Instant::now() < until { std::thread::sleep(Duration::from_millis(1)); }
+    assert_eq!(threads(), expected);
+}
 fn retirements() -> (usize, usize) {
     (DISPLAY_RETIREMENTS.load(Ordering::SeqCst), XDO_RETIREMENTS.load(Ordering::SeqCst))
 }
@@ -196,7 +203,7 @@ fn authentication(credential: &str) {
         assert_eq!((DISPLAY_OPENS.load(Ordering::SeqCst), XDO_OPENS.load(Ordering::SeqCst)), (1, 1));
     }).join().unwrap();
     assert_eq!(descriptors(), baseline);
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
+    assert_threads(tasks);
     assert_eq!(retirements(), if admitted { (1, 1) } else { (0, 0) });
 }
 
@@ -269,7 +276,7 @@ fn concurrent_contexts() {
                    (WORKERS, WORKERS));
         assert_eq!(retirements(), (0, 0));
         assert_eq!(descriptors(), baseline + 2 * WORKERS);
-        assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks + WORKERS);
+        assert_threads(tasks + WORKERS);
     };
     live();
     // Preserve concurrent first construction before opening the independent observer.
@@ -285,7 +292,7 @@ fn concurrent_contexts() {
     }
     assert_eq!(retirements(), (WORKERS, WORKERS));
     assert_eq!(descriptors(), baseline);
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
+    assert_threads(tasks);
 }
 
 #[repr(C)]
@@ -446,7 +453,7 @@ fn cursor_snapshots() {
     assert_eq!(CURSOR_FREES.load(Ordering::SeqCst), 170);
     assert_eq!((DISPLAY_OPENS.load(Ordering::SeqCst), XDO_OPENS.load(Ordering::SeqCst)), (9, 0));
     assert_eq!(retirements(), (9, 0));
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
+    assert_threads(tasks);
 }
 
 fn cursor_position() {
@@ -507,7 +514,7 @@ fn cursor_position() {
     }
     assert_eq!((DISPLAY_OPENS.load(Ordering::SeqCst), XDO_OPENS.load(Ordering::SeqCst)), (0, 12));
     assert_eq!(retirements(), (0, 12));
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
+    assert_threads(tasks);
 }
 
 fn main() {
@@ -547,7 +554,7 @@ fn main() {
         let error = if scenario == "route-xdo" { x11_context::open_xdo().err() } else { x11_context::open_display().err() };
         assert_eq!(error.expect("constructor unexpectedly opened").kind(), std::io::ErrorKind::ConnectionRefused);
         assert_eq!(descriptors(), baseline);
-        assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), threads);
+        assert_threads(threads);
         return;
     }
     let original_hook = std::panic::take_hook();

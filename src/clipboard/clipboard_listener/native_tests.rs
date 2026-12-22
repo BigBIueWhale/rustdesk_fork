@@ -552,8 +552,15 @@ fn the_end_of_the_server_ends_the_listener() {
     change_and_observe(&connection, selection, windows, &[&first_receiver, &second_receiver]);
     let server = std::env::var("RUSTDESK_NATIVE_X_SERVER").unwrap().parse().unwrap();
     assert_eq!(unsafe { libc::kill(server, libc::SIGTERM) }, 0);
-    assert!(matches!(first_receiver.recv_timeout(Duration::from_secs(3)), Some(CallbackResult::StopWithError(_))));
-    assert!(matches!(second_receiver.recv_timeout(Duration::from_secs(1)), Some(CallbackResult::StopWithError(_))));
+    // A change from before may still be waiting.
+    let ended = |receiver: &CallbackReceiver| loop {
+        match receiver.recv_timeout(Duration::from_secs(3)) {
+            Some(CallbackResult::Next) => {}
+            result => break matches!(result, Some(CallbackResult::StopWithError(_))),
+        }
+    };
+    assert!(ended(&first_receiver));
+    assert!(ended(&second_receiver));
     let finished = {
         let listener = CLIPBOARD_LISTENER.lock().unwrap();
         wait_finished(&listener.handle.as_ref().unwrap().1, Instant::now() + Duration::from_secs(2))

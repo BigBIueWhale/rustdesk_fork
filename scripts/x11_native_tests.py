@@ -122,7 +122,7 @@ Bool no_named_indicator(Display *d, Atom a, int *i, Bool *s, XkbIndicatorMapPtr 
     }
     for state, change in changes.items():
         folder = MADE / "xdo" / state
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         source = NATIVE
         if change:
             source = OUT / f"xdo-{state}"

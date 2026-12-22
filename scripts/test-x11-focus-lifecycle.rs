@@ -21,6 +21,12 @@ extern "C" {
 }
 fn descriptors() -> usize { std::fs::read_dir("/proc/self/fd").unwrap().count() }
 fn threads() -> usize { std::fs::read_dir("/proc/self/task").unwrap().count() }
+/// A thread that has been joined leaves /proc a moment later.
+fn assert_threads(expected: usize) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while threads() != expected && Instant::now() < until { std::thread::sleep(Duration::from_millis(1)); }
+    assert_eq!(threads(), expected);
+}
 fn token(expected: u8) {
     let mut token = [0];
     std::io::stdin().read_exact(&mut token).unwrap();
@@ -42,16 +48,16 @@ fn main() {
         assert!(matches!(result, Err(FocusError::InvalidAuthentication | FocusError::Transport(_))), "{result:?}");
         assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         std::env::set_var("XAUTHORITY", std::env::args_os().nth(2).unwrap());
         unsafe { focus_fixture_init(); focus_fixture_case(1); }
         assert_eq!(focus.center().unwrap(), Some((164, 92)));
         assert_eq!(descriptors(), baseline + 3);
-        assert_eq!(threads(), baseline_threads + 1);
+        assert_threads(baseline_threads + 1);
         drop(focus);
         unsafe { focus_fixture_close(); focus_fixture_balanced(); }
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         return;
     }
     if scenario.starts_with("auth-") {
@@ -64,16 +70,16 @@ fn main() {
         if admitted {
             assert_eq!(result.unwrap(), Some((164, 92)));
             assert_eq!(descriptors(), baseline + 3);
-            assert_eq!(threads(), baseline_threads + 1);
+            assert_threads(baseline_threads + 1);
         } else {
             assert!(matches!(result, Err(FocusError::Connection(error)) if error != 0), "{result:?}");
             assert_eq!(descriptors(), baseline);
-            assert_eq!(threads(), baseline_threads);
+            assert_threads(baseline_threads);
         }
         drop(focus);
         if admitted { unsafe { focus_fixture_close(); focus_fixture_balanced(); } }
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         return;
     }
     if scenario == "route" {
@@ -85,7 +91,7 @@ fn main() {
         assert!(matches!(result, Err(FocusError::Connection(error)) if error != 0), "{result:?}");
         drop(focus);
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         return;
     }
     if scenario == "constructor" {
@@ -95,7 +101,7 @@ fn main() {
         unsafe { focus_fixture_init(); focus_fixture_case(1); }
         let mut focus = WindowFocus::default();
         assert_eq!(descriptors(), baseline + 1);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         marker("ready");
         token(b'C');
         marker("waiting");
@@ -105,17 +111,17 @@ fn main() {
         assert!(matches!(result, Err(FocusError::Deadline)), "{result:?}");
         assert!(elapsed >= Duration::from_millis(90) && elapsed < Duration::from_secs(1), "{elapsed:?}");
         assert_eq!(descriptors(), baseline + 1);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         unsafe { focus_fixture_balanced(); }
         marker("given up");
         token(b'R');
         assert_eq!(focus.center().unwrap(), Some((164, 92)));
         assert_eq!(descriptors(), baseline + 3);
-        assert_eq!(threads(), baseline_threads + 1);
+        assert_threads(baseline_threads + 1);
         drop(focus);
         unsafe { focus_fixture_close(); focus_fixture_balanced(); }
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         return;
     }
     assert!(matches!(scenario.as_str(), "stalled" | "dead" | "fragmented" | "backpressure"));
@@ -128,7 +134,7 @@ fn main() {
     assert_eq!(focus.center().unwrap(), Some((164, 92)));
     unsafe { focus_fixture_close(); }
     assert_eq!(descriptors(), baseline + 2);
-    assert_eq!(threads(), baseline_threads + 1);
+    assert_threads(baseline_threads + 1);
     marker("ready");
     token(match scenario.as_str() { "stalled" => b'T', "dead" => b'D', "backpressure" => b'B', _ => b'F' });
     if scenario == "backpressure" { unsafe { focus_fixture_backpressure(); } }
@@ -145,7 +151,7 @@ fn main() {
             assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
         }
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
         unsafe { focus_fixture_balanced(); }
         marker("given up");
         token(b'R');
@@ -154,10 +160,10 @@ fn main() {
         if scenario == "fragmented" { std::env::set_var("DISPLAY", ":99"); }
         assert_eq!(focus.center().unwrap(), Some((164, 92)));
         assert_eq!(descriptors(), baseline + 3);
-        assert_eq!(threads(), baseline_threads + 1);
+        assert_threads(baseline_threads + 1);
         drop(focus);
         unsafe { focus_fixture_close(); focus_fixture_balanced(); }
         assert_eq!(descriptors(), baseline);
-        assert_eq!(threads(), baseline_threads);
+        assert_threads(baseline_threads);
     }
 }

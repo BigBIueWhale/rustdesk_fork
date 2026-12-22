@@ -7649,15 +7649,11 @@ unrelated = "preserved"
             );
             assert!(LINUX_SERVICE_OWNED_CONFIG_ROOT.get().is_none());
         } else {
-            // Use the real lookup as a positive control for the relative-path refusal.
-            if case == "relative-home" {
-                assert_eq!(
-                    crate::platform::linux::get_effective_home_dir_trusted().unwrap(),
-                    Path::new("relative-home")
-                );
-            } else {
-                assert!(crate::platform::linux::get_effective_home_dir_trusted().is_none());
-            }
+            // The lookup itself says what is in passwd; it is the initialization that refuses.
+            assert_eq!(
+                crate::platform::linux::get_effective_home_dir_trusted(),
+                (case != "missing-account").then(|| std::env::var("RUSTDESK_NATIVE_SERVICE_CONFIG_HOME").unwrap().into())
+            );
             assert!(Config::initialize_linux_service_owned_root().is_err());
             std::env::set_var("HOME", "/var/lib/config-root-test/user");
             std::env::set_var("XDG_CONFIG_HOME", "/var/lib/config-root-test/user/.config");

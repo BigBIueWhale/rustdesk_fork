@@ -1594,6 +1594,41 @@ mod input_state_tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn shift_is_up_for_a_character_and_down_again_for_what_follows() {
+        // What reaches the keyboard for a text, with these keys down here and those held by viewers.
+        let steps = |text: &str, down: &[ModifierKey], held: &[ControlKey]| {
+            let mut parts = [false; 8];
+            down.iter().for_each(|key| parts[*key as usize] = true);
+            let mut state = KeyboardState::from_parts(parts, false, NumLockState::Off);
+            let steps = std::cell::RefCell::new(Vec::new());
+            // As the registry of held keys passes it on.
+            let event = KeyEvent {
+                modifiers: held.iter().map(|key| (*key).into()).collect(),
+                ..Default::default()
+            };
+            let set = |key: RdevKey, down: bool| {
+                steps.borrow_mut().push(format!("{}{key:?}", if down { "+" } else { "-" }));
+                Ok(())
+            };
+            with_shift_up(&event, text, &mut state, held, set, || {
+                steps.borrow_mut().push(text.to_owned());
+                Ok(())
+            })
+            .unwrap();
+            steps.into_inner().join(" ")
+        };
+        use ControlKey::{Control, RShift, Shift};
+        assert_eq!(steps("/", &[ModifierKey::Shift], &[Shift]), "-ShiftLeft / +ShiftLeft");
+        assert_eq!(steps("/", &[ModifierKey::RightShift], &[RShift]), "-ShiftRight / +ShiftRight");
+        // The person at this computer lets go of his own key.
+        assert_eq!(steps("/", &[ModifierKey::Shift], &[]), "-ShiftLeft /");
+        assert_eq!(steps("A", &[ModifierKey::Shift], &[Shift]), "A");
+        assert_eq!(steps("a", &[], &[]), "a");
+        assert_eq!(steps("z", &[ModifierKey::Control, ModifierKey::Shift], &[Control, Shift]), "z");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn caps_lock_follows_the_letters_of_the_viewer_and_spares_text() {
         let event = |mode: KeyboardMode, union, at_viewer| {
             let mut event = KeyEvent { mode: mode.into(), union: Some(union), ..Default::default() };
@@ -2803,41 +2838,49 @@ fn is_hotkey_modifier_pressed(state: &KeyboardState) -> bool {
         || state.modifier_family_down(ModifierKey::Meta)
 }
 
-/// Release Shift keys before character input in Legacy/Translate mode.
-/// In these modes, the character has already been converted by the client,
-/// so we should input it directly without Shift modifier affecting the result.
-///
-/// Note: Does NOT release Shift if hotkey modifiers (Ctrl/Alt/Meta) are pressed,
-/// to preserve combinations like Ctrl+Shift+Z.
+/// The viewer sends a finished character. With Shift held, "/" would become "?" where the layouts
+/// differ, so Shift is up while it is typed. A viewer still holds it, and an arrow or a click can come
+/// next, so it goes down again. One that no viewer holds stays up: its key here will not let go twice.
 #[cfg(target_os = "linux")]
-fn release_shift_for_char_input(
+fn with_shift_up(
+    evt: &KeyEvent,
+    text: &str,
     state: &mut KeyboardState,
-    preserve_modifiers: &[ControlKey],
+    held_by_viewers: &[ControlKey],
+    mut set: impl FnMut(RdevKey, bool) -> ResultType<()>,
+    type_text: impl FnOnce() -> ResultType<()>,
 ) -> ResultType<()> {
-    // Don't release Shift if hotkey modifiers (Ctrl/Alt/Meta) are pressed.
-    // This preserves combinations like Ctrl+Shift+Z.
-    if is_hotkey_modifier_pressed(state) {
-        return Ok(());
-    }
-
-    // In translate mode, the client has already converted the keystroke to a character
-    // (e.g., Shift+a → 'A'). We release Shift here so the server inputs the character
-    // directly without Shift affecting the result.
-    //
-    // Shift is intentionally NOT restored after input — the client will send an explicit
-    // Shift key_up event when the user physically releases Shift. Restoring it here would
-    // cause a brief Shift re-press that could interfere with the next input event.
-
-    if !preserve_modifiers.contains(&ControlKey::Shift) && state.modifier_down(ModifierKey::Shift) {
-        simulate_(&EventType::KeyRelease(RdevKey::ShiftLeft))?;
-        state.record_modifier(ModifierKey::Shift, false);
-    }
-    if !preserve_modifiers.contains(&ControlKey::RShift) && state.modifier_down(ModifierKey::RightShift)
+    // Ctrl+Shift+Z stays what it is. A capital letter needs Shift wherever there is a key for it, and
+    // an input method that Shift alone switches is left in peace.
+    if is_hotkey_modifier_pressed(state)
+        || has_hotkey_modifiers(evt)
+        || text.chars().all(char::is_uppercase)
     {
-        simulate_(&EventType::KeyRelease(RdevKey::ShiftRight))?;
-        state.record_modifier(ModifierKey::RightShift, false);
+        return type_text();
     }
-    Ok(())
+    let mut again = Vec::new();
+    for (control, modifier) in [
+        (ControlKey::Shift, ModifierKey::Shift),
+        (ControlKey::RShift, ModifierKey::RightShift),
+    ] {
+        let by_viewer = held_by_viewers.contains(&control);
+        if by_viewer || state.modifier_down(modifier) {
+            set(modifier.rdev_key(), false)?;
+            if by_viewer {
+                again.push(modifier.rdev_key());
+            } else {
+                state.record_modifier(modifier, false);
+            }
+        }
+    }
+    let typed = type_text();
+    let pressed = again.into_iter().try_for_each(|key| set(key, true));
+    typed.and(pressed)
+}
+
+#[cfg(target_os = "linux")]
+fn simulate_shift(key: RdevKey, down: bool) -> ResultType<()> {
+    simulate_(&if down { EventType::KeyPress(key) } else { EventType::KeyRelease(key) })
 }
 
 fn legacy_keyboard_mode(
@@ -2864,11 +2907,13 @@ fn legacy_keyboard_mode(
             if has_hotkey_modifiers(evt) {
                 bail!("Legacy character hotkeys require a physical keyboard mode");
             }
-            #[cfg(target_os = "linux")]
-            release_shift_for_char_input(state, preserve_modifiers)?;
             let chr = char::try_from(chr)
-                .map_err(|_| hbb_common::anyhow::anyhow!("invalid Legacy character"))?;
-            process_seq(en, &chr.to_string())
+                .map_err(|_| hbb_common::anyhow::anyhow!("invalid Legacy character"))?
+                .to_string();
+            #[cfg(target_os = "linux")]
+            return with_shift_up(evt, &chr, state, preserve_modifiers, simulate_shift, || process_seq(en, &chr));
+            #[cfg(not(target_os = "linux"))]
+            process_seq(en, &chr)
         }
         Some(key_event::Union::Unicode(chr)) => {
             if evt.down {
@@ -2876,7 +2921,11 @@ fn legacy_keyboard_mode(
                     bail!("Legacy Unicode hotkeys require a physical keyboard mode");
                 }
                 #[cfg(target_os = "linux")]
-                release_shift_for_char_input(state, preserve_modifiers)?;
+                {
+                    let text = char::from_u32(chr).map(String::from).unwrap_or_default();
+                    with_shift_up(evt, &text, state, preserve_modifiers, simulate_shift, || process_unicode(en, chr))?;
+                }
+                #[cfg(not(target_os = "linux"))]
                 process_unicode(en, chr)?;
             }
             Ok(())
@@ -3017,11 +3066,7 @@ fn translate_keyboard_mode(
                 process_seq(en, seq)?;
             }
             #[cfg(target_os = "linux")]
-            {
-                // The character needs another Shift here, or none, if the layouts differ.
-                release_shift_for_char_input(_state, preserve_modifiers)?;
-                process_seq(en, seq)?;
-            }
+            with_shift_up(evt, seq, _state, preserve_modifiers, simulate_shift, || process_seq(en, seq))?;
             #[cfg(target_os = "windows")]
             {
                 if has_hotkey_modifiers(evt) {

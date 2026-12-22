@@ -35,4 +35,6 @@ object FFI {
     external fun setAudioCoordinator(coordinator: Any): Boolean
     external fun admitViewerClip(copiedAt: Long, peerClip: Long, returned: Boolean): Boolean
     external fun onViewerClip(copiedAt: Long, clips: ByteBuffer?)
+    external fun admitPhoneClip(copiedAt: Long, peerClip: Long): Boolean
+    external fun onPhoneClip(copiedAt: Long, clips: ByteBuffer?)
 }

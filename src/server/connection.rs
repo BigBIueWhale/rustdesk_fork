@@ -6787,6 +6787,10 @@ impl Connection {
                                     continue;
                                 }
                                 let msg_in = if conn.is_authed_remote_conn() {
+                                    #[cfg(target_os = "android")]
+                                    if wire::tells_of_copy(&msg_in) && conn.can_sub_clipboard_service() {
+                                        crate::clipboard::android_host::viewer_copied();
+                                    }
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
                                     match conn.clips_in.receive(msg_in) {
@@ -9469,6 +9473,14 @@ impl Connection {
                         }
                     }
                     self.update_auto_disconnect_timer();
+                }
+                #[cfg(target_os = "android")]
+                Some(message::Union::ClipboardNews(news))
+                    if news.kind.enum_value() == Ok(clipboard_news::Kind::Wanted) =>
+                {
+                    if self.is_authed_remote_conn() && self.can_sub_clipboard_service() {
+                        crate::clipboard::android_host::look();
+                    }
                 }
                 Some(message::Union::Clipboard(cb)) => {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
@@ -13960,6 +13972,10 @@ async fn start_ipc(
             }
             let uid = uid_for_username(&username).await?;
             user = Some((uid, username));
+            args = vec!["--cm-no-ui"];
+        } else if headless_service_user && crate::platform::linux::serves_without_desktop() {
+            // Its window needs a screen, but the owner's files do not.
+            user = Some((current_euid().to_string(), String::new()));
             args = vec!["--cm-no-ui"];
         }
         #[cfg(target_os = "linux")]

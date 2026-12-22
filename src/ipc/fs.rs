@@ -988,6 +988,7 @@ impl IpcListenerBind {
 pub(crate) fn prepare_ipc_listener_bind(
     path: &str,
     postfix: &str,
+    takes_over: bool,
 ) -> ResultType<IpcListenerBind> {
     use hbb_common::libc;
 
@@ -1044,6 +1045,7 @@ pub(crate) fn prepare_ipc_listener_bind(
     let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
     socket.set_nonblocking(true)?;
     match socket.connect(&socket2::SockAddr::unix(bind.path())?) {
+        _ if takes_over => {}
         Ok(()) => return Err(Error::new(ErrorKind::AddrInUse, "ipc listener is active").into()),
         Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {}
         Err(err) => return Err(err.into()),
@@ -1084,6 +1086,29 @@ pub(crate) fn should_scrub_parent_entries_after_listener_check(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_server_of_the_service_takes_the_place_of_one_that_runs() {
+        use std::os::unix::{fs::DirBuilderExt, net::{UnixListener, UnixStream}};
+
+        let folder = std::env::temp_dir().join(format!("rustdesk-takeover-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+        let path = folder.join("ipc");
+        let other = UnixListener::bind(&path).unwrap();
+        other.set_nonblocking(true).unwrap();
+        let path = path.to_str().unwrap();
+
+        assert!(super::prepare_ipc_listener_bind(path, "", false).is_err());
+        let bind = super::prepare_ipc_listener_bind(path, "", true).unwrap();
+        let ours = UnixListener::bind(bind.path()).unwrap();
+        while other.accept().is_ok() {}
+        let _window = UnixStream::connect(path).unwrap();
+        ours.set_nonblocking(true).unwrap();
+        assert!(ours.accept().is_ok());
+        assert!(other.accept().is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn test_ensure_secure_ipc_parent_dir_rejects_symlink_parent() {
         use std::os::unix::fs::symlink;

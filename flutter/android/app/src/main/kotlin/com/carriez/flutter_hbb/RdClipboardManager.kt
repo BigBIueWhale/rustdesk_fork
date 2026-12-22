@@ -2,6 +2,7 @@ package com.carriez.flutter_hbb
 
 import java.nio.ByteBuffer
 
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -28,11 +29,13 @@ private const val EXTRA_PEER_CLIP = "com.carriez.flutter_hbb.PEER_CLIP"
 private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 
 /**
- * Reads and writes the phone's clipboard for Rust. It keeps no clip and does not decide which
- * sessions get one: `src/clipboard/viewer_clip.rs` does.
+ * Reads and writes the phone's clipboard for Rust. It keeps no clip and does not decide who gets one:
+ * `src/clipboard/viewer_clip.rs` does for the sessions of this phone's viewer, and `phone_clip.rs` for
+ * the viewers that control this phone.
  */
-class RdClipboardManager(private val clipboardManager: ClipboardManager) {
+class RdClipboardManager(private val context: Context) {
     private val logTag = "RdClipboardManager"
+    private val clipboardManager = context.getSystemService(ClipboardManager::class.java)
 
     /** The user has returned to the viewer. */
     fun offerToViewerSession() = offerClip(returned = true)
@@ -43,16 +46,34 @@ class RdClipboardManager(private val clipboardManager: ClipboardManager) {
         Handler(Looper.getMainLooper()).post { offerClip(returned = false) }
     }
 
-    private fun offerClip(returned: Boolean) {
+    private fun offerClip(returned: Boolean) = readClip(
+        { copiedAt, peerClip -> FFI.admitViewerClip(copiedAt, peerClip, returned) },
+        FFI::onViewerClip
+    )
+
+    /** A viewer that controls this phone asks for what was copied, whichever app is on the screen. */
+    @Keep
+    fun rustLookForPeers() {
+        Handler(Looper.getMainLooper()).post {
+            // Android shows a locked phone's clipboard to nobody.
+            if (!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+                val look = { readClip(FFI::admitPhoneClip, FFI::onPhoneClip) }
+                // Without the accessibility service only what is copied in this app can be seen.
+                InputService.ctx?.momentOfFocus?.use(look) ?: look()
+            }
+        }
+    }
+
+    private fun readClip(isWanted: (Long, Long) -> Boolean, take: (Long, ByteBuffer?) -> Unit) {
         try {
             val description = clipboardManager.primaryClipDescription ?: return
             val peerClip = description.extras?.getLong(EXTRA_PEER_CLIP) ?: 0L
             // Android tells the user when an app reads a clip, so read only one that will be sent.
-            if (!FFI.admitViewerClip(description.timestamp, peerClip, returned)) {
+            if (!isWanted(description.timestamp, peerClip)) {
                 return
             }
             val clip = clipboardManager.primaryClip ?: return
-            FFI.onViewerClip(clip.description.timestamp, serialize(clip))
+            take(clip.description.timestamp, serialize(clip))
         } catch (e: RuntimeException) {
             // The clipboard service failed, or another app's clip is malformed.
             Log.e(logTag, "Failed to read the clipboard", e)

@@ -5918,8 +5918,10 @@ requirement and verifier traceability; it does not upgrade source evidence into 
   macOS part is not compiled.
 - `src/platform/windows.rs` has no `abort()` any more. A password change with an unknown end replaces the child, which
   starts with what is stored.
-- Open: all of it on an installed Windows; an update started in the RustDesk terminal, whose programs belong to the
-  job that ends with the service; a listener that hangs while the local IPC of its process still answers.
+- An update that the owner starts in the RustDesk terminal outlives the terminal: setup hands the staged package to
+  `msiexec` outside of the job that ends with the service. The version that is replaced has to allow that, so it works
+  from the second update on. A package that `msiexec` is given directly in the terminal still depends on it.
+- Open: all of it on an installed Windows; a listener that hangs while the local IPC of its process still answers.
 
 ### A damaged settings file does not lock the owner out (R-S0, R-S9); installed test OPEN
 

@@ -1651,7 +1651,7 @@ RECONNECT_SUITES = {
         'reconnect model reset retires callbacks and resets the delay',
         'reconnect replacement rejects an already queued callback',
         'reconnect retired session refuses scheduling and timer actions',
-        'reconnect keyed event cancels and resets the delay',
+        'reconnect delay grows until a login succeeds',
     },
     'reconnect_schedule_authority_test.dart': {
         'a replaced reconnect callback can never claim the session',

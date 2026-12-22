@@ -25,6 +25,7 @@ use qos_apply::check_qos;
 #[path = "screenshot_png.rs"]
 mod screenshot_png;
 use screenshot_png::BoundedScreenshotPng;
+use super::capture_memory::{CaptureMemory, DoesNotFit};
 use super::incoming_recording::{IncomingRecording, RecordingWorkers};
 #[cfg(test)]
 mod capture_stop_tests;
@@ -964,6 +965,8 @@ pub(super) struct CapturerInfo {
     pub privacy_mode_id: i32,
     pub _capturer_privacy_mode_id: i32,
     pub capturer: Box<dyn TraitCapturer>,
+    /// The last field, because it is dropped last.
+    _memory: CaptureMemory,
 }
 
 impl Deref for CapturerInfo {
@@ -983,6 +986,11 @@ impl DerefMut for CapturerInfo {
 /// The viewer shows an old picture or none. Its user has to know why, and what to report.
 #[cfg(target_os = "linux")]
 fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
+    tell_no_picture(sp, format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
+}
+
+/// Tells each viewer of this display once in a minute.
+fn tell_no_picture(sp: &GenericService, text: String) {
     const AGAIN: Duration = Duration::from_secs(60);
     static TOLD: Mutex<BTreeMap<(String, i32), Instant>> = Mutex::new(BTreeMap::new());
     // Who has had no picture yet is not among the receivers, and that is who needs this most.
@@ -1001,10 +1009,24 @@ fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
     msg_out.set_message_box(MessageBox {
         msgtype: "custom-nook-nocancel-hasclose".to_owned(),
         title: "No picture".to_owned(),
-        text: format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"),
+        text,
         ..Default::default()
     });
     sp.send_to_ids(msg_out, &ids);
+}
+
+/// This display has to wait until there is memory for it. It is tried again as long as somebody wants to see it.
+fn wait_for_memory(sp: &GenericService, display: usize) {
+    log::warn!("{} does not begin: {DoesNotFit}", sp.name());
+    // The viewer translates this sentence.
+    tell_no_picture(sp, format!(
+        "There is not enough memory to show display {{{}}}. Show fewer displays, or choose a lower resolution.",
+        display + 1
+    ));
+    let begun = Instant::now();
+    while sp.ok() && !sp.is_option_true(OPTION_REFRESH) && begun.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn get_capturer_monitor(
@@ -1081,6 +1103,8 @@ fn get_capturer_monitor(
             log::info!("In privacy mode, the peer side cannot watch the screen");
         }
     }
+    let service = get_service_name(VideoSource::Monitor, current);
+    let memory = CaptureMemory::hold(service, width, height).ok_or(DoesNotFit)?;
     let capturer = create_capturer(capturer_privacy_mode_id, display, current)?;
     Ok(CapturerInfo {
         origin,
@@ -1093,6 +1117,7 @@ fn get_capturer_monitor(
         privacy_mode_id,
         _capturer_privacy_mode_id: capturer_privacy_mode_id,
         capturer,
+        _memory: memory,
     })
 }
 
@@ -1114,11 +1139,14 @@ fn get_capturer_camera(
             current
         );
     };
+    let (width, height) = (camera.width as usize, camera.height as usize);
+    // All cameras are of one generation, or on their way out.
+    let service = get_service_name(VideoSource::Camera(0), current);
+    let memory = CaptureMemory::hold(service, width, height).ok_or(DoesNotFit)?;
     #[cfg(not(target_os = "linux"))]
     let capturer = camera::Cameras::get_capturer(current)?;
     #[cfg(target_os = "linux")]
     let capturer = catalog.capturer(current)?;
-    let (width, height) = (camera.width as usize, camera.height as usize);
     let origin = (camera.x as i32, camera.y as i32);
     let name = &camera.name;
     let privacy_mode_id = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
@@ -1145,6 +1173,7 @@ fn get_capturer_camera(
         privacy_mode_id,
         _capturer_privacy_mode_id: privacy_mode_id,
         capturer,
+        _memory: memory,
     });
 }
 fn get_capturer(
@@ -1186,14 +1215,20 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     let display_idx = vs.idx;
     let source = vs.source; // R-S19: screenshot requests are keyed by (source, display_idx)
     let sp = vs.sp;
-    let mut c = get_capturer(
+    let mut c = match get_capturer(
         source,
         display_idx,
         #[cfg(target_os = "linux")]
         vs.camera_catalog.as_ref(),
         #[cfg(target_os = "android")]
         vs.android_generation,
-    )?;
+    ) {
+        Err(err) if err.is::<DoesNotFit>() => {
+            wait_for_memory(&sp, display_idx);
+            return Ok(());
+        }
+        capturer => capturer?,
+    };
     #[cfg(windows)]
     let mut way_back = WayBackToDxgi::default();
     #[cfg(windows)]

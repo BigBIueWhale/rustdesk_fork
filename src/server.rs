@@ -65,6 +65,7 @@ pub mod display_service;
 // is removed; the installed LocalSystem service is the sole controlled entry.
 mod service;
 mod video_qos;
+mod capture_memory;
 pub mod video_service;
 pub mod incoming_recording;
 

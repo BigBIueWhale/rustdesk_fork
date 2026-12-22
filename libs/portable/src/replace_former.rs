@@ -435,6 +435,9 @@ impl Update {
             code
         };
         wait_until_reachable(former.port(), START_PATIENCE)?;
+        // One that crashes again and again can answer once in between.
+        sleep(Duration::from_secs(10));
+        wait_until_reachable(former.port(), Duration::from_secs(5))?;
         Ok(code)
     }
 

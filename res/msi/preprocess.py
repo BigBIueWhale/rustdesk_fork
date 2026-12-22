@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
+import hashlib
 import json
 import os
 import sys
@@ -173,13 +174,23 @@ def gen_auto_component(app_name, dist_dir):
     )
 
 
+def digest_of(dist_dir):
+    digest = hashlib.sha256()
+    for path in sorted(Path(dist_dir).glob("**/*")):
+        if path.is_file():
+            content = hashlib.sha256(path.read_bytes()).hexdigest()
+            digest.update(f"{path.relative_to(dist_dir).as_posix()} {content}\n".encode())
+    return digest.hexdigest()
+
+
 def gen_pre_vars(args, dist_dir):
     def func(lines, index_start):
         upgrade_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + ".exe")
         # A major upgrade needs a new ProductCode, or Windows Installer refuses it with error 1638.
         # WiX 4 generates a random one when <Package> omits it, which breaks reproducible builds
-        # (R-B2). g_version is unique to the fork release, so this code is too, and a rebuild repeats it.
-        product_code = uuid.uuid5(uuid.NAMESPACE_OID, app_name + "-" + g_version + ".msi")
+        # (R-B2). This one is repeated by a rebuild. A repaired program with the same version gets another one, so it
+        # can replace the one before.
+        product_code = uuid.uuid5(uuid.NAMESPACE_OID, f"{app_name}-{g_version}-{digest_of(dist_dir)}.msi")
         # hardened.1 to .6 all had this version, so they all have this code (see Package.wxs).
         first_releases_product_code = uuid.uuid5(
             uuid.NAMESPACE_OID, app_name + "-1.4.7.28333333.msi"

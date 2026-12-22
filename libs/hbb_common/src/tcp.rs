@@ -49,6 +49,9 @@ pub struct SecretboxCodec {
     /// The recv-direction cipher (R-T3): present once keyed, used by `decode` only. The send
     /// direction's [`SealCipher`] lives on the producer side ([`FramedStream`]), never in the codec.
     open_cipher: Option<OpenCipher>,
+    /// How often something came from the network, and what the last call left of it.
+    reads: u64,
+    left: usize,
 }
 
 impl SecretboxCodec {
@@ -56,6 +59,8 @@ impl SecretboxCodec {
         Self {
             inner: BytesCodec::new(),
             open_cipher: None,
+            reads: 0,
+            left: 0,
         }
     }
     #[inline]
@@ -96,7 +101,11 @@ impl Decoder for SecretboxCodec {
     type Error = Error;
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<BytesMut>, Error> {
+        if src.len() > self.left {
+            self.reads = self.reads.wrapping_add(1);
+        }
         let frame = self.inner.decode(src)?;
+        self.left = src.len();
         self.open_frame(frame)
     }
 
@@ -210,6 +219,8 @@ pub struct FramedStream {
     // fatal-to-the-connection" a structural invariant rather than a per-call-site convention —
     // `send_bytes`/`next` short-circuit to an error / EOF once it is set.
     poison: bool,
+    /// The computer that `new` connected to.
+    remote_addr: Option<SocketAddr>,
 }
 
 /// The keying-state machine of a [`FramedStream`] (R-T3, §20).
@@ -513,10 +524,12 @@ impl FramedStream {
         let stream = super::timeout(ms_timeout, socket.connect(remote_addr)).await??;
         stream.set_nodelay(true)?;
         let addr = stream.local_addr()?;
-        Ok(Self::from_parts(
+        let mut stream = Self::from_parts(
             Framed::new(DynTcpStream(Box::new(stream)), SecretboxCodec::new()),
             addr,
-        ))
+        );
+        stream.remote_addr = Some(remote_addr);
+        Ok(stream)
     }
 
     /// Build an unkeyed stream from a framed socket (R-T2: fresh = not poisoned; the per-send
@@ -530,11 +543,30 @@ impl FramedStream {
             state: StreamState::Unkeyed(framed),
             local_addr,
             poison: false,
+            remote_addr: None,
         }
     }
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    pub fn remote_addr(&self) -> Option<SocketAddr> {
+        self.remote_addr
+    }
+
+    /// Changes whenever something came from the network, also in the middle of a long message. So a
+    /// slow network can be told from one that is gone.
+    pub fn reads(&self) -> u64 {
+        match &self.state {
+            StreamState::Unkeyed(framed) => framed.codec().reads,
+            StreamState::Keyed(keyed) => keyed.read.codec().reads,
+            StreamState::Keying => unreachable!("reads observed a mid-keying stream"),
+        }
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.poison
     }
 
     pub fn from(stream: impl TcpStreamTrait + Send + Sync + 'static, addr: SocketAddr) -> Self {

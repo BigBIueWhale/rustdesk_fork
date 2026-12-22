@@ -5,7 +5,7 @@ const STALLED: Duration = Duration::from_secs(2);
 const RECOVERY_SPACING: Duration = Duration::from_millis(100);
 /// A peer that has sent nothing for this many periods is silent. It owes at least the answer to a
 /// probe.
-const SILENT_PERIODS: u8 = 5;
+const SILENT_PERIODS: u8 = 3;
 
 /// One connection's outstanding latency measurement and next sampling deadline.
 pub(super) struct LatencyProbe {
@@ -16,6 +16,7 @@ pub(super) struct LatencyProbe {
     /// Counted and not measured, so that a session which was busy itself does not blame its peer:
     /// between two periods the session has looked for input.
     unheard_periods: u8,
+    silent: bool,
 }
 
 impl LatencyProbe {
@@ -26,6 +27,7 @@ impl LatencyProbe {
             pending: None,
             recovery_probes: 0,
             unheard_periods: 0,
+            silent: false,
         }
     }
 
@@ -39,11 +41,15 @@ impl LatencyProbe {
         }
         self.next_due = now + PERIOD;
         self.unheard_periods = self.unheard_periods.saturating_add(1);
-        if self.pending.is_some() {
+        let falls_silent = !self.silent && self.unheard_periods > SILENT_PERIODS;
+        self.silent |= falls_silent;
+        if self.pending.is_some() && !falls_silent {
             return Ok(None);
         }
         self.sequence = self.sequence.checked_add(1).ok_or("Latency probe sequence exhausted")?;
-        self.pending = Some((self.sequence, now));
+        // The time since the first probe without an answer still counts.
+        let started = self.pending.map_or(now, |(_, started)| started);
+        self.pending = Some((self.sequence, started));
         self.recovery_probes = self.recovery_probes.saturating_sub(1);
         Ok(Some(self.sequence))
     }
@@ -52,15 +58,15 @@ impl LatencyProbe {
         self.pending.map(|(_, started)| now.saturating_duration_since(started))
     }
 
+    /// Whether the peer has been silent and not yet answered a probe from after that. What comes
+    /// before this answer was sent before the silence or into it, however late it arrives.
     pub(super) fn peer_is_silent(&self) -> bool {
-        self.unheard_periods > SILENT_PERIODS
+        self.silent
     }
 
-    /// Any message shows that the peer is there. Returns whether it was silent.
-    pub(super) fn peer_was_heard(&mut self) -> bool {
-        let was_silent = self.peer_is_silent();
+    /// Any message shows that the peer is there.
+    pub(super) fn peer_was_heard(&mut self) {
         self.unheard_periods = 0;
-        was_silent
     }
 
     pub(super) fn complete(&mut self, sequence: i64, now: Instant, video: bool) -> Option<Duration> {
@@ -70,6 +76,7 @@ impl LatencyProbe {
         }
         let elapsed = now.duration_since(started);
         self.pending = None;
+        self.silent = false;
         if !video {
             self.recovery_probes = 0;
         } else if elapsed > STALLED {
@@ -98,6 +105,8 @@ mod tests {
         let first = probe.on_timer(start).unwrap().unwrap();
         for seconds in [1, 3, 6] {
             let now = start + Duration::from_secs(seconds);
+            // It is not silent, only its answer takes long.
+            probe.peer_was_heard();
             assert_eq!(probe.on_timer(now).unwrap(), None);
             assert_eq!(probe.pending_age(now), Some(Duration::from_secs(seconds)));
         }
@@ -122,18 +131,29 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_is_silent_after_five_whole_periods_without_a_message() {
+    fn a_silent_peer_has_to_answer_a_probe_from_after_the_silence() {
         let start = Instant::now();
         let mut probe = LatencyProbe::new(start);
+        let first = probe.on_timer(start).unwrap().unwrap();
         let tick = |probe: &mut LatencyProbe, second: u64| {
-            probe.on_timer(start + Duration::from_secs(second)).unwrap();
-            probe.peer_is_silent()
+            let sent = probe.on_timer(start + Duration::from_secs(second)).unwrap();
+            (sent, probe.peer_is_silent())
         };
-        // The first of six ticks can follow directly on the last message.
-        assert!((0..5).all(|second| !tick(&mut probe, second)));
-        assert!(tick(&mut probe, 5));
-        assert!(probe.peer_was_heard());
-        assert!(!probe.peer_was_heard() && !probe.peer_is_silent());
+        // The first of four ticks can follow directly on the last message.
+        assert!((1..3).all(|second| tick(&mut probe, second) == (None, false)));
+        let (second, silent) = tick(&mut probe, 3);
+        assert!(silent && second > Some(first), "another probe goes out");
+        assert_eq!(tick(&mut probe, 4), (None, true));
+
+        // What was on its way when the network went ends no silence, not even the first answer.
+        let now = start + Duration::from_secs(5);
+        probe.peer_was_heard();
+        assert_eq!(probe.complete(first, now, true), None);
+        assert!(probe.peer_is_silent());
+        let elapsed = probe.complete(second.unwrap(), now, true);
+        assert_eq!(elapsed, Some(Duration::from_secs(5)));
+        assert!(!probe.peer_is_silent());
+        let mut tick = |probe: &mut LatencyProbe, second| tick(probe, second).1;
 
         // A session that could not look for input meanwhile has seen no silence.
         assert!(!tick(&mut probe, 60));

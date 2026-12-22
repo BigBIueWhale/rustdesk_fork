@@ -28,6 +28,7 @@ use crate::{clipboard::try_empty_clipboard_files, clipboard_file::unix_file_clip
 use clipboard::ContextSend;
 use hbb_common::futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
 use super::recording::{RecordingAttempt, RecordingStatus};
+use super::silence::{self, Silence};
 use hbb_common::ResultType;
 use hbb_common::{
     allow_err,
@@ -755,6 +756,7 @@ pub struct Remote<T: InvokeUiSession> {
     recording_stopping: bool,
     recording_status: RecordingStatus,
     sent_close_reason: bool,
+    silence: Silence,
     peer_text_gate: crate::peer_text::PeerTextGate,
     pending_screenshot_requests: PendingScreenshotRequests,
     pending_privacy_mode_request: Option<PendingPrivacyModeRequest>,
@@ -1241,6 +1243,7 @@ impl<T: InvokeUiSession> Remote<T> {
             recording_stopping: false,
             recording_status: RecordingStatus::Stopped,
             sent_close_reason: false,
+            silence: Default::default(),
             peer_text_gate: Default::default(),
             pending_screenshot_requests: Default::default(),
             pending_privacy_mode_request: None,
@@ -1455,7 +1458,6 @@ impl<T: InvokeUiSession> Remote<T> {
             .then(Client::acquire_clipboard_session);
 
         let mut last_recv_time = Instant::now();
-        let mut received = false;
         let terminal_output = self.handler.terminal_output.clone();
         terminal_output.restart();
         let conn_type = if self.handler.is_file_transfer() {
@@ -1532,6 +1534,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 };
 
+                let mut silence_timer = crate::rustdesk_interval(time::interval(silence::PERIOD));
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
@@ -1599,10 +1602,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Ok(ref bytes) => {
                                         let received_at = std::time::Instant::now();
                                         last_recv_time = Instant::now();
-                                        if !received {
-                                            received = true;
-                                            self.handler.update_received(true);
-                                        }
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
                                         #[cfg(not(target_os = "ios"))]
                                         let keep_running = self
@@ -1628,7 +1627,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     self.handler.msgbox("restarting", "Restarting remote device", "remote_restarting_tip", "");
                                 } else {
                                     log::info!("Reset by the peer");
-                                    self.handler.msgbox("error", "Connection Error", "Reset by the peer", "");
+                                    self.handler.connection_error("Reset by the peer", true);
                                 }
                                 break;
                             }
@@ -1758,7 +1757,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         _ = self.timer.tick(), if !self.file_writes.has_transfer_data() => {
                             if last_recv_time.elapsed() >= SEC30 {
-                                self.handler.msgbox("error", "Connection Error", "Timeout", "");
+                                self.handler.connection_error("Timeout", true);
                                 break;
                             }
                             if !self.read_jobs.is_empty() {
@@ -1793,6 +1792,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.update_jobs_status();
                             } else {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
+                            }
+                        }
+                        _ = silence_timer.tick(), if self.is_connected => {
+                            let reads = terminal_output.may_read().then(|| peer.reads());
+                            if let Some(seconds) = self.silence.tick(reads) {
+                                self.handler.show_silence(Some(seconds));
                             }
                         }
                         _ = status_timer.tick() => {
@@ -1887,6 +1892,9 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         }
         self.finish_file_flow();
+        if self.silence.is_back() {
+            self.handler.show_silence(None);
+        }
         self.shutdown_workers().await;
         // set_disconnected_ok is used to check if new connection round is started.
         let _set_disconnected_ok = self.handler.connection_round_owner.finish(round);
@@ -2109,7 +2117,7 @@ impl<T: InvokeUiSession> Remote<T> {
             attempt.stop();
         }
         self.input_os_password_task.stop_and_join().await;
-        let mut workers = Vec::with_capacity(self.video_threads.len() + 1);
+        let mut workers = Vec::with_capacity(self.video_threads.len());
         if let Some(mut voice_call_audio) = self.voice_call_audio.take() {
             voice_call_audio.stop();
         }
@@ -2118,10 +2126,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 workers.push(worker);
             }
         }
-        if let Some(worker) = self.audio_thread.close() {
-            workers.push(worker);
-        }
-        Self::join_workers(workers).await;
+        tokio::join!(self.audio_thread.stop(), Self::join_workers(workers));
         if let Some(attempt) = self.recording.take() {
             if let Some(error) = attempt.snapshot().failure {
                 self.handler.msgbox("custom-error", "Recording", &format!("Failed: {error}"), "");
@@ -2386,6 +2391,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
             }
+            Data::Message(msg) if self.silence.is_away() && silence::is_new_input(&msg) => {}
             Data::Message(msg) => {
                 if is_video_refresh_message(&msg) {
                     log::error!("refusing viewer video refresh on the generic command queue");
@@ -2431,7 +2437,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::KeyboardInput(command) => {
-                if let Err(err) = command.send_to_peer(peer).await {
+                if let Err(err) = command.send_to_peer(peer, self.silence.is_away()).await {
                     log::error!("failed to send owned keyboard input: {err}");
                     return false;
                 }
@@ -4224,7 +4230,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::CloseReason(c)) => {
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
                         let c = crate::peer_text::bound_peer_close_reason(c);
-                        self.handler.msgbox("error", "Connection Error", &c, "");
+                        self.handler.connection_error(&c, client::host_reason_passes(&c));
                         return false;
                     }
                     Some(misc::Union::BackNotification(notification)) => {
@@ -4314,6 +4320,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
+                    if self.silence.is_back() {
+                        self.handler.show_silence(None);
+                    }
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {
@@ -4335,7 +4344,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     log::warn!("viewer audio mailbox refused an oversized packet");
                                 }
                                 AudioFrameAdmission::Closed => {
-                                    log::warn!(
+                                    log::debug!(
                                         "viewer audio decoder is closed; dropping peer audio frame"
                                     );
                                 }

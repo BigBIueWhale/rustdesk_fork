@@ -27,9 +27,8 @@ const EXACT_FILE_TEST_EXECUTABLE: &str = "/smoke-target/production-viewer-file-t
 const EXACT_FILE_HOME: &str = "/tmp/rd-cm-file-replay";
 const FILE_SOURCE: &str = "/tmp/rd-cm-file-replay/viewer-source.bin";
 const FILE_DESTINATION: &str = "/tmp/rd-cm-file-replay/viewer-downloads/viewer-source.bin";
+const FILE_DESTINATION_DIRECTORY: &str = "/tmp/rd-cm-file-replay/viewer-downloads";
 const FILE_REFUSED_DESTINATION: &str = "/tmp/rd-cm-file-replay/viewer-downloads/viewer-refused.bin";
-const FILE_REFUSAL_SENTINEL: &str = "/tmp/rd-cm-file-replay/viewer-downloads/refusal-sentinel.bin";
-const FILE_REFUSAL_SENTINEL_BYTES: &[u8] = b"viewer-symlink-sentinel-unchanged";
 const FILE_JOB_ID: i32 = 18001;
 const FILE_LENGTH: usize = 150_001;
 const EXACT_PEER: &str = "127.0.0.1:21118";
@@ -641,9 +640,7 @@ fn production_viewer_download_commits_the_exact_file_after_digest_confirmation()
         std::fs::read(FILE_SOURCE).expect("read independent server-side file fixture"),
         expected
     );
-    for suffix in ["", ".download", ".digest", ".download.lock"] {
-        assert_file_absent(&format!("{FILE_DESTINATION}{suffix}"));
-    }
+    assert_file_absent(FILE_DESTINATION);
 
     let ui = ViewerPipelineUi {
         file_transfer: true,
@@ -717,11 +714,9 @@ fn production_viewer_download_commits_the_exact_file_after_digest_confirmation()
         std::fs::read(FILE_DESTINATION).expect("read committed viewer destination"),
         expected
     );
-    for suffix in [".download", ".digest", ".download.lock"] {
-        assert_file_absent(&format!("{FILE_DESTINATION}{suffix}"));
-    }
+    assert!(crate::receive_test::part(FILE_DESTINATION_DIRECTORY.as_ref(), "viewer-source.bin").is_none());
     println!(
-        "\nPRODUCTION_VIEWER_FILE_OK bytes={FILE_LENGTH} listing=exact digest=confirmed done=once destination=exact-bytes sidecars=absent teardown=joined"
+        "\nPRODUCTION_VIEWER_FILE_OK bytes={FILE_LENGTH} listing=exact digest=confirmed done=once destination=exact-bytes part=absent teardown=joined"
     );
 }
 
@@ -814,7 +809,7 @@ fn production_viewer_downloads_a_directory_with_empty_and_unicode_files() {
             }
         }
         actual.sort();
-        assert_eq!(actual, expected_inventory, "unexpected files or sidecars in {root}");
+        assert_eq!(actual, expected_inventory, "unexpected files in {root}");
         for (name, bytes) in &files {
             let path = Path::new(root).join(name);
             let metadata = std::fs::symlink_metadata(&path).unwrap();
@@ -825,12 +820,12 @@ fn production_viewer_downloads_a_directory_with_empty_and_unicode_files() {
             assert_eq!(std::fs::read(path).unwrap(), *bytes);
         }
     }
-    println!("\nPRODUCTION_VIEWER_DIRECTORY_OK files=4 empty=2 nested=true unicode=true listing=exact done=once destination=exact-bytes source=preserved sidecars=absent teardown=joined");
+    println!("\nPRODUCTION_VIEWER_DIRECTORY_OK files=4 empty=2 nested=true unicode=true listing=exact done=once destination=exact-bytes source=preserved part=absent teardown=joined");
 }
 
 #[test]
 #[ignore = "runs only in the exact no-NIC CM file replay container"]
-fn production_viewer_download_refuses_a_symlink_destination_at_digest_inspection() {
+fn production_viewer_download_refuses_a_directory_with_the_name_of_the_file() {
     assert_eq!(
         std::env::var("RUSTDESK_PRODUCTION_VIEWER_FILE_SMOKE").as_deref(),
         Ok("1")
@@ -853,25 +848,7 @@ fn production_viewer_download_refuses_a_symlink_destination_at_digest_inspection
         .map(|index| ((index * 37 + 11) % 251) as u8)
         .collect();
     assert_eq!(std::fs::read(FILE_SOURCE).expect("read server fixture"), expected);
-    assert!(
-        std::fs::symlink_metadata(FILE_REFUSED_DESTINATION)
-            .expect("inspect refusal destination")
-            .file_type()
-            .is_symlink()
-    );
-    assert_eq!(
-        std::fs::read_link(FILE_REFUSED_DESTINATION).expect("read refusal symlink"),
-        Path::new("refusal-sentinel.bin").to_path_buf()
-    );
-    assert_eq!(
-        std::fs::read(FILE_REFUSAL_SENTINEL)
-            .expect("read refusal sentinel")
-            .as_slice(),
-        FILE_REFUSAL_SENTINEL_BYTES
-    );
-    for suffix in [".download", ".digest", ".download.lock"] {
-        assert_file_absent(&format!("{FILE_REFUSED_DESTINATION}{suffix}"));
-    }
+    assert!(Path::new(FILE_REFUSED_DESTINATION).is_dir());
 
     let ui = ViewerPipelineUi {
         file_transfer: true,
@@ -943,28 +920,17 @@ fn production_viewer_download_refuses_a_symlink_destination_at_digest_inspection
     assert_eq!(final_state.file_refusal_errors, 1, "later round error appeared");
     assert_eq!(final_state.file_refusal_job_errors, 1, "later job error appeared");
     assert_eq!(final_state.file_done_count, 0, "later file completion appeared");
-    assert_eq!(
-        std::fs::read_link(FILE_REFUSED_DESTINATION).expect("read retained refusal symlink"),
-        Path::new("refusal-sentinel.bin").to_path_buf()
-    );
-    assert_eq!(
-        std::fs::read(FILE_REFUSAL_SENTINEL)
-            .expect("read retained refusal sentinel")
-            .as_slice(),
-        FILE_REFUSAL_SENTINEL_BYTES
-    );
-    for suffix in [".download", ".digest", ".download.lock"] {
-        assert_file_absent(&format!("{FILE_REFUSED_DESTINATION}{suffix}"));
-    }
+    assert!(Path::new(FILE_REFUSED_DESTINATION).is_dir());
+    assert!(crate::receive_test::part(FILE_DESTINATION_DIRECTORY.as_ref(), "viewer-refused.bin").is_none());
     println!(
-        "\nPRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=symlink-refused round-error=once job-error=once done=absent symlink=preserved sidecars=absent teardown=joined"
+        "\nPRODUCTION_VIEWER_FILE_REFUSAL_OK listing=exact digest=directory-refused round-error=once job-error=once done=absent directory=preserved part=absent teardown=joined"
     );
 
     // The failed round is terminal, but it must not poison a fresh connection to the same peer
     // or turn its visible error into an implicit retry. Reuse the same job ID and destination to
-    // catch stale round/job state after the unsafe link is removed by the local owner.
+    // catch stale round/job state after the local owner has removed the directory.
     drop(session);
-    std::fs::remove_file(FILE_REFUSED_DESTINATION).expect("remove the exact refused symlink");
+    std::fs::remove_dir(FILE_REFUSED_DESTINATION).expect("remove the directory");
     assert_file_absent(FILE_REFUSED_DESTINATION);
     let recovered_ui = ViewerPipelineUi {
         file_transfer: true,
@@ -1067,16 +1033,8 @@ fn production_viewer_download_refuses_a_symlink_destination_at_digest_inspection
         std::fs::read(FILE_REFUSED_DESTINATION).expect("read replacement viewer destination"),
         expected
     );
-    assert_eq!(
-        std::fs::read(FILE_REFUSAL_SENTINEL)
-            .expect("read preserved refusal sentinel")
-            .as_slice(),
-        FILE_REFUSAL_SENTINEL_BYTES
-    );
-    for suffix in [".download", ".digest", ".download.lock"] {
-        assert_file_absent(&format!("{FILE_REFUSED_DESTINATION}{suffix}"));
-    }
+    assert!(crate::receive_test::part(FILE_DESTINATION_DIRECTORY.as_ref(), "viewer-refused.bin").is_none());
     println!(
-        "\nPRODUCTION_VIEWER_FILE_RECOVERY_OK new-connection=same-peer same-job-id=true digest=confirmed done=once destination=exact-bytes old-round=terminal sentinel=preserved sidecars=absent teardown=joined"
+        "\nPRODUCTION_VIEWER_FILE_RECOVERY_OK new-connection=same-peer same-job-id=true digest=confirmed done=once destination=exact-bytes old-round=terminal part=absent teardown=joined"
     );
 }

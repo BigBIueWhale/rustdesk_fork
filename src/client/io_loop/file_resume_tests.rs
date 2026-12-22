@@ -7,7 +7,7 @@ use hbb_common::{
 };
 use std::{
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::unix::fs::MetadataExt,
 };
 
 type TestRemote = Remote<crate::flutter::FlutterHandler>;
@@ -122,32 +122,20 @@ fn receiver(fixture: &Fixture, size: u64) -> fs::TransferJob {
     job
 }
 
+/// What a killed receiver leaves: a part of `offset` zero bytes.
 async fn stage_partial(fixture: &Fixture, offset: u64, size: u64) -> PathBuf {
-    use hbb_common::sha2::{Digest, Sha256};
-
-    // Leave what a killed receiver leaves in a destination that only its user can change.
-    let private = |path: &std::path::Path| std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
-    let name = format!(".rustdesk-receive-{:032x}", unsafe { libc::geteuid() });
-    let container = fixture.0.join(&name);
-    private(&container);
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(container.join("identity")).unwrap().write_all(name.as_bytes()).unwrap();
-    let mut hash = Sha256::new();
-    hash.update(b"rustdesk.receive.file.v1\0");
-    hash.update(b"incoming");
-    let artifacts = container.join(format!("{:x}", hash.finalize()));
-    private(&artifacts);
-    let payload = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(artifacts.join("payload.download")).unwrap();
-    payload.set_len(offset).unwrap();
-    payload.sync_all().unwrap();
-    assert!(payload.metadata().unwrap().blocks() * 512 <= 128 * 1024);
-    let mut digest = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open(artifacts.join("resume.digest")).unwrap();
-    digest.write_all(&serde_json::to_vec(&fs::FileDigest { size, modified: 19 }).unwrap()).unwrap();
-    digest.sync_all().unwrap();
-    std::fs::File::open(&artifacts).unwrap().sync_all().unwrap();
-    artifacts
+    let mut job = receiver(fixture, size);
+    job.inspect_receive_digest(&FileTransferDigest { id: 371, file_num: 0, file_size: size,
+        last_modified: 19, ..Default::default() }, false).await.unwrap();
+    job.confirm_with_offset(0, 0).await.unwrap();
+    job.write(FileTransferBlock { id: 371, file_num: 0, data: vec![0].into(),
+        ..Default::default() }).await.unwrap();
+    drop(job);
+    let path = crate::receive_test::part(&fixture.0, "incoming").unwrap();
+    let part = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    part.set_len(offset).unwrap();
+    assert!(part.metadata().unwrap().blocks() * 512 <= 128 * 1024);
+    path
 }
 
 #[tokio::test]
@@ -182,51 +170,6 @@ async fn upload_refuses_unrepresentable_resume_before_wire_confirmation() {
 }
 
 #[tokio::test]
-async fn download_refuses_large_partial_without_adopting_or_removing_it() {
-    let fixture = Fixture::new();
-    let offset = (1u64 << 32) + 2;
-    let size = offset + 4;
-    let artifacts = stage_partial(&fixture, offset, size).await;
-    let path = artifacts.join("payload.download");
-    let mut partial = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    partial.seek(SeekFrom::Start(offset - 8)).unwrap();
-    partial.write_all(b"retained").unwrap();
-    drop(partial);
-    let before = std::fs::metadata(&path).unwrap();
-    let digest_before = std::fs::read(artifacts.join("resume.digest")).unwrap();
-    let mut remote = remote();
-    remote.write_jobs.push(receiver(&fixture, size));
-    let (mut viewer, mut peer) = keyed_pair().await;
-    assert!(!digest(&mut remote, &mut viewer, &mut peer, FileTransferDigest {
-        id: 371, file_num: 0, file_size: size, last_modified: 19, ..Default::default()
-    }).await);
-    let (context, error) = remote.file_flow_failure.as_ref().unwrap();
-    assert_eq!((context.job_id, context.file_num), (Some(371), 0));
-    assert!(error.contains("exceeds the protocol limit"));
-    assert_eq!(remote.write_jobs.len(), 1);
-    assert!(!remote.file_confirmation_pending(371));
-    let job = &remote.write_jobs[0];
-    assert_eq!((job.id(), job.file_num(), job.transferred(), job.finished_size()), (371, 0, 0, 0));
-    assert!(!job.file_confirmed());
-    assert_eq!(remote.transfer_checkpoint().unwrap().unwrap().write_jobs,
-        vec![serde_json::to_string(&job.gen_meta()).unwrap()]);
-    assert!(remote.file_writes.is_empty());
-    let after = std::fs::metadata(&path).unwrap();
-    assert_eq!((before.dev(), before.ino(), before.len()),
-        (after.dev(), after.ino(), after.len()));
-    let mut partial = std::fs::File::open(&path).unwrap();
-    partial.seek(SeekFrom::Start(offset - 8)).unwrap();
-    let mut retained = [0; 8];
-    partial.read_exact(&mut retained).unwrap();
-    assert_eq!(&retained, b"retained");
-    assert_eq!(std::fs::read(artifacts.join("resume.digest")).unwrap(), digest_before);
-    assert!(!artifacts.join("claim.download.lock").exists());
-    assert!(!fixture.0.join("incoming").exists());
-    no_confirmation(&mut viewer, &mut peer).await;
-    remote.audio_thread.close_and_join().await;
-}
-
-#[tokio::test]
 async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
     // The test UI observes completion for this exact smoke job.
     const ID: i32 = 18001;
@@ -237,11 +180,10 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
             let mut source = fixture.sparse("source", size);
             source.seek(SeekFrom::Start(offset)).unwrap();
             source.write_all(b"tail").unwrap();
-            let artifacts = if upload { None } else {
+            let part = if upload { None } else {
                 Some(stage_partial(&fixture, offset, size).await)
             };
-            let observed = artifacts.as_ref().map(|path| path.join("payload.download"))
-                .unwrap_or_else(|| fixture.0.join("source"));
+            let observed = part.clone().unwrap_or_else(|| fixture.0.join("source"));
             let watch = DirectoryOpenWatch::with_mask(&observed, libc::IN_ACCESS);
             let (live, mut peer, started) = start_live_resume(&fixture, ID, upload, offset, size).await;
             let deadline = started + Duration::from_secs(120);
@@ -342,7 +284,7 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
                 let mut tail = Vec::new();
                 published.read_to_end(&mut tail).unwrap();
                 assert_eq!(tail, b"tail");
-                assert!(!artifacts.unwrap().exists());
+                assert!(!part.unwrap().exists());
             }
             let confirmation_elapsed = confirmation_elapsed.unwrap();
             println!("VIEWER_RESUME_COMPLETE=pass upload={upload} offset={offset} preparation_ms={} last_read_ms={} crossed_inactivity_window={} keepalives={keepalives} worst_ping_us={} tail=exact checkpoint=empty worker=joined",
@@ -493,21 +435,18 @@ async fn live_resume_round_keeps_control_and_joins_pending_hashes() {
         let fixture = Fixture::new();
         let offset = u64::from(u32::MAX);
         let size = offset + 4;
-        let artifacts = if upload {
+        let part = if upload {
             fixture.sparse("source", size);
             None
         } else {
             Some(stage_partial(&fixture, offset, size).await)
         };
-        let observed = artifacts.as_ref().map(|path| path.join("payload.download"))
-            .unwrap_or_else(|| fixture.0.join("source"));
+        let observed = part.clone().unwrap_or_else(|| fixture.0.join("source"));
         let mut saved_bytes = std::fs::OpenOptions::new().write(true).open(&observed).unwrap();
         saved_bytes.seek(SeekFrom::Start(offset - 8)).unwrap();
         saved_bytes.write_all(b"retained").unwrap();
         drop(saved_bytes);
         let before = std::fs::metadata(&observed).unwrap();
-        let digest_before = artifacts.as_ref()
-            .map(|path| std::fs::read(path.join("resume.digest")).unwrap());
         let watch = DirectoryOpenWatch::with_mask(&observed, libc::IN_ACCESS);
         let (live, mut peer, _) = start_live_resume(&fixture, 371, upload, offset, size).await;
         let session = &live.0;
@@ -553,14 +492,12 @@ async fn live_resume_round_keeps_control_and_joins_pending_hashes() {
         let mut retained = [0; 8];
         saved_bytes.read_exact(&mut retained).unwrap();
         assert_eq!(&retained, b"retained");
-        if let Some(artifacts) = artifacts {
-            assert_eq!(std::fs::read(artifacts.join("resume.digest")).unwrap(), digest_before.unwrap());
-            assert!(!artifacts.join("claim.download.lock").exists());
+        if part.is_some() {
             assert!(!fixture.0.join("incoming").exists());
             let mut recovered = receiver(&fixture, size);
-            recovered.inspect_receive_digest(&FileTransferDigest { id: 371, file_num: 0,
-                file_size: size, last_modified: 19, ..Default::default() }, true).await.unwrap();
-            recovered.retire_current_file_state().unwrap();
+            let inspected = recovered.inspect_receive_digest(&FileTransferDigest { id: 371, file_num: 0,
+                file_size: size, last_modified: 19, ..Default::default() }, true).await.unwrap().0;
+            assert!(matches!(inspected, fs::DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == offset));
         }
         println!("VIEWER_RESUME_LIVE=pass upload={upload} observed_ms={} keepalives=21 worst_ping_us={} join_ms={} checkpoint=retained",
             started.elapsed().as_millis(), worst_ping.as_micros(), join_elapsed.as_millis());

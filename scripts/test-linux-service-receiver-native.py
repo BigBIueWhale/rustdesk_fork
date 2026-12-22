@@ -1898,11 +1898,8 @@ def installed_file_transfer(value, record, probe_sha):
     home = Path(pwd.getpwuid(4001).pw_dir)
     destination = home / "allowed-after-login"
 
-    def staging_entries():
-        return sorted(name for name in os.listdir(home) if name.startswith(".rustdesk-receive"))
-
     if home != Path("/tmp/rd-cm-file-replay") or any(
-            os.path.lexists(p) for p in (destination, home / "blocked-before-login")) or staging_entries():
+            os.path.lexists(p) for p in (destination, home / "blocked-before-login")):
         raise RuntimeError("installed file fixture is not fresh")
     before = credential()
     listener = direct_listener(record)
@@ -1926,11 +1923,11 @@ def installed_file_transfer(value, record, probe_sha):
 
     def completed_files(expected):
         deadline = time.monotonic() + 5
-        # Owner-loss cleanup is asynchronous; observe the whole destination and the
-        # user's home, including hidden entries, before admitting the successor.
+        # Owner-loss cleanup is asynchronous; observe the whole destination before
+        # admitting the successor.
         while True:
             names = set(os.listdir(destination))
-            if names == set(expected) and not staging_entries():
+            if names == set(expected):
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"installed receive retained unexpected entries: {sorted(names)}")
@@ -1949,11 +1946,11 @@ def installed_file_transfer(value, record, probe_sha):
             metadata = path.lstat()
             if (not stat.S_ISREG(metadata.st_mode)
                     or (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode), metadata.st_nlink,
-                        metadata.st_size) != (4001, 4001, 0o600, 1, len(payload))
+                        metadata.st_size) != (4001, 4001, 0o644, 1, len(payload))
                     or path.read_bytes() != payload):
                 raise RuntimeError(f"installed receive content or principal differs: {name}")
             observations.append({"name": name, "uid": metadata.st_uid, "gid": metadata.st_gid,
-                                 "mode": "0600", "bytes": metadata.st_size, "sha256": digest(path)})
+                                 "mode": "0644", "bytes": metadata.st_size, "sha256": digest(path)})
         print("LINUX_RECEIVER_FILE_CONTENT_OBSERVED=" + json.dumps(
             {"files": observations, "destination_entries": sorted(names), "coordination_entries": []},
             sort_keys=True), flush=True)
@@ -1983,8 +1980,7 @@ def installed_file_transfer(value, record, probe_sha):
                 raise RuntimeError("installed CM is not the exact unprivileged server child")
             cm = {"pid": pid, "start": int(fields[19]), "uid": uid, "gid": gid, "parent": record["pid"]}
             print("LINUX_RECEIVER_FILE_CM_OBSERVED=" + json.dumps(cm, sort_keys=True), flush=True)
-        # This existing probe observes its staged private files before disconnecting;
-        # run it as the receiver user. The independent-UID peers bracket that probe.
+        # The independent-UID peers bracket the probe of the receiver user.
         probe(4001, "cmfileauthority", [
             "[FT-CREATE-DONE id=17002]", "[FT-PREMATURE-WRITE-REFUSED id=17003]",
             "[FT-SHORT-WRITE-REFUSED id=17014]", "[FT-WRITE-COMMITTED id=17004]",
@@ -2041,8 +2037,7 @@ def installed_file_transfer(value, record, probe_sha):
                                   r"blocks=(?:[2-9]|[1-9][0-9]+) restored=2 barrier=passed\]", replaced)) != 1
                 or source_snapshot() != sources_before
                 or set(os.listdir(sources)) != {"a.jpg", "b.jpg"}
-                or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}
-                or staging_entries()):
+                or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}):
             raise RuntimeError("installed download refusal, recovery or source preservation differs")
         print("LINUX_RECEIVER_FILE_SOURCE_OBSERVED=" + json.dumps(
             {"sources": sources_before, "after_matches_before": True}, sort_keys=True), flush=True)

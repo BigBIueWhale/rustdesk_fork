@@ -4912,10 +4912,8 @@ mod tests {
             }
         );
         assert_eq!(jobs.len(), 1);
-        let [download, digest, lock] = crate::receive_test::artifact_paths(&temp.path, "incoming.bin");
-        assert_eq!(std::fs::read(&download).unwrap(), [0x40]);
-        assert!(digest.exists());
-        assert!(lock.exists());
+        let part = crate::receive_test::part(&temp.path, "incoming.bin").unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), [0x40]);
 
         let failure = write_viewer_file_block(
             &mut jobs,
@@ -4933,16 +4931,12 @@ mod tests {
         assert_eq!(failure.file_num, 1);
         assert!(failure.error.contains("Wrong file number"));
         assert!(jobs.is_empty(), "the failed exact receive job must retire");
-        assert!(!download.exists(), "the partial download must be removed");
-        assert!(!digest.exists(), "the partial digest must be removed");
-        assert!(!lock.exists(), "the exact destination lease must retire");
+        assert!(!part.exists(), "the partial download must be removed");
     }
 
     #[cfg(unix)]
     #[hbb_common::tokio::test]
     async fn r_s11fi_next_file_setup_failure_retires_only_the_viewer_job() {
-        use std::os::unix::fs::MetadataExt;
-
         let temp = ViewerFileTestDir::new();
         let mut entries = Vec::new();
         for name in ["first.bin", "second.bin"] {
@@ -5001,11 +4995,8 @@ mod tests {
         )
         .await
         .expect("persist the first viewer file");
-        let [_, foreign, _] = crate::receive_test::prepare_artifact_paths(&temp.path, "second.bin");
-        std::fs::write(&foreign, b"foreign digest").expect("stage foreign digest");
-        let metadata = std::fs::metadata(&foreign).expect("inspect foreign digest");
-        let identity = (metadata.dev(), metadata.ino());
-        let survivor_artifacts = crate::receive_test::artifact_paths(&temp.path, "survivor.bin");
+        std::fs::create_dir(temp.path.join("second.bin")).expect("take the name of the next file");
+        let survivor_part = crate::receive_test::part(&temp.path, "survivor.bin").unwrap();
         let failure = write_viewer_file_block(
             &mut jobs,
             FileTransferBlock {
@@ -5018,14 +5009,12 @@ mod tests {
         .await
         .expect_err("next-file setup failure must retire the exact viewer job");
         assert_eq!((failure.id, failure.file_num), (76, 1));
-        assert!(!failure.error.is_empty());
+        assert!(failure.error.contains("a directory has the name of this file"));
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].id(), 77);
         assert_eq!(jobs[0].finished_size(), 1);
         assert_eq!(jobs[0].transferred(), 1);
-        for path in &survivor_artifacts {
-            assert!(path.exists());
-        }
+        assert!(survivor_part.exists());
         assert_eq!(
             write_viewer_file_block(
                 &mut jobs,
@@ -5054,159 +5043,15 @@ mod tests {
         let mut survivor = fs::remove_job(77, &mut jobs).expect("take the surviving job");
         survivor.finalize_write(1).await.expect("commit the surviving job");
         assert_eq!(std::fs::read(temp.path.join("survivor.bin")).unwrap(), b"DE");
-        assert!(survivor_artifacts.iter().all(|path| !path.exists()));
         assert!(jobs.is_empty());
         assert_eq!(std::fs::read(temp.path.join("first.bin")).unwrap(), b"A");
-        assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign digest");
-        let metadata = std::fs::metadata(&foreign).expect("inspect preserved digest");
-        assert_eq!((metadata.dev(), metadata.ino()), identity);
-        assert!(!temp.path.join("second.bin").exists());
+        assert!(temp.path.join("second.bin").is_dir());
         assert_eq!(std::fs::read_dir(&temp.path).unwrap().count(), 3);
     }
 
     #[cfg(unix)]
-    #[hbb_common::tokio::test]
-    async fn r_s11fi_receive_cleanup_identity_failure_is_terminal_and_visible() {
-        let temp = ViewerFileTestDir::new();
-        let mut entry = FileEntry::new();
-        entry.name = "incoming.bin".to_owned();
-        entry.size = b"owned-payload".len() as u64;
-        let job = fs::TransferJob::new_write(
-            75,
-            fs::JobType::Generic,
-            "remote.bin".to_owned(),
-            temp.path.clone(),
-            0,
-            false,
-            true,
-            false,
-        )
-        .with_files(vec![entry])
-        .expect("create exact viewer receive job");
-        let displaced = temp.path.join("displaced.download");
-        let mut jobs = vec![job];
-
-        write_viewer_file_block(
-            &mut jobs,
-            FileTransferBlock {
-                id: 75,
-                file_num: 0,
-                data: b"owned-payload".to_vec().into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect("admit the exact receive generation");
-        let [download, digest, lock] = crate::receive_test::artifact_paths(&temp.path, "incoming.bin");
-        std::fs::rename(&download, &displaced).expect("displace the admitted staging inode");
-        std::fs::write(&download, b"replacement-must-survive")
-            .expect("install a different staging generation");
-
-        let failure = write_viewer_file_block(
-            &mut jobs,
-            FileTransferBlock {
-                id: 75,
-                file_num: 1,
-                data: b"invalid-next-file".to_vec().into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect_err("write failure with cleanup uncertainty must terminate the exact job");
-
-        assert_eq!((failure.id, failure.file_num), (75, 1));
-        assert!(failure.error.contains("Wrong file number"));
-        assert!(failure.error.contains("partial receive cleanup failed"));
-        assert!(failure.error.contains("generation changed"));
-        assert!(jobs.is_empty(), "the uncertain receive job must retire");
-        assert_eq!(
-            std::fs::read(&download).expect("read replacement staging generation"),
-            b"replacement-must-survive"
-        );
-        assert_eq!(
-            std::fs::read(&displaced).expect("read displaced admitted generation"),
-            b"owned-payload"
-        );
-        assert!(!digest.exists(), "cleanup still removes the exact digest generation");
-        assert!(
-            lock.exists(),
-            "uncertain cleanup must retain the stable destination marker"
-        );
-    }
-
-    #[cfg(unix)]
-    #[hbb_common::tokio::test]
-    async fn r_s11fi_incoming_nofollow_open_failure_preserves_older_sidecars() {
-        let temp = ViewerFileTestDir::new();
-        let mut entry = FileEntry::new();
-        entry.name = "incoming.bin".to_owned();
-        entry.size = 1;
-        let job = fs::TransferJob::new_write(
-            74,
-            fs::JobType::Generic,
-            "remote.bin".to_owned(),
-            temp.path.clone(),
-            0,
-            false,
-            true,
-            false,
-        )
-        .with_files(vec![entry])
-        .expect("create exact viewer receive job");
-        let mut anchor = fs::TransferJob::new_write(
-            700, fs::JobType::Generic, String::new(), temp.path.clone(), 0, false, true, false,
-        ).with_files(vec![FileEntry {
-            name: "anchor.bin".to_owned(), size: 1, ..Default::default()
-        }]).unwrap();
-        anchor.write(FileTransferBlock {
-            id: 700, file_num: 0, data: b"A".to_vec().into(), ..Default::default()
-        }).await.unwrap();
-        let anchor_artifacts = crate::receive_test::artifact_paths(&temp.path, "anchor.bin");
-        let [download, digest, _] = crate::receive_test::prepare_artifact_paths(&temp.path, "incoming.bin");
-        std::os::unix::fs::symlink("forbidden-target", &download)
-            .expect("stage a no-follow receive target");
-        std::fs::write(&digest, b"{}").expect("stage partial digest");
-        let mut jobs = vec![job];
-
-        let failure = write_viewer_file_block(
-            &mut jobs,
-            FileTransferBlock {
-                id: 74,
-                file_num: 0,
-                data: vec![0x41].into(),
-                ..Default::default()
-            },
-        )
-        .await
-        .expect_err("a no-follow local receive-target failure must fail the exact job");
-
-        assert_eq!(failure.id, 74);
-        assert_eq!(failure.file_num, 0);
-        assert!(!failure.error.is_empty());
-        assert!(jobs.is_empty(), "the failed exact receive job must retire");
-        anchor.retire_current_file_state().unwrap();
-        assert!(anchor_artifacts.iter().all(|path| !path.exists()));
-        assert!(
-            std::fs::symlink_metadata(&download)
-                .expect("preserve pre-existing symlink")
-                .file_type()
-                .is_symlink(),
-            "a refused job does not own the pre-existing receive-target symlink"
-        );
-        assert_eq!(
-            std::fs::read(&digest).expect("preserve pre-existing digest"),
-            b"{}",
-            "a refused job does not own the pre-existing digest"
-        );
-        assert!(
-            !download.parent().unwrap().join("forbidden-target").exists(),
-            "cleanup must not follow the rejected target"
-        );
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
-    async fn r_s11fj_download_digest_metadata_failure_is_explicit() {
+    async fn r_s11fj_download_digest_accepts_a_time_before_1970() {
         use std::os::unix::ffi::OsStrExt;
 
         let temp = ViewerFileTestDir::new();
@@ -5252,11 +5097,11 @@ mod tests {
             ..Default::default()
         };
 
-        let error = match inspect_viewer_download_digest(&mut job, &digest, false).await {
-            Ok(_) => panic!("an unrepresentable local timestamp must not disappear"),
-            Err(error) => error,
-        };
-        assert!(!error.is_empty());
+        match inspect_viewer_download_digest(&mut job, &digest, false).await.unwrap().0 {
+            DigestCheckResult::NeedConfirm(existing) => assert_eq!(
+                (existing.file_size, existing.last_modified, existing.is_identical), (8, 0, false)),
+            _ => panic!("the existing file must be reported"),
+        }
         assert_eq!(job.id(), 75);
         assert_eq!(job.file_num(), 0);
     }
@@ -5325,7 +5170,7 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.contains("does not match listed file size"));
-        assert!(!temp.path.join("incoming.bin.download").exists());
+        assert!(crate::receive_test::part(&temp.path, "incoming.bin").is_none());
         assert_eq!(job.file_num(), 0);
     }
 

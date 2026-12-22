@@ -34,15 +34,13 @@
 //!   - `cmfilereconnect` : after that owner's loss, a fresh keyed FileTransfer connection reuses
 //!                its write ID and destination and must commit a new exact payload through CM.
 //!   - `cmfilebusyowner` / `cmfilebusycontender` : two live keyed FileTransfer connections use
-//!                the same write ID and destination; the second must be refused without
-//!                disturbing the first owner's staged bytes or final commit.
+//!                the same write ID and destination; the second must commit its whole file without
+//!                disturbing the part of the first, which replaces it in turn.
 //!   - `cmfilesamepeersuccessor` : while a same-peer FileTransfer predecessor owns a live
 //!                receive, retain a second keyed CM connection and require a fresh directory
 //!                reply after the predecessor exits and commits its file.
-//!   - `cmfilecollision` : a new receive must refuse two pre-existing private artifact names
-//!                without changing either older generation.
-//!   - `cmfilecleanupfailure` : a live receive whose staging name was replaced must report
-//!                the exact cleanup failure to the peer without deleting the replacement.
+//!   - `cmfilecleanupfailure` : a cancelled receive whose part cannot be removed must report
+//!                the exact cleanup failure to the peer.
 //!   - `cmfiledigestcleanupfailure` : a rejected digest must wait for CM cancellation and
 //!                report an exact cleanup failure before retiring its peer-visible job.
 //!   - `ftreadfailure` : an unreadable direct-send source gives one terminal error for the
@@ -55,7 +53,7 @@
 //! 5th arg (optional) = local source address, e.g. `127.0.0.2:0`, to connect as a DIFFERENT source
 //! for the R-A8.2 owner-safe-limiter test (a guess-flood from one source must not block another).
 //!
-//! Usage: `probe_client <addr> <password|--password-stdin> <ok|fail> [read|login|inject|portforward|filetransfer|cmfiletransfer|cmfilestop|cmfileauthority|cmfilereconnect|cmfilebusyowner|cmfilebusycontender|cmfilesamepeersuccessor|cmfilecollision|cmfilecleanupfailure|cmfiledigestcleanupfailure|ftreadfailure|ftfiletype] [local_addr]`  (exit 0 = matched)
+//! Usage: `probe_client <addr> <password|--password-stdin> <ok|fail> [read|login|inject|portforward|filetransfer|cmfiletransfer|cmfilestop|cmfileauthority|cmfilereconnect|cmfilebusyowner|cmfilebusycontender|cmfilesamepeersuccessor|cmfilecleanupfailure|cmfiledigestcleanupfailure|ftreadfailure|ftfiletype] [local_addr]`  (exit 0 = matched)
 use hbb_common::cpace::run_initiator;
 use hbb_common::message_proto::{login_response, message, Message};
 use hbb_common::protobuf::Message as _; // parse_from_bytes / write_to_bytes
@@ -71,8 +69,6 @@ const CM_MULTI_FILE_WRITE_ID: i32 = 17005;
 const CM_PEER_ERROR_ID: i32 = 17006;
 const CM_CANCEL_WRITE_ID: i32 = 17007;
 const CM_OWNER_LOSS_WRITE_ID: i32 = 17008;
-const CM_DOWNLOAD_COLLISION_ID: i32 = 17009;
-const CM_DIGEST_COLLISION_ID: i32 = 17010;
 const CM_CLEANUP_FAILURE_ID: i32 = 17011;
 const FT_READ_FAILURE_ID: i32 = 17012;
 const FT_READ_SUCCESS_ID: i32 = 17013;
@@ -89,6 +85,7 @@ const CM_MULTI_FIRST: &[u8] = b"first-file-two-blocks-0123456789";
 const CM_MULTI_SECOND: &[u8] = b"second-file-two-blocks-abcdefghij";
 const CM_RECONNECT_PAYLOAD: &[u8] = b"new-owner-after-abrupt-loss-0123456789";
 const CM_BUSY_PAYLOAD: &[u8] = b"first-live-owner-exact-bytes-0123456789";
+const CM_BUSY_CONTENDER_PAYLOAD: &[u8] = b"second-live-owner-other-bytes";
 const CM_BUSY_STAGE_MARKER: &str = "/tmp/rd-cm-file-replay/busy-owner.staged";
 const CM_BUSY_RELEASE_MARKER: &str = "/tmp/rd-cm-file-replay/busy-owner.release";
 const CM_SAME_PEER_READY_MARKER: &str = "/tmp/rd-cm-file-replay/same-peer-successor.ready";
@@ -99,53 +96,11 @@ const CM_LIVE_STOP_ARMED_MARKER: &str = "/tmp/android-emulator-app/cm-live-armed
 const CM_LIVE_STOP_RELEASE_MARKER: &str = "/tmp/android-emulator-app/cm-live-release";
 const CM_PEER_ERROR: &str = "peer-aborted-cm-fixture";
 
-// These probes run beside the real receiver in its isolated replay container.
-// A preceding CM directory reply is the ordering barrier; local observation then
-// checks the actual private artifacts rather than retired public sidecar names.
-fn cm_receive_artifacts_present(dir: &hbb_common::message_proto::FileDirectory, leaf: &str) -> bool {
-    use hbb_common::sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"rustdesk.receive.file.v1\0");
-    digest.update(leaf.as_bytes());
-    let child = format!("{:x}", digest.finalize());
-    let Some(containers) = cm_receive_containers(dir) else { return false; };
-    let mut found = 0;
-    for container in containers {
-        let path = container.join(&child);
-        if !std::fs::symlink_metadata(&container).map(|meta| meta.is_dir()).unwrap_or(false) {
-            return false;
-        }
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            _ => return false,
-        }
-        if !["payload.download", "resume.digest", "claim.download.lock"].iter().all(|name| {
-            std::fs::symlink_metadata(path.join(name)).map(|meta| meta.is_file()).unwrap_or(false)
-        }) { return false; }
-        found += 1;
-    }
-    found == 1
-}
-
-/// The staging in the replay directory. Directory replies must leave it out, so only the disk can
-/// show it. `None` means that a reply or a name is wrong.
-fn cm_receive_containers(dir: &hbb_common::message_proto::FileDirectory) -> Option<Vec<std::path::PathBuf>> {
-    const PREFIX: &str = ".rustdesk-receive-";
-    if dir.entries.iter().any(|entry| entry.name.starts_with(PREFIX)) {
-        return None;
-    }
-    let mut containers = Vec::new();
-    for entry in std::fs::read_dir(CM_POSTLOGIN_CREATE_PATH).ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
-        let Some(suffix) = name.to_str()?.strip_prefix(PREFIX) else { continue; };
-        if suffix.len() != 32 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        containers.push(entry.path());
-    }
-    Some(containers)
+/// Whether a part of `leaf` is listed, that is, whether this file is still arriving.
+fn cm_part_present(dir: &hbb_common::message_proto::FileDirectory, leaf: &str) -> bool {
+    dir.entries.iter().any(|entry| {
+        entry.name.starts_with(&format!("{leaf}.")) && entry.name.ends_with(".rustdesk.part")
+    })
 }
 
 struct ProbePassword(Vec<u8>);
@@ -889,8 +844,8 @@ async fn probe_cm_receive_owner_loss(stream: &mut FramedStream, report: &mut Str
         return false;
     }
 
-    // This CM directory read follows WriteBlock on the same IPC stream. Observe the
-    // actual private artifacts before this peer disappears.
+    // This CM directory read follows WriteBlock on the same IPC stream. It has to show the part
+    // before this peer disappears.
     let mut action = FileAction::new();
     action.set_read_dir(ReadDir {
         path: CM_POSTLOGIN_CREATE_PATH.to_owned(),
@@ -921,7 +876,7 @@ async fn probe_cm_receive_owner_loss(stream: &mut FramedStream, report: &mut Str
                 Some(file_response::Union::Dir(dir))
                     if dir.path == CM_POSTLOGIN_CREATE_PATH =>
                 {
-                    if cm_receive_artifacts_present(&dir, "orphaned.txt") {
+                    if cm_part_present(&dir, "orphaned.txt") {
                         report.push_str("[FT-OWNER-LOSS-STAGED id=17008] ");
                         return true;
                     }
@@ -1054,6 +1009,7 @@ async fn probe_cm_receive_busy(
         FileTransferReceiveRequest, FileType, ReadDir,
     };
 
+    let payload = if owner { CM_BUSY_PAYLOAD } else { CM_BUSY_CONTENDER_PAYLOAD };
     let mut action = FileAction::new();
     action.set_receive(FileTransferReceiveRequest {
         id: CM_BUSY_WRITE_ID,
@@ -1061,11 +1017,11 @@ async fn probe_cm_receive_busy(
         files: vec![FileEntry {
             entry_type: FileType::File.into(),
             name: "contended.txt".to_owned(),
-            size: CM_BUSY_PAYLOAD.len() as u64,
+            size: payload.len() as u64,
             ..Default::default()
         }],
         file_num: 0,
-        total_size: CM_BUSY_PAYLOAD.len() as u64,
+        total_size: payload.len() as u64,
         ..Default::default()
     });
     let mut message = Message::new();
@@ -1079,12 +1035,7 @@ async fn probe_cm_receive_busy(
     response.set_block(FileTransferBlock {
         id: CM_BUSY_WRITE_ID,
         file_num: 0,
-        data: if owner {
-            CM_BUSY_PAYLOAD.to_vec()
-        } else {
-            b"competing-owner-must-not-write".to_vec()
-        }
-        .into(),
+        data: payload.to_vec().into(),
         ..Default::default()
     });
     let mut message = Message::new();
@@ -1109,7 +1060,6 @@ async fn probe_cm_receive_busy(
     }
 
     let mut saw_dir = false;
-    let mut saw_refusal = false;
     for _ in 0..8 {
         let Some(Ok(bytes)) = stream.next_timeout(4000).await else {
             report.push_str("[FT-BUSY-NO-RESPONSE] ");
@@ -1125,21 +1075,15 @@ async fn probe_cm_receive_busy(
         if let Some(message::Union::FileResponse(response)) = response.union {
             match response.union {
                 Some(file_response::Union::Dir(dir)) if dir.path == CM_POSTLOGIN_CREATE_PATH => {
-                    if !cm_receive_artifacts_present(&dir, "contended.txt") {
+                    if !cm_part_present(&dir, "contended.txt") {
                         report.push_str("[FT-BUSY-STAGING-MISSING] ");
                         return false;
                     }
                     saw_dir = true;
                 }
                 Some(file_response::Union::Error(error)) if error.id == CM_BUSY_WRITE_ID => {
-                    if owner
-                        || error.file_num != 0
-                        || !error.error.contains("another receive job owns this destination")
-                    {
-                        report.push_str(&format!("[FT-BUSY-UNEXPECTED-ERROR {error:?}] "));
-                        return false;
-                    }
-                    saw_refusal = true;
+                    report.push_str(&format!("[FT-BUSY-UNEXPECTED-ERROR {error:?}] "));
+                    return false;
                 }
                 Some(file_response::Union::Done(done)) if done.id == CM_BUSY_WRITE_ID => {
                     report.push_str(&format!("[FT-BUSY-PREMATURE-DONE {done:?}] "));
@@ -1148,40 +1092,37 @@ async fn probe_cm_receive_busy(
                 _ => {}
             }
         }
-        if saw_dir && (owner || saw_refusal) {
+        if saw_dir {
             break;
         }
     }
-    if !saw_dir || (!owner && !saw_refusal) {
+    if !saw_dir {
         report.push_str("[FT-BUSY-BARRIER-MISSING] ");
         return false;
     }
-    if !owner {
-        report.push_str("[FT-BUSY-CONTENDER-REFUSED id=17015] ");
-        return true;
-    }
-
-    use std::io::Write;
-    let staged = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(CM_BUSY_STAGE_MARKER)
-        .and_then(|mut file| file.write_all(b"staged"));
-    if let Err(error) = staged {
-        report.push_str(&format!("[FT-BUSY-STAGE-MARKER-ERROR {error}] "));
-        return false;
-    }
-    let mut released = false;
-    for _ in 0..600 {
-        if std::fs::metadata(CM_BUSY_RELEASE_MARKER).is_ok() {
-            released = true;
-            break;
+    if owner {
+        use std::io::Write;
+        let staged = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(CM_BUSY_STAGE_MARKER)
+            .and_then(|mut file| file.write_all(b"staged"));
+        if let Err(error) = staged {
+            report.push_str(&format!("[FT-BUSY-STAGE-MARKER-ERROR {error}] "));
+            return false;
         }
-        hbb_common::tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    if !released {
-        report.push_str("[FT-BUSY-RELEASE-MISSING] ");
-        return false;
+        let mut released = false;
+        for _ in 0..600 {
+            if std::fs::metadata(CM_BUSY_RELEASE_MARKER).is_ok() {
+                released = true;
+                break;
+            }
+            hbb_common::tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        if !released {
+            report.push_str("[FT-BUSY-RELEASE-MISSING] ");
+            return false;
+        }
     }
 
     let mut response = FileResponse::new();
@@ -1212,14 +1153,15 @@ async fn probe_cm_receive_busy(
             match response.union {
                 Some(file_response::Union::Done(done)) if done.id == CM_BUSY_WRITE_ID => {
                     if done.file_num == 1 {
-                        report.push_str("[FT-BUSY-OWNER-COMMITTED id=17015] ");
+                        report.push_str(if owner { "[FT-BUSY-OWNER-COMMITTED id=17015] " }
+                            else { "[FT-BUSY-CONTENDER-COMMITTED id=17015] " });
                         return true;
                     }
                     report.push_str(&format!("[FT-BUSY-UNEXPECTED-DONE {done:?}] "));
                     return false;
                 }
                 Some(file_response::Union::Error(error)) if error.id == CM_BUSY_WRITE_ID => {
-                    report.push_str(&format!("[FT-BUSY-OWNER-ERROR {error:?}] "));
+                    report.push_str(&format!("[FT-BUSY-ERROR {error:?}] "));
                     return false;
                 }
                 _ => {}
@@ -1287,7 +1229,7 @@ async fn probe_cm_same_peer_successor(stream: &mut FramedStream, report: &mut St
                     if dir.path == CM_POSTLOGIN_CREATE_PATH =>
                 {
                     if dir.entries.iter().any(|entry| entry.name == "contended.txt")
-                        && cm_receive_containers(&dir).is_some_and(|containers| containers.is_empty())
+                        && !dir.entries.iter().any(|entry| entry.name.ends_with(".rustdesk.part"))
                     {
                         report.push_str("[FT-SAME-PEER-SUCCESSOR-DIR after_predecessor=true committed=true] ");
                         return true;
@@ -1310,97 +1252,6 @@ async fn probe_cm_same_peer_successor(stream: &mut FramedStream, report: &mut St
     }
     report.push_str("[FT-SAME-PEER-DIR-MISSING] ");
     false
-}
-
-async fn probe_cm_receive_collision(stream: &mut FramedStream, report: &mut String) -> bool {
-    use hbb_common::message_proto::{
-        file_response, FileAction, FileEntry, FileResponse, FileTransferBlock,
-        FileTransferReceiveRequest, FileType,
-    };
-
-    for (id, name, marker) in [
-        (CM_DOWNLOAD_COLLISION_ID, "collision-download.txt", "download"),
-        (CM_DIGEST_COLLISION_ID, "collision-digest.txt", "digest"),
-    ] {
-        let mut action = FileAction::new();
-        action.set_receive(FileTransferReceiveRequest {
-            id,
-            path: CM_POSTLOGIN_CREATE_PATH.to_owned(),
-            files: vec![FileEntry {
-                entry_type: FileType::File.into(),
-                name: name.to_owned(),
-                size: 11,
-                ..Default::default()
-            }],
-            file_num: 0,
-            total_size: 11,
-            ..Default::default()
-        });
-        let mut message = Message::new();
-        message.set_file_action(action);
-        if let Err(error) = send_probe_message(stream, message).await {
-            report.push_str(&format!("[FT-COLLISION-REQUEST-ERROR id={id} {error}] "));
-            return false;
-        }
-
-        let mut block = FileResponse::new();
-        block.set_block(FileTransferBlock {
-            id,
-            file_num: 0,
-            data: b"new-payload".to_vec().into(),
-            ..Default::default()
-        });
-        let mut message = Message::new();
-        message.set_file_response(block);
-        if let Err(error) = send_probe_message(stream, message).await {
-            report.push_str(&format!("[FT-COLLISION-BLOCK-ERROR id={id} {error}] "));
-            return false;
-        }
-
-        let mut refused = false;
-        for _ in 0..8 {
-            let Some(Ok(bytes)) = stream.next_timeout(4000).await else {
-                report.push_str(&format!("[FT-COLLISION-NO-RESPONSE id={id}] "));
-                return false;
-            };
-            let response = match Message::parse_from_bytes(&bytes) {
-                Ok(response) => response,
-                Err(error) => {
-                    report.push_str(&format!("[FT-COLLISION-PARSE-ERROR id={id} {error}] "));
-                    return false;
-                }
-            };
-            match response.union {
-                Some(message::Union::FileResponse(response)) => match response.union {
-                    Some(file_response::Union::Error(error)) if error.id == id => {
-                        if error.file_num == 0 && error.error.contains("File exists") {
-                            report.push_str(&format!("[FT-COLLISION-REFUSED id={id} sidecar={marker}] "));
-                            refused = true;
-                        } else {
-                            report.push_str(&format!("[FT-COLLISION-UNEXPECTED-ERROR {error:?}] "));
-                        }
-                        break;
-                    }
-                    Some(file_response::Union::Done(done)) if done.id == id => {
-                        report.push_str(&format!("[FT-COLLISION-UNEXPECTED-DONE {done:?}] "));
-                        break;
-                    }
-                    _ => {}
-                },
-                Some(message::Union::LoginResponse(response))
-                    if matches!(response.union, Some(login_response::Union::Error(_))) =>
-                {
-                    report.push_str("[FT-COLLISION-LOGIN-ERROR] ");
-                    return false;
-                }
-                _ => {}
-            }
-        }
-        if !refused {
-            return false;
-        }
-    }
-    true
 }
 
 async fn probe_cm_receive_cleanup_failure(
@@ -1466,8 +1317,8 @@ async fn probe_cm_receive_cleanup_failure(
         return false;
     }
 
-    // CM processes this read after the block on the same connection. A second guest process
-    // replaces the staged name only after this barrier proves the claim is live.
+    // CM processes this read after the block on the same connection. A second guest process makes the
+    // directory read-only after this barrier has shown the part.
     let mut action = FileAction::new();
     action.set_read_dir(ReadDir {
         path: CM_POSTLOGIN_CREATE_PATH.to_owned(),
@@ -1496,7 +1347,7 @@ async fn probe_cm_receive_cleanup_failure(
         match response.union {
             Some(message::Union::FileResponse(response)) => match response.union {
                 Some(file_response::Union::Dir(dir)) if dir.path == CM_POSTLOGIN_CREATE_PATH => {
-                    staged = cm_receive_artifacts_present(&dir, name);
+                    staged = cm_part_present(&dir, name);
                     break;
                 }
                 Some(file_response::Union::Error(error)) => {
@@ -1581,11 +1432,8 @@ async fn probe_cm_receive_cleanup_failure(
                 Some(file_response::Union::Error(error)) if error.id == id => {
                     if error.file_num == 0
                         && error.error.contains("partial receive cleanup failed")
-                        && error.error.contains("generation changed")
-                        && (!digest_refusal
-                            || error
-                                .error
-                                .contains("another receive job owns this destination"))
+                        && error.error.contains("Permission denied")
+                        && (!digest_refusal || error.error.contains("is already being received"))
                     {
                         if digest_refusal {
                             report.push_str("[FT-DIGEST-CLEANUP-FAILURE-REPORTED id=17016] ");
@@ -2202,7 +2050,6 @@ fn main() {
         || mode == "cmfilebusyowner"
         || mode == "cmfilebusycontender"
         || mode == "cmfilesamepeersuccessor"
-        || mode == "cmfilecollision"
         || mode == "cmfilecleanupfailure"
         || mode == "cmfiledigestcleanupfailure"
         || mode == "ftreadfailure"
@@ -2384,7 +2231,6 @@ fn main() {
                         || mode == "cmfilebusyowner"
                         || mode == "cmfilebusycontender"
                         || mode == "cmfilesamepeersuccessor"
-                        || mode == "cmfilecollision"
                         || mode == "cmfilecleanupfailure"
                         || mode == "cmfiledigestcleanupfailure"
                         || mode == "ftreadfailure"
@@ -2579,7 +2425,6 @@ fn main() {
                                 || mode == "cmfilebusyowner"
                                 || mode == "cmfilebusycontender"
                                 || mode == "cmfilesamepeersuccessor"
-                                || mode == "cmfilecollision"
                                 || mode == "cmfilecleanupfailure"
                                 || mode == "cmfiledigestcleanupfailure"
                                 || mode == "ftreadfailure"
@@ -2615,10 +2460,6 @@ fn main() {
                             return (true, pk, false, true);
                         } else if mode == "cmfilesamepeersuccessor"
                             && !probe_cm_same_peer_successor(&mut stream, &mut pk).await
-                        {
-                            return (true, pk, false, true);
-                        } else if mode == "cmfilecollision"
-                            && !probe_cm_receive_collision(&mut stream, &mut pk).await
                         {
                             return (true, pk, false, true);
                         } else if (mode == "cmfilecleanupfailure"
@@ -2657,7 +2498,6 @@ fn main() {
                             || mode == "cmfilebusyowner"
                             || mode == "cmfilebusycontender"
                             || mode == "cmfilesamepeersuccessor"
-                            || mode == "cmfilecollision"
                             || mode == "cmfilecleanupfailure"
                             || mode == "cmfiledigestcleanupfailure"
                             || mode == "ftreadfailure"
@@ -2758,7 +2598,6 @@ fn main() {
             && mode != "cmfilebusyowner"
             && mode != "cmfilebusycontender"
             && mode != "cmfilesamepeersuccessor"
-            && mode != "cmfilecollision"
             && mode != "cmfilecleanupfailure"
             && mode != "cmfiledigestcleanupfailure"
             && mode != "ftreadfailure"

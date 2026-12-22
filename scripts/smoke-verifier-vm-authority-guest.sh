@@ -1501,6 +1501,7 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'android-frame-tests': 'x11-focus'})
 cases = [(mode, {}, special.get(mode, 'standard')) for mode in sorted(modes)]
 cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
+              ('hbb-common-fs', {'RUST_TEST_PROFILE': 'file-metadata'}, 'linux-parent-libtest'),
               ('media-kernel-tests', {'MEDIA_NOKHWA': '1'}, 'media-nokhwa'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'credential-dialog'}, 'flutter-dialog-tests'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'mobile-build-date'}, 'flutter-credential-dialog'),
@@ -4971,7 +4972,7 @@ run_focused_rust_tests() {
                 clipboard::write_permission_native_tests::reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write
                 clipboard::write_screenshot_native_tests::screenshot_copy_waits_for_native_publication
                 clipboard::write_screenshot_native_tests::screenshot_copy_reports_native_backend_error
-                clipboard::write_screenshot_native_tests::screenshot_copy_refuses_a_full_dispatcher
+                clipboard::write_screenshot_native_tests::screenshot_copy_wins_over_an_older_clip
                 clipboard::write_screenshot_native_tests::screenshot_copy_returns_payload_refusal_without_changing_clipboard
                 client::screenshot::tests::malformed_actions_are_rejected
                 client::screenshot::tests::malformed_save_selectors_preserve_the_destination
@@ -6332,7 +6333,7 @@ run_focused_rust_tests() {
             || fail 'sealed Cargo vendor closure differs'
     fi
     if { [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ]; } \
-       && [ "$HBB_LOGIND_NATIVE" -eq 0 ]; then
+       && [ "$toolchain_mode" = archive ]; then
         if [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
             install -d -o 1000 -g 1000 -m 0700 "$ROOT/prs-reference"
             timeout --signal=TERM --kill-after=5s 45s \
@@ -6805,6 +6806,8 @@ run_focused_rust_tests() {
                                 && [ "$(stat -c "%u:%g:%h" -- "$authority_executable")" = 1000:1000:1 ]
                             authority_sha="$(sha256sum "$authority_executable" | cut -d " " -f 1)"
                             authority_source_sha="$(sha256sum /source/libs/hbb_common/tests/receive_authority.rs | cut -d " " -f 1)"
+                            # The guest itself, where this test runs as root, has no libsodium.
+                            cp -L /usr/lib/x86_64-linux-gnu/libsodium.so.23 /cargo-target/libsodium.so.23
                             printf "RECEIVE_NATIVE_AUTHORITY_BUILD=observed sha256=%s executable=%s source_sha256=%s\\n" \
                                 "$authority_sha" "$authority_executable" "$authority_source_sha"
                         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
@@ -8860,6 +8863,8 @@ PY
         authority_work=$(mktemp -d /tmp/rustdesk-receive-authority.XXXXXXXXXX)
         chmod 0755 "$authority_work"
         install -o 0 -g 0 -m 0555 "$authority_executable" "$authority_work/probe"
+        install -d -o 0 -g 0 -m 0755 "$authority_work/lib"
+        install -o 0 -g 0 -m 0555 "$target_root/libsodium.so.23" "$authority_work/lib/libsodium.so.23"
         install -d -o 0 -g 0 -m 0711 "$authority_work/data"
         install -d -o 0 -g 0 -m 0700 "$authority_work/home"
         [ "$(stat -c '%u:%g:%a:%h' "$authority_work/probe")" = 0:0:555:1 ] \
@@ -8869,7 +8874,7 @@ PY
             "$authority_sha" "$authority_source_sha"
         # Privileged receiver and irreversible UID drop run only inside this disposable VM.
         setpriv --no-new-privs env -i PATH=/usr/bin:/bin HOME="$authority_work/home" \
-            LANG=C LC_ALL=C \
+            LANG=C LC_ALL=C LD_LIBRARY_PATH="$authority_work/lib" \
             prlimit --as=1073741824 --nofile=128:128 --core=0:0 --fsize=67108864 \
             timeout --signal=TERM --kill-after=5s 60s \
             "$authority_work/probe" run "$authority_work/data" >"$authority_output" 2>&1 \

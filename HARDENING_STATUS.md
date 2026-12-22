@@ -12596,8 +12596,8 @@ sandbox implementation and checker-repair history remain in Git.
     `setPrimaryClip` followed by a removed connection with capture stopped; key, wheel and touch extremes; and
     typing into an app with hostile nodes on Android 11 and 12, where one node request can still block the main
     thread for the platform's 5 seconds.
-  - *Open elsewhere, found here.* (1) `MainService.kt` `remove_connection` stops capture only after three other
-    cleanup steps, so an exception in one of them leaves capture running; `reconcileControlledCaptureDemand` must
+  - *Open elsewhere, found here.* (1) `MainService.kt` `remove_connection` stops capture only after it has
+    retired the input and the voice call, so an exception there leaves capture running; `reconcileControlledCaptureDemand` must
     come directly after `unregister`. (2) `MainService.kt` calls `flutterMethodChannel.invokeMethod` on a Rust
     thread when a voice-call update fails, which throws in Flutter (`FlutterJNI.dispatchPlatformMessage`); it must
     post to the main looper. (3) Only `MainActivity` creates `RdClipboardManager`, so a phone whose service

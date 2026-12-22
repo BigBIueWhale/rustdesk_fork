@@ -123,10 +123,12 @@ directions.
   power cut)
 - An update on Linux from `hardened.6` or older keeps the passwords. Each account had one of its own there, and each goes on
   opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
-  nobody is served until then, as before. The window, the log and the update say so.
+  nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
+  published `hardened.5`; GDM only read)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
-  then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer.
+  then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
+  Debian 12 with `apt`; the line in the viewer only tested)
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on

@@ -84,6 +84,7 @@ message LoginRequest {
     PortForward port_forward = 8;
     ViewCamera view_camera = 15;
     Terminal terminal = 16;
+    WakeComputer wake_computer = 20;
   }
   uint64 session_id = 10;
   string version = 11;
@@ -100,6 +101,12 @@ message LoginRequest {
   uint32 video_frame_receipt_version = 18;
   // Not zero if the sender takes ClipboardPart, and makes what its programs need from a PNG.
   uint32 clipboard_parts_version = 19;
+}
+
+// Instead of a session: the host wakes another computer in its own networks, and the connection ends.
+message WakeComputer {
+  // The hardware addresses, six bytes each.
+  repeated bytes addresses = 1;
 }
 
 message Terminal {
@@ -150,6 +157,15 @@ message PeerInfo {
   uint32 video_frame_receipt_version = 14;
   // As in LoginRequest.
   uint32 clipboard_parts_version = 15;
+  // The network cards by which the host can be woken when it sleeps.
+  repeated WakeAddress wake_addresses = 16;
+}
+
+message WakeAddress {
+  // The six bytes of the hardware address.
+  bytes address = 1;
+  // Whether the card is set up to wake the host, if the system tells it.
+  OptionMessage.BoolOption is_ready = 2;
 }
 
 message WindowsSession {  

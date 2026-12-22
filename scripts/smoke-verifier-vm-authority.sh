@@ -637,8 +637,18 @@ terminate_owned_virtiofsd_generation() {
     return 1
 }
 
+# The package has passed its checksum. The program is unpacked for the first folder that a guest is given.
+unpack_virtiofsd() {
+    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
+    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" || fail 'cannot unpack virtiofsd'
+    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
+    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
+    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
+}
+
 start_virtiofsd() {
     [ "$#" -eq 5 ] || fail 'internal virtiofsd launch argument count differs'
+    [ -n "$VIRTIOFSD_BINARY" ] || unpack_virtiofsd
     local authority=$1 shared_dir=$2 shared_identity=$3 socket=$4 log=$5
     local index pid start receipt ready=0
     vm_bound /usr/bin/python3 -I -S "$VIRTIOFSD_LAUNCHER" \
@@ -1486,18 +1496,7 @@ vm_source_command /usr/bin/qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OVE
 [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$OVERLAY")" = "$HOST_UID:$HOST_GID:600:1" ] \
     || fail 'pass-private overlay metadata differs'
 
-if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated engine-input exporter privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'engine-input exporter metadata differs'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = rust-tests ]; then
+if [ "$MODE" = rust-tests ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$RUST_TEST_SOURCE_COMMIT" \
         >"$RUST_TEST_SOURCE_ARCHIVE" \
         || fail 'cannot create the exact focused Rust-workload source archive'
@@ -1508,16 +1507,6 @@ elif [ "$MODE" = rust-tests ]; then
     RUST_TEST_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
 elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$ANDROID_EMULATOR_SOURCE_COMMIT" \
         >"$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
@@ -1529,16 +1518,6 @@ elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256="$(
         /usr/bin/sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
     )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
 fi
 
 # The guest reads the files of the commit. They go into its medium straight from here, because the workspace may hold

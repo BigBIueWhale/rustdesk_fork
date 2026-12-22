@@ -2183,7 +2183,7 @@ fn exercise_peer_schema_cases(id: &str, cases: &[(&str, &str)]) {
                 names.sort(); names
             };
             let original_names = names();
-            let loaded = PeerConfig::load_with_status(id);
+            let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
             let checked = PeerConfig::load_for_write(id);
             let result = PeerConfig::set_option(id, "selected", "after".into());
             refused &= loaded.status == ConfigLoadStatus::Corrupt && checked.is_err() && result.is_err();
@@ -2257,7 +2257,7 @@ fn peer_schema_failure_precedes_credential_migration_and_global_loading() {
         let global_source = b"password = [private-invalid-global\n";
         fs::write(&path, source).unwrap();
         fs::write(&global, global_source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let corrupt = loaded.status == ConfigLoadStatus::Corrupt;
         let peer_preserved = fs::read(&path).map(|b| b == source).unwrap_or(false);
         let global_preserved = fs::read(&global).map(|b| b == global_source).unwrap_or(false);
@@ -2271,7 +2271,7 @@ fn peer_schema_healthy_sparse_and_normalized_values_keep_their_semantics() {
     in_private_process("config::option_tests::peer_schema_healthy_sparse_and_normalized_values_keep_their_semantics", |_| {
         let id = "peer-schema-valid";
         let path = PeerConfig::path(id);
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::NotFound);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::NotFound);
         assert!(!path.exists());
         let mut peer = PeerConfig::default();
         peer.password_prs = b"fixture-schema-healthy-prs".to_vec();
@@ -3692,7 +3692,7 @@ fn peer_load_missing_does_not_initialize_controlled_config() {
         let id = "peer-load-missing-no-global";
         let path = PeerConfig::path(id);
         assert!(!path.exists());
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let preserved = fs::read(&global).map(|bytes| bytes == source).unwrap_or(false);
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=missing_global global_preserved={preserved} peer_absent={}", !path.exists());
         assert_eq!(loaded.status, ConfigLoadStatus::NotFound);
@@ -3711,7 +3711,7 @@ fn peer_load_corrupt_does_not_initialize_controlled_config() {
         let global = Config::file_("");
         let source = b"password = [private-peer-global\n";
         fs::write(&global, source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let preserved = fs::read(global).map(|bytes| bytes == source).unwrap_or(false);
         let peer_preserved = fs::read(path).map(|bytes| bytes == peer).unwrap_or(false);
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=corrupt_global global_preserved={preserved} peer_preserved={peer_preserved}");
@@ -3728,7 +3728,7 @@ fn peer_load_utf8_is_corrupt_without_recovery() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let source = b"\xffprivate-peer-source";
         fs::write(&path, source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let preserved = fs::read(path).unwrap() == source;
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=utf8_classification corrupt={} file_preserved={preserved}", loaded.status == ConfigLoadStatus::Corrupt);
         assert_eq!(loaded.status, ConfigLoadStatus::Corrupt);
@@ -3748,7 +3748,7 @@ fn peer_load_malformed_prs_refuses_without_defaulting_or_mutation() {
             let source = format!("password_prs = {value}\n[options]\nalias = 'preserved'\n");
             fs::write(&path, &source).unwrap();
             let before = fs::metadata(&path).unwrap();
-            let loaded = PeerConfig::load_with_status(id);
+            let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
             let checked = PeerConfig::load_for_write(id);
             let first = PeerConfig::set_option(id, "alias", "requested".into());
             let repeated = PeerConfig::set_option(id, "alias", "requested".into());
@@ -3768,29 +3768,29 @@ fn peer_load_status_controls_preserve_missing_denied_and_directory() {
     in_private_process("config::option_tests::peer_load_status_controls_preserve_missing_denied_and_directory", |_| {
         let id = "peer-load-status-controls";
         let path = PeerConfig::path(id);
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::NotFound);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::NotFound);
         assert!(PeerConfig::load_for_write(id).is_ok() && !path.exists());
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let source = b"password_prs = []\n[options]\nalias = 'preserved'\n";
         fs::write(&path, source).unwrap();
-        let loaded = PeerConfig::load_with_status(id);
+        let loaded = PeerConfig::load_path_with_status(PeerConfig::path(id));
         assert_eq!(loaded.status, ConfigLoadStatus::Loaded);
         assert_eq!(loaded.value.options.get("alias").map(String::as_str), Some("preserved"));
         assert_eq!(fs::read(&path).unwrap(), source);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
         let native = fs::read(&path).unwrap_err();
-        let denied = PeerConfig::load_with_status(id);
+        let denied = PeerConfig::load_path_with_status(PeerConfig::path(id));
         let refused = PeerConfig::load_for_write(id).is_err();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(native.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(denied.status, ConfigLoadStatus::TransientError);
         assert!(refused && fs::read(&path).unwrap() == source);
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::Loaded);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::Loaded);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         let child = path.join("preserved");
         fs::write(&child, source).unwrap();
-        assert_eq!(PeerConfig::load_with_status(id).status, ConfigLoadStatus::TransientError);
+        assert_eq!(PeerConfig::load_path_with_status(PeerConfig::path(id)).status, ConfigLoadStatus::TransientError);
         assert!(PeerConfig::load_for_write(id).is_err());
         assert_eq!(fs::read(child).unwrap(), source);
         println!("OPTION_COMMIT_PEER_LOAD=observed kind=controls missing_absent=true loaded_preserved=true denied_errno={} transient=true retry_loaded=true directory_preserved=true", native.raw_os_error().unwrap());

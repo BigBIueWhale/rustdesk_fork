@@ -2243,7 +2243,7 @@ pub fn main_copy_secret(text: String) -> Result<()> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return Ok(crate::clipboard::copy_secret(text)?);
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    Err(anyhow::anyhow!("the application copies this itself: {} characters", text.len()))
+    Err(hbb_common::anyhow::anyhow!("the application copies this itself: {} characters", text.len()))
 }
 
 /// Opens it after Windows has asked. Returns false if the person at the screen does not agree.

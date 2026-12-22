@@ -852,8 +852,10 @@ pub(crate) fn copy_secret(text: String) -> ResultType<()> {
     if ctx.is_none() {
         *ctx = Some(ClipboardContext::new()?);
     }
-    let ctx = ctx.as_mut().ok_or_else(|| anyhow!("there is no clipboard"))?;
-    Ok(ctx.inner.set_formats(&data)?)
+    match ctx.as_mut() {
+        Some(ctx) => Ok(ctx.inner.set_formats(&data)?),
+        None => bail!("there is no clipboard"),
+    }
 }
 
 /// A sender leaves out the pixels of a picture that it also has as a PNG. Many programs on Windows

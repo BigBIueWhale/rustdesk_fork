@@ -4791,7 +4791,7 @@ pub fn open_administrator_window() -> ResultType<bool> {
         System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
-            WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL},
+            WindowsAndMessaging::{AllowSetForegroundWindow, GetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL},
         },
     };
 
@@ -4812,6 +4812,10 @@ pub fn open_administrator_window() -> ResultType<bool> {
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
+    // The new window has to get the keyboard, or the password would be typed into the one behind it.
+    if let Err(err) = unsafe { AllowSetForegroundWindow(ASFW_ANY) } {
+        log::debug!("The window for administrators may open without the keyboard: {err}");
+    }
     // A thread of its own, because this one may use COM in another way.
     struct Request(SHELLEXECUTEINFOW);
     unsafe impl Send for Request {}

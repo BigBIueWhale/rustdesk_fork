@@ -241,8 +241,8 @@ if sorted(map(int, status.get("Groups", "").split())) != [4001, 4101]:
 for capability_set in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
     if int(status.get(capability_set, "1"), 16) != 0:
         raise SystemExit(f"service child retained {capability_set}")
-if status.get("NoNewPrivs") != "1":
-    raise SystemExit("service child did not arm no-new-privileges")
+if status.get("NoNewPrivs") != "0":
+    raise SystemExit("the owner's programs would inherit no-new-privileges")
 executable = os.stat(f"/proc/{pid_number}/exe")
 installed = os.stat("/usr/share/rustdesk/rustdesk")
 if (executable.st_dev, executable.st_ino) != (int(exe_dev), int(exe_ino)):
@@ -265,8 +265,13 @@ for entry in open(f"/proc/{pid_number}/environ", "rb").read().split(b"\0"):
 bootstrap_fd = environment.get(b"RUSTDESK_SERVICE_OWNED_SERVER_BOOTSTRAP_FD", b"")
 if not bootstrap_fd.isdigit() or int(bootstrap_fd) <= 2:
     raise SystemExit("service child bootstrap descriptor authority is not canonical")
+supervisor = dict(
+    entry.split(b"=", 1)
+    for entry in open(f"/proc/{main_pid}/environ", "rb").read().split(b"\0") if b"=" in entry
+)
 expected = {
-    b"PATH": b"/usr/bin:/bin",
+    **{key: value for key, value in supervisor.items()
+       if value and (key in (b"PATH", b"LANG", b"LANGUAGE") or key.startswith(b"LC_"))},
     b"HOME": b"/home/rdseat",
     b"USER": b"rdseat",
     b"LOGNAME": b"rdseat",

@@ -22,6 +22,7 @@ pub struct ClipboardNonFile {
     // message.proto: ClipboardFormat
     pub format: i32,
     pub special_name: String,
+    pub sensitive: bool,
 }
 
 impl ClipboardNonFile {
@@ -56,6 +57,7 @@ impl ClipboardNonFile {
                 height: clipboard.height,
                 format: clipboard.format.value(),
                 special_name: clipboard.special_name,
+                sensitive: clipboard.sensitive,
             });
         }
         let raw_len = Self::raw_content_len(&contents)?;
@@ -141,6 +143,7 @@ impl ClipboardNonFile {
                 height: item.height,
                 format,
                 special_name: item.special_name,
+                sensitive: item.sensitive,
                 ..Default::default()
             });
         }
@@ -682,6 +685,7 @@ mod tests {
             height: 0,
             format: 0,
             special_name: String::new(),
+            sensitive: false,
         }
     }
 
@@ -753,7 +757,7 @@ mod tests {
         assert_eq!(encoded, serde_json::json!({
             "t": "ClipboardNonFile", "compress": false, "content": [97, 98, 99],
             "content_len": 3, "next_raw": false, "width": 0, "height": 0,
-            "format": 0, "special_name": ""
+            "format": 0, "special_name": "", "sensitive": false
         }));
         let decoded: ClipboardNonFile = serde_json::from_value(encoded).unwrap();
         assert_eq!(ClipboardNonFile::raw_content_len(&[decoded]).unwrap(), 0);
@@ -780,11 +784,13 @@ mod tests {
             source.width = 2;
             source.height = 1;
             source.special_name = "XML Spreadsheet".to_owned();
+            source.sensitive = true;
             let restored = ClipboardNonFile::restore_raw_contents(vec![source], BytesMut::new()).unwrap();
             assert_eq!(restored[0].format.enum_value().unwrap(), format);
             assert_eq!(restored[0].content.as_ref(), b"abcdefgh");
             assert_eq!((restored[0].width, restored[0].height), (2, 1));
             assert_eq!(restored[0].special_name, "XML Spreadsheet");
+            assert!(restored[0].sensitive);
             assert!(!restored[0].compress);
         }
     }

@@ -1,7 +1,9 @@
 use super::*;
+use hbb_common::futures::stream::{FuturesUnordered, StreamExt};
 use std::{
     cell::RefCell,
     collections::VecDeque,
+    os::unix::io::AsRawFd,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -10,6 +12,8 @@ const PA_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const PA_AUTHORITY_INTERVAL: Duration = Duration::from_millis(100);
 const PA_SETUP_TIMEOUT: Duration = Duration::from_secs(2);
 const PA_QUEUED_FRAMES: usize = 8;
+/// The system sound and the microphone. A host opens each of them once at a time.
+const PA_MAX_CAPTURES: usize = 2;
 const PA_MAX_FRAGMENT_BYTES: usize = PULSE_AUDIO_IPC_AUDIO_FRAME_BYTES * 32;
 
 #[derive(Default)]
@@ -350,50 +354,69 @@ where
     }
 }
 
-async fn handle_pa_stream(stream: Conn) {
-    let mut stream = Connection::new_pulse_audio(stream);
-    if let Err(err) = validate_pulse_audio_requester(&stream) {
-        log::warn!("Rejected _pa client without capture requester authority: {err}");
-        return;
+impl<T> ConnectionTmpl<T>
+where
+    T: AsyncRead + AsyncWrite + Unpin + AsRawFd,
+{
+    /// Records what the peer of this connection asks for, until either side ends.
+    pub(crate) async fn serve_pulse_audio_capture(mut self) {
+        if let Err(err) = validate_pulse_audio_requester(&self) {
+            log::warn!("Rejected _pa client without capture requester authority: {err}");
+            return;
+        }
+        let request = match self
+            .next_pulse_audio_request_timeout(PULSE_AUDIO_IPC_IO_TIMEOUT_MS)
+            .await
+        {
+            Ok(Some(request)) => request,
+            Ok(None) => {
+                log::warn!("Rejected _pa client with malformed capture request");
+                return;
+            }
+            Err(err) => {
+                log::warn!("Rejected _pa client without timely capture authority: {err}");
+                return;
+            }
+        };
+        let LinuxPulseAudioIpcRequest::StartCapture { token, source } = request;
+        let peer = match validate_pulse_audio_capture_request(&self, &token).await {
+            Ok(peer) => peer,
+            Err(err) => {
+                log::warn!("Rejected _pa client with invalid audio capture authority: {err}");
+                return;
+            }
+        };
+        if let Err(err) = capture(&mut self, &peer, &token, &source).await {
+            log::info!("PulseAudio capture ended: {err}");
+        }
     }
-    let request = match stream
-        .next_pulse_audio_request_timeout(PULSE_AUDIO_IPC_IO_TIMEOUT_MS)
-        .await
-    {
-        Ok(Some(request)) => request,
-        Ok(None) => {
-            log::warn!("Rejected _pa client with malformed capture request");
-            return;
+}
+
+/// Serves the captures of a host side by side. A further one waits until another has ended.
+async fn serve_captures(mut incoming: IpcListener) {
+    let mut captures = FuturesUnordered::new();
+    loop {
+        tokio::select! {
+            Some(()) = captures.next() => {}
+            stream = incoming.next(), if captures.len() < PA_MAX_CAPTURES => match stream {
+                Some(Ok(stream)) => {
+                    captures.push(Connection::new_pulse_audio(stream).serve_pulse_audio_capture());
+                }
+                Some(Err(err)) => log::error!("Couldn't get pa client: {err:?}"),
+                None => return,
+            },
         }
-        Err(err) => {
-            log::warn!("Rejected _pa client without timely capture authority: {err}");
-            return;
-        }
-    };
-    let LinuxPulseAudioIpcRequest::StartCapture { token, source } = request;
-    let peer = match validate_pulse_audio_capture_request(&stream, &token).await {
-        Ok(peer) => peer,
-        Err(err) => {
-            log::warn!("Rejected _pa client with invalid audio capture authority: {err}");
-            return;
-        }
-    };
-    if let Err(err) = capture(&mut stream, &peer, &token, &source).await {
-        log::info!("PulseAudio capture ended: {err}");
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn start_pa() {
+    // A viewer captures for itself, and must not take this endpoint from a connection manager.
+    if !crate::is_cm() {
+        return;
+    }
     match new_listener("_pa").await {
-        Ok(mut incoming) => {
-            while let Some(result) = incoming.next().await {
-                match result {
-                    Ok(stream) => handle_pa_stream(stream).await,
-                    Err(err) => log::error!("Couldn't get pa client: {err:?}"),
-                }
-            }
-        }
+        Ok(incoming) => serve_captures(incoming).await,
         Err(err) => log::error!("Failed to start pa ipc server: {err}"),
     }
 }
@@ -728,6 +751,129 @@ mod tests {
             .await
             .unwrap()
             .is_err());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn captures_are_served_side_by_side_up_to_the_limit() {
+        /// Asks without authority and returns how long the refusal took.
+        async fn refusal() -> Duration {
+            let started = Instant::now();
+            let mut client = connect(1_000, "_pa").await.unwrap();
+            let request = LinuxPulseAudioIpcRequest::StartCapture {
+                token: "wrong".to_owned(),
+                source: String::new(),
+            };
+            client.send_pulse_audio_request_timeout(&request, 1_000).await.unwrap();
+            assert!(client.next_pulse_audio_frame_timeout(5_000).await.is_err());
+            started.elapsed()
+        }
+
+        let incoming = new_listener("_pa").await.unwrap();
+        let clients = async {
+            // A client that has not sent its request yet is served for a second.
+            let _first = connect(1_000, "_pa").await.unwrap();
+            assert!(refusal().await < Duration::from_millis(500));
+            let _second = connect(1_000, "_pa").await.unwrap();
+            assert!(refusal().await > Duration::from_millis(500));
+        };
+        tokio::select! {
+            () = serve_captures(incoming) => panic!("the listener ended"),
+            () = clients => {}
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires the private native PulseAudio source fixture"]
+    async fn real_system_sound_and_microphone_are_recorded_at_once_and_end_apart() {
+        type Client = ConnectionTmpl<ConnClient>;
+
+        async fn request(
+            authority: &crate::audio_service::PaCaptureNativeFixture,
+            source: &str,
+        ) -> Client {
+            let mut client = connect(1_000, "_pa").await.unwrap();
+            let request = LinuxPulseAudioIpcRequest::StartCapture {
+                token: authority.token().to_owned(),
+                source: source.to_owned(),
+            };
+            client.send_pulse_audio_request_timeout(&request, 1_000).await.unwrap();
+            client
+        }
+
+        /// The share of each of the two tones in the next 100 ms of sound.
+        async fn tones(client: &mut Client) -> [f64; 2] {
+            let mut samples = Vec::with_capacity(4800);
+            while samples.len() < 4800 {
+                match client.next_pulse_audio_frame_timeout(1_000).await.unwrap() {
+                    Some(frame) if !frame.is_empty() => samples.extend(
+                        frame.chunks_exact(8)
+                            .map(|stereo| f64::from(f32::from_le_bytes(stereo[..4].try_into().unwrap()))),
+                    ),
+                    _ => samples.clear(),
+                }
+            }
+            let energy: f64 = samples.iter().map(|sample| sample * sample).sum();
+            [440.0, 880.0].map(|frequency| {
+                let (mut real, mut imaginary) = (0.0, 0.0);
+                for (i, sample) in samples.iter().enumerate() {
+                    let phase = std::f64::consts::TAU * frequency * i as f64 / 48000.0;
+                    real += sample * phase.cos();
+                    imaginary += sample * phase.sin();
+                }
+                2.0 * (real * real + imaginary * imaginary) / (samples.len() as f64 * energy)
+            })
+        }
+
+        assert_native_record_streams(0).await;
+        let original_default = native_pactl(&["get-default-sink"]).await;
+        let mut modules = Vec::new();
+        for (sink, frequency) in [("rd_speakers", "440"), ("rd_microphone", "880")] {
+            modules.push(native_source(sink, sink).await.0.to_string());
+            modules.push(native_pactl(&[
+                "load-module", "module-sine", &format!("sink={sink}"),
+                &format!("frequency={frequency}"),
+            ]).await);
+        }
+        native_pactl(&["set-default-sink", "rd_speakers"]).await;
+
+        let system_sound = crate::audio_service::PaCaptureNativeFixture::new().unwrap();
+        let microphone = crate::audio_service::PaCaptureNativeFixture::new().unwrap();
+        let incoming = new_listener("_pa").await.unwrap();
+        let clients = async {
+            let mut speakers = request(&system_sound, "").await;
+            let mut call = request(&microphone, "rd_microphone.monitor").await;
+            // The first sound of a sine module is not steady.
+            for _ in 0..10 {
+                tokio::join!(tones(&mut speakers), tones(&mut call));
+            }
+            let (heard, said) = tokio::join!(tones(&mut speakers), tones(&mut call));
+            assert_native_record_streams(2).await;
+
+            microphone.revoke();
+            let ended = async {
+                while call.next_pulse_audio_frame_timeout(1_000).await.is_ok() {}
+            };
+            let (_, ended) = tokio::join!(
+                tones(&mut speakers),
+                tokio::time::timeout(Duration::from_millis(750), ended)
+            );
+            assert_native_record_streams(1).await;
+            let after = tones(&mut speakers).await;
+            println!("PA_SOURCE_BOTH heard={heard:?} said={said:?} after={after:?} microphone_ended={}", ended.is_ok());
+            assert!(heard[0] > 0.8 && heard[1] < 0.1);
+            assert!(said[1] > 0.8 && said[0] < 0.1);
+            assert!(after[0] > 0.8 && after[1] < 0.1);
+            assert!(ended.is_ok());
+        };
+        tokio::select! {
+            () = serve_captures(incoming) => panic!("the listener ended"),
+            () = clients => {}
+        }
+        assert_native_record_streams(0).await;
+        native_pactl(&["set-default-sink", &original_default]).await;
+        for module in modules.iter().rev() {
+            native_pactl(&["unload-module", module]).await;
         }
     }
 
@@ -1088,9 +1234,12 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        tokio::time::timeout(Duration::from_millis(750), handle_pa_stream(accepted))
-            .await
-            .unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(750),
+            Connection::new_pulse_audio(accepted).serve_pulse_audio_capture(),
+        )
+        .await
+        .unwrap();
         let output = tokio::time::timeout(Duration::from_secs(5), silent.wait_with_output())
             .await
             .unwrap()

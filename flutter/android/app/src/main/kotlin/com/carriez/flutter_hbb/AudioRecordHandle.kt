@@ -1,10 +1,6 @@
 package com.carriez.flutter_hbb
 
-import ffi.FFI
-
-import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
+import android.annotation.SuppressLint
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -12,272 +8,101 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.util.Log
-import androidx.core.app.ActivityCompat
-import kotlin.concurrent.thread
+import androidx.annotation.Keep
+import java.nio.ByteBuffer
 
-const val AUDIO_ENCODING = AudioFormat.ENCODING_PCM_FLOAT
-const val AUDIO_SAMPLE_RATE = 48000
-const val AUDIO_CHANNEL_MASK = AudioFormat.CHANNEL_IN_STEREO
+// The format that the audio service in Rust expects.
+private const val AUDIO_ENCODING = AudioFormat.ENCODING_PCM_FLOAT
+private const val AUDIO_SAMPLE_RATE = 48000
+private const val AUDIO_CHANNEL_MASK = AudioFormat.CHANNEL_IN_STEREO
+private const val MICROPHONE_BUFFER_BYTES = 30720 // 80 ms
 
-private enum class AudioCaptureMode {
-    STOPPED,
-    PLAYBACK,
-    VOICE_CALL,
-}
+/**
+ * One recorder, which records one source from its creation until it is stopped. One thread of Rust opens
+ * it through [VoiceCallAudioCoordinator], reads it and closes it, so its samples reach no other recording.
+ * Any thread may stop it.
+ */
+internal class AudioRecordHandle private constructor(private val recorder: AudioRecord) {
+    private var closed = false
 
-internal class AudioRecordHandle(private val context: Context) {
-    private val logTag = "LOG_AUDIO_RECORD_HANDLE"
+    /**
+     * Waits until [buffer], a direct one, is full, and returns the number of bytes in it. There are
+     * fewer only when the recorder was stopped.
+     */
+    @Keep
+    fun rustRead(buffer: ByteBuffer): Int {
+        val read = recorder.read(buffer, buffer.capacity(), AudioRecord.READ_BLOCKING)
+        check(read >= 0) { "AudioRecord.read failed: $read" }
+        return read
+    }
 
-    @Volatile
-    private var audioRecorder: AudioRecord? = null
-    private var audioReader: AudioReader? = null
-    private var minBufferSize = 0
-    @Volatile
-    private var audioRecordStat = false
-    @Volatile
-    private var captureMode = AudioCaptureMode.STOPPED
-    @Volatile
-    private var captureProjection: MediaProjection? = null
-    private var audioThread: Thread? = null
+    @Keep
+    @Synchronized
+    fun rustClose() {
+        closed = true
+        recorder.release()
+    }
 
-    private fun createAudioRecorder(
-        mode: AudioCaptureMode,
-        mediaProjection: MediaProjection?,
-    ): Boolean {
-        if (ActivityCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.d(logTag, "createAudioRecorder failed, no RECORD_AUDIO permission")
-            return false
+    @Synchronized
+    fun stop() {
+        if (closed) {
+            return
         }
+        try {
+            recorder.stop()
+        } catch (e: IllegalStateException) {
+            Log.w("AudioRecordHandle", "stop audio recorder failed", e)
+        }
+    }
 
-        val builder = AudioRecord.Builder().setAudioFormat(
-            AudioFormat.Builder()
-                .setEncoding(AUDIO_ENCODING)
-                .setSampleRate(AUDIO_SAMPLE_RATE)
-                .setChannelMask(AUDIO_CHANNEL_MASK)
-                .build(),
+    // Each of these throws if the device cannot record. The caller holds RECORD_AUDIO.
+    companion object {
+        fun microphone(): AudioRecordHandle = start(
+            AudioRecord.Builder()
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                .setBufferSizeInBytes(
+                    maxOf(
+                        MICROPHONE_BUFFER_BYTES,
+                        AudioRecord.getMinBufferSize(
+                            AUDIO_SAMPLE_RATE, AUDIO_CHANNEL_MASK, AUDIO_ENCODING,
+                        ),
+                    ),
+                ),
         )
-        when (mode) {
-            AudioCaptureMode.VOICE_CALL -> {
-                builder.setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-            }
-            AudioCaptureMode.PLAYBACK -> {
-                val projection = mediaProjection
-                if (projection == null) {
-                    Log.d(logTag, "createAudioRecorder failed, mediaProjection null")
-                    return false
-                }
-                val configuration = AudioPlaybackCaptureConfiguration.Builder(projection)
+
+        fun systemSound(projection: MediaProjection): AudioRecordHandle = start(
+            AudioRecord.Builder().setAudioPlaybackCaptureConfig(
+                AudioPlaybackCaptureConfiguration.Builder(projection)
                     .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                     .addMatchingUsage(AudioAttributes.USAGE_ALARM)
                     .addMatchingUsage(AudioAttributes.USAGE_GAME)
                     .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                    .build()
-                builder.setAudioPlaybackCaptureConfig(configuration)
-            }
-            AudioCaptureMode.STOPPED -> return false
-        }
-
-        val recorder = try {
-            builder.build()
-        } catch (e: Exception) {
-            Log.e(logTag, "createAudioRecorder failed", e)
-            return false
-        }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            Log.e(logTag, "createAudioRecorder returned an uninitialized recorder")
-            try {
-                recorder.release()
-            } catch (e: Exception) {
-                Log.w(logTag, "release uninitialized audio recorder failed", e)
-            }
-            return false
-        }
-        audioRecorder = recorder
-        captureProjection = if (mode == AudioCaptureMode.PLAYBACK) mediaProjection else null
-        return true
-    }
-
-    private fun checkAudioReader(): Boolean {
-        if (audioReader != null && minBufferSize > 0) {
-            return true
-        }
-        val platformMinBufferSize = AudioRecord.getMinBufferSize(
-            AUDIO_SAMPLE_RATE,
-            AUDIO_CHANNEL_MASK,
-            AUDIO_ENCODING,
+                    .build(),
+            ),
         )
-        if (platformMinBufferSize <= 0) {
-            Log.e(logTag, "getMinBufferSize failed: $platformMinBufferSize")
-            return false
-        }
-        val requestedBufferSize = platformMinBufferSize.toLong() * 2L * 4L
-        if (requestedBufferSize > Int.MAX_VALUE) {
-            Log.e(logTag, "audio buffer size overflow: $requestedBufferSize")
-            return false
-        }
-        minBufferSize = requestedBufferSize.toInt()
-        audioReader = try {
-            AudioReader(minBufferSize, 4)
-        } catch (e: OutOfMemoryError) {
-            Log.e(logTag, "failed to allocate audio reader", e)
-            minBufferSize = 0
-            null
-        } catch (e: Exception) {
-            Log.e(logTag, "failed to allocate audio reader", e)
-            minBufferSize = 0
-            null
-        }
-        return audioReader != null
-    }
 
-    private fun startAudioRecorder(mode: AudioCaptureMode): Boolean {
-        if (!checkAudioReader()) {
-            stopAudioRecorder()
-            return false
-        }
-        val reader = audioReader
-        val recorder = audioRecorder
-        if (reader == null || recorder == null || minBufferSize <= 0) {
-            Log.e(logTag, "startAudioRecorder missing initialized resources")
-            stopAudioRecorder()
-            return false
-        }
-        return try {
-            FFI.setAudioFrameRawEnable(true)
-            recorder.startRecording()
-            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                throw IllegalStateException("AudioRecord did not enter RECORDSTATE_RECORDING")
-            }
-            audioRecordStat = true
-            captureMode = mode
-            val worker = thread(
-                start = false,
-                name = "rustdesk-android-audio",
-            ) {
-                try {
-                    while (audioRecordStat) {
-                        val frame = reader.readSync(recorder) ?: break
-                        FFI.onAudioFrameUpdate(frame)
-                    }
-                } catch (e: Exception) {
-                    if (audioRecordStat) {
-                        Log.e(logTag, "audio recorder thread failed", e)
-                    }
-                } finally {
-                    try {
-                        if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                            recorder.stop()
-                        }
-                    } catch (e: IllegalStateException) {
-                        Log.w(logTag, "stop completed audio recorder failed", e)
-                    }
-                    try {
-                        recorder.release()
-                    } catch (e: Exception) {
-                        Log.w(logTag, "release audio recorder failed", e)
-                    }
-                    if (audioRecorder === recorder) {
-                        audioRecordStat = false
-                        audioRecorder = null
-                        audioReader = null
-                        minBufferSize = 0
-                        captureMode = AudioCaptureMode.STOPPED
-                        captureProjection = null
-                        FFI.setAudioFrameRawEnable(false)
-                    }
-                    Log.d(logTag, "Exit audio thread")
-                }
-            }
-            audioThread = worker
-            worker.start()
-            true
-        } catch (e: Exception) {
-            Log.e(logTag, "startAudioRecorder failed", e)
-            stopAudioRecorder()
-            false
-        }
-    }
-
-    private fun stopAudioRecorder() {
-        audioRecordStat = false
-        val recorder = audioRecorder
-        if (recorder != null) {
+        @SuppressLint("MissingPermission")
+        private fun start(builder: AudioRecord.Builder): AudioRecordHandle {
+            val recorder = builder.setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AUDIO_ENCODING)
+                    .setSampleRate(AUDIO_SAMPLE_RATE)
+                    .setChannelMask(AUDIO_CHANNEL_MASK)
+                    .build(),
+            ).build()
             try {
-                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    recorder.stop()
+                check(recorder.state == AudioRecord.STATE_INITIALIZED) {
+                    "AudioRecord is not initialized"
                 }
-            } catch (e: IllegalStateException) {
-                Log.w(logTag, "stop audio recorder failed", e)
-            }
-        }
-
-        val worker = audioThread
-        if (worker != null && worker !== Thread.currentThread()) {
-            var interrupted = false
-            while (worker.isAlive) {
-                try {
-                    worker.join()
-                } catch (e: InterruptedException) {
-                    interrupted = true
+                recorder.startRecording()
+                check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                    "AudioRecord did not start"
                 }
-            }
-            if (interrupted) {
-                Thread.currentThread().interrupt()
-            }
-        }
-        if (audioThread === worker) {
-            audioThread = null
-        }
-
-        if ((worker == null || !worker.isAlive) && recorder != null && audioRecorder === recorder) {
-            try {
+            } catch (e: RuntimeException) {
                 recorder.release()
-            } catch (e: Exception) {
-                Log.w(logTag, "release audio recorder failed", e)
+                throw e
             }
-            audioRecorder = null
-            audioReader = null
-            minBufferSize = 0
-            captureMode = AudioCaptureMode.STOPPED
-            captureProjection = null
-            FFI.setAudioFrameRawEnable(false)
+            return AudioRecordHandle(recorder)
         }
-    }
-
-    fun switchToVoiceCall(): Boolean {
-        val recorder = audioRecorder
-        if (captureMode == AudioCaptureMode.VOICE_CALL &&
-            recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING
-        ) {
-            return true
-        }
-        stopAudioRecorder()
-        if (!createAudioRecorder(AudioCaptureMode.VOICE_CALL, null)) {
-            return false
-        }
-        return startAudioRecorder(AudioCaptureMode.VOICE_CALL)
-    }
-
-    fun switchToPlaybackCapture(mediaProjection: MediaProjection): Boolean {
-        val recorder = audioRecorder
-        if (captureMode == AudioCaptureMode.PLAYBACK &&
-            captureProjection === mediaProjection &&
-            recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING
-        ) {
-            return true
-        }
-        stopAudioRecorder()
-        if (!createAudioRecorder(AudioCaptureMode.PLAYBACK, mediaProjection)) {
-            return false
-        }
-        return startAudioRecorder(AudioCaptureMode.PLAYBACK)
-    }
-
-    fun stopCapture() {
-        stopAudioRecorder()
     }
 }

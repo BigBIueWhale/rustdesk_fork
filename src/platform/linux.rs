@@ -85,7 +85,7 @@ const X11_SOCKET_DIRECTORY: &str = "/tmp/.X11-unix";
 const X11_SOCKET_MAX_CANDIDATES: usize = 64;
 const X11_SOCKET_CONNECT_TIMEOUT_MS: c_int = 25;
 const X11_SOCKET_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);
-// Linux UAPI asm-generic/socket.h. Kernels before SO_PEERPIDFD fail closed here.
+// Linux UAPI asm-generic/socket.h, since Linux 6.5.
 const LINUX_SO_PEERPIDFD: c_int = 77;
 
 static SERVICE_RUNTIME_GENERATION: OnceLock<String> = OnceLock::new();
@@ -94,6 +94,7 @@ static SERVICE_CHILD_EXECUTABLE_IDENTITY: OnceLock<std::sync::RwLock<Option<(u64
     OnceLock::new();
 
 // Terminal type constants
+const DEFAULT_SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const TERM_XTERM_256COLOR: &str = "xterm-256color";
 const TERM_XTERM: &str = "xterm";
 const SERVICE_XTERM_256COLOR_PATHS: [&str; 6] = [
@@ -1545,14 +1546,30 @@ fn service_owned_process_dumpability() -> hbb_common::libc::c_long {
     }
 }
 
-fn make_service_owned_process_nondumpable() -> ResultType<()> {
-    let started_dumpable = service_owned_process_dumpability();
-    if hbb_common::users::get_current_uid() != 0
-        && !service_child_is_unsupervised_recovery_fixture()
-        && started_dumpable != 0
-    {
-        bail!("Active-user service child did not enter its final image nondumpable");
+/// Whether a value of `fs.suid_dumpable` keeps the desktop user out of the service child.
+///
+/// The kernel gives a process this value when it changes its UID and when it executes a file that
+/// its user cannot read. Only 1 lets another process of that user trace it or read its memory,
+/// environment and descriptors. With 2, which Ubuntu's crash handler sets, a crash also hands a
+/// core to root's crash handler. So the child must hold no secret until it is nondumpable.
+fn suid_dumpable_is_private(value: hbb_common::libc::c_long) -> bool {
+    matches!(value, 0 | 2)
+}
+
+/// Read the setting of the machine. The service never changes it.
+fn require_private_suid_dumpable() -> ResultType<()> {
+    let value = fs::read_to_string("/proc/sys/fs/suid_dumpable")
+        .map_err(|err| anyhow!("Failed to read fs.suid_dumpable: {err}"))?;
+    let value = value.trim();
+    if !value.parse().is_ok_and(suid_dumpable_is_private) {
+        bail!("fs.suid_dumpable={value} lets the desktop user read the service child. Only 0 and 2 are safe");
     }
+    Ok(())
+}
+
+/// Allow neither a core of this process nor an access by another process of its user. This is one
+/// raw system call, so a forked child may use it before its exec.
+fn disable_process_dumps() -> std::io::Result<()> {
     syscall_succeeded(unsafe {
         hbb_common::libc::syscall(
             hbb_common::libc::SYS_prctl,
@@ -1563,7 +1580,18 @@ fn make_service_owned_process_nondumpable() -> ResultType<()> {
             0,
         )
     })
-    .map_err(|err| anyhow!("Failed to disable Linux service-child dumpability: {err}"))?;
+}
+
+fn make_service_owned_process_nondumpable() -> ResultType<()> {
+    let started_dumpable = service_owned_process_dumpability();
+    if hbb_common::users::get_current_uid() != 0
+        && !service_child_is_unsupervised_recovery_fixture()
+        && !suid_dumpable_is_private(started_dumpable)
+    {
+        bail!("Active-user service child entered its final image open to its user");
+    }
+    disable_process_dumps()
+        .map_err(|err| anyhow!("Failed to disable Linux service-child dumpability: {err}"))?;
     let dumpable = service_owned_process_dumpability();
     if dumpable != 0 {
         bail!("Linux service child remained dumpable after hardening");
@@ -1746,6 +1774,42 @@ pub(crate) fn configure_command_kill_on_parent_death(command: &mut Command) -> s
     Ok(())
 }
 
+const LAST_SIGNAL: c_int = 64;
+
+/// Do the work of a forked child between its fork and its exec while no signal arrives.
+///
+/// Once the child has the UID of the desktop user, that user can signal it, and its memory is still
+/// a copy of the supervisor's. A signal must not make a core of that memory, and it must not run a
+/// handler of the supervisor, which would write to a pipe that both share and stop the service.
+unsafe fn without_signals(work: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    use hbb_common::libc;
+
+    let set_mask = |mask: &libc::sigset_t| match libc::pthread_sigmask(
+        libc::SIG_SETMASK,
+        mask,
+        std::ptr::null_mut(),
+    ) {
+        0 => Ok(()),
+        errno => Err(std::io::Error::from_raw_os_error(errno)),
+    };
+    let mut mask = std::mem::zeroed::<libc::sigset_t>();
+    libc::sigfillset(&mut mask);
+    set_mask(&mask)?;
+    let default = std::mem::zeroed::<libc::sigaction>();
+    for signal in 1..=LAST_SIGNAL {
+        if libc::sigaction(signal, &default, std::ptr::null_mut()) != 0 {
+            let err = std::io::Error::last_os_error();
+            // SIGKILL, SIGSTOP and the signals that libc keeps for itself have no handler here.
+            if err.raw_os_error() != Some(libc::EINVAL) {
+                return Err(err);
+            }
+        }
+    }
+    work()?;
+    libc::sigemptyset(&mut mask);
+    set_mask(&mask)
+}
+
 fn configure_service_child_pre_exec(
     command: &mut Command,
     expected_parent: hbb_common::libc::pid_t,
@@ -1759,50 +1823,55 @@ fn configure_service_child_pre_exec(
     // resolves the complete credential set before registering this hook.
     unsafe {
         command.pre_exec(move || {
-            constrain_service_owned_nonstdio_descriptors(
-                descriptor_upper_bound,
-                ServiceDescriptorDisposition::CloseOnExec,
-            )?;
-            if let Some(credentials) = credentials.as_ref() {
-                syscall_succeeded(hbb_common::libc::syscall(
-                    hbb_common::libc::SYS_setgroups,
-                    credentials.supplementary_groups.len(),
-                    credentials.supplementary_groups.as_ptr(),
-                ))?;
-                syscall_succeeded(hbb_common::libc::syscall(
-                    hbb_common::libc::SYS_setresgid,
-                    credentials.gid,
-                    credentials.gid,
-                    credentials.gid,
-                ))?;
-                syscall_succeeded(hbb_common::libc::syscall(
-                    hbb_common::libc::SYS_setresuid,
-                    credentials.uid,
-                    credentials.uid,
-                    credentials.uid,
-                ))?;
-            }
-            if let Some(executable_fd) = executable_fd {
-                // Keep the descriptor close-on-exec in the multithreaded parent, then clear
-                // the flag only in this forked child. /proc/self/fd/N cannot be executed
-                // while N is close-on-exec; the final image closes N immediately at entry.
-                clear_descriptor_close_on_exec(executable_fd)?;
-            }
-            if let Some(bootstrap_fd) = bootstrap_fd {
-                clear_descriptor_close_on_exec(bootstrap_fd)?;
-            }
-            syscall_succeeded(hbb_common::libc::syscall(
-                hbb_common::libc::SYS_prctl,
-                hbb_common::libc::PR_SET_NO_NEW_PRIVS,
-                1,
-                0,
-                0,
-                0,
-            ))?;
-            arm_linux_child_parent_death(expected_parent)
+            without_signals(|| {
+                constrain_service_owned_nonstdio_descriptors(
+                    descriptor_upper_bound,
+                    ServiceDescriptorDisposition::CloseOnExec,
+                )?;
+                if let Some(credentials) = credentials.as_ref() {
+                    syscall_succeeded(hbb_common::libc::syscall(
+                        hbb_common::libc::SYS_setgroups,
+                        credentials.supplementary_groups.len(),
+                        credentials.supplementary_groups.as_ptr(),
+                    ))?;
+                    syscall_succeeded(hbb_common::libc::syscall(
+                        hbb_common::libc::SYS_setresgid,
+                        credentials.gid,
+                        credentials.gid,
+                        credentials.gid,
+                    ))?;
+                    syscall_succeeded(hbb_common::libc::syscall(
+                        hbb_common::libc::SYS_setresuid,
+                        credentials.uid,
+                        credentials.uid,
+                        credentials.uid,
+                    ))?;
+                    disable_process_dumps()?;
+                }
+                if let Some(executable_fd) = executable_fd {
+                    // Keep the descriptor close-on-exec in the multithreaded parent, then clear
+                    // the flag only in this forked child. /proc/self/fd/N cannot be executed
+                    // while N is close-on-exec; the final image closes N immediately at entry.
+                    clear_descriptor_close_on_exec(executable_fd)?;
+                }
+                if let Some(bootstrap_fd) = bootstrap_fd {
+                    clear_descriptor_close_on_exec(bootstrap_fd)?;
+                }
+                // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
+                // children of this process, and it would break `sudo` and `fusermount3` for good.
+                arm_linux_child_parent_death(expected_parent)
+            })
         });
     }
     Ok(())
+}
+
+/// What the owner's terminal and the connection window need from the system: where programs are,
+/// and the language. The init system gives both to this root service; nothing else is passed on.
+fn is_system_environment(key: &OsStr) -> bool {
+    key.to_str().map_or(false, |key| {
+        key == "PATH" || key == "LANG" || key == "LANGUAGE" || key.starts_with("LC_")
+    })
 }
 
 fn insert_nonempty_env(command: &mut Command, key: &str, value: &str) {
@@ -1926,11 +1995,7 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
     // to close that one descriptor immediately. The root-principal path retains /proc/self/exe.
     let child_executable = if credentials.is_some() {
         let executable = open_active_user_service_child_executable()?;
-        let suid_dumpable = fs::read_to_string("/proc/sys/fs/suid_dumpable")
-            .map_err(|err| anyhow!("Failed to read the Linux suid_dumpable policy: {err}"))?;
-        if suid_dumpable.trim() != "0" {
-            bail!("Active-user service children require fs.suid_dumpable=0");
-        }
+        require_private_suid_dumpable()?;
         Some(executable)
     } else {
         None
@@ -1955,7 +2020,11 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
         .arg(crate::common::SERVICE_OWNED_SERVER_ARG)
         .current_dir("/")
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", DEFAULT_SYSTEM_PATH)
+        .envs(
+            std::env::vars_os()
+                .filter(|(key, value)| is_system_environment(key) && !value.is_empty()),
+        )
         .env(
             crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
             parent_pid.to_string(),
@@ -2069,8 +2138,8 @@ pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
     if !crate::common::is_service_owned_server_process() {
         bail!("Parent liveness is available only to a service-owned server");
     }
-    // The root-owned mode-0711 installed image and fs.suid_dumpable=0 keep an active-user child
-    // nondumpable across exec. Reassert and verify that state as the first final-image operation,
+    // The root-owned mode-0711 installed image keeps the desktop user out of an active-user child
+    // from the exec on. Verify that and disable core dumps as the first final-image operation,
     // before any service-owned credential or configuration is loaded.
     make_service_owned_process_nondumpable()?;
     let expected_parent = std::env::var(crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV)
@@ -3592,6 +3661,40 @@ mod process_cleanup_tests {
     use super::*;
 
     #[test]
+    fn r_s11cb_signals_wait_for_the_end_of_the_work_and_run_no_inherited_handler() {
+        use hbb_common::libc;
+        use std::os::unix::process::ExitStatusExt;
+
+        extern "C" fn survive(_: c_int) {}
+        let handler = survive as extern "C" fn(c_int);
+        let previous = unsafe { libc::signal(libc::SIGUSR2, handler as libc::sighandler_t) };
+        let marker =
+            std::env::temp_dir().join(format!("signals-{}", hbb_common::uuid::Uuid::new_v4()));
+        let path = std::ffi::CString::new(marker.as_os_str().as_bytes()).unwrap();
+        let mut command = Command::new("/bin/true");
+        unsafe {
+            command.pre_exec(move || {
+                without_signals(|| {
+                    libc::raise(libc::SIGUSR2);
+                    // The signal is pending, and the work goes on.
+                    syscall_succeeded(libc::mkdir(path.as_ptr(), 0o700) as c_long)
+                })
+            });
+        }
+        let status = command.status();
+        unsafe { libc::signal(libc::SIGUSR2, previous) };
+        fs::remove_dir(&marker).unwrap();
+        assert_eq!(status.unwrap().signal(), Some(libc::SIGUSR2));
+    }
+
+    #[test]
+    fn r_s11cb_service_child_accepts_only_private_dump_settings() {
+        for (value, private) in [(-1, false), (0, true), (1, false), (2, true), (3, false)] {
+            assert_eq!(suid_dumpable_is_private(value), private, "{value}");
+        }
+    }
+
+    #[test]
     fn r_s11e54_linux_service_requires_protected_ipc_readiness() {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         ready_tx.send(Ok(())).unwrap();
@@ -4810,7 +4913,8 @@ mod process_cleanup_tests {
                     | hbb_common::libc::O_DIRECTORY
                     | hbb_common::libc::O_NOFOLLOW,
             )
-            .open("/proc/self")
+            // Not `/proc/self`, which is a link.
+            .open(format!("/proc/{}", std::process::id()))
             .unwrap();
         assert!(process_shares_selector_namespaces(&process_dir, current));
 
@@ -5232,10 +5336,15 @@ fn x11_socket_peer_is_in_session(
     {
         return false;
     }
-    let Some(pidfd) = x11_socket_peer_pidfd(socket) else {
-        return false;
+    // Kernels before 6.5 have no such descriptor. Without it a new process could take the PID of a
+    // dead server here, which decides only between displays of the same account.
+    let pidfd = x11_socket_peer_pidfd(socket);
+    let is_live = || {
+        pidfd
+            .as_ref()
+            .map_or(true, |pidfd| poll_descriptor_is_live(pidfd.as_raw_fd()))
     };
-    if !poll_descriptor_is_live(pidfd.as_raw_fd()) {
+    if !is_live() {
         return false;
     }
     let process_dir = PathBuf::from("/proc").join(cred.pid.to_string());
@@ -5276,7 +5385,7 @@ fn x11_socket_peer_is_in_session(
     ) else {
         return false;
     };
-    first == second && poll_descriptor_is_live(pidfd.as_raw_fd())
+    first == second && is_live()
 }
 
 fn unique_x11_socket_display(displays: impl IntoIterator<Item = u32>) -> Option<String> {
@@ -5337,7 +5446,8 @@ fn selected_session_x11_socket_display(uid: &str, scope: &str) -> Option<String>
     }
     candidates.sort_by_key(|candidate| candidate.0);
 
-    let mut validated = Vec::new();
+    let mut in_session = Vec::new();
+    let mut of_user = Vec::new();
     for (display, path, device, inode, server_uid) in candidates {
         if Instant::now() >= deadline {
             return None;
@@ -5352,16 +5462,24 @@ fn selected_session_x11_socket_display(uid: &str, scope: &str) -> Option<String>
             || metadata.uid() != server_uid
             || metadata.dev() != device
             || metadata.ino() != inode
-            || !x11_socket_peer_is_in_session(&socket, uid, server_uid, scope)
         {
             continue;
         }
-        validated.push(display);
+        if x11_socket_peer_is_in_session(&socket, uid, server_uid, scope) {
+            in_session.push(display);
+        } else if x11_socket_peer_cred(&socket).map_or(false, |cred| cred.uid == uid) {
+            of_user.push(display);
+        }
     }
     if Instant::now() >= deadline {
         return None;
     }
-    unique_x11_socket_display(validated)
+    // The server may have been started outside of the session, for example by a service.
+    unique_x11_socket_display(if in_session.is_empty() {
+        of_user
+    } else {
+        in_session
+    })
 }
 
 mod desktop {

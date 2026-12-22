@@ -5181,6 +5181,8 @@ exist; it does not upgrade those checks into target-native, package, latency, so
 - **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
+  Code for older versions remains in `InputService.kt`: the checks for Android 7 and 8 and `endGestureBelowO`. The lane
+  that owns that file deletes it; the checks for Android 13 stay. The other Kotlin files have none left.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;
   unsolicited privacy-mode status cannot persist policy; and peer platform/version metadata affects only
   runtime keyboard compatibility, never the operator-owned saved keyboard mode.
@@ -12351,16 +12353,47 @@ sandbox implementation and checker-repair history remain in Git.
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
-- **Android unattended access after a crash — OPEN.** Nothing starts `MainService` again after its process
-  ended (`START_NOT_STICKY`, R-D7a). Only a person or a reboot restores the listener, and nobody is told. The
-  argument that a restarted service may not enter the foreground holds only without the battery exemption, which
-  the app asks for. The remaining reasons are that capture cannot return without a person and that a hostile
-  input would be offered again.
-  Proposal, to be decided with the Android status work: record durably that the service runs, clear the record on
-  Stop, and at the next start of the process post a notification if the record is still set and
-  `getHistoricalProcessExitReasons` reports a crash or a kill. With input control enabled, Android restarts the
-  process for the accessibility service at once, so the notice appears without anyone opening the app. It
-  reaches a person at the phone, not the remote owner.
+- **Android consent through injected input (R-S14) — OPEN; corrected in source; not compiled, no device evidence.**
+  A peer that connected while no capture was granted could tap Android's capture prompt itself: input needed
+  only a Remote session. AOSP 11 to 16 filters covered touches in that dialog, not injected ones.
+  - Without a held projection, input of a peer is dropped. The connection stays, and a touch whose start was
+    dropped does not continue later.
+  - While a permission screen that the app opened is showing, a press, touch, wheel turn or key of a peer
+    closes it instead. Movement is only dropped, so a person can grant something during a session. The lock
+    screen is excepted, because it covers that screen and a peer may unlock the phone.
+  - Stop and the end of the service close an open capture prompt, and only one prompt is open at a time. A
+    prompt that appears only after its service ended closes itself.
+
+  What a person at the phone has to do: after a reboot, after a crash, and after Android ended the capture (its
+  Stop control, or the screen lock from Android 15 QPR1 on), unlock the phone and approve the capture prompt.
+  It appears when a peer connects, or with "Start screen sharing". Until then a peer sees nothing and controls
+  nothing; file transfer works. A held projection keeps working unattended, also with the screen locked where
+  Android keeps it.
+  Known limits: a peer with granted capture has full control (R-S16) and can open Android's settings itself and
+  grant there what it wants; the rule covers the screens that the app opens. A peer that keeps clicking or
+  typing can stop the person from granting anything through the app; the person can use Android's own settings
+  or press Stop. On large screens Android may show a settings page in another task and report it closed at once.
+  Open in an emulator: injected taps leave the capture prompt unanswered with and without an earlier capture;
+  the same taps without the rule answer it; "Grant" tapped by a peer opens a screen that its next press closes;
+  a person grants the microphone while the pointer of a desktop viewer moves;
+  a peer unlocks a locked phone while such a screen is open below; a touch across the start or end of capture
+  keeps the connection; and Stop closes the prompt.
+
+- **Android unattended access after a crash — OPEN; a notice is implemented; not compiled, no device evidence.**
+  Nothing starts `MainService` again after its process ended (`START_NOT_STICKY`, R-D7a). Only a person or a
+  reboot restores the listener. The argument that a restarted service may not enter the foreground holds only
+  without the battery exemption, which the app asks for. The remaining reasons are that capture cannot return
+  without a person and that a hostile input would be offered again.
+  `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
+  there when the process starts, it notifies. It stays silent if Android's record for that process says that a
+  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  out of the short list by crashing `:launch`; the notice then appears.
+  Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
+  something starts it, also after an update. It needs the notification permission, reaches only a person at the
+  phone, and is in English until it is translated.
+  Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
+  apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
+  main process ends.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

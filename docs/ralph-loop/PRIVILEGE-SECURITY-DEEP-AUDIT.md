@@ -154885,7 +154885,7 @@ reasons that hold: capture, the reason to leave a phone unattended, cannot come 
 process that a hostile input ended would offer the same input again. A third holds only without the battery
 exemption: the restarted service may then not call `startForeground` on Android 12 and later and would crash again
 (`ActiveServices.java:2282-2297`). The cost is that after any crash only a person or a reboot restores
-access, and nobody is told. `HARDENING_STATUS.md` records that as open, with a proposal.
+access. The entry on the notice below says how a person learns of it.
 
 **Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
 it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
@@ -154927,3 +154927,92 @@ permission to "ask" every time, until it is granted. A permission withdrawn in t
 refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
 
 **Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.
+
+## 2026-12-22 — Android consent and injected input (R-S14, R-S11ei)
+
+**Defect (confirmed).** `startCapture` opens the capture prompt when a Remote session starts without a projection.
+A service with a bound accessibility service may do that from the background, and `rustPointerInput` asked only for
+a Remote session. The peer could therefore tap "Start now", blind but at a predictable place. The dialog sets
+`setFilterTouchesWhenObscured` and hides foreign overlays (`MediaProjectionPermissionActivity`, AOSP 11 to 16).
+Neither concerns injected touches. `View.onFilterTouchEventForSecurity` drops those only from Android 16 on and only
+for views marked as sensitive, which this dialog's code does not do.
+
+**Rule.** Let P be a held projection, S a permission screen that the app opened, and K the lock screen.
+
+| State | Input of a peer |
+| --- | --- |
+| no P | dropped |
+| P, S, no K; a press, touch start, wheel turn or key | dropped, and the screen is closed |
+| P, S, no K; movement, or the rest of an earlier touch | dropped |
+| P, S, K | delivered; the lock screen covers S |
+| P, no S | delivered |
+
+The first version closed the screen on every event. A desktop viewer reports each movement of its pointer, so a
+person could not grant anything while one was connected. Movement presses nothing on Android, and dropping it is
+enough. A peer that keeps clicking or typing can still close every such screen. That denies a grant through the app
+but gives the peer nothing; the person can use Android's own settings or press Stop.
+
+**Why it holds.**
+
+- Every capture prompt opens without P. `start_screen_sharing` refuses with P, `requestMediaProjection` follows only
+  a missing or released projection, and `PermissionRequestTransparentActivity` closes itself if P exists. A
+  second prompt from before P is closed when the projection is installed.
+- P is the field `mediaProjection`, read and written under the monitor of the service, as is the input call. A
+  configuration change restarts the capture pipeline but not P, so it does not interrupt a peer.
+- S is set before the system screen starts and ends when its result arrives or `MainActivity` resumes with no
+  request open. If the Activity was destroyed below the screen, S stays set until it resumes again.
+- Input that was admitted earlier is ended before P falls and before S opens: queued keys and wheel gestures,
+  delayed long presses and a continuing touch (`retireServiceGeneration`). A gesture that Android already runs
+  belongs to the window that received its start.
+- `closePermissionScreen` opens `MainActivity`, which is `singleTask`, so Android closes everything above it. The
+  bound accessibility service exempts that start from the background rule, and without it there is no input.
+- A dropped event returns success, because a refusal ends the connection. The rest of a touch whose start was
+  dropped is dropped as well; `InputService` would refuse it.
+
+Considered and rejected: blocking all input until a permission screen returns, which would lock a peer out for as
+long as somebody left that screen open, and refusing to open one during a session, which needs a second rule for
+screens that are already open.
+
+**Not covered.** A peer with P has the full control that R-S16 grants and can open Android's settings itself. A
+dialog of the app, such as the confirmation of a link, can be answered by it as well; that gives it nothing that it
+could not enter by hand.
+
+**Stop and a waiting start.** The start waits for permissions, dialogs and a password, and it owned the only command
+latch. A Stop in that time was dropped silently. Stop now cancels the start, which checks this after every wait,
+and closes its dialog and an open capture prompt. An answer that Android still delivers to a closed prompt is
+ignored, because it would start the service again. A prompt that the service or the page requested just before Stop
+can appear after it, when `dismissAll` has already run. It says whether it was requested for a running service, and
+closes itself if none runs any more. Comparing the exact generation would be wrong here: a start on an unhealthy
+service replaces the generation first, and the prompt that the person asked for would close itself.
+
+**Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
+reasoning over the code and AOSP. Nothing was compiled for or run on a device.
+
+## 2026-12-22 — Android: a notice after an unexpected end of the service (R-D7a)
+
+The service is not restarted, so somebody has to learn that it is gone. `ServiceEndNotice` stores the process ID
+and the boot count when a start succeeds and clears them in `MainService.onDestroy`, which every orderly end
+passes. `MainApplication.onCreate` checks them when the main process starts, but not in `:launch`.
+
+| Mark | How the process ended | Notice |
+| --- | --- | --- |
+| absent | Stop | no |
+| this boot, app updated since | the update, whatever the record says | yes |
+| this boot | crash, ANR, low memory or any other cause | yes |
+| this boot | Force Stop, or Stop in Android's list of active apps | no |
+| earlier boot, battery exemption granted | restart of the phone | no; `BootReceiver` starts the service |
+| earlier boot, no exemption | restart of the phone | yes; nothing else would say so |
+
+**Hostile records.** Android keeps 16 exit records for all processes of a package together
+(`config_app_exit_info_history_list_size`), and any app can add records by crashing `:launch`. The query names the
+process ID, and the record must also carry the name of the main process. A record of `:launch` can therefore not
+silence the notice, and if ours was pushed out, the mark alone decides for the notice.
+
+**Updates.** Android records an update as such only since version 14; before, it can look as if a person had ended the
+process. The mark therefore also holds the package's `lastUpdateTime`, and a change counts as unexpected.
+
+**Failure.** The check runs while the process starts and catches every runtime exception. The mark is removed
+before the notice is posted, so one end causes one notice. A crash within the few milliseconds before the mark
+reaches the disk is missed.
+
+**Limits.** Reasoning over the code and AOSP 11 and 14. Nothing was compiled or run on a device.

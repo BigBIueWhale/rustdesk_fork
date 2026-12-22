@@ -51,7 +51,8 @@ struct UserDelay {
     delay_history: VecDeque<u32>,
     fps: Option<u32>,
     rtt_calculator: RttCalculator,
-    /// How much of the line the pictures would take (`FramePacer`). It lets no delay arise that could be measured.
+    /// How much of the line the pictures would take. Above one, it cannot carry them. `FramePacer` tells it, and lets no delay
+    /// arise that could be measured.
     line_load: f32,
     quick_increase_fps_count: usize,
     increase_fps_count: usize,
@@ -356,9 +357,11 @@ impl VideoQoS {
         }
     }
 
-    pub fn user_line_load(&mut self, id: i32, load: f32) {
+    /// `busy` is how long the line of this user is busy with one picture of each display.
+    pub fn user_line_busy(&mut self, id: i32, busy: Duration) {
+        let load = busy.as_secs_f32() / self.spf().as_secs_f32();
         if let Some(user) = self.users.get_mut(&id) {
-            user.delay.line_load = load.clamp(0.0, 100.0);
+            user.delay.line_load = load.min(100.0);
         }
     }
 
@@ -1519,7 +1522,8 @@ mod tests {
                 store_test_bitrate(&mut qos, bitrate);
                 let load = bitrate as f32 / line;
                 loads.push(load);
-                qos.user_line_load(7, load);
+                let busy = qos.spf().mul_f32(load);
+                qos.user_line_busy(7, busy);
                 qos.user_network_delay(7, 20);
                 qos.adjust_ratio_instant = Instant::now().checked_sub(Duration::from_secs(4)).unwrap();
                 qos.update_test_display_data("monitor", 100);

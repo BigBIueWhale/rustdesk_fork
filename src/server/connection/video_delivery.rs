@@ -122,7 +122,7 @@ impl VideoDelivery {
         };
         let written = oldest.await;
         self.writing.pop_front();
-        written.map_err(|_| anyhow!("video writer retired before exact completion"))??;
+        written.map_err(|_| hbb_common::anyhow::anyhow!("video writer retired before exact completion"))??;
         self.pacer.written();
         Ok(())
     }
@@ -146,10 +146,9 @@ impl VideoDelivery {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
     }
 
-    /// How much of the line the pictures would take at the wanted rate. Above one, the line cannot carry them.
-    pub(super) fn load(&self) -> f32 {
-        let pictures = self.pacer.busy_per_frame() * self.displays.len() as u32;
-        pictures.as_secs_f32() / interval().as_secs_f32().max(0.001)
+    /// How long the line is busy with one picture of each display.
+    pub(super) fn busy(&self) -> Duration {
+        self.pacer.busy_per_frame() * self.displays.len() as u32
     }
 
     fn trace(&self, event: &str, display: usize, generation: u64) {

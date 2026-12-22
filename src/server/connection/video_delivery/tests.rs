@@ -149,7 +149,10 @@ async fn watch(id: i32, first_display: usize, displays: usize, delay: Duration, 
     let (mut peer, stream) = keyed_pair_by(listener, address, hbb_common::cpace::MAX_SESSION_PACKET).await;
     let (mut conn, mailboxes) = connection_over(stream, id);
     conn.authorized = true;
-    conn.enter_registry(raii::AuthedConnID::published_for_test(id, AuthConnType::Remote));
+    let mut remote = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
+    // The rate control takes part, as in every session with pictures.
+    remote.open_video_peer(None);
+    conn.enter_registry(remote);
     let subscriber = conn.inner.clone();
     let cancellation = hbb_common::tokio_util::sync::CancellationToken::new();
     let host = tokio::spawn(conn.serve(mailboxes, address, cancellation.clone()));

@@ -154,6 +154,13 @@ def build():
     url_methods = ipc.impl(('impl', 'DesktopUrlIpcRequest'), 'desktop URL request validation')
     connection += 'impl DesktopUrlIpcRequest {\n' + function(ipc, 'validate', parent=url_methods.start - 1) + '}\n'
     (work / 'connection.rs').write_text(connection)
+    port = parsed(repo / 'src/ipc/public_port.rs')
+    report = port.item('struct', 'Report')
+    offset = port.text.rindex('#[derive(', 0, port.tokens[report.start].offset)
+    (work / 'public_port.rs').write_text(port.text[offset:port.tokens[report.end].offset + 1] + '\n')
+    shutil.copyfile(repo / 'src/public_port_change.rs', work / 'public_port_change.rs')
+    (work / 'descriptors.rs').write_text(
+        function(parsed(repo / 'src/platform/linux/descriptors.rs'), 'refuse_descriptors'))
     recording = parsed(repo / 'src/ipc/recording_policy.rs')
     outcomes = ''
     for name in ('RecordingPolicyOutcome', 'RecordingOperationStatus'):
@@ -201,10 +208,11 @@ def build():
     config = parsed(repo / 'libs/hbb_common/src/config.rs')
     config_impl = config.impl(('impl', 'Config'), 'Config methods')
     (work / 'config.rs').write_text(
-        ''.join(function(config, name) for name in ('is_service_ipc_postfix', 'ipc_parent_dir_for_uid'))
+        ''.join(function(config, name) for name in (
+            'is_service_ipc_postfix', 'ipc_parent_dir_for_uid', 'own_folder'))
         + 'pub struct Config;\nimpl Config {\n'
         + ''.join(function(config, name, parent=config_impl.start - 1)
-                  for name in ('ipc_path', 'ipc_path_for_uid')) + '}\n')
+                  for name in ('ipc_path', 'ipc_path_for_uid', 'ipc_folder_from_service')) + '}\n')
     shutil.copyfile(repo / 'scripts/test-linux-ipc-listener.rs', work / 'main.rs')
     (work / 'Cargo.toml').write_text('''[package]
 name = "ipc-listener-component"
@@ -814,9 +822,8 @@ def native(expected_sha, barrier_sha):
                 retained = os.open(endpoint, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
                 before = os.fstat(retained)
                 lock_before = lock.lstat()
-                expected_mode = 0o666 if uid == 0 else 0o600
                 require(stat.S_ISSOCK(before.st_mode) and before.st_uid == uid
-                        and stat.S_IMODE(before.st_mode) == (expected_mode if stage == 'chmod' else 0),
+                        and stat.S_IMODE(before.st_mode) == (0o600 if stage == 'chmod' else 0),
                         'crash stage socket metadata differs')
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                     peer.settimeout(2)
@@ -846,7 +853,7 @@ def native(expected_sha, barrier_sha):
                     after = endpoint.lstat()
                     passed = (connected_pid, connected_uid) == (recovered.pid, uid) \
                         and (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino) \
-                        and stat.S_IMODE(after.st_mode) == expected_mode and after.st_uid == uid \
+                        and stat.S_IMODE(after.st_mode) == 0o600 and after.st_uid == uid \
                         and lock.lstat().st_ino == lock_before.st_ino
                     output, errors = recovered.communicate('stop\n', timeout=5)
                     passed = passed and recovered.returncode == 0 and not output and not errors

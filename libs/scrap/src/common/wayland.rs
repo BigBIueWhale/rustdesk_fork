@@ -92,6 +92,15 @@ impl Display {
         vec![Display { name: "Console".to_owned(), driver: String::new(), area, turn: Turn::default(), primary: true }]
     }
 
+    /// One that does not exist, for tests of what depends on the list.
+    #[doc(hidden)]
+    pub fn for_test(x: i32, primary: bool) -> Display {
+        let (width, height) = (1280, 720);
+        let logical = [x.into(), 0.0, width.into(), height.into()];
+        let area = Area { id: NO_DISPLAY, origin: (x, 0), width, height, logical };
+        Display { name: format!("Test {x}"), driver: String::new(), area, turn: Turn::default(), primary }
+    }
+
     pub fn width(&self) -> usize {
         self.area.width as usize
     }

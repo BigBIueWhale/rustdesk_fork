@@ -417,3 +417,16 @@ fn exited_leader_with_live_worker_keeps_process_identity() {
     owner.join();
     assert!(!retired, "an exited thread group is not live");
 }
+
+#[test]
+fn a_connection_manager_knows_whether_its_server_has_ended() {
+    let name = crate::common::CM_LAUNCH_PARENT_ENV;
+    let parent = unsafe { libc::getppid() } as u32;
+    for (server, has_ended) in [(Some(parent), false), (Some(std::process::id()), true), (None, false)] {
+        match server {
+            Some(server) => std::env::set_var(name, server.to_string()),
+            None => std::env::remove_var(name),
+        }
+        assert_eq!(cm_launch_parent_has_ended(), has_ended);
+    }
+}

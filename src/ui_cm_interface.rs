@@ -158,6 +158,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
     match data {
         Data::Close
         | Data::CmErr(_)
+        | Data::CmLost
         | Data::ChatMessage { .. }
         | Data::CmFileResponse(_)
         | Data::VoiceCallCommand(_) => true,
@@ -1783,7 +1784,10 @@ where
                                     log::debug!(
                                         "Process clipboard message from client peer, stop: {}, is_stopping_allowed: {}, is_clipboard_enabled: {}, file_transfer_enabled: {}",
                                         stop, is_stopping_allowed, is_clipboard_enabled, file_transfer_enabled);
-                                    if stop {
+                                    if let Some(refusal) = _clip.refusal().filter(|_| stop) {
+                                        // The viewer pastes, and without an answer it waits for one.
+                                        allow_err!(clipboard::send_data(self.conn_id, refusal));
+                                    } else if stop {
                                         ContextSend::set_is_stopped();
                                     } else {
                                         let conn_id = self.conn_id;
@@ -2105,7 +2109,15 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
         ContextSend::enable(enabled);
         *lock = Some(enabled);
     }
-    match ipc::new_listener("_cm").await {
+    #[cfg(target_os = "windows")]
+    let endpoint = ipc::windows_cm_endpoint_from_env();
+    #[cfg(not(target_os = "windows"))]
+    let endpoint: ResultType<String> = Ok("_cm".to_owned());
+    let listener = match endpoint {
+        Ok(endpoint) => ipc::new_listener(&endpoint).await,
+        Err(err) => Err(err),
+    };
+    match listener {
         Ok(mut incoming) => {
             while let Some(result) = incoming.next().await {
                 match result {

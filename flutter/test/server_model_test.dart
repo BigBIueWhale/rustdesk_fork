@@ -124,6 +124,39 @@ void main() {
     expect(unchanged.rebuildTabs, isFalse);
   });
 
+  test('a call that is older than the app is asked about, once', () {
+    final asked = <int>[], withdrawn = <int>[];
+    final clients = <Client>[];
+    void refresh({required bool incoming, int callId = 3}) {
+      final state = reconcileCmClientState(
+        clients.toList(),
+        jsonEncode(<Map<String, dynamic>>[
+          _clientState(id: 7, registryGeneration: 20, peerId: 'caller')
+            ..['incoming_voice_call'] = incoming
+            ..['voice_call_id'] = callId,
+        ]),
+      );
+      clients
+        ..clear()
+        ..addAll(state.clients);
+      askAboutVoiceCalls(clients,
+          ask: (client) => asked.add(client.voiceCallId),
+          withdraw: (client) => withdrawn.add(client.id));
+    }
+
+    refresh(incoming: true);
+    refresh(incoming: true);
+    expect(asked, <int>[3]);
+    expect(withdrawn, isEmpty);
+
+    refresh(incoming: false);
+    refresh(incoming: false);
+    expect(withdrawn, <int>[7]);
+
+    refresh(incoming: true, callId: 4);
+    expect(asked, <int>[3, 4]);
+  });
+
   test('CM snapshot validates owners before mutating live client state', () {
     final current = Client.fromJson(
         _clientState(id: 7, registryGeneration: 19, peerId: 'current'));

@@ -2089,7 +2089,8 @@ def main(argv: Sequence[str]) -> int:
             args.helper_sha256,
         )
         return 0
-    specs = parse_specs(args.entry)
+    # The lists in online-fetch.sh are grouped for the reader. Only the recorded state has to be in order already.
+    specs = parse_specs(sorted(args.entry))
     if args.command == "prepare":
         print(
             prepare_transaction(

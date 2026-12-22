@@ -23,7 +23,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 48 | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
-| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
+| Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
@@ -116,7 +116,10 @@ directions.
   address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address, and
   so does the rest of a whole provider when 200 of its networks guess. A household (/56) keeps two guesses a day when its
   neighbours use up all others. A viewer that has proved the password once has a ticket: it comes first in
-  line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+  line, and the wrong passwords of others at its address do not count against it. The ticket opens nothing, and it ends with the
+  password. It crosses the network in the clear. Whoever has seen it can use up its guesses, and the viewer counts for its address
+  then. A flood with it does not keep the owner out: a ticket goes ahead of the others 16 times at once and then once in 64 turns,
+  and otherwise its connections wait like those without one. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
   dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
@@ -136,8 +139,9 @@ directions.
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
-  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
-  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  the new one from the internet, also over a restart: a firewall that blocks the new port locks nobody out. A login from the same
+  network, a VPN or a container does not count, and a host with IPv4 and IPv6 waits for one over each of them, because a router
+  can let in only one. The window and `--port` say so, and the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
@@ -154,9 +158,13 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
-- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day. A window has
-  a store of 20 proofs of the password that may lead to nothing, and gets one more every 30 seconds. On a train, where the
-  network often goes away in the middle of the exchange, it does not stand still. (tested)
+- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
+  5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
+  password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
+  store every ten minutes at most. On a train, where the network often goes away in the middle of the exchange, it does not
+  stand still, and the hundred connections of a tunnel wait for each other for up to three seconds. On a line with a round trip
+  of more than half a second, or when a bad line has emptied the store, the last of them try again a little later. (tested, but not
+  such a line)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -167,6 +175,10 @@ directions.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
+- Somebody who has seen the ticket of a viewer and floods from the same address, behind the same router for example, can still
+  keep it waiting.
+- Two computers with the same password can be exchanged by somebody on the line: the viewer proves the password to the
+  other one and cannot notice it. Each needs a password of its own.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
@@ -224,15 +236,39 @@ control only. (tested on Linux; read elsewhere)
 - When the sound device of either computer goes away or another one takes its place, the sound goes on there within a few
   seconds. (compiled; the rule is tested)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
-  has logged in. (tested; on Windows the version before ended every session at the login screen of a viewer that had copied files)
+  has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
+- If the connection manager does not start or is lost, control, camera, terminal and tunnels go on without it, and a running call ends.
+  The viewer is told once, and the server tries again after half a minute, or after a second if the manager had worked for longer.
+  Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
+  computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
+  writes with the rights of the user, and ends. (tested)
+- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. (tested) One that hangs
+  after its start still seems to be reached, because the system takes the connection for it: on Linux each time, on Windows for the first
+  session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
+- After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
+  something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
+- The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
+  row or when the server has ended. A running call and file transfers would end with it. (tested; the end of the server on Windows only
+  compiled)
 - A request for a display that has just been unplugged waits for it and does not end the session.
+- When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
+  which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
+  monitors)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
   or a call brings it to the front.
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
-  every 15 seconds after half an hour. (read) All connections of a tunnel together make one mistake if the password was
-  changed, or two or three if a round trip takes longer than half a second. (one: tested)
+  every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
+  changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
+  once, also from several windows; within 30 seconds of a right proof, each of those that connect at the same moment makes the first
+  mistake for itself. (tested) Two computers behind one router make three each, and the host lets their address wait 30 seconds
+  after the fifth. (read)
+- A refusal cannot be proved, so a session whose password was right believes only the third one, some 4 seconds after the first. One
+  or two that somebody forges on the way, or a forged pause, end nothing. (used) If he stays longer, the window asks for the password.
+  A right proof clears the refusals before it, and after 20 minutes they are forgotten. (tested)
+- A program at either end of a tunnel gets a reset if its connection was cut, and the regular end only when the other end has said that
+  this was all. (tested) With hardened.6 or older on the other side it cannot tell.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**
@@ -248,6 +284,8 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
+- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
+  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 
@@ -260,8 +298,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
 
 - The viewer decodes only the displays that its windows show.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
-  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
-  and appears by itself as soon as it can; the others go on. (tested with the real decoders, not yet used)
+  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
+  and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but
+  not when another program ends. (tested with the real decoders; used with four 4K displays and 2 GB)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
@@ -337,6 +376,8 @@ sessions take no keys.
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)
+- A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
+  (tested on Linux; the part in C is only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 
@@ -391,6 +432,8 @@ sessions take no keys.
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
   one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
+- A host can only list the folders that the viewer has asked for, and a list of deep paths, of files without names or of more
+  than a million files does not fill the viewer's memory. (tested)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -416,6 +459,8 @@ sessions take no keys.
 - A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
+- A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
+  the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -423,6 +468,11 @@ sessions take no keys.
   less, git, htop, tmux and others)
 - Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
   (tested)
+- A pasted text cannot end the paste by itself and run as a command. A program that does not know pastes, such as the
+  command prompt of Windows, gets a line break only after a question that shows the text and says how many lines it has. The
+  same holds for a clipboard that a keyboard on the screen inserts. (tested, not yet used)
+- A chat message of the host opens the chat in its own tab and is counted there. The window, the tab and the keyboard stay
+  where they are. (tested, not yet used)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 
@@ -433,7 +483,6 @@ sessions take no keys.
 - A tunnel ends as soon as the local program has finished sending, although the other side may still answer. Programs that close one
   direction first lose the answer (`run_forward` in `src/port_forward.rs`).
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
-- Privacy mode on Windows is new and has never run, see "Windows".
 
 ## Windows of the program
 
@@ -461,6 +510,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- What the server process needs to know of a desktop is read from other programs of it, such as `xdg-desktop-portal`. When one of these
+  starts again or names nothing for a moment, the former values stay, and sessions go on. Another value, another login or the end of the
+  desktop still replace the server process. (tested without a desktop)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
@@ -481,6 +533,16 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
   tested)
+- Another account cannot become the desktop with an SSH login that it calls one. Nor can it hide the desktop with thousands of
+  short logins, or with files where X servers have theirs. A second X server in the session, Xephyr for example, changes
+  nothing. A desktop that has ended is given up even while the others cannot be looked at. (tested without an installed service)
+- Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
+  process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
+  of the user can)
+- In a container without a service, where an account runs `rustdesk --server` itself, the password, the port and the settings can be
+  changed as this account and as root, and in the window. (used, with the home folder of `hardened.1` in an imitation of Docker on Debian
+  12) If the container hides the real addresses, one stranger who keeps guessing keeps every viewer out that has not been connected
+  since the last change of the password. (used)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)
@@ -509,7 +571,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
-  GNOME 48 on Debian 13, and most of it with GNOME 46 on Ubuntu 24.04, in virtual machines)
+  GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
@@ -528,8 +590,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: GNOME 50, KDE and others. Changing the resolution is built for GNOME only.
+- Wayland, not tried yet: KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
+  GNOME 50 has a call that could add such letters (`SetKeymap` of `org.gnome.Mutter.RemoteDesktop`), but in the one attempt GNOME Shell 50.1
+  crashed, and with it the whole desktop. It is not used.
 - A viewer on GNOME with Wayland: at the first connection of all, GNOME asks whether RustDesk may have the shortcuts of the desktop, in front of
   RustDesk's question for the password. What is typed then goes to GNOME. It remembers the answer.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
@@ -543,6 +607,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- Wayland: when the user of the desktop has a second one, over xrdp for example, the programs of that one can name its display to the
+  service. The server process is replaced then and gets the wrong values. (read: `observe_desktop_processes` in `src/platform/linux.rs`)
+- While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
+  account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
@@ -574,9 +642,12 @@ about the network that were corrected and have not run again. The rest of this l
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
   sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)
 - With Remote Desktop in use, the viewer chooses which Windows session it sees. If the server fails in the chosen one, or cannot leave
-  the present one within ten seconds, the usual one is shown. (compiled; the rule is tested)
+  the present one within ten seconds, the usual one is shown. (used beside Remote Desktop: the console chosen, and its server killed
+  twice, once with a tunnel open; the ten seconds are only tested)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
-  computer has worked. Ctrl+P at the computer ends it.
+  computer has worked. Ctrl+P at the computer ends it. (used with two monitors: it lies over the desktop, the question for
+  administrator rights, the lock screen and the sign-in page, and the viewer sees all of them. It goes when the server is killed or the
+  service restarts, and about 30 seconds after the network of the viewer is gone)
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
@@ -589,9 +660,12 @@ about the network that were corrected and have not run again. The rest of this l
 3. Two builds from the same source, to compare them.
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
-5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
-   rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
-   Magnifier and full-screen programs do to it.
+5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+6. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+   visible to everybody there, and the program does not get the keys.
+7. If the server process is killed while the wallpaper is hidden, the desktop stays black.
+8. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+   replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
 
@@ -603,8 +677,8 @@ Known limits:
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
-- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
-  the logged-in user can record the session, and a Ctrl+P that the remote user types ends it too.
+- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, and a program of
+  the logged-in user can record the session.
 
 ## macOS and iOS
 
@@ -631,6 +705,15 @@ Everything here is read only. A legitimate Apple computer is needed.
 typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
 paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
 
+**The arm64 app itself** ran in Google's images of Android 11 and 14, which translate its code for the processor of the emulator (used,
+with the test signature). On 14 all of it: the pages, setting a password, both roles, 1 GB of files as viewer, a call, an update from
+`.6` while it was controlled, and a restart with the PIN typed from afar. On 11 everything that needs no page: a viewer, the capture, wheel, typing, text by
+copy and paste both ways, 1 GB of files both ways with a cut, the key store, and a restart before the PIN. The pages do not start there: Flutter's engine
+uses an instruction of every arm64 processor (`fcvtzu d0, d0`) that this older translator lacks. This says nothing about speed, about a real
+processor, or about what a maker does with apps in the background.
+
+**Android 11** with the x86_64 app: the pages, a refused capture, a call, and the phone as viewer over gaps of 5, 18 and 75 seconds. (used)
+
 **Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
@@ -649,6 +732,19 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop,
   right after a start, and in the middle of a change of the password: the former password was never valid again, a stopped phone
   stayed stopped, and a started one stayed reachable)
+- *A key store that fails.* The app asks it for about three seconds, then starts anew after growing pauses, and after six times stays
+  open for a person and looks every ten minutes. Only settings that say that there is no password delete the value for the time
+  before the PIN. (used on Android 14 with the key store stopped for 2 seconds to 3 minutes, also before the PIN, and on 16)
+- *Networks.* The port stays the same open socket when the phone changes between Wi-Fi and mobile data. In both roles a folder with
+  1 GB went on after up to 75 seconds without any network and at the new address, and remote control had the present picture again about
+  a second after the network, or four if the change came at once. What was clicked meanwhile was not carried out. As the viewer the phone
+  also came back after 210 seconds. A phone that is controlled needs an address that goes on leading to it, as with a VPN. (used on 14)
+- *Files with the phone as viewer.* Sending and receiving a folder with 1 GB gave equal checksums, at about 50 MB per second. This needs
+  the permission for all files, and the app asks for it. (used on Android 14 with Linux)
+- *Mouse wheel.* One step moves a list by about a fifth of the shorter side. Android gets a swipe, because Input Control can only touch.
+  (used on Android 14 and 16 from Linux; to the side only tested)
+- *The question about the screen capture* comes for each viewer, also after somebody has closed it with Home. Without Input Control a
+  notice says that a viewer sees nothing. Who refuses the capture at the start gets the service if Input Control is on. (used on 14 and 16)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -666,13 +762,14 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
-from one network to another, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
+**Open: in an emulator and on a phone** swiping the app away, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 12, 13 and 15. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, seen in the emulator:**
 
-- A tap on the notification of a call opens the page "Connection". The question whether to accept is on "Share screen".
+- The picture of a phone is higher than the window of a viewer on a small screen, and moves with the pointer. Whoever points at a button
+  and does not look again presses beside it. A click beside Android's question about the capture closes it.
+- If a phone loses the key of its key store for good, no new password can be set before the data of the app is deleted. (read)
 - Android shows private content on the lock screen unless its owner turned that off. Then the permanent notification shows the
   name and the address there, too.
 
@@ -801,9 +898,8 @@ measured.
   That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
-- The programs can be built on one computer only, because the scripts expect their files at a fixed place
-  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`), and because the images with the compilers are not published. Others can make
-  images of their own, but nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
+- As far as we know, nobody but us has built the programs yet. The images with the compilers are not published; others can make images of their own, but
+  nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two

@@ -445,11 +445,28 @@ static ULONG STDMETHODCALLTYPE CliprdrStream_Release(IStream *This)
 	}
 }
 
+static int cliprdr_stream_read_piece(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken)
+{
+	CliprdrStream *instance = (CliprdrStream *)paste;
+	wfClipboard *clipboard = (wfClipboard *)instance->m_pData;
+	ULARGE_INTEGER position;
+	int fits = FALSE;
+
+	position.QuadPart = offset;
+	if (cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance, instance->m_lIndex,
+										  FILECONTENTS_RANGE, position.HighPart, position.LowPart, length) == ERROR_SUCCESS)
+	{
+		*taken = clipboard->req_fsize;
+		fits = cliprdr_take_range(clipboard->req_fdata, *taken, room, length, instance->m_lSize.QuadPart - offset);
+	}
+	wf_cliprdr_clear_file_response(clipboard);
+	return fits;
+}
+
 static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULONG cb,
 													ULONG *pcbRead)
 {
-	UINT ret;
-	ULONG received;
+	UINT32 received = 0;
 	CliprdrStream *instance = (CliprdrStream *)This;
 	wfClipboard *clipboard = NULL;
 
@@ -467,24 +484,10 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 	if (instance->m_lOffset.QuadPart >= instance->m_lSize.QuadPart)
 		return S_FALSE;
 
-	ret = cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)This, instance->m_lIndex,
-											FILECONTENTS_RANGE, instance->m_lOffset.HighPart,
-											instance->m_lOffset.LowPart, cb);
-
-	if (ret != ERROR_SUCCESS)
-	{
-		wf_cliprdr_clear_file_response(clipboard);
+	/* Many programs take a short read for the end of the file. So only the end is short. */
+	if (!cliprdr_read_pieces(instance, cliprdr_stream_read_piece, instance->m_lOffset.QuadPart,
+							 instance->m_lSize.QuadPart - instance->m_lOffset.QuadPart, pv, cb, &received))
 		return E_FAIL;
-	}
-
-	received = clipboard->req_fsize;
-	if (!cliprdr_take_range(clipboard->req_fdata, received, pv, cb,
-							instance->m_lSize.QuadPart - instance->m_lOffset.QuadPart))
-	{
-		wf_cliprdr_clear_file_response(clipboard);
-		return E_FAIL;
-	}
-	wf_cliprdr_clear_file_response(clipboard);
 
 	*pcbRead = received;
 	instance->m_lOffset.QuadPart += received;

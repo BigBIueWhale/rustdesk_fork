@@ -1159,7 +1159,25 @@ class _AboutState extends State<_About> {
                     ),
                   ],
                 )),
-              ).marginSymmetric(vertical: 4.0)
+              ).marginSymmetric(vertical: 4.0),
+              // In a dialog, so that the bar of the window, which has its buttons, stays in sight.
+              TextButton(
+                onPressed: () => showDialog(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    contentPadding: EdgeInsets.zero,
+                    clipBehavior: Clip.antiAlias,
+                    content: SizedBox(
+                      width: 900,
+                      child: LicensePage(
+                          applicationName: 'RustDesk Hardened Fork',
+                          applicationVersion: version),
+                    ),
+                  ),
+                ),
+                child: Text(
+                    MaterialLocalizations.of(context).viewLicensesButtonLabel),
+              ),
             ],
           ).marginOnly(left: _kContentHMargin)
         ]),

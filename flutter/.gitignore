@@ -43,6 +43,8 @@ jniLibs
 # flutter rust bridge
 lib/generated_bridge.dart
 lib/generated_bridge.freezed.dart
+# scripts/licences.py makes it for a package.
+/NOTICES
 
 # Flutter Generated Files
 **/GeneratedPluginRegistrant.swift

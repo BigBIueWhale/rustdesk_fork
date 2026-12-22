@@ -534,14 +534,20 @@ def ffi_bindgen_function_refactor():
         'sed -i "s/ffi.NativeFunction<ffi.Bool Function(DartPort/ffi.NativeFunction<ffi.Uint8 Function(DartPort/g" flutter/lib/generated_bridge.dart')
 
 
+def licences(*words):
+    subprocess.run([sys.executable, str(SOURCE_ROOT / 'scripts/licences.py'), *words], check=True)
+
+
 def build_flutter_deb(version, features):
     if not skip_cargo:
         system2(f'cargo build --locked --features {features} --lib --release')
         system2('cargo build --locked --package rustdesk-screen --release')
         ffi_bindgen_function_refactor()
+    licences('linux', 'x64-linux')
     os.chdir('flutter')
     system2('/bin/rm -rf build/linux')
     system2('flutter build linux --release')
+    licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     system2('/bin/rm -rf tmpdeb')
     package_flutter_deb(version, flutter_build_dir, 'tmpdeb', 'rustdesk.deb')
     system2('/bin/rm -rf tmpdeb/')
@@ -617,8 +623,10 @@ def build_flutter_windows(features):
         # Privacy mode covers the screens with windows of this separate small process. The MSI
         # packages every file of the dist directory, so it only has to be placed there.
         system2('cargo build --locked --release --manifest-path libs/privacy_cover/Cargo.toml --target-dir target')
+    licences('windows', 'x64-windows-static')
     os.chdir('flutter')
     system2('flutter build windows --release')
+    licences('check', flutter_build_dir + 'data/flutter_assets/NOTICES.Z')
     os.chdir('..')
     shutil.copy2('target/release/rustdesk-privacy-cover.exe', flutter_build_dir_2)
     # R-B2 (Windows byte-reproducibility): canonicalize EVERY embedded PE in the flutter dist Release dir

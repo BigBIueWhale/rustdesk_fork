@@ -1802,6 +1802,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('settings about shows the licences', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await _mount(tester, SettingsTabKey.about);
+    await tester.tap(find.text('View licenses'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(find.text('RustDesk Hardened Fork').hitTestable(), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('mobile about shows the licences', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    operatingSystem = 'android';
+    await _mountMobile(tester, TargetPlatform.android);
+    await _showBoolean(tester, 'View licenses');
+    await tester.tap(find.text('View licenses'));
+    await tester.pumpAndSettle();
+    expect(find.byType(LicensePage), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('settings about reopened page owns fresh metadata after late failure',
       (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));

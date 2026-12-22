@@ -149,7 +149,10 @@ allprojects {
     downloads(repositories)
 }
 END
+python3 scripts/licences.py android "$1"
 (cd flutter; flutter build apk --release --target-platform "$4" --split-per-abi)
+unzip -p "flutter/build/app/outputs/flutter-apk/app-$2-release.apk" assets/flutter_assets/NOTICES.Z >/tmp/NOTICES.Z
+python3 scripts/licences.py check /tmp/NOTICES.Z
 step application
 """
 SIGN = """/opt/android-sdk/build-tools/*/apksigner sign --key /tmp/key/key.pk8 --cert /tmp/key/certificate.pem \\

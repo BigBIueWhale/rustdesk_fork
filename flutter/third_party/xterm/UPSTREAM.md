@@ -25,11 +25,16 @@ root. Our changes since then:
   trimmed or replaced. Upstream lost them, and then threw or mixed up the order.
 - Tab stops can be set, the cursor position is reported from 1, and a wide
   character does not begin in the last column.
+- `ui/custom_text_edit.dart` remembers what it has sent of the system's text field
+  and empties that field in a pause. Upstream emptied it after each letter and
+  sent its whole text with the next one, so fast typing doubled letters, and
+  words of an input method came several times.
 - `utils/debugger*.dart` and `utils/byte_consumer.dart`, which nothing uses, are
   gone. Four key-table lines lost their trailing whitespace.
 
 `flutter/test/terminal_foreign_output_test.dart` covers this, with random and
 mutated output; `FUZZ_SECONDS=60` makes a long run of it.
+`flutter/test/terminal_typing_test.dart` covers the typing.
 
 The application's unconditional path dependency selects this reviewed source.
 Keep the license, provenance and parser-lifetime behavior when updating it, and

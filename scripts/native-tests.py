@@ -275,7 +275,8 @@ def library(state):
         return
     if state == "complete" and (MADE / "xdo/hooks").exists():
         with x_server() as environment:
-            tests("rustdesk", "input_release_native_tests::keyboard_disable", environment=environment)
+            tests("rustdesk", "input_release_native_tests::keyboard_disable",
+                  "input_service::tests::native_x11_lock_keys", environment=environment)
     if (MADE / "loader_native").exists():
         x11_programs().library(state)
 

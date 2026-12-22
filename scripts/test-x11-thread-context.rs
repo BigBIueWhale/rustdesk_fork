@@ -55,6 +55,8 @@ extern "C" {
 mod cursor {
     use super::{x11_context, x11_cursor};
     use std::ffi::c_int;
+    fn is_x11() -> bool { true }
+    mod wayland { pub fn cursor_position() -> Option<(i32, i32)> { unreachable!("this is an X server") } }
     include!("/cargo-target/x11/x11-cursor-position.rs");
     include!("/cargo-target/x11/x11-cursor-reset.rs");
 }

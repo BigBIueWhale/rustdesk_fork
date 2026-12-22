@@ -32,22 +32,51 @@ use std::{
 };
 
 lazy_static::lazy_static! {
-    static ref FUSE_MOUNT_POINT_CLIENT: Arc<String> = Arc::new(mount_point_of("cliprdr-client"));
-
-    static ref FUSE_MOUNT_POINT_SERVER: Arc<String> = Arc::new(mount_point_of("cliprdr-server"));
+    // Where the files of the peer are, or will be if nothing is in the way.
+    static ref FUSE_MOUNT_POINT_CLIENT: Mutex<Arc<String>> =
+        Mutex::new(Arc::new(usual_mount_point("cliprdr-client")));
+    static ref FUSE_MOUNT_POINT_SERVER: Mutex<Arc<String>> =
+        Mutex::new(Arc::new(usual_mount_point("cliprdr-server")));
 
     static ref FUSE_CONTEXT_CLIENT: Arc<Mutex<Option<FuseContext>>> = Arc::new(Mutex::new(None));
     static ref FUSE_CONTEXT_SERVER: Arc<Mutex<Option<FuseContext>>> = Arc::new(Mutex::new(None));
 }
 
-/// Every account has a directory of its own, so none is in the way of another one. For root it is
-/// where no other account can create anything.
-fn mount_point_of(name: &str) -> String {
+/// In the runtime directory of the account, where no other account can create anything. An account
+/// without a login session has none and uses a directory of its own in `/tmp`. Programs of the desktop
+/// open both, and the AppArmor profile of `fusermount3` allows both.
+fn usual_mount_point(name: &str) -> String {
     let app = APP_NAME.read().unwrap();
-    match unsafe { libc::geteuid() } {
-        0 => format!("/run/{app}/{name}"),
-        uid => format!("/tmp/{app}-clipboard-{uid}/{name}"),
+    let uid = unsafe { libc::geteuid() };
+    let runtime = format!("/run/user/{uid}");
+    let is_ours =
+        fs::symlink_metadata(&runtime).is_ok_and(|found| found.is_dir() && found.uid() == uid);
+    if is_ours {
+        format!("{runtime}/{app}-clipboard/{name}")
+    } else {
+        format!("/tmp/{app}-clipboard-{uid}/{name}")
     }
+}
+
+/// Where nobody can have been first.
+fn unusual_mount_point(usual: &str) -> Option<PathBuf> {
+    let usual = Path::new(usual);
+    let app = usual.parent()?.file_name()?.to_str()?;
+    Some(Path::new("/tmp").join(format!("{app}-{:016x}", rand::random::<u64>())).join(usual.file_name()?))
+}
+
+/// Prepares the mount point, elsewhere if another account has taken the usual directory in `/tmp`.
+fn choose_mount_point(place: &Mutex<Arc<String>>) -> Result<PathBuf, CliprdrError> {
+    let mut place = place.lock();
+    let usual = PathBuf::from(place.as_str());
+    let Err(error) = prepare_fuse_mount_point(&usual) else {
+        return Ok(usual);
+    };
+    log::warn!("cannot use {}: {error}", usual.display());
+    let other = unusual_mount_point(&place).ok_or(CliprdrError::CliprdrInit)?;
+    prepare_fuse_mount_point(&other)?;
+    *place = Arc::new(other.to_string_lossy().into_owned());
+    Ok(other)
 }
 
 static FUSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -79,9 +108,9 @@ fn configure_fusermount_process_context(
 
 pub fn get_exclude_paths(is_client: bool) -> Arc<String> {
     if is_client {
-        FUSE_MOUNT_POINT_CLIENT.clone()
+        FUSE_MOUNT_POINT_CLIENT.lock().clone()
     } else {
-        FUSE_MOUNT_POINT_SERVER.clone()
+        FUSE_MOUNT_POINT_SERVER.lock().clone()
     }
 }
 
@@ -102,17 +131,14 @@ pub fn init_fuse_context(is_client: bool) -> Result<(), CliprdrError> {
     if fuse_context_lock.is_some() {
         return Ok(());
     }
-    let mount_point = if is_client {
-        FUSE_MOUNT_POINT_CLIENT.clone()
+    let mount_point = choose_mount_point(if is_client {
+        &FUSE_MOUNT_POINT_CLIENT
     } else {
-        FUSE_MOUNT_POINT_SERVER.clone()
-    };
-
-    let mount_point = std::path::PathBuf::from(&*mount_point);
+        &FUSE_MOUNT_POINT_SERVER
+    })?;
     let (server, response_router) = FuseServer::new(FUSE_TIMEOUT);
     let server = Arc::new(Mutex::new(server));
 
-    prepare_fuse_mount_point(&mount_point)?;
     let mnt_opts = [
         MountOption::FSName("rustdesk-cliprdr-fs".to_string()),
         MountOption::NoAtime,
@@ -760,6 +786,30 @@ mod tests {
         let component = OsString::from("cliprdr-client");
         let c_string = fuse_component_cstring(&component, "test").unwrap();
         assert_eq!(c_string.as_bytes(), b"cliprdr-client");
+    }
+
+    #[test]
+    fn a_taken_directory_does_not_stop_pasting() {
+        let taken = format!("/tmp/clipboard-taken-{:016x}", rand::random::<u64>());
+        let place = Mutex::new(Arc::new(format!("{taken}/cliprdr-server")));
+        // Nothing is in the way.
+        let usual = choose_mount_point(&place).unwrap();
+        assert_eq!(usual.to_str().unwrap(), place.lock().as_str());
+        assert!(usual.is_dir());
+        fs::remove_dir(&usual).unwrap();
+        fs::remove_dir(&taken).unwrap();
+
+        // Something that is not our directory. One of another account is refused in the same place.
+        fs::write(&taken, "").unwrap();
+        let other = choose_mount_point(&place).unwrap();
+        assert_ne!(other, usual);
+        assert!(other.is_dir() && other.starts_with("/tmp") && other.ends_with("cliprdr-server"));
+        assert_eq!(other.to_str().unwrap(), place.lock().as_str());
+        // From then on that is the usual one.
+        assert_eq!(choose_mount_point(&place).unwrap(), other);
+        fs::remove_dir(&other).unwrap();
+        fs::remove_dir(other.parent().unwrap()).unwrap();
+        fs::remove_file(&taken).unwrap();
     }
 
     #[test]

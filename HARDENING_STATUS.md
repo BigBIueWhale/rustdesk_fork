@@ -586,9 +586,8 @@ remain OPEN.
 Cold-cache seed construction still needs alignment with the product manifest;
 this build reuses the authenticated published cache. Compose and authenticate
 the actual Android SDK/Gradle closure, then build and exercise the APK.
-Apple projects/Pod locks also remain incompatible: the selected SDK migrates to
-macOS 12/iOS 15 while the projects declare 10.14/13; the selector podspecs require
-12/15 and sqflite has moved to sqflite_darwin. Coherent supported-platform alignment,
+The Apple projects now declare macOS 12/iOS 15 like the SDK and the selector podspecs,
+but the Pod locks remain incompatible: sqflite has moved to sqflite_darwin. Pod lock renewal,
 native builds/dialogs, SDK/lock/engine promotion and release acceptance stay **OPEN**.
 
 **Peer-window dimensions — component correction verified (2026-11-03).**
@@ -12450,8 +12449,9 @@ sandbox implementation and checker-repair history remain in Git.
     Manager instead of CocoaPods and the `UIScene` life cycle on iOS.
   - *Windows.* Pinned but unproven: no golden image was built with this SDK, and Pub has not checked the
     probe's new lock.
-  - *Apple.* This Flutter supports iOS 15 and macOS 12 or later. The projects still say 13.0 and 10.14, so they
-    must be raised before an Apple build, which drops the older systems.
+  - *Apple.* The projects require iOS 15 and macOS 12, as the engine does; they said 13.0 and 10.14. No Apple build is
+    released. Both `Podfile.lock` files still describe the former plugins and Podfiles; only `pod install` on a Mac can
+    renew them, and the allow-lists in `scripts/apple-conform-check.sh` change with them.
   - *Engine.* The 3.47.5 build took 724 seconds on another machine with a 16 GiB guest and four jobs, which needs
     23 GiB of free host memory and up to 16 GiB of scratch on the SSD. A build with less memory has not been tried.
   - *Discovery.* Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the

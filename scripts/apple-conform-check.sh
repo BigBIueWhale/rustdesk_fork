@@ -4328,6 +4328,20 @@ def assert_shell_scripts(path, expected):
 assert_shell_scripts("flutter/ios/Runner.xcodeproj/project.pbxproj", EXPECTED_IOS_SCRIPTS)
 assert_shell_scripts("flutter/macos/Runner.xcodeproj/project.pbxproj", EXPECTED_MACOS_SCRIPTS)
 
+# R-R2: every place that names the oldest supported system must name the same one.
+for system, places in (
+    ("15.0", (("flutter/ios/Runner.xcodeproj/project.pbxproj", r"IPHONEOS_DEPLOYMENT_TARGET = ([^;]+);", 3),
+              ("flutter/ios/Podfile", r"(?:platform :ios, |IPHONEOS_DEPLOYMENT_TARGET'\] = )'([^']+)'", 2),
+              ("flutter/ios/Flutter/AppFrameworkInfo.plist", r"<key>MinimumOSVersion</key>\s*<string>([^<]+)</string>", 1))),
+    ("12.0", (("flutter/macos/Runner.xcodeproj/project.pbxproj", r"MACOSX_DEPLOYMENT_TARGET = ([^;]+);", 6),
+              ("flutter/macos/Podfile", r"platform :osx, '([^']+)'", 1),
+              ("build.py", r"MACOSX_DEPLOYMENT_TARGET=(\S+)", 1))),
+):
+    for path, pattern, count in places:
+        found = re.findall(pattern, Path(path).read_text(encoding="utf-8"))
+        if found != [system] * count:
+            fail(f"{path}: expected the minimum system {system} {count} time(s), got {found}")
+
 if FAIL:
     for item in FAIL:
         print(f"  FAIL {item}")

@@ -12768,9 +12768,10 @@ sandbox implementation and checker-repair history remain in Git.
   answers the grab with a pointer leave. Upstream reports such a loop on MATE (rustdesk/rustdesk#14836) and therefore ignored
   a leave for 300 ms. Neither the X11 protocol nor the code of Flutter 3.24.5 and 3.47.9 has a path for it. If it exists,
   the log shows "[grab] taken" and "[grab] released" about ten times per second.
-  Known limit: Flutter ignores a pointer leave that a grab of the window manager causes (`fl_view.cc`,
+  Known limits: Flutter ignores a pointer leave that a grab of the window manager causes (`fl_view.cc`,
   `GDK_CROSSING_NORMAL`). If such a grab ends over another window, the session keeps the keyboard until the pointer
-  comes back, as before.
+  comes back, as before. The first remote window of a process still opens the X11 connection that translates keys on the
+  Dart thread (`rdev::Keyboard::new`), because that also sets the locale of the process.
 
   **Other synchronous calls that block the Dart thread, in the order in which they should go:**
   1. `session_take_latest_rgba`: copies every software frame, 8 MB at 1920x1080, and waits for the decoder's lock. It runs for each

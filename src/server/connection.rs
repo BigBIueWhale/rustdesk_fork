@@ -613,7 +613,7 @@ mod authed_conn_registry_tests {
             registry_generation,
             published: true,
             retiring: false,
-            silent: false,
+            silent: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             cm_auth_token: "token".to_owned(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1070,7 +1070,7 @@ mod cm_peer_identity_registry_tests {
             registry_generation: 1,
             published: true,
             retiring: false,
-            silent: false,
+            silent: None,
             cm_auth_token: "predecessor".to_owned(),
             cm_file: false,
             cm_clipboard: false,
@@ -2327,6 +2327,8 @@ enum MessageInput {
     Pointer((PointerDeviceEvent, i32)),
     BlockOn,
     BlockOff,
+    /// The peer repeats the keys that are still held, but not the modifiers.
+    ReleaseRepeating,
     Ready(tokio::sync::oneshot::Sender<()>),
     #[cfg(target_os = "windows")]
     WakeScreen,
@@ -2459,7 +2461,7 @@ impl MessageInput {
             Self::Key((event, _)) => validate_key_input(event)?,
             Self::SpecialKey(event) => validate_key_input(event)?,
             Self::Pointer((event, _)) => validate_pointer_input(event)?,
-            Self::BlockOn | Self::BlockOff | Self::Ready(_) => 1,
+            Self::BlockOn | Self::BlockOff | Self::ReleaseRepeating | Self::Ready(_) => 1,
             #[cfg(target_os = "windows")]
             Self::WakeScreen => 1,
         };
@@ -3138,11 +3140,19 @@ impl InputKeyOwnership {
 
     fn release_all(
         &mut self,
+        action: impl FnMut(&OwnedPhysicalKey) -> ResultType<()>,
+    ) -> ResultType<()> {
+        self.release_those(|_| true, action)
+    }
+
+    fn release_those(
+        &mut self,
+        which: impl Fn(&OwnedPhysicalKey) -> bool,
         mut action: impl FnMut(&OwnedPhysicalKey) -> ResultType<()>,
     ) -> ResultType<()> {
         let registry = Arc::clone(&self.registry);
         let mut owners = registry.lock();
-        let held_keys = self.held.iter().copied().collect::<Vec<_>>();
+        let held_keys = self.held.iter().copied().filter(|key| which(key)).collect::<Vec<_>>();
         for key in held_keys {
             let Some(state) = owners.get_mut(&key) else {
                 bail!("remote input key has no aggregate owner during teardown");
@@ -3998,6 +4008,29 @@ mod desktop_input_queue_tests {
     }
 
     #[test]
+    fn a_key_that_repeats_is_let_go_in_a_stall_and_pressed_by_its_next_repetition() {
+        let mut owner = InputKeyOwnership::new(Arc::new(InputKeyOwnerRegistry::default()));
+        let mut control = KeyEvent::new();
+        control.set_control_key(ControlKey::Control);
+        control.down = true;
+        let mut backspace = KeyEvent::new();
+        backspace.set_control_key(ControlKey::Backspace);
+        backspace.down = true;
+        for key in [&control, &backspace] {
+            assert!(owner.dispatch(key, |_, _| Ok(())).unwrap());
+        }
+        let mut released = Vec::new();
+        let repeats = |key: &OwnedPhysicalKey| owned_physical_modifier(key).is_none();
+        owner
+            .release_those(repeats, |key| Ok(released.push(*key)))
+            .unwrap();
+        assert_eq!(released.len(), 1);
+        assert_eq!(owner.held_modifiers(), [ControlKey::Control]);
+        assert!(owner.dispatch(&backspace, |_, _| Ok(())).unwrap(), "pressed anew");
+        owner.release_all(|_| Ok(())).unwrap();
+    }
+
+    #[test]
     fn desktop_dispatch_preserves_exact_right_side_modifiers() {
         let registry = Arc::new(InputKeyOwnerRegistry::default());
         let mut owner = InputKeyOwnership::new(Arc::clone(&registry));
@@ -4752,6 +4785,8 @@ pub struct Connection {
     privacy_mode: bool,
     control_permissions: Option<ControlPermissions>,
     latency_probe: LatencyProbe,
+    /// If the session can go on with another connection.
+    moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
@@ -6196,8 +6231,9 @@ fn expiry_reason(
     login_limit: Option<Duration>,
     open_for: Duration,
     silent_for: Duration,
+    silence_limit: Duration,
 ) -> Option<&'static str> {
-    if silent_for >= SEC30 {
+    if silent_for >= silence_limit {
         Some("Timeout")
     } else if login_limit.map_or(false, |limit| open_for >= limit) {
         Some("No login request")
@@ -6214,13 +6250,12 @@ mod session_admission_tests {
     fn talking_without_a_login_does_not_extend_a_session() {
         let second = Duration::from_secs(1);
         let login = Some(SEC30);
-        assert_eq!(expiry_reason(login, SEC30 - second, Duration::ZERO), None);
-        assert_eq!(
-            expiry_reason(login, SEC30, Duration::ZERO),
-            Some("No login request")
-        );
-        assert_eq!(expiry_reason(None, SEC30 * 100, SEC30 - second), None);
-        assert_eq!(expiry_reason(None, SEC30, SEC30), Some("Timeout"));
+        let none = Duration::ZERO;
+        assert_eq!(expiry_reason(login, SEC30 - second, none, SEC30), None);
+        assert_eq!(expiry_reason(login, SEC30, none, SEC30), Some("No login request"));
+        assert_eq!(expiry_reason(None, SEC30 * 100, SEC30 - second, SEC30), None);
+        assert_eq!(expiry_reason(None, SEC30, SEC30, SEC30), Some("Timeout"));
+        assert_eq!(expiry_reason(None, SEC30, SEC30, SEC30 * 10), None);
     }
 }
 
@@ -6328,6 +6363,7 @@ impl Connection {
             privacy_mode: Self::permission(keys::OPTION_ENABLE_PRIVACY_MODE, &control_permissions),
             control_permissions,
             latency_probe: LatencyProbe::new(Instant::now()),
+            moving: None,
             network_delay: 0,
             lock_after_session_end: false,
             show_remote_cursor: false,
@@ -6528,6 +6564,7 @@ impl Connection {
         let mut last_recv_time = keyed_at;
 
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
+        let mut signals = conn.stream.signals();
         let mut pending_video_delivery: Option<PendingVideoDelivery> = None;
         let mut reported_independent_video_displays = HashSet::new();
 
@@ -6546,6 +6583,9 @@ impl Connection {
             }
         };
         loop {
+            if let Some((_, moving)) = conn.moving.as_ref() {
+                signals = moving.clone();
+            }
             if let Some(end) = conn.host_end.due() {
                 conn.end(end).await;
                 // The connection manager does not wait for the peer. On Android it still has to take
@@ -6594,7 +6634,10 @@ impl Connection {
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
-                message = conn.clips_out.next(), if !conn.clips_out.is_empty() => {
+                message = async {
+                    signals.room().await;
+                    conn.clips_out.next().await
+                }, if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
@@ -6760,6 +6803,12 @@ impl Connection {
                                 }
                                 last_recv_time = Instant::now();
                                 conn.latency_probe.peer_was_heard();
+                                if !conn.authorized && hbb_common::tcp::moving::is_ask(&bytes) {
+                                    if conn.give_connection_away(&bytes).await {
+                                        break;
+                                    }
+                                    continue;
+                                }
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
                                     Err(err) => {
@@ -6827,7 +6876,23 @@ impl Connection {
                         break;
                     }
                 },
-                _ = conn.file_timer.tick(), if !conn.file_writes.has_transfer_data() => {
+                // The session goes on with another connection. What was on its way to the peer and is
+                // worth nothing later was dropped, so the pictures begin again.
+                _ = async { signals.moved().await } => {
+                    last_recv_time = Instant::now();
+                    pending_video_delivery = None;
+                    conn.latency_probe.begin_anew(Instant::now());
+                    conn.release_input().await;
+                    if !conn.refresh_video_display(None) {
+                        conn.on_close("video service retired before refresh", false).await;
+                        break;
+                    }
+                }
+                // A file waits while the session keeps enough of it for the next connection.
+                _ = async {
+                    signals.room().await;
+                    conn.file_timer.tick().await
+                }, if !conn.file_writes.has_transfer_data() => {
                     if !conn.read_jobs.is_empty() {
                         conn.send_to_cm(ipc::Data::FileTransferLog((
                             "transfer".to_string(),
@@ -7095,6 +7160,7 @@ impl Connection {
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
                     let reason = expiry_reason(
                         conn.login_limit(), keyed_at.elapsed(), last_recv_time.elapsed(),
+                        conn.moving.as_ref().map_or(SEC30, |(kind, _)| kind.keep),
                     );
                     if let Some(reason) = reason {
                         conn.on_close(reason, true).await;
@@ -7119,6 +7185,14 @@ impl Connection {
                         if let Err(error) = conn.send_checked(msg_out).await {
                             conn.on_close(&format!("Latency probe send failed: {error}"), false).await;
                             break;
+                        }
+                    }
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    if conn.latency_probe.peer_stalls() && conn.input_worker.is_some() {
+                        // One to two seconds without a repetition: the network is away, or the key is up.
+                        let release = MessageInput::ReleaseRepeating;
+                        if let Err(error) = try_enqueue_input(&conn.tx_input, release) {
+                            log::warn!("#{id}: a key may repeat until the viewer is silent: {error}");
                         }
                     }
                     if conn.latency_probe.peer_is_silent() && !was_silent {
@@ -7448,6 +7522,10 @@ impl Connection {
                                     Ok(())
                                 }
                             }
+                            MessageInput::ReleaseRepeating => cleanup.keys.release_those(
+                                |key| owned_physical_modifier(key).is_none(),
+                                release_owned_physical_key,
+                            ),
                             MessageInput::Pointer((msg, id)) => cleanup
                                 .keys
                                 .dispatch_pointer(&msg, |event| handle_owned_pointer(event, id)),
@@ -8047,7 +8125,7 @@ impl Connection {
         }
         let mut msg_out = Message::new();
         msg_out.set_login_response(res);
-        if let Err(err) = self.send_checked(msg_out).await {
+        if let Err(err) = self.send_login_response(msg_out, auth_conn_type).await {
             log::warn!(
                 "Failed to send login response: ip={} conn_id={} err='{}'",
                 self.ip,
@@ -8464,6 +8542,53 @@ impl Connection {
         Err(result)
     }
 
+    /// Sends the answer to a login. If the login has succeeded, and both sides can do that, the session
+    /// goes on from here when its connection is gone.
+    async fn send_login_response(
+        &mut self,
+        mut message: Message,
+        conn_type: AuthConnType,
+    ) -> ResultType<()> {
+        use crate::common::moving_kind;
+        let mut moves = None;
+        if let Some(message::Union::LoginResponse(response)) = message.union.as_mut() {
+            if self.lr.can_move && response.has_peer_info() {
+                moves = self.host_end.credential();
+                response.can_move = moves.is_some();
+            }
+        }
+        self.send_checked(message).await?;
+        if let Some(password) = moves {
+            let kind = match conn_type {
+                AuthConnType::Remote => moving_kind::CONTROL,
+                AuthConnType::ViewCamera => moving_kind::CAMERA,
+                AuthConnType::FileTransfer => moving_kind::FILES,
+                AuthConnType::Terminal => moving_kind::TERMINAL,
+                AuthConnType::PortForward => moving_kind::TUNNEL,
+            };
+            self.stream.tcp().move_as_host(kind, password)?;
+            self.moving = Some((kind, self.stream.signals()));
+        }
+        Ok(())
+    }
+
+    /// The peer has not logged in, but asks to continue a session on this connection. Returns whether
+    /// that session has taken the connection.
+    async fn give_connection_away(&mut self, ask: &[u8]) -> bool {
+        use hbb_common::tcp::moving::hand_over;
+        let stream = self.stream.tcp().take();
+        match hand_over(stream, ask, self.credential_generation) {
+            Ok(()) => true,
+            Err((stream, refusal)) => {
+                *self.stream.tcp() = stream;
+                if let Err(error) = self.stream.send_bytes(refusal).await {
+                    log::warn!("#{}: a viewer gets no answer: {error}", self.inner.id());
+                }
+                false
+            }
+        }
+    }
+
     async fn send_login_error<T: std::string::ToString>(&mut self, err: T) {
         let mut msg_out = Message::new();
         let mut res = LoginResponse::new();
@@ -8650,6 +8775,7 @@ impl Connection {
         rx_from_cm: &mut crate::ui_cm_interface::CmEgressReceiver,
         cancellation: &hbb_common::tokio_util::sync::CancellationToken,
     ) -> ResultType<()> {
+        use hbb_common::tcp::moving::TUNNEL_MESSAGE;
         if let Some(forward) = self.port_forward_socket.take() {
             log::info!("Running port forwarding loop");
             let (writer, mut reader) = forward.split();
@@ -8657,7 +8783,13 @@ impl Connection {
             let mut local_read_closed = false;
             let pending_write = None;
             tokio::pin!(pending_write);
-            let Self { stream, host_end, .. } = self;
+            let Self { stream, host_end, authed_conn_id, .. } = self;
+            let signals = stream.signals();
+            // A viewer from before sessions could move sends all that its program has written during the
+            // login as its first message, and that may be long.
+            if stream.can_move() {
+                stream.tcp().expect_at_most(TUNNEL_MESSAGE);
+            }
             let mut last_recv_time = Instant::now();
             let mut idle_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
             // Retain the same relay future across nonterminal CM messages so a pending
@@ -8665,9 +8797,12 @@ impl Connection {
             let relay = async {
                 loop {
                     // Read EOF must not discard a write already admitted to the local target.
-                    if local_read_closed && local_writer.is_some() {
+                    // What it had still sent waits for the next connection if there is none.
+                    if local_read_closed && local_writer.is_some() && !stream.is_lost() {
+                        stream.flush_writer().await?;
                         bail!("Forward reset by the peer");
                     }
+                    let takes_message = local_writer.is_some();
                     tokio::select! {
                         result = async {
                             match pending_write.as_mut().as_pin_mut() {
@@ -8678,7 +8813,11 @@ impl Connection {
                             local_writer = Some(result?);
                             pending_write.set(None);
                         }
-                        res = reader.next(), if !local_read_closed => {
+                        // The target waits while the session keeps enough of it for the next connection.
+                        res = async {
+                            signals.room().await;
+                            reader.next().await
+                        }, if !local_read_closed => {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // local target -> seal on the keyed stream -> peer.
@@ -8687,11 +8826,18 @@ impl Connection {
                                 local_read_closed = true;
                             }
                         },
-                        res = stream.next(), if local_writer.is_some() => {
+                        res = async {
+                            if takes_message {
+                                stream.next().await
+                            } else {
+                                Some(Err(stream.tcp().keep_up().await))
+                            }
+                        } => {
                             if let Some(res) = res {
                                 last_recv_time = Instant::now();
                                 // peer -> decrypted frame -> local target.
                                 let bytes = res?;
+                                stream.tcp().expect_at_most(TUNNEL_MESSAGE);
                                 let Some(mut writer) = local_writer.take() else {
                                     bail!("Local tunnel writer is unavailable");
                                 };
@@ -8705,7 +8851,11 @@ impl Connection {
                                 bail!("Stream reset by the peer");
                             }
                         },
+                        _ = signals.moved() => last_recv_time = Instant::now(),
                         _ = idle_timer.tick() => {
+                            if let Some(session) = authed_conn_id.as_ref() {
+                                session.set_silent(stream.is_lost());
+                            }
                             if last_recv_time.elapsed() >= PORT_FORWARD_IDLE_TIMEOUT {
                                 bail!("Timeout");
                             }
@@ -11866,12 +12016,14 @@ impl Connection {
 
     /// The viewer decides by the reason whether to connect again (`client::host_reason_passes`).
     async fn send_close_reason_no_retry(&mut self, reason: &str) {
-        let mut misc = Misc::new();
-        if reason.is_empty() {
-            misc.set_close_reason(crate::client::CLOSED_BY_HOST.to_string());
-        } else {
-            misc.set_close_reason(reason.to_string());
+        let reason = Some(reason).filter(|reason| !reason.is_empty());
+        let reason = reason.unwrap_or(crate::client::CLOSED_BY_HOST);
+        if !crate::client::host_reason_passes(reason) {
+            // Also if the viewer does not get this message, because its network is away.
+            self.stream.tcp().end_on_purpose();
         }
+        let mut misc = Misc::new();
+        misc.set_close_reason(reason.to_string());
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         if let Err(err) = self.stream.send(&msg_out).await {
@@ -14861,8 +15013,8 @@ struct AuthedConn {
     registry_generation: u64,
     published: bool,
     retiring: bool,
-    /// The peer has not answered for a while (`LatencyProbe::peer_is_silent`).
-    silent: bool,
+    /// Since when the peer has not answered (`LatencyProbe::peer_is_silent`).
+    silent: Option<Instant>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub cm_auth_token: String,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15028,7 +15180,7 @@ mod raii {
                     registry_generation,
                     published: false,
                     retiring: false,
-                    silent: false,
+                    silent: None,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     cm_auth_token,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15073,7 +15225,7 @@ mod raii {
                 registry_generation,
                 published: true,
                 retiring: false,
-                silent: false,
+                silent: None,
                 cm_auth_token: format!("test-{conn_id}"),
                 cm_file: false,
                 cm_clipboard: false,
@@ -15126,7 +15278,7 @@ mod raii {
                 conn.conn_id == self.conn_id
                     && conn.registry_generation == self.registry_generation
             }) {
-                conn.silent = silent;
+                conn.silent = silent.then(|| conn.silent.unwrap_or_else(Instant::now));
             }
         }
 

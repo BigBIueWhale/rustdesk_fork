@@ -85,6 +85,8 @@ pub struct Session<T: InvokeUiSession> {
     pub close_requested: Arc<AtomicBool>,
     pub close_notify: Arc<tokio::sync::Notify>,
     pub(crate) terminal_output: Arc<crate::terminal_flow::ShownOutput>,
+    /// The next round begins as soon as the network is back.
+    pub(crate) again: Arc<Mutex<Option<Again>>>,
     // Indicate whether the session is reconnected.
     // Used to auto start file transfer after reconnection.
     pub reconnect_count: Arc<AtomicUsize>,
@@ -92,6 +94,12 @@ pub struct Session<T: InvokeUiSession> {
     pub audit_guid: Arc<Mutex<String>>,
     #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
     pub(crate) flutter_keyboard: Arc<Mutex<crate::flutter_keyboard::FlutterKeyboardState>>,
+}
+
+/// A session that was lost with the network: where its computer was, and since when.
+pub(crate) struct Again {
+    pub last: Option<std::net::SocketAddr>,
+    pub since: Instant,
 }
 
 pub(crate) struct PreparedKeyboardInput {
@@ -166,9 +174,15 @@ impl ConnectionRoundOwner {
     }
 
     fn begin(&self) -> Option<(ConnectionState, u64)> {
+        self.begin_after(None)
+    }
+
+    /// Begins a round, or none if `former` is given and is not the last one any more.
+    fn begin_after(&self, former: Option<u64>) -> Option<(ConnectionState, u64)> {
         let mut state = self.state.lock().unwrap();
         if state.retired
             || state.credential_replacement != CredentialReplacementState::Inactive
+            || former.map_or(false, |former| former != state.round)
         {
             return None;
         }
@@ -1670,9 +1684,26 @@ impl<T: InvokeUiSession> Session<T> {
         }
     }
 
+    /// Logs in again by itself after `lost_round` has lost the network, unless the person has done
+    /// something else meanwhile.
+    pub(crate) fn go_on_after(&self, lost_round: u64, last: Option<std::net::SocketAddr>) {
+        let since = Instant::now();
+        *self.again.lock().unwrap() = Some(Again { last, since });
+        let session = self.clone();
+        // The new round waits for the end of the thread that calls this.
+        let started = std::thread::Builder::new()
+            .name("rustdesk-viewer-again".to_owned())
+            .spawn(move || session.reconnect_with_credential(None, Some(lost_round)));
+        if let Err(err) = started {
+            log::error!("The viewer cannot connect again by itself: {err}");
+            self.connection_error("Reset by the peer", true);
+        }
+    }
+
     fn reconnect_with_credential(
         &self,
         credential: Option<(u64, String, bool)>,
+        after: Option<u64>,
     ) -> bool {
         // The worker slot serializes explicit replacement against initial start and final owner
         // teardown. Recheck retirement after acquiring it so a queued reconnect cannot revive a
@@ -1687,7 +1718,7 @@ impl<T: InvokeUiSession> Session<T> {
             self.connection_round_owner
                 .begin_credential_replacement(*prompt_round)
         } else {
-            self.connection_round_owner.begin()
+            self.connection_round_owner.begin_after(after)
         };
         let Some((previous_state, round)) = connection_round else {
             if credential.is_some() {
@@ -1760,7 +1791,8 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn reconnect(&self) {
-        let _ = self.reconnect_with_credential(None);
+        self.again.lock().unwrap().take();
+        let _ = self.reconnect_with_credential(None, None);
     }
 
     fn activate_video_refresh_round(
@@ -1866,7 +1898,8 @@ impl<T: InvokeUiSession> Session<T> {
         password: String,
         remember: bool,
     ) -> bool {
-        self.reconnect_with_credential(Some((prompt_round, password, remember)))
+        self.again.lock().unwrap().take();
+        self.reconnect_with_credential(Some((prompt_round, password, remember)), None)
     }
 
     pub fn login(&self, password: String, remember: bool) {

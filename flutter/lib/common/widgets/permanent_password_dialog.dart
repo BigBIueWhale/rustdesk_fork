@@ -58,7 +58,8 @@ class PermanentPasswordMutationCoordinator {
     }
 
     final mutation = PermanentPasswordMutation._(
-      result: Future<PasswordMutationOutcome>.sync(() => writePassword(password)),
+      result:
+          Future<PasswordMutationOutcome>.sync(() => writePassword(password)),
     );
     mutation._claim(dialogOwner);
     _active = mutation;

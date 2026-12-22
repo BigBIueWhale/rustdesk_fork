@@ -376,6 +376,42 @@ fn a_refused_grab_is_tried_again() {
 }
 
 #[test]
+fn a_short_visit_ends_at_once_but_a_loop_is_slowed_down() {
+    let route = Route::new().unwrap();
+    route.select(true);
+    let world = RefCell::new(World {
+        route: &route,
+        script: [Enter(A), Leave(A)].repeat(20),
+        next: 0,
+        choices: Vec::new(),
+        depth: 0,
+        now: Instant::now(),
+        refusals: 0,
+        grabbed: false,
+        alive: [true; 2],
+        typed: VecDeque::new(),
+        read: 0,
+        sent: Vec::new(),
+    });
+    let start = world.borrow().now;
+    let mut grabber = Grabber::new(&route, &world, &world);
+    let mut released = Vec::new();
+    loop {
+        // The last release happens in the turn that finds nothing left to do.
+        let is_over = grabber.turn().is_err();
+        if let Some(at) = grabber.released_at.filter(|at| released.last() != Some(at)) {
+            released.push(at);
+        }
+        if is_over {
+            break;
+        }
+    }
+    assert_eq!(released[0], start);
+    assert_eq!(released.len(), 20);
+    assert!(released[19] >= start + LOOP_BRAKE * 9);
+}
+
+#[test]
 fn a_press_outside_the_picture_ends_the_visit() {
     let x = Key::KeyX;
     let end = u32::MAX;

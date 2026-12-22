@@ -39,12 +39,14 @@ use x11rb_listener::{
 #[path = "grab_tests.rs"]
 mod tests;
 
-/// The focused window loses its focus with every grab and gets it back afterwards. This limits
-/// how often a pointer that only crosses a picture does that. Nobody gets the keys that are typed
-/// between leaving and the end of this time.
-const MIN_GRAB: Duration = Duration::from_millis(100);
-/// The pause between two attempts while another program, such as an open menu, has the keyboard.
-const GRAB_RETRY: Duration = Duration::from_millis(200);
+/// A grab takes the focus from the focused window. If a window manager answers that with a pointer
+/// leave, grab and release follow each other without an end. A second grab this soon after a release
+/// therefore lasts at least as long.
+const LOOP_BRAKE: Duration = Duration::from_millis(100);
+/// The pauses between two attempts while another program has the keyboard. At first that is often
+/// a second viewer process that has not noticed yet that the pointer has left it.
+const FIRST_RETRY: Duration = Duration::from_millis(5);
+const LAST_RETRY: Duration = Duration::from_millis(200);
 /// How long a window may take to report a press in its picture.
 const PRESS_REPORT: Duration = Duration::from_millis(200);
 /// How long a press outside the pictures can still correct a window that reports an older one.
@@ -237,7 +239,9 @@ struct Grabber<'a, K, S: Sessions> {
     held: HashMap<Key, Event>,
     held_by: Option<S::Session>,
     grabbed_at: Option<Instant>,
-    refused: bool,
+    released_at: Option<Instant>,
+    /// The pause before the next attempt, if the last one was refused.
+    retry: Option<Duration>,
     press: Option<Press>,
 }
 
@@ -260,7 +264,8 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             held: HashMap::new(),
             held_by: None,
             grabbed_at: None,
-            refused: false,
+            released_at: None,
+            retry: None,
             press: None,
         }
     }
@@ -337,26 +342,36 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
                 if self.keyboard.grab()? {
                     log::debug!("[grab] taken for {owner}");
                     self.grabbed_at = Some(self.keyboard.now());
-                    self.refused = false;
+                    self.retry = None;
                     return Ok(None);
                 }
-                if !self.refused {
+                let pause = self.retry.map_or(FIRST_RETRY, |last| (last * 2).min(LAST_RETRY));
+                if pause == LAST_RETRY && self.retry != Some(LAST_RETRY) {
                     log::warn!("Another program has the keyboard. The session gets it afterwards.");
-                    self.refused = true;
                 }
-                Ok(Some(GRAB_RETRY))
+                self.retry = Some(pause);
+                Ok(Some(pause))
             }
             (None, Some(grabbed_at)) => {
-                let grabbed_for = self.keyboard.now().duration_since(grabbed_at);
-                if grabbed_for < MIN_GRAB {
-                    return Ok(Some(MIN_GRAB - grabbed_for));
+                let now = self.keyboard.now();
+                let grabbed_for = now.duration_since(grabbed_at);
+                let is_loop = self
+                    .released_at
+                    .is_some_and(|released_at| grabbed_at.duration_since(released_at) < LOOP_BRAKE);
+                if is_loop && grabbed_for < LOOP_BRAKE {
+                    return Ok(Some(LOOP_BRAKE - grabbed_for));
                 }
                 self.keyboard.ungrab()?;
                 log::debug!("[grab] released");
                 self.grabbed_at = None;
+                self.released_at = Some(now);
                 Ok(None)
             }
-            (Some(_), Some(_)) | (None, None) => Ok(None),
+            (Some(_), Some(_)) => Ok(None),
+            (None, None) => {
+                self.retry = None;
+                Ok(None)
+            }
         }
     }
 

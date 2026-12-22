@@ -16,19 +16,19 @@ becomes a sentence under "works" or disappears.
 ## Current verdict
 
 No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. For Windows and Android there is no finished current program yet, and nobody has tried a current one on
-macOS or iOS.
+computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
+yet, and nobody has tried a current one on macOS or iOS.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
-| Android, arm64 | compiled (type check of the Rust code) | the same | The Kotlin and Dart parts built once without the native library. No complete app. |
+| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer and an Android app of the current source; the open points marked
+The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
 **first** below; the lost functions that have been decided; then everything else.
 
 ## What has been used
@@ -47,14 +47,20 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   Ctrl+C, fast typing, and Korean with its input method
 - a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
 - a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- the installed service: a fresh installation, updates over the running one and inside the RustDesk terminal, a restart, login and
+  logout, another user, a text console and back, a killed and a stopped server process, a crash of the service, a password that is
+  changed or removed during a session, and damaged, empty and missing settings
+- copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
+  viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
+- a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
 
+- While a text console is in front on the remote computer, its picture is black, without a word.
 
-Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
-covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -439,7 +445,11 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 ## Android
 
-**Works by reading, with the code compiled, except where it says "used".**
+**Used** in an emulator with Android 14, as a viewer of a Linux computer: first start, connecting with address and password,
+typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
+paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
+
+**Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
@@ -460,7 +470,7 @@ Everything here is read only. A legitimate Apple computer is needed.
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
+**Open: in an emulator and on a phone** sending files, swiping the app away, changing
 the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
 and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
@@ -482,6 +492,9 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
+- The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
+  (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third
+  computer gets a right click for each tap. It was made for an old fault of Flutter; if that is gone, delete it.
 
 ## Data on the disk
 
@@ -560,14 +573,16 @@ measured.
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows and Android,
   the bridge to Dart, and the Flutter tests. The tests that open ports, install or start the program run in VMs
   ([`scripts/README.md`](scripts/README.md)).
-- `scripts/build deb` builds the Debian package from a commit and compares two builds.
+- `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
 - Package versions grow with each release, so updates install and older ones are refused.
 
 **Open.**
 
-- **First.** The Android build stops in Gradle. The Windows build has not been started.
+- **First.** The Windows build has not been started.
+- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
+  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place

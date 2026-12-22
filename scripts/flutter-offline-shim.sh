@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/flutter-offline-shim.sh — offline shim for the flutter CLI (R-B10).
 #
-# The offline builds (scripts/build, build-android.sh) run --network=none against
+# The offline builds (scripts/build) run --network=none against
 # the SHA-verified ./online cache. The flutter SDK tarball already carries everything
 # they need (flutter_tools.snapshot, the bundled dart-sdk, the linux/android engine
 # artifacts) — EXCEPT that the `flutter` wrapper drives `pub` in ONLINE mode: a

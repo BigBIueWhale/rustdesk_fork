@@ -156,15 +156,6 @@ verify_android_sdk_root() {
         --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
 }
 
-verify_gradle_root() {
-    python3 -I -S "$SCRIPT_DIR/online-gradle-output.py" check-complete \
-        --online "$ONLINE_DIR" --uid "$RUN_UID" --gid "$RUN_GID" \
-        --gradle-version "$ANDROID_GRADLE_WRAPPER" \
-        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_BIN" \
-        --build-tools "$ANDROID_BUILD_TOOLS" \
-        --compile-sdk "$ANDROID_COMPILE_SDK"
-}
-
 vm_docker() {
     local status=0
     /bin/bash "$ENTRY_PREFLIGHT" >/dev/null || return 1
@@ -503,7 +494,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 verify_android_sdk_root
-verify_gradle_root
 verify_sha256 "$EMULATOR_ZIP" "$SHA256_ANDROID_EMULATOR_LINUX_X64"
 verify_sha256 "$SYSTEM_IMAGE_ZIP" "$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64"
 verify_sha256 "$ADB" "$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1"
@@ -1643,7 +1633,6 @@ fi
     && [ "$(sha256sum "$TEST_APK" | awk '{ print $1 }')" = "$TEST_APK_SHA256" ] \
     || die 'runtime-test instrumentation APK identity or bytes changed during execution'
 verify_android_sdk_root
-verify_gradle_root
 verify_sha256 "$EMULATOR_ZIP" "$SHA256_ANDROID_EMULATOR_LINUX_X64"
 verify_sha256 "$SYSTEM_IMAGE_ZIP" "$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64"
 verify_sha256 "$ADB" "$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1"

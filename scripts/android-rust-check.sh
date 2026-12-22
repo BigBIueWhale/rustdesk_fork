@@ -124,9 +124,8 @@ verify_focused_android_inputs() {
         --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
         --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
-    printf 'ANDROID_RUST_FOCUSED_INPUTS=verified vendor=%s pub_cache=%s vcpkg_key=%s\n' \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
-        "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1"
+    printf 'ANDROID_RUST_FOCUSED_INPUTS=verified vendor=%s pub_cache=%s\n' \
+        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
 
 if [ "$#" -eq 1 ] && [ "$1" = --self-test-vm-authority ]; then

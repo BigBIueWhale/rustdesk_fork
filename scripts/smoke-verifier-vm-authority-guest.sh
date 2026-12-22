@@ -9985,7 +9985,7 @@ run_android_rust_target_check() {
         || { tail -n 240 "$output" >&2; fail 'Android Rust target-check production verdict is absent or duplicated'; }
     [ "$(grep -Fc 'R-B10 canary: build confirmed network-isolated (offline compile stage).' "$output")" -ge 1 ] \
         || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not execute its offline network canary'; }
-    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 vcpkg_key=$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1" "$output")"
+    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1" "$output")"
     [ "$focused_input_verification_count" -eq 2 ] \
         || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not verify its focused Android inputs before and after execution'; }
     [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
@@ -10018,11 +10018,10 @@ run_android_rust_target_check() {
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$expected_entry"
     printf 'ANDROID-RUST-CHECK: aarch64 Android Rust library is GREEN\n'
-    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s vcpkg_key=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
+    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
         "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
         "$ANDROID_BUILDER_IMAGE_ID" "$ANDROID_BUILDER_CONFIG_ID" \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
-        "$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1"
+        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
 
 stage_android_owner_kotlin_jar() {

@@ -248,9 +248,8 @@ trackers.
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
 **Left to replace.** The Flutter peer build, `--windows-rust-check` and the host side of the Android emulator lane still authenticate
-the trees that `online-fetch.sh` once built with vcpkg. Those hold libvpx 1.15.2 and no libsodium, so the peer build cannot
-link with them. Once these three use the script too, the trees go, and with them `online-vcpkg-native-output.py`,
-`build-vcpkg-native-output.sh`, and their requests, keys and digests.
+the trees that vcpkg once built in `online/`. Those hold libvpx 1.15.2 and no libsodium, so the peer build cannot link with
+them. Nothing builds such trees any more; they go when these three use the script too.
 
 ## Release Rule
 

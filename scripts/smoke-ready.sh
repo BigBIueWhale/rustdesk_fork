@@ -3,7 +3,7 @@ set -euo pipefail
 
 readonly READY_WAIT_SECONDS=60
 readonly SERVER_LISTEN_HEX=0100007F:527E
-readonly SERVER_SURFACE_MARKER='socket surface verified — exactly one TCP v4:21118, zero UDP'
+readonly SERVER_SURFACE_MARKER='Direct server listening on: '
 readonly SERVER_PARKED_MARKER='the direct listener is PARKED'
 readonly SERVER_SHUTDOWN_MARKER='R-T9: graceful shutdown complete — exiting 0'
 TCP_TABLES=(/proc/net/tcp)
@@ -295,11 +295,6 @@ log_contains() {
 key_failure_observed() {
   local _pid=$1 _expected_start=$2 log=$3 _deadline=$4
   grep -Eq 'security summary .* key_confirmation_failures=[1-9][0-9]*' "$log"
-}
-
-capacity_shed_observed() {
-  local _pid=$1 _expected_start=$2 log=$3 _deadline=$4
-  grep -Eq 'security summary .* shed=[1-9][0-9]*' "$log"
 }
 
 tcp_listener_ready() {
@@ -736,7 +731,7 @@ listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 listener.bind(("127.0.0.1", 21118))
 listener.listen(1)
 with open(log, "a", encoding="utf-8") as stream:
-    stream.write("socket surface verified — exactly one TCP v4:21118, zero UDP\n")
+    stream.write("Direct server listening on: Some(Ok(0.0.0.0:21118))\n")
     stream.flush()
     os.fsync(stream.fileno())
 deadline = time.monotonic() + 30
@@ -767,7 +762,6 @@ PY
   wait_for_condition 5 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test server readiness' server_ready "$PINNED_PROBE" user-server "$SELF_TEST_UID"
   printf 'security summary source=127.0.0.1 key_confirmation_failures=1 shed=1\n' >> "$log"
   wait_for_condition 5 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test key-failure event' key_failure_observed
-  wait_for_condition 5 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test capacity-shed event' capacity_shed_observed
   wait_for_duration 1 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test monitored interval'
   signal_and_wait 5 TERM "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" - - 'self-test server stop'
   wait "$SELF_TEST_SERVER_PID" 2>/dev/null || true
@@ -899,10 +893,6 @@ case "${1:-}" in
   --wait-key-failure)
     [ "$#" -eq 4 ] || fail 'usage: --wait-key-failure PID START_IDENTITY LOG'
     wait_for_condition "$READY_WAIT_SECONDS" "$2" "$3" "$4" 'key-confirmation failure observation' key_failure_observed
-    ;;
-  --wait-capacity-shed)
-    [ "$#" -eq 4 ] || fail 'usage: --wait-capacity-shed PID START_IDENTITY LOG'
-    wait_for_condition "$READY_WAIT_SECONDS" "$2" "$3" "$4" 'capacity-shed observation' capacity_shed_observed
     ;;
   --wait-log)
     [ "$#" -eq 6 ] || fail 'usage: --wait-log PID START_IDENTITY LOG LITERAL LABEL'

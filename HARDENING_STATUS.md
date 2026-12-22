@@ -43,7 +43,11 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   skipping
 - the network lost and back, the remote computer restarted, logged out, its login screen, and logging in over the
   connection
-- the terminal with `sudo`, IPv6 tools, and an update of RustDesk inside of it with `apt`
+- the terminal with `sudo`, IPv6 tools, an update of RustDesk inside of it with `apt`, a program that prints without end and
+  Ctrl+C, fast typing, and Korean with its input method
+- a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
+- a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
@@ -204,10 +208,14 @@ sessions take no keys.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
+- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
+  into a folder that they are in. (tested)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
+- Nobody is told what was left out of a copied folder; only the log says it.
+- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
   nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
 - The iOS viewer gets text only.
@@ -243,11 +251,14 @@ sessions take no keys.
 **Open.**
 
 - Folders with more than about 325,000 files do not fit into the one message that lists them.
+- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
+- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
+  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: NTFS and shares on Windows, SMB and NFS, shared storage on Android, macOS.
+- Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
   that is not his. Another account could lead the receiver elsewhere. The direct path works.

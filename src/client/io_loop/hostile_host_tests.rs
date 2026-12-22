@@ -78,6 +78,11 @@ async fn exchange(
             .handle_msg_from_peer(&bytes, std::time::Instant::now(), viewer, None)
             .await
     );
+    // As the loop does between other messages.
+    while !remote.clips_out.is_empty() {
+        let part = remote.clips_out.next(&viewer.signals()).await.unwrap();
+        remote.clips_out.send(&part, viewer).await.unwrap();
+    }
     let mut barrier = Message::new();
     barrier.set_test_delay(TestDelay {
         time: 371,

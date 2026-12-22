@@ -112,24 +112,40 @@ impl HostEndWatch {
         }
     }
 
+    /// What the session authenticated with.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(super) fn credential(&self) -> Option<PermanentPasswordInForce> {
+        self.credential
+    }
+
     fn password_end(&self, now: StdInstant) -> Option<HostEnd> {
-        // The borrow holds back the next change, so the state that explains an empty credential
-        // cannot end between the two reads.
-        let password = self.password.borrow();
-        match password.at(now) {
+        match settled_password(&self.password, now)? {
             PermanentPasswordInForce::NotEntitled => Some(HostEnd::UserSwitched),
             PermanentPasswordInForce::OwnerSilent(since) => {
                 (now >= since + OWNER_SILENCE_LIMIT).then_some(HostEnd::PasswordUnconfirmed)
             }
-            // Windows empties the replica while a change is stored and restores it if that fails.
-            #[cfg(any(target_os = "windows", test))]
-            PermanentPasswordInForce::Empty
-                if super::super::windows_credential_authentication_is_quiesced() =>
-            {
-                None
-            }
             in_force => (self.credential != Some(in_force)).then_some(HostEnd::PasswordChanged),
         }
+    }
+}
+
+/// What is in force, or `None` while Windows stores a change. It empties the replica meanwhile, and
+/// restores it if that fails.
+pub(in crate::server) fn settled_password(
+    password: &watch::Receiver<PermanentPasswordState>,
+    now: StdInstant,
+) -> Option<PermanentPasswordInForce> {
+    // The borrow holds back the next change, so the state that explains an empty credential cannot
+    // end between the two reads.
+    let password = password.borrow();
+    match password.at(now) {
+        #[cfg(any(target_os = "windows", test))]
+        PermanentPasswordInForce::Empty
+            if super::super::windows_credential_authentication_is_quiesced() =>
+        {
+            None
+        }
+        in_force => Some(in_force),
     }
 }
 

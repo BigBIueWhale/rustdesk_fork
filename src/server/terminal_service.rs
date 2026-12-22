@@ -2,6 +2,7 @@ use super::*;
 use hbb_common::{
     anyhow::{anyhow, Context, Result},
     compress,
+    config::PermanentPasswordInForce,
 };
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize};
 use std::{
@@ -34,6 +35,9 @@ const MAX_BUFFER_LINES: usize = 10000;
 const MAX_SERVICES: usize = 100; // Maximum number of persistent terminal services
 const MAX_SESSIONS_PER_SERVICE: usize = 64;
 const SERVICE_IDLE_TIMEOUT: Duration = Duration::from_secs(3600); // 1 hour idle timeout
+/// How long a terminal survives the password of its session. Until then a session with the new
+/// password can attach to it and keep it.
+const FORMER_PASSWORD_GRACE: Duration = Duration::from_secs(600);
 const CHANNEL_BUFFER_SIZE: usize = 500; // Channel buffer size. Max per-message size ~4KB (reader buffer), so worst case ~500*4KB ≈ 2MB/terminal. Increased from 100 to reduce data loss during disconnects.
 const COMPRESS_THRESHOLD: usize = 512; // Compress terminal data larger than this
                                        // Default max bytes for reconnection buffer replay.
@@ -890,6 +894,43 @@ pub fn cleanup_inactive_services() {
     }
 }
 
+/// Stops the terminals of a former password once their time is over. `in_force` is the credential of
+/// this moment.
+fn stop_services_of_former_password(in_force: PermanentPasswordInForce, now: Instant) {
+    let services = TERMINAL_SERVICES
+        .lock()
+        .unwrap()
+        .values()
+        .cloned()
+        .collect::<Vec<_>>();
+    for service in services {
+        let service_id = {
+            let mut state = service.lock().unwrap();
+            if !state.outlives_its_password(in_force, now) {
+                continue;
+            }
+            state.service_id.clone()
+        };
+        let removed = {
+            let mut services = TERMINAL_SERVICES.lock().unwrap();
+            // A session may have attached to it, or another service may have taken its ID.
+            let expired = services.get(&service_id).map_or(false, |current| {
+                Arc::ptr_eq(current, &service)
+                    && current.lock().unwrap().outlives_its_password(in_force, now)
+            });
+            if expired {
+                services.remove(&service_id)
+            } else {
+                None
+            }
+        };
+        if let Some(removed) = removed {
+            log::info!("The password of terminal service {service_id} was changed");
+            stop_service(&service_id, removed);
+        }
+    }
+}
+
 /// Add a child process to the zombie reaper
 fn add_to_reaper(child: Box<dyn Child + Send + Sync>) {
     if let Ok(mut tasks) = TERMINAL_TASKS.lock() {
@@ -1001,11 +1042,20 @@ fn ensure_cleanup_task() -> Result<()> {
             .spawn(|| {
                 log::info!("Started cleanup task");
                 let mut last_service_cleanup = Instant::now();
+                let password = Config::watch_permanent_password_state();
                 #[cfg(target_os = "windows")]
                 let mut last_authority_check = Instant::now() - Duration::from_secs(2);
                 loop {
                     check_zombie_terminals();
                     monitor_detached_sessions_once();
+                    let now = Instant::now();
+                    if let Some(
+                        in_force @ (PermanentPasswordInForce::Set(_)
+                        | PermanentPasswordInForce::Empty),
+                    ) = connection::settled_password(&password, now)
+                    {
+                        stop_services_of_former_password(in_force, now);
+                    }
 
                     if last_service_cleanup.elapsed() > Duration::from_secs(300) {
                         cleanup_inactive_services();
@@ -1135,7 +1185,12 @@ impl TerminalServiceLease {
         self.validate_attachment().map(|_| ())
     }
 
-    pub(crate) fn activate(&mut self, subscriber: ConnInner) -> Result<()> {
+    /// `credential` is what the session of `subscriber` authenticated with.
+    pub(crate) fn activate(
+        &mut self,
+        subscriber: ConnInner,
+        credential: Option<PermanentPasswordInForce>,
+    ) -> Result<()> {
         if self.activated {
             return Err(anyhow!("Terminal service lease is already active"));
         }
@@ -1154,6 +1209,7 @@ impl TerminalServiceLease {
         state.validate_attachment(checkpoint.attachment_generation, checkpoint.authority_epoch)?;
         self.worker_state.ensure_authoritative()?;
         state.commit_attachment(self.requested_persistent.load(Ordering::SeqCst));
+        state.credential = credential;
         self.worker_state
             .subscriber_id
             .store(subscriber.id(), Ordering::Release);
@@ -2287,6 +2343,10 @@ struct PersistentTerminalService {
     opening_generation: u64,
     output_poll_cursor: usize,
     attached: bool,
+    /// What the last session that used this service authenticated with.
+    credential: Option<PermanentPasswordInForce>,
+    /// When another credential was first seen in force.
+    password_former_since: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -2397,7 +2457,20 @@ impl PersistentTerminalService {
             opening_generation: 0,
             output_poll_cursor: 0,
             attached: true,
+            credential: None,
+            password_former_since: None,
         }
+    }
+
+    /// Whether nobody has attached with the credential in force since the former one ended. A session
+    /// of the former one ends by itself, and `attached` with it.
+    fn outlives_its_password(&mut self, in_force: PermanentPasswordInForce, now: Instant) -> bool {
+        if self.credential == Some(in_force) {
+            self.password_former_since = None;
+            return false;
+        }
+        let since = *self.password_former_since.get_or_insert(now);
+        !self.attached && now.saturating_duration_since(since) >= FORMER_PASSWORD_GRACE
     }
 
     fn update_activity(&mut self) {
@@ -3884,6 +3957,92 @@ mod tests {
             .contains_key(&uncommitted_id));
     }
 
+    /// A session that authenticated with `credential` uses the service, and leaves it running.
+    fn use_persistent_service(service_id: &str, credential: PermanentPasswordInForce) {
+        let used = reserve_service_attachment(
+            service_id.to_owned(),
+            test_launch_authority(TerminalPrincipal::ProcessOwner),
+        )
+        .unwrap();
+        {
+            let mut state = used.service.lock().unwrap();
+            state.commit_attachment(true);
+            state.credential = Some(credential);
+        }
+        release_service_attachment(
+            service_id,
+            &used.service,
+            used.attachment_generation,
+            used.created_entry,
+            true,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_terminal_of_the_former_password_stops_unless_a_new_session_keeps_it() {
+        let (former, new) = (
+            PermanentPasswordInForce::Set([1; 32]),
+            PermanentPasswordInForce::Set([2; 32]),
+        );
+        let runs = |id: &str| TERMINAL_SERVICES.lock().unwrap().contains_key(id);
+        let ids: Vec<_> = (0..4).map(|_| generate_service_id()).collect();
+        let [abandoned, kept, attached, current] = &ids[..] else {
+            unreachable!()
+        };
+        for id in [abandoned, kept, attached] {
+            use_persistent_service(id, former);
+        }
+        use_persistent_service(current, new);
+        let service = TERMINAL_SERVICES.lock().unwrap()[abandoned].clone();
+        service.lock().unwrap().sessions.insert(
+            1,
+            TerminalSessionEntry::new(TerminalSession::new(24, 80)),
+        );
+
+        // The cleanup task sees the real credential of this process, which is none of these. It can
+        // set the beginning of the time, so the steps here keep a minute's distance from the end.
+        let changed = Instant::now();
+        let minute = Duration::from_secs(60);
+        let end = changed + FORMER_PASSWORD_GRACE;
+        stop_services_of_former_password(new, changed);
+        stop_services_of_former_password(new, end - minute);
+        assert!(ids.iter().all(|id| runs(id)));
+
+        use_persistent_service(kept, new);
+        let owner = reserve_service_attachment(
+            attached.clone(),
+            test_launch_authority(TerminalPrincipal::ProcessOwner),
+        )
+        .unwrap();
+        stop_services_of_former_password(new, end + minute);
+        assert!(!runs(abandoned));
+        assert!(service.lock().unwrap().sessions.is_empty());
+        assert!(runs(kept) && runs(attached) && runs(current));
+
+        // The login that had attached did not complete.
+        release_service_attachment(
+            attached,
+            &owner.service,
+            owner.attachment_generation,
+            owner.created_entry,
+            false,
+        )
+        .unwrap();
+        stop_services_of_former_password(new, end + minute);
+        assert!(!runs(attached));
+
+        // Without any password, nobody can attach.
+        for id in [kept, current] {
+            stop_services_of_former_password(PermanentPasswordInForce::Empty, changed);
+            stop_services_of_former_password(new, end + minute);
+            assert!(runs(id), "the password is in force again");
+        }
+        stop_services_of_former_password(PermanentPasswordInForce::Empty, changed);
+        stop_services_of_former_password(PermanentPasswordInForce::Empty, end + minute);
+        assert!(!runs(kept) && !runs(current));
+    }
+
     #[test]
     fn detached_monitor_revokes_authority_and_sessions() {
         let service_id = generate_service_id();
@@ -4239,7 +4398,7 @@ mod tests {
         let session_guard = session.lock().unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
         let activation = std::thread::spawn(move || {
-            let result = lease.activate(ConnInner::default());
+            let result = lease.activate(ConnInner::default(), None);
             done_tx.send((result, lease)).unwrap();
         });
         let (result, lease) = done_rx
@@ -4263,7 +4422,7 @@ mod tests {
         .unwrap();
         lease.validate_for_activation().unwrap();
         lease.worker_state.mark_fatal_authority();
-        let error = lease.activate(ConnInner::default()).unwrap_err();
+        let error = lease.activate(ConnInner::default(), None).unwrap_err();
         assert!(is_fatal_authority_error(&error));
         assert!(!lease.service.lock().unwrap().needs_session_sync);
         drop(lease);

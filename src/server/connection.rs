@@ -39,6 +39,8 @@ mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
 mod host_end;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(super) use host_end::settled_password;
 use host_end::{HostEnd, HostEndRequest, HostEndRequests, HostEndWatch};
 mod session_place;
 use session_place::SessionPlace;
@@ -8445,7 +8447,7 @@ impl Connection {
                 log::error!("Terminal service lease is missing after authorization");
                 return None;
             };
-            if let Err(err) = lease.activate(self.inner.clone()) {
+            if let Err(err) = lease.activate(self.inner.clone(), self.host_end.credential()) {
                 log::error!("Failed to activate terminal service lease: {}", err);
                 return None;
             }

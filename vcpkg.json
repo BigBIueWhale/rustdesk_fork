@@ -1,20 +1,12 @@
 {
   "dependencies": [
     {
-      "name": "cpu-features",
-      "platform": "android"
-    },
-    {
-      "name": "libjpeg-turbo",
+      "name": "libsodium",
       "host": true
     },
     {
-      "name": "libjpeg-turbo",
+      "name": "libsodium",
       "host": false
-    },
-    {
-      "name": "oboe",
-      "platform": "android"
     },
     {
       "name": "opus",

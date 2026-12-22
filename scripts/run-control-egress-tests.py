@@ -585,6 +585,7 @@ def main():
             '[build-dependencies]\n'
             f'protobuf-codegen = "={version("protobuf-codegen")}"\n'
             '[patch.crates-io]\n'
+            f'libsodium-sys = {{ path = "{repo}/libs/libsodium-sys" }}\n'
             f'protobuf = {{ path = "{repo}/libs/protobuf" }}\n'
             '[[test]]\nname = "control_egress"\n'
             f'path = "{repo}/scripts/test-control-egress.rs"\n')

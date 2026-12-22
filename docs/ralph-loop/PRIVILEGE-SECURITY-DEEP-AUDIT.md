@@ -155501,7 +155501,7 @@ update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flut
 ten calls from this repository into Java go through it. The start of the TLS verifier, a library call that did not, is
 gone from master. The oversized direct-buffer format between Rust and Kotlin, with a
 second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
-handoff: 512 KiB for text and HTML together, plus a fixed allowance, counted as `ClipData.writeToParcel` writes them
+handoff: 512 KiB for the whole clip, 4 KiB of it reserved for everything but text and HTML, counted as `ClipData.writeToParcel` writes them
 since Android 11 (`Parcel.writeString8`: UTF-8, with two bytes for a zero character). HTML that does not fit is not dropped quietly; the whole clip is
 refused and the user is told. A failing `setPrimaryClip` is reported too, because half the buffer can still be
 taken by others.
@@ -155553,3 +155553,114 @@ Rust 1.75, Linux x86_64):
 
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
+
+## 2026-12-22 — Android: refused storage access, and leftovers of the four Android landings
+
+**A controlled phone without all-files access (R-X6, R-D7a).** Its login of a file transfer succeeded. The peer then
+saw the folders of the shared storage with only the files that the app itself had made there, and nothing said why.
+`rustHasFileAccess` now asks Android at each such login. Without the access `connection.rs` refuses it before
+`file_transfer` is set, so no directory is read, and the text of the refusal names the cause and the page where the
+person at the phone can change it. A viewer shows any refusal that starts with "No permission of" as final and does
+not retry (`src/client.rs`). An error of the call counts as refused. The person gets one notice, which a repeated
+attempt replaces. Only a peer that knows the password comes this far.
+
+The answer cannot go stale during a transfer: when the access is withdrawn, Android ends the process of the app
+(`StorageManagerService`, `killAppForOpChange`, 11 and 14). That ends the service too, and the notice after an
+unexpected end follows.
+
+**Dead code.** `getLocalOption`, `getBuildinOption` and `isServiceClipboardEnabled` had no caller in Kotlin, and
+`is_clipboard_service_ok` none but the last of them.
+
+**A lost report.** The page said that the port "is about to open" while a service waited for a listener whose report
+had been lost. That state has a name in Rust (`unreleased`), and the page now names it and what helps.
+
+**Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.
+
+## 2026-12-22 — dead sessions, stopped captures, vanished displays and terminals of a former password
+
+Source audit and correction, from base `d2de8c55`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
+
+**1. A dead session kept its viewer out (MEDIUM for availability, confirmed).** A keyed connection holds one of
+16 places until it ends (`raii::ConnectionID::reserve`), and a session whose network is gone ends only after 30
+seconds without a message (`expiry_reason`). At the cap the next login got a login error, and
+`check_if_retry` retries connection errors only. Below the cap the dead session could still hold privacy mode
+or be attached to a persistent terminal, and both refusals were login errors too.
+
+A login now names its viewer by the session ID in `LoginRequest`, together with the peer's ID, name and the
+session type. If a session with the same four values is silent, the host ends it, waits at most 5 seconds until
+it is gone, and gives its place to the login. At the cap up to four connections may wait with their login, each
+for 10 seconds. If the former session is not silent yet and still holds the terminal or privacy mode, the viewer
+gets a reason after which it tries again. It gets the same one while a worker is still turning off the privacy
+mode of an ended session.
+
+*Can a peer use this against another one?* All four values come from the peer, so they prove nothing by
+themselves. Two facts protect a healthy session:
+
+- The viewer draws the 64-bit session ID at random (`LoginConfigHandler::initialize`) and sends it only in
+  `create_login_msg`, over a connection that is already keyed. The host stores it in its registry, does not log
+  it and sends it to no peer. Another peer would have to guess it. A session ID of zero matches nothing.
+- Silence is found by the host alone. The loop of the session counts the periods of its latency probe in which
+  nothing arrived, and any message sets the count back to zero. The request to end and the check of the
+  silence happen under the lock of the registry. A peer that answers is therefore never replaced, not even by
+  its own viewer.
+
+What remains is a peer that knows the password and opens connections until every place is taken. That was
+possible before, and R-T1(a) accepts it.
+
+The periods are counted and not measured. A handler can block the loop of a session for seconds, for example
+while privacy mode is turned on. A clock would then blame the peer for messages that are waiting in the socket.
+
+**2. A dead session slowed down every viewer (LOW, confirmed).** One latency probe that was overdue for two
+seconds capped the shared rate at 2 frames per second (`video_qos.rs:711`), and its age also lowered the
+bitrate, until the session timed out. Silent sessions no longer count while another viewer answers. Congestion
+control is unchanged for a viewer that is slow and still answers. While nobody answers, the rate stays low.
+
+**3. The last picture was sent again after the Android owner had ended the screen sharing (LOW for privacy,
+confirmed).** The frame slot reports a stopped capture as `WouldBlock`, like an unchanged screen. The run then
+encoded its retained picture again, up to ten times, or without an end if the encoder had returned nothing
+(`video_service.rs:1476-1503`). The slot now counts the starts of the capture. A run belongs to one of them and
+compares it at the top of its loop, while it waits for its viewers, and between the encoder and the sessions. A
+frame can wait in the queue of a session for as long as the network stalls. The independent review found that it
+could still leave after the stop. The queue therefore stores the number with the frame and compares it when it
+hands the frame out. The next frame of that display must be a key frame then. A frame that the transport has
+already accepted was sent before the stop and can arrive after it, and so can a screenshot that was taken before.
+
+**4. A request for a vanished display ended the session (LOW, confirmed).** The viewer learns of a removed display
+later than the host. The session now remembers the largest number of displays that it has announced, and admits every
+index below that number without a new listing. The first version ignored a request whose display was missing, and
+took a failed listing for "no displays". On X11 each listing opens a connection of its own and can fail while the
+capture runs. The independent review found the consequence: a viewer that has lost its key frame asks once and
+then discards every frame until one comes (`client.rs`, `VideoMailboxState::refresh_requested`), so a lost refresh
+froze a living session for good. The requests now have the effect that they would have had just before the display
+vanished: the service of the display tries to capture it until the viewer selects another one. A switch or a
+capture list is also sent once and had the same defect. A change of the resolution and the choice of the codec do
+not depend on this check. An index that was not announced is compared with a new listing, or with the last list if
+that fails. The check of negative, duplicate and too many entries is unchanged.
+
+**5. The Windows connection manager gave every session a file-clipboard route (LOW, confirmed).** Files that were
+copied on the host were offered to all of them, and a session without the file clipboard set the process-wide
+stop flag, which abandons a waiting paste (`wf_cliprdr.c:1748`). Only `Remote` has a route now. Two `Remote`
+sessions still share the flag.
+
+**6. Terminals of a former password (MEDIUM, confirmed; decided by the coordinator).** A persistent terminal service
+survived its session without a limit, and 100 of them refuse every new one (`terminal_service.rs:412`). Each
+service now stores the keyed digest of the credential of its last session. The cleanup thread compares it with
+the one in force ten times a second and notes when they first differ. After ten minutes it stops the service,
+unless a session is attached or has attached with the credential in force. Storing the former password again
+within that time keeps the terminal. The silence of the credential's owner on macOS and a change that Windows is
+still storing are not another credential. The shell and the processes of its terminal are stopped as at every other
+end of a service; a program that has detached itself survives.
+
+**Tests.** New tests cover a peer with only a different session ID, a different type, a session ID of zero and a
+session that answers again; two session loops over loopback sockets, one of which answers, while a third connection
+logs in at the cap; the promotion of a waiting login and the bound on them; the rate with silent and answering
+viewers; an encoder whose capture stops; queued frames whose capture has ended or was started again; each display
+request with an announced, an unannounced and a negative index while no display can be listed, among them the
+refresh of a watched one; the ten minutes of a terminal; and, on Windows only, the clipboard route of each session type. None of them
+loses a real network, unplugs a display, runs on Android or logs in through the connection manager.
+
+In the verifier VM, `--named-tests` compiled the library at `8194ea8e` with Rust 1.75 and the features
+`linux-pkg-config` and `unix-file-copy-paste`. All 153 tests that the filters matched passed, among them the new
+ones except the one for Windows. Not compiled: Windows, macOS, Android and the Flutter feature. The Android
+capture state and the Windows clipboard route are therefore supported by reasoning only.

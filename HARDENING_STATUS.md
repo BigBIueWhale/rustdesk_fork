@@ -3264,21 +3264,6 @@ the last monitor. **Open defects of this area:**
   at most once per frame it receives, and so does one that drops and renews its subscription. A second,
   slower viewer therefore disturbs the first, and a hostile one can do so on purpose. The remedy is a
   key-frame request to the running encoder, not a slower restart.
-- A dead connection keeps one of the 16 places. A session holds it for its 30-second silence limit and its
-  cleanup. A tunnel holds it until TCP keepalive fails after about 60 seconds, or, with data in flight, until
-  retransmission gives up, which takes minutes. At the cap the owner's reconnect gets the login error "Too
-  many active sessions", and the viewer retries only connection errors (`check_if_retry`). R-F5 requires
-  recovery without a manual reconnect.
-- A dead `Remote` or `ViewCamera` session limits every viewer to 2 frames per second from the third second
-  until its 30-second timeout, because one overdue latency probe caps the shared rate
-  (`VideoQoS::adjust_fps`). R-F5.
-- On Windows the connection manager registers a file-clipboard route for every session type
-  (`src/ui_cm_interface.rs:1626`). When files are copied locally, a session whose peer has not enabled the
-  file clipboard sets one process-wide stop flag (`:2089`), and a `Remote` session's paste that is waiting for
-  its peer is then abandoned (`wf_cliprdr.c:1733`). Only `Remote` sessions should have a route.
-- A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
-  (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
-  R-F5.
 
 **Sessions that the host ends, voice calls and the macOS login window — source corrected; Linux unit tests
 pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).**
@@ -3290,8 +3275,10 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
   whose user left the console is refused by the root service and ends its sessions within about a second; if
   the root service is silent, they end 60 seconds after the lease. launchd restarts that service within
   seconds, and the clock (`CLOCK_UPTIME_RAW`) stops while the Mac sleeps. The credential reaches the serving
-  process as before, so this does not depend on how the Linux child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
-  its automatic reconnect. A persistent terminal keeps running and needs the new password to be reached.
+  process as before, so this does not depend on how the Linux child receives it. The session loses its
+  authority first; then the viewer gets the reason, which also stops its automatic reconnect. A persistent
+  terminal keeps running for ten minutes. It then stops, unless a session with the new password has attached
+  to it (`terminal_service.rs`, `stop_services_of_former_password`).
 - *Privacy mode.* The host ends every other `Remote` session and waits until each has stopped, for at most
   5 seconds, before it reports privacy mode as on. If one does not stop, privacy mode is turned off again and
   reported as failed. A login in progress looks at privacy mode again after it has entered the registry.
@@ -3304,7 +3291,8 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
 At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
-this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
+this area and four `config_it` tests passed in the verifier VM. The Linux server built there too
+(`--linux-service-artifact-build`), but nothing ran it. The tests run the session loop and a tunnel's relay
 over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
 time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
 the subscriptions of a call, the late release of its lease, and the device that each audio service requests
@@ -3322,10 +3310,53 @@ the macOS login window. **Open defects of this area:**
 - On Android the recorder leaves the microphone only when the connection manager has handled the end of the
   call. The system sound stays paused until that message is on its way and for one second more. The second is a
   guess and not a proof. The Kotlin side has to label its samples.
-- Persistent terminals that an intruder left behind keep their processes, and their places among the
-  `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
-  owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell
-  can leave processes behind without them. The owner has no list of these terminals to end them by hand.
+- For ten minutes after a password change, 100 terminals of the former password can still refuse every new
+  Terminal login. A program that has detached itself from its terminal survives the terminal.
+
+**Dead sessions, stopped captures, vanished displays and the Windows clipboard route — source corrected;
+Linux unit tests pass; other compiles and native acceptance OPEN (R-F5, R-T1(a), R-S19).**
+
+- *Dead session.* A session whose peer has sent nothing for five periods of the latency probe is silent
+  (`LatencyProbe::peer_is_silent`). The periods are counted, so a session that was busy itself does not blame
+  its peer. A silent session no longer paces the shared capture while another viewer answers.
+- *Reconnect.* A login ends the silent session of the same viewer and type and gets its place
+  (`src/server/connection/session_place.rs`), also below the cap, because that session can hold privacy mode or
+  a persistent terminal. The viewer is recognized by the 64-bit session ID that it draws at random and sends
+  only in its login. Only the host finds the silence. So a peer cannot end the session of another one. At the
+  cap up to four connections may wait with their login. The others get a reason after which the viewer tries
+  again, and so does a login that finds an earlier session still attached to its terminal, or still in privacy
+  mode.
+- *Capture.* When the Android owner ends the screen sharing, the video run ends. The run used to repeat its last
+  picture. Each start of the capture has a number, and neither the run nor the queue of a session hands out a
+  frame of an earlier one. The next run waits for the capture before it creates an encoder.
+- *Displays.* A refresh, switch or capture request for a display that was announced to the viewer takes effect
+  without a new listing, so it is neither lost nor fatal if the display has just vanished or the displays cannot
+  be listed. A display that was never announced still ends the session.
+- *Retry.* The viewer's delay between two attempts starts again at one second only after a login, and no longer
+  after the keying that comes before a refusal.
+- *Windows clipboard.* Only `Remote` sessions get a file-clipboard route in the connection manager.
+
+At `8194ea8e` the library compiled for Linux with the file clipboard and without Flutter, and 153 tests of this
+area and its neighbours passed in the verifier VM. They cover the silence of a peer, the takeover with two
+session loops over loopback sockets, the rate next to a silent viewer, an encoder whose capture stops, requests
+for vanished displays, and the ten minutes of a terminal. The Linux server built there too, but nothing ran it. No
+test loses a real network, unplugs a display or logs in through the connection manager. The Android capture state and the Windows route, with its test, have not been
+compiled.
+
+**Still required:** Windows, macOS, Android and Flutter compiles; a viewer that loses its network at the session
+cap, in privacy mode and in a persistent terminal; ending the screen sharing on a phone while a viewer watches,
+also over a stalled network;
+and unplugging a display while a viewer switches to it. **Open defects of this area:**
+
+- A dead tunnel cannot be found silent, because it carries only the bytes of its target. It keeps its place
+  until TCP keepalive fails after about 60 seconds or, with data in flight, until retransmission gives up, which
+  takes minutes. `TCP_USER_TIMEOUT` on the accepted socket (`src/direct_service.rs`) would bound that.
+- A viewer that was restarted has a new session ID, so its dead sessions stay until their 30-second limit.
+- On macOS a display stream that the system itself stops looks like an unchanged screen. The capturer keeps the
+  status `Stopped` to itself (`libs/scrap/src/quartz/capturer.rs`), so the run goes on and the viewer keeps the
+  last picture. The capturer has to return an error, which ends the run.
+- On Windows two `Remote` sessions still share the process-wide stop flag. If files are copied on the host
+  while one of them has the file clipboard off, the waiting paste of the other one is abandoned.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -5060,7 +5091,6 @@ timings, hashes, and confinement narration remain in Git history.
 | --- | --- |
 | R-S11cu/R-S11e-113 retained-identity systemd image consumer authority | The systemd image consumer retains the nonzero host UID/GID selected through absolute `/usr/bin/id` before repository use and admits only the retained-owner 0400/0444 metadata profile before publisher SHA-512 and `qemu-img` checks. |
 | R-S11cl/R-S11e-104 umask-independent Gradle SDK fixture authority | The synthetic SDK self-test uses and restores a private construction umask; the production SDK validator continues to reject group/world-writable input rather than normalizing it. |
-| R-S11cv/R-S11e-114 umask-independent libvpx self-test source authority | The synthetic committed-source fixture is explicitly mode 0700 before nested creation; production source-root ownership and write-bit refusal are unchanged. |
 | R-S11e-155 current same-user connection-manager launch-gate authority | The gate follows the unconditional Linux parent-death-bound CM launch, the macOS/Windows same-principal launch with exact proof environment, and transfer of the child into retained ownership. |
 | R-S11e-156 recursive Windows Amyuni absence-scan authority | The complete `res/msi` absence scan is recursive and preserves the distinction between clean no-match and scanner operational failure. |
 | R-S11e-157 Windows custom-action ignore-surface excision | The three inert `CustomActions` ignore rules left after deletion of the authored MSI custom-action project are absent; active package-output ignores remain. |
@@ -5224,8 +5254,6 @@ exist; it does not upgrade those checks into target-native, package, latency, so
 - **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
-  Code for older versions remains in `InputService.kt`: the checks for Android 7 and 8 and `endGestureBelowO`. The lane
-  that owns that file deletes it; the checks for Android 13 stay. The other Kotlin files have none left.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;
   unsolicited privacy-mode status cannot persist policy; and peer platform/version metadata affects only
   runtime keyboard compatibility, never the operator-owned saved keyboard mode.
@@ -12304,25 +12332,88 @@ generations, sustained resources and installed/platform/release acceptance remai
 The separate mobile route's six Navigator regressions retain their named `8243b218` pass;
 they do not close those wider terminal obligations.
 
-**R-B13 / Appendix C #129 — CVE-2026-1861 / CVE-2026-2447 libvpx remediation — SOURCE CLOSED; ARTIFACT EVIDENCE IS OWNED BY THE EXACT-COMMIT R-B2 TRANSACTION.**
-The advisory affects the VP9 encoder's `write_superframe_index` path, not the
-VP8/VP9 viewer decoder. The prior decoder characterization was incorrect.
-libvpx v1.15.2 and v1.16.0 both predate the fix. The fork retains v1.15.2 and
-applies canonical upstream commit
-`d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1` as overlay port revision 1. The
-source archive and exact patch bytes are independently SHA512-pinned and captured
-for offline builds. Linux x64 and Android arm64 staged native trees are keyed to
-the baseline plus complete libvpx source/overlay identity. Windows verifies the
-same inputs and an exact 25-package MSYS2 plus pinned native-tool acquisition closure, disables
-binary caching, and rebuilds changed libvpx in each clean offline build overlay;
-it cannot silently retain the vulnerable library from the golden image.
-R-B13 and Appendix C #129 are the normative pin, cache-identity, forced-rebuild,
-encoder-finding, and accepted-decoder-residual disposition.
-`scripts/native-codec-watch.sh` rejects pin/patch/ref drift, network source
-fallback, existence-only Linux/Android caches, missing Windows rebuild plumbing,
-or any unresolved advisory ledger entry. Its checker/self-test execution after documentary
-decoupling has not been replayed in isolation and remains **OPEN**; source inspection does not
-establish scanner, native-codec or release acceptance.
+**R-B13 — native libraries from pinned source — SOURCE CHANGED; rebuild, Windows build and native checks OPEN.**
+All four native libraries now come from ports in `res/vcpkg` and pinned captures:
+
+- libvpx moves from 1.15.2 to 1.17.0 with five later upstream fixes. The release contains the fix for CVE-2026-1861 /
+  CVE-2026-2447 (Appendix C #129), which is in the VP9 encoder, not the viewer's decoder.
+- libsodium 1.0.22 is new. Until now, the Windows build linked a prebuilt libsodium 1.0.18 that came inside a crate, and
+  the other targets built that crate's own copy. `libs/libsodium-sys` replaces the crate, contains no library, and stops
+  a build that lacks ours. The development and Apple conformance images still use their system's libsodium and select
+  it with `SODIUM_USE_PKG_CONFIG`, which a release build refuses.
+- opus stays at 1.5.2 and libyuv at 1857. Windows now rebuilds opus too, instead of taking it from the golden image, and
+  the libyuv port no longer falls back to the network.
+- libjpeg-turbo, cpu-features and the vcpkg oboe port are gone. Nothing used the first two. The Android build linked the
+  third next to the complete oboe 1.8.1 that `oboe-sys` compiles itself, so audio now uses only that one.
+
+Android libraries are now built for API 21, the level the application links against, instead of vcpkg's 28.
+[The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the versions, reasons and limits.
+
+*Evidence, x64 Linux in the verifier VM, 2026-12-22.* None of it covers a library that ships, because the trees have not been rebuilt.
+For the runs marked *archive*, a temporary commit that is not on `master` built the pinned source archive with the development
+image's compiler, not with the GCC 8 of the release.
+
+- libsodium 1.0.22 (*archive*): default and selected implementations give the fixed results of `vectors.rs`, and all six tests of
+  the production password derivation pass, with the fixed libargon2 results. The CPU has AVX2 and no AVX-512.
+- libvpx 1.17.0 with the seven port patches (*archive*): `frame_size_limit` passes. As a control, the same test ran with Debian's
+  libvpx 1.12. It failed as it must: a VP8 packet of 64 bytes made that library allocate 319 MiB before it refused the frame.
+- `libs/libsodium-sys` stops a build without the pinned library (`tests/pinned.rs`), and the changed libyuv port passes
+  `--libyuv-port-tests` with GCC 8.
+- The self-tests of the native output helper and of the Windows media manifest pass.
+
+OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests. Until
+then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`; the two Android
+ones also wait for the change to one new Flutter version. Then prove with a symbol check that the application links the new code.
+The new libvpx changes encoded bytes and rate control, so check picture quality and latency natively.
+
+**Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
+`verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked
+several Windows inputs, among them the WiX packages and the Flutter Windows engine archive, and the golden Windows image was
+missing as well. So these refuse to run even with new trees. The Pub cache there is also older than `flutter/pubspec.lock`: 32 locked packages are
+missing, and the lock needs Flutter 3.47 while `stage_pub_cache` uses 3.24.5. So `--android-build-inputs` fails, too, until the
+Flutter migration has replaced both. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
+the order of the rebuild.
+
+**libsodium is initialized before use — SOURCE CHANGED, tested on x64 Linux; arm64, Windows and AVX-512 results OPEN.** Nothing called
+`sodium_init()`. So libsodium kept its default implementations, and the first use of its random numbers was not guarded
+against another thread. Password derivation is such a use, because Argon2 fills its output with random bytes first. On arm64,
+a second thread could have seen the generator marked ready before its file descriptor was, and libsodium would then have
+aborted. It could not produce weak random numbers this way.
+
+All calls go through `libs/libsodium-sys`, and each of its 603 functions now runs the initialization once per process before
+anything else. The bare functions are declared only inside those, and the crate exports nothing else of the library. So every
+binary, FFI entry, thread and test that calls libsodium through Rust is covered; only code that declares the C function itself
+would not be, as `tests/vectors.rs` does on purpose. A failed initialization stops the call. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists the implementations that this
+selects. `libs/libsodium-sys/tests/vectors.rs` compares both sets with fixed results from independent implementations, and
+`libs/config_it/tests/prs_derivation.rs` does the same for the production password derivation. `verify.sh` runs them with
+Debian's libsodium and `dart-verify.sh` with the pinned one.
+
+**Frame size that a hostile host declares — DECODER CORRECTED, tested on x64 Linux; viewer reaction and shipped libraries OPEN.** A VP9 frame can
+declare 65536x65536 pixels, about 6 GiB for one buffer of up to nine, and libvpx allocated that before it read the picture. The
+port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and `GoogleImage::to` return
+`scrap::Error::FrameTooLarge`.
+
+- *Viewer, OPEN.* `start_video_thread` answers every decode error with a request for a new key frame. An oversized display would
+  therefore stay frozen while the viewer asks forever. For `FrameTooLarge` it must release that display's decoder, show one
+  message on that display that its resolution is not supported, and drop frames without asking again. The host sends a key frame
+  when its resolution changes, so the first one that decodes must clear the message. Other displays must go on.
+- *Memory for all displays, OPEN.* The limit holds for one frame. A host can still make one decoder hold about 720 MiB, or 1.3 GiB
+  with 4:4:4 color, and `accept_peer_video_display` admits 16 displays by their index alone. Decided: the viewer creates decoders
+  only for displays that it has asked for, refuses 4:4:4 color that it did not ask for, and keeps the memory of all decoders within
+  one fixed budget. The budget must count bytes that the decoders hold, not the pixels of their present frames, because a VP9
+  decoder keeps each buffer at the largest size it ever had. `vpx_codec_set_frame_buffer_functions` lets the viewer count and
+  refuse VP9's buffers exactly. VP8 has no such callback, but it reallocates its buffers for each new size, so there the size of the
+  last key frame gives them.
+- *A failed allocation.* VP8 answered it with a value outside `vpx_codec_err_t`, which was undefined behavior in Rust. The port
+  returns a defined error now. `VpxEncoder` also built its configuration from zeros, which is no valid bit depth, before libvpx
+  filled it; it now waits for libvpx's defaults.
+- *Other sizes from the peer.* Shipped builds have no other video decoder: AV1 is refused, and `hwcodec`, `vram` and `mediacodec`
+  are not compiled. Cursors, raw clipboard images and the Opus format are checked before they are allocated. PNG clipboard data is
+  passed on without decoding on Linux and Windows.
+- *Avatar, OPEN.* The connection window shows the picture from a login request with Flutter's own image decoder
+  (`buildAvatarWidget`) and gives it no size limit, so a small file that declares a very large picture may cost much memory. This
+  is from reading our code; the decoder was not tested. The sender has passed CPace by then. Decode the picture at the size it is
+  shown, and refuse large dimensions.
 
 **R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
 The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.
@@ -12352,8 +12443,7 @@ The narrowed binding and the shared `scrap` code compile and link for Linux x86_
 (`--linux-service-artifact-build`). That build uses the builder image's Debian `libyuv-dev`, not the
 patched port, and compiles no test code.
 
-OPEN: the cached Linux and Android libraries predate the patches. Both release builds now refuse
-them, so no Debian or Android release can be built until they are rebuilt and re-pinned. NEON, AVX-512
+OPEN: the cached Linux and Android libraries predate the patches and must be rebuilt (R-B13 above). NEON, AVX-512
 and every shipped library remain unexecuted, and no Windows build has run. The watcher's
 `OPEN ADVISORY` stays and keeps refusing release.
 
@@ -12365,10 +12455,7 @@ still discards libyuv results, and the second cannot compile against the narrowe
 every platform. Those two errors in `libs/hbb_common/src/fs.rs` stopped every Windows build. No
 Windows compile has run since.
 
-**Windows golden provisioning — OPEN.** `win-guest-setup.ps1` also installs `opus`, `libjpeg-turbo`
-and `cpu-features`, whose ports download their sources from GitHub. The guest has no network, and the
-provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
-cannot be built until those archives are pinned and staged.
+**Windows golden provisioning — OPEN.** The golden image no longer builds native libraries, so it needs none of their sources.
 
 The old Windows ISO, golden image and Build Tools layout are gone. The pins of the first two are unset, so
 everything that needs them refuses. The third is now a Build Tools 17.14.47 layout made from 647 listed files that
@@ -12674,11 +12761,13 @@ sandbox implementation and checker-repair history remain in Git.
   and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
   of `deactivateServer` followed by a second Stop.
 
-- **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
-  A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting
-  again; it used to return silently. A phone that is controlled still accepts a file transfer without that access.
-  The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
-  the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
+- **Android storage access refused (R-X6, R-D7a) — OPEN; corrected in source; not compiled, no device evidence.**
+  A phone without all-files access that opens a file transfer explains why it did not start and offers the setting
+  again; it used to return silently. A controlled phone without that access refuses the login of a file transfer, and
+  the peer reads why and what the person at the phone has to do. It used to accept it and show folders with only the
+  files of the app itself. The person at the phone gets a notice that opens the app.
+  Open in an emulator: both refusals, the notice, a new attempt after the grant, and the access withdrawn while files
+  are being transferred.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
@@ -12899,14 +12988,19 @@ sandbox implementation and checker-repair history remain in Git.
   - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into Java. It frees
     the local references of each call and turns an exception into an error. Before, an exception ended the process or
     made every later call on that thread fail, including the removal of a connection, which left capture running.
-    A peer's clip above 512 KiB is refused, text and HTML together as Android writes them, and the user is told, at
-    most every 30 seconds.
+    A peer's clip above 512 KiB is refused: text and HTML together as Android writes them, and 4 KiB for everything
+    else. The user is told, at most every 30 seconds.
   - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
     the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
     each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event
     that fails is dropped inside the queue. The search through another app's accessibility nodes is bounded in
     requests, depth and time. No Kotlin code logs typed text or node contents any more.
-  - *Residual.* The copy time decides, so the system clock matters. If the clock is set back during a session, clips
+  - *Residual.* A clip that the user copies while the connection is dying is lost: the round that it belonged to
+    has ended, and it is older than the next one. DECIDED: a reconnect of the same UI session to the same host keeps
+    its `after` time. The desktop clip owner's slice implements that for every viewer.
+    An app or a synchronized clipboard that puts older content back gives it a new time. A password that was copied
+    elsewhere before the login can therefore still be sent, unless it is marked sensitive.
+    The copy time decides, so the system clock matters. If the clock is set back during a session, clips
     are refused until it has passed the login time again or the session reconnects. If the user leaves the app while
     it connects, the login completes meanwhile and the clock is set back in just these moments, a clip copied before
     the login can pass for a newer one. A clip that was visible when the user started the connection, or on a return
@@ -12918,11 +13012,12 @@ sandbox implementation and checker-repair history remain in Git.
     capture stopped; key, wheel and touch extremes; and typing into an app with hostile nodes on Android 11 and 12.
     There one key event can still hold the main thread, and the monitor of `InputService`, for about 12 seconds: the
     search and the sending may each run for one second and then wait up to 5 seconds for the one request in progress
-    (`AccessibilityInteractionClient`).
+    (`AccessibilityInteractionClient`). Behind it wait the input calls of every peer, which take that monitor while
+    they hold the one of `MainService`, and through that one the admission and the removal of connections.
   - *Open elsewhere, found here.* (1) Only `MainActivity` creates `RdClipboardManager`, so a phone whose service
     started at boot cannot take a peer's clip until the app was opened. (2) A controlled phone never sends its
     clipboard: `syncClipboard(false)` has had no caller since the floating window was removed. Restore an action
-    or delete the path, with `clipboard_service.rs` and `isServiceClipboardEnabled`.
+    or delete the path, with `clipboard_service.rs`.
   - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
     every session whose permission flags allow it. That includes a session that is still connecting, because its flags
     start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login
@@ -15032,13 +15127,13 @@ sandbox implementation and checker-repair history remain in Git.
   native/device/product behavior, independent reproduction and R-V3 review remain open.
   This acquisition is not a product correction, display-delay fix, installed-service proof
   or release build.
-- **R-S11ct/R-S11e-112 — fixed libvpx and Windows-tool acquisition — SOURCE IMPLEMENTED;
+- **R-S11ct/R-S11e-112 — fixed native-source and Windows-tool acquisition — SOURCE IMPLEMENTED;
   CURRENT ACQUISITION-VM COLD ACCEPTANCE OPEN.** The guest entry selects one source-defined
   profile; `load_vcpkg_fixed_archive_manifest` authenticates the tracked acquisition manifest
-  before and after parsing, requires exactly one source plus 32 unique canonical tool names,
+  before and after parsing, requires exactly three sources plus 32 unique canonical tool names,
   and cross-checks the independently pinned SHA-512 consumer manifest before network use.
-  The 33-record acquisition manifest remains SHA-256
-  `c90310083a22b9da7cebb9412275f3a551dd03f146fcf7f25fed84ab633b5a8f`;
+  The 35-record acquisition manifest has SHA-256
+  `957f9b4bc5f4c010e6e3f31f4bb6e0d0cd2cbc565562c4f1ec3e7a0844e6a0cf`;
   MSYS2 uses the direct `repo.msys2.org` endpoint. The shared transaction preserves exact
   manifest/helper/image identity, private same-filesystem state/output, immutable numeric-nonroot
   three-mount producer, bounded HTTPS delivery, independent coordinator verdict, 0400 sealing,
@@ -15046,13 +15141,13 @@ sandbox implementation and checker-repair history remain in Git.
   is guest-only under R-S11cj. Other named profiles have their own source-selected pinned inputs;
   the parser's supported cardinality/path grammar is not independent acquisition authority.
 
-  Historical disposable evidence downloaded all 33 records (181,392,489 bytes), independently
-  verified/published them and matched every downstream SHA-512. That host-container topology
+  Historical disposable evidence downloaded all 33 records of the earlier manifest (181,392,489 bytes),
+  independently verified/published them and matched every downstream SHA-512. That host-container topology
   predates R-S11cj and is not current acquisition-VM acceptance. Historical cache inspections,
   transaction fixtures, mutation checks, the refused `~`-name attempt and their provenance remain
   in Git/audit; no input was changed by this documentation slice.
-  **OPEN:** current cold 33-record acquisition and redirect/response coverage in the required VM,
-  complete canonical inputs/provenance, committed patch/native-key, Cargo vendoring, Windows
+  **OPEN:** current cold 35-record acquisition and redirect/response coverage in the required VM,
+  complete canonical inputs/provenance, Cargo vendoring, Windows
   Flutter/Pub/WiX and maintenance-producer acceptance,
   stable signing/golden/operator assets, exact R-B2/R-B10 artifacts, native/device/performance/
   resource/soak behavior, independent reproduction and R-V3 external review.
@@ -15098,22 +15193,12 @@ sandbox implementation and checker-repair history remain in Git.
   Flutter/Pub/WiX and maintenance producers,
   stable signing/golden/operator assets, exact R-B2/R-B10 artifacts, native/device/performance/
   resource/soak behavior, independent reproduction and R-V3 external review.
-- **R-S11cv/R-S11e-114 — committed libvpx patch/native-key publication.**
-  Source owner: `scripts/online-fetch.sh::stage_libvpx_distfiles` and
-  `scripts/online-libvpx-local-output.py`. One clean commit/tree/blob and whole-overlay key
-  bind a private committed patch source. The locked publisher validates exact occupied
-  files without replacement, stages missing outputs privately, records source/inode/byte
-  authority, and publishes patch before key through durable no-replace renames. Recovery
-  and read-only consumers reject unresolved or contradictory state.
-  Historical nonroot, networkless helper fixtures cover cold/mixed publication, exact
-  occupied inode reuse, wrong-output preservation, interrupted recovery, source/staging
-  symlinks, external hardlinks, xattrs and mismatched recorded authority. They establish
-  component observations, not current clean acquisition or final-artifact acceptance.
-  The executable filesystem self-test and supplementary source guard remain in the shared
-  gate; source-text mutation rejection is not native publication evidence.
-  Current exact-source acquisition, R-B2/R-B10 artifacts, native/device behavior, independent
-  distribution and R-V3 review remain OPEN. Cargo vendoring, Windows Flutter/Pub/WiX and
-  maintenance-image producers retain their separate acceptance obligations.
+- **R-S11cv/R-S11e-114 — committed native recipe authority.**
+  Source owner: `scripts/online-fetch.sh::prepare_libvpx_source_authority`. The native producers read the
+  overlay ports, including the fork's patches, directly from one clean committed tree. Commit, tree, clean state and
+  the live libvpx key are proved before a native build and again before its output may publish. The separate copy of
+  a security patch and key in the offline inputs, its publisher and its source-text gate are deleted.
+  A run of the changed acquisition and the R-B2/R-B10 artifacts remain OPEN.
 
 - **R-S11cw/R-S11e-115 — Cargo vendor acquisition/output authority.**
   Source owner: `scripts/online-fetch.sh::vendor_cargo` and
@@ -16834,8 +16919,8 @@ sandbox implementation and checker-repair history remain in Git.
 
   `deny.toml` was rewritten against the RustSec database of 2026-12-21 (`068bac9e`): matched against the
   follow-up's lockfile, its 38 accepts are exactly the advisories that remain. Neither scanner checks Git
-  dependencies or the crates in `libs/` that replace upstream ones, so `arboard`, `enigo`, `nokhwa-bindings-linux`,
-  `portable_pty` and `protobuf` need their upstreams watched.
+  dependencies or the crates in `libs/` that replace upstream ones, so `arboard`, `enigo`, `libsodium-sys`,
+  `nokhwa-bindings-linux`, `portable_pty` and `protobuf` need their upstreams watched.
 
   Until the follow-up updates their crates, 14 more advisories match the lockfile and have no accept. None reaches us:
 

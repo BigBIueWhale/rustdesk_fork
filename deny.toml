@@ -6,8 +6,8 @@
 # its advisory is withdrawn or its crate leaves Cargo.lock.
 #
 # Both scanners check only crates.io packages. Git dependencies and the crates under libs/ that replace
-# upstream ones (arboard, enigo, nokhwa-bindings-linux, portable_pty, protobuf) need their upstream projects
-# watched instead.
+# upstream ones (arboard, enigo, libsodium-sys, nokhwa-bindings-linux, portable_pty, protobuf) need their upstream
+# projects watched instead. docs/NATIVE-CODEC-WATCH.md covers libsodium itself.
 
 [advisories]
 db-urls = ["https://github.com/RustSec/advisory-db"]

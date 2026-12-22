@@ -172,8 +172,10 @@ void main() {
             'The password change could not be confirmed. It may have been applied.'),
         findsOneWidget);
     expect(find.text('Prompt: Failed'), findsNothing);
-    expect(find.byKey(const ValueKey('permanent-password-progress')), findsNothing);
-    expect(tester.widget<ButtonStyleButton>(_button('Cancel')).onPressed, isNotNull);
+    expect(find.byKey(const ValueKey('permanent-password-progress')),
+        findsNothing);
+    expect(tester.widget<ButtonStyleButton>(_button('Cancel')).onPressed,
+        isNotNull);
     expect(tester.takeException(), isNull);
   });
 

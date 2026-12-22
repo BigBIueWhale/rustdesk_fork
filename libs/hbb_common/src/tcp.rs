@@ -439,6 +439,32 @@ pub(crate) fn new_socket(
 /// TIME_WAIT — that is the active-close side of an established connection, on an ephemeral port —
 /// so omitting `SO_REUSEADDR` on Windows does not impede rebinding the listener port on restart.)
 pub(crate) fn new_listener_socket(addr: std::net::SocketAddr) -> Result<TcpSocket, std::io::Error> {
+    prepared_listener_socket(addr, |_| Ok(()))
+}
+
+/// The same for a process that hands the port on instead of serving it. The socket does not listen
+/// yet. `prepare` sees it before it is bound.
+pub fn bind_listener(
+    addr: std::net::SocketAddr,
+    prepare: impl FnOnce(&TcpSocket) -> io::Result<()>,
+) -> io::Result<std::net::TcpListener> {
+    let socket = prepared_listener_socket(addr, prepare)?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::{FromRawFd, IntoRawFd};
+        Ok(unsafe { std::net::TcpListener::from_raw_fd(socket.into_raw_fd()) })
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{FromRawSocket, IntoRawSocket};
+        Ok(unsafe { std::net::TcpListener::from_raw_socket(socket.into_raw_socket()) })
+    }
+}
+
+fn prepared_listener_socket(
+    addr: std::net::SocketAddr,
+    prepare: impl FnOnce(&TcpSocket) -> io::Result<()>,
+) -> io::Result<TcpSocket> {
     let socket = match addr {
         std::net::SocketAddr::V4(..) => TcpSocket::new_v4()?,
         std::net::SocketAddr::V6(..) => TcpSocket::new_v6()?,
@@ -447,6 +473,7 @@ pub(crate) fn new_listener_socket(addr: std::net::SocketAddr) -> Result<TcpSocke
     socket.set_reuseaddr(true)?;
     #[cfg(windows)]
     set_exclusive_addr_use(&socket)?;
+    prepare(&socket)?;
     socket.bind(addr)?;
     Ok(socket)
 }
@@ -949,10 +976,10 @@ const DEFAULT_BACKLOG: u32 = 128;
 /// drops new ones, the owner's too, whoever caused them. The system limits this to its own maximum,
 /// on Linux `net.core.somaxconn`.
 #[cfg(not(windows))]
-const PUBLIC_BACKLOG: u32 = 4096;
+pub const PUBLIC_BACKLOG: u32 = 4096;
 /// The same through `SOMAXCONN_HINT`, the documented way to ask Windows for a long queue.
 #[cfg(windows)]
-const PUBLIC_BACKLOG: u32 = (-4096i32) as u32;
+pub const PUBLIC_BACKLOG: u32 = (-4096i32) as u32;
 
 pub async fn new_exclusive_listener<T: ToSocketAddrs>(addr: T) -> ResultType<TcpListener> {
     let addr = lookup_host(&addr)

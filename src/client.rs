@@ -4199,12 +4199,15 @@ pub trait Interface: Send + Sync + Clone + 'static + Sized {
     /// Establishment paths without a connection-round owner must revoke reconnect authority
     /// before the shared presentation code publishes a credential prompt. Round-owned viewer
     /// paths perform the same transition atomically with their exact-round admission instead.
-    fn on_unowned_establish_connection_error(&self, error: &hbb_common::anyhow::Error) {
+    ///
+    /// Returns whether the window asks for the password now. Another message would close that question.
+    fn on_unowned_establish_connection_error(&self, error: &hbb_common::anyhow::Error) -> bool {
         let credential_prompt_round =
             (classify_connection_error(error) == ConnectionErrorPresentation::CredentialPrompt)
                 .then(|| self.require_credential_replacement())
                 .flatten();
         self.on_establish_connection_error(error, credential_prompt_round);
+        cfg!(feature = "flutter") && credential_prompt_round.is_some()
     }
 }
 

@@ -431,6 +431,18 @@ impl std::fmt::Display for SessionLost {
 
 impl std::error::Error for SessionLost {}
 
+/// The window asks for the password already.
+#[derive(Debug)]
+struct PasswordAsked(String);
+
+impl std::fmt::Display for PasswordAsked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PasswordAsked {}
+
 const AWAY_FOR_TOO_LONG: &str = "The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.";
 /// All connections of a tunnel lose their sessions for the same reason and at about the same time.
 const TELL_AGAIN_AFTER: Duration = Duration::from_secs(60);
@@ -445,6 +457,9 @@ fn report_connection_result(
         Ok((addr, Ok(()))) => log::info!("connection from {:?} closed", addr),
         Ok((addr, Err(err))) => {
             log::warn!("port-forward connection from {:?} failed: {}", addr, err);
+            if err.is::<PasswordAsked>() {
+                return;
+            }
             if err.is::<SessionLost>() {
                 if told.map_or(false, |at| at.elapsed() < TELL_AGAIN_AFTER) {
                     return;
@@ -649,10 +664,12 @@ async fn serve_connection(
             &setup_cancellation,
         )
         .await;
-        if let Err(err) = &result {
-            setup_interface.on_unowned_establish_connection_error(err);
+        match result {
+            Err(err) if setup_interface.on_unowned_establish_connection_error(&err) => {
+                Err(PasswordAsked(err.to_string()).into())
+            }
+            result => result,
         }
-        result
     };
     relay_after_authorization(setup, |stream| async move {
         // Creating the framed local reader only after PeerInfo is the PF-5 admission boundary. Before
@@ -879,6 +896,39 @@ mod tests {
         assert_phase_cancellation(TunnelPhase::ConnectAndKey).await;
         assert_phase_cancellation(TunnelPhase::Login).await;
         assert_phase_cancellation(TunnelPhase::Relay).await;
+    }
+
+    /// The question for the password was closed at once by a message with the same text and no field.
+    #[cfg(all(feature = "flutter", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_tunnel_without_a_password_only_asks_for_it() {
+        use crate::{ui_session_interface::Session, viewer_pipeline_smoke_tests::ViewerPipelineUi};
+        use hbb_common::tokio::io::AsyncReadExt;
+        let session = Session::<ViewerPipelineUi>::default();
+        session.lc.write().unwrap().initialize("127.0.0.1:1".to_owned(), ConnType::PORT_FORWARD, None);
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (control, receiver) = port_forward_control();
+        let listening = tokio::spawn(listen_one_off(
+            "127.0.0.1:1".to_owned(),
+            port.into(),
+            session.clone(),
+            receiver,
+            "localhost".to_owned(),
+            80,
+        ));
+        let mut program = loop {
+            match TcpStream::connect(("127.0.0.1", port)).await {
+                Ok(program) => break program,
+                Err(_) => hbb_common::tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        };
+        // The tunnel closes the connection of the program.
+        let _ = program.read(&mut [0; 1]).await;
+        control.close();
+        listening.await.unwrap().unwrap();
+        let shown = session.ui_handler.message_box().expect("a question");
+        assert!(shown.contains("Enter the password"), "{shown}");
+        assert_eq!(session.ui_handler.message_boxes(), 1);
     }
 
     #[tokio::test]

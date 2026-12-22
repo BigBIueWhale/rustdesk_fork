@@ -405,7 +405,7 @@ mod tests {
     };
 
     #[test]
-    fn a_late_list_is_not_taken_for_newer_files() {
+    fn a_late_list_is_not_taken_for_the_next_one() {
         let mut exchange = FileClipboardExchange::default();
         exchange.record_local(&REQUEST);
         assert!(exchange.retire(), "the first paste was waiting");
@@ -458,6 +458,21 @@ mod tests {
         exchange.forget_unsent_list_request();
         request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_ok());
+
+        // The same files pasted again: the late answer to the first request serves the second paste.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        exchange.record_local(&REQUEST);
+        assert!(exchange.admit(&LIST).is_ok());
+        assert!(exchange.admit(&LIST).is_err(), "nothing waits for it");
+
+        // If the first request is never answered, that costs none of the later pastes.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        for _ in 0..3 {
+            exchange.record_local(&REQUEST);
+            assert!(exchange.admit(&LIST).is_ok());
+        }
     }
 
     /// Every outstanding list request reaches its deadline.
@@ -475,24 +490,6 @@ mod tests {
         };
         exchange.admit(&list).unwrap();
         exchange.record_local(&REQUEST);
-    }
-
-    #[test]
-    fn a_repeated_paste_takes_the_late_answer_to_the_first() {
-        let mut exchange = FileClipboardExchange::default();
-        exchange.record_local(&REQUEST);
-        run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
-        assert!(exchange.admit(&LIST).is_ok());
-        assert!(exchange.admit(&LIST).is_err(), "nothing waits for it");
-
-        // The first request is never answered. That costs none of the later pastes.
-        exchange.record_local(&REQUEST);
-        run_out(&mut exchange);
-        for _ in 0..3 {
-            exchange.record_local(&REQUEST);
-            assert!(exchange.admit(&LIST).is_ok());
-        }
     }
 
     #[cfg(feature = "unix-file-copy-paste")]

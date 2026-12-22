@@ -12315,7 +12315,17 @@ All four native libraries now come from ports in `res/vcpkg` and pinned captures
 Android libraries are now built for API 21, the level the application links against, instead of vcpkg's 28.
 [The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the versions, reasons and limits.
 
-All of this is reasoning over sources, plus digest comparisons. No port has been compiled since the change.
+*Evidence, x64 Linux in the verifier VM, 2026-12-22.* None of it covers a library that ships, because the trees have not been rebuilt.
+For the runs marked *archive*, a temporary commit that is not on `master` built the pinned source archive with the development
+image's compiler, not with the GCC 8 of the release.
+
+- libsodium 1.0.22 (*archive*): default and selected implementations give the fixed results of `vectors.rs`, and all six tests of
+  the production password derivation pass, with the fixed libargon2 results. The CPU has AVX2 and no AVX-512.
+- libvpx 1.17.0 with the seven port patches (*archive*): `frame_size_limit` passes. As a control, the same test ran with Debian's
+  libvpx 1.12. It failed as it must: a VP8 packet of 64 bytes made that library allocate 319 MiB before it refused the frame.
+- `libs/libsodium-sys` stops a build without the pinned library (`tests/pinned.rs`), and the changed libyuv port passes
+  `--libyuv-port-tests` with GCC 8.
+- The self-tests of the native output helper and of the Windows media manifest pass.
 
 OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests. Until
 then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`; the two Android
@@ -12324,13 +12334,13 @@ The new libvpx changes encoded bytes and rate control, so check picture quality 
 
 **Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
 `verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked the
-WiX packages, the Flutter Windows engine archive and `rustup-init.exe`, and the golden Windows image was missing as well. So
-these refuse to run even with new trees. The Pub cache there is also older than `flutter/pubspec.lock`: 32 locked packages are
+WiX packages, the Flutter Windows engine archive and the Rust standard library for Windows, and the golden Windows image was
+missing as well. So these refuse to run even with new trees. The Pub cache there is also older than `flutter/pubspec.lock`: 32 locked packages are
 missing, and the lock needs Flutter 3.47 while `stage_pub_cache` uses 3.24.5. So `--android-build-inputs` fails, too, until the
 Flutter migration has replaced both. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
 the order of the rebuild.
 
-**libsodium is initialized before use — SOURCE CHANGED; arm64, Windows and AVX-512 results OPEN.** Nothing called
+**libsodium is initialized before use — SOURCE CHANGED, tested on x64 Linux; arm64, Windows and AVX-512 results OPEN.** Nothing called
 `sodium_init()`. So libsodium kept its default implementations, and the first use of its random numbers was not guarded
 against another thread. Password derivation is such a use, because Argon2 fills its output with random bytes first. On arm64,
 a second thread could have seen the generator marked ready before its file descriptor was, and libsodium would then have
@@ -12344,7 +12354,7 @@ selects. `libs/libsodium-sys/tests/vectors.rs` compares both sets with fixed res
 `libs/config_it/tests/prs_derivation.rs` does the same for the production password derivation. `verify.sh` runs them with
 Debian's libsodium and `dart-verify.sh` with the pinned one.
 
-**Frame size that a hostile host declares — DECODER CORRECTED; viewer reaction and native evidence OPEN.** A VP9 frame can
+**Frame size that a hostile host declares — DECODER CORRECTED, tested on x64 Linux; viewer reaction and shipped libraries OPEN.** A VP9 frame can
 declare 65536x65536 pixels, about 6 GiB for one buffer of up to nine, and libvpx allocated that before it read the picture. The
 port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and `GoogleImage::to` return
 `scrap::Error::FrameTooLarge`.
@@ -12413,7 +12423,7 @@ Windows compile has run since.
 
 **Windows golden provisioning — OPEN.** The golden image no longer builds native libraries, so it needs none of their sources.
 A new image still cannot be built in the guest, which has no network: `bootstrap-vcpkg.bat` downloads `vcpkg.exe`. Pin and stage
-that program. `rustup-init.exe`, which the preflight requires, is also missing from `online/inputs/win`.
+that program.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on

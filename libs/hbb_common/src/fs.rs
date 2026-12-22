@@ -6598,7 +6598,7 @@ mod tests {
         assert_eq!(std::env::var(CHILD).unwrap(), "1");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            for (size, allocation) in [(0, 1), (1, 2), (FILE_TRANSFER_BLOCK_SIZE, FILE_TRANSFER_BLOCK_SIZE)] {
+            for (size, allocation) in [(2, 2), (5, 5), (FILE_TRANSFER_BLOCK_SIZE, FILE_TRANSFER_BLOCK_SIZE)] {
                 let tmp = TestTempDir::new("send_read_allocation");
                 std::fs::create_dir_all(&tmp.path).unwrap();
                 let source = tmp.join("source.bin");

@@ -598,14 +598,22 @@ define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(arguments: Vec<OsString>) {
     if let Err(e) = run_service(arguments) {
-        log::error!("run_service failed: {}", e);
-        // The failure may be that this process has no log to write to.
-        Config::report_windows_event(&format!("The service failed and starts again: {e:#}"));
-        log::logger().flush();
         // Windows starts a service again when its process ends without having reported that it
         // stopped, see `restart_service_after_a_crash`. Returning would leave a process that looks
-        // like a running service and does nothing. Nor may the end wait for other threads.
-        unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        // like a running service and does nothing. Nor may the end wait for other threads, for a
+        // full disk or for the event log.
+        let end = || unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        let ends_soon = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            end();
+        });
+        if ends_soon.is_ok() {
+            log::error!("run_service failed: {}", e);
+            // The failure may be that this process has no log to write to.
+            Config::report_windows_event(&format!("The service failed and starts again: {e:#}"));
+            log::logger().flush();
+        }
+        end();
     }
 }
 
@@ -2599,7 +2607,7 @@ impl WindowsServerChild {
 ///
 /// The installer cannot do it: Windows Installer fails with error 1939 when a package asks for
 /// this. It starts the service once, though, and what is set then stays until the service is
-/// removed. What an administrator has set stays too.
+/// removed. What an administrator has set stays too, unless it is to do nothing.
 ///
 /// A service that was asked to stop is not started again, so the flag that extends this to a stop
 /// with an error code is not set.
@@ -2610,11 +2618,9 @@ fn restart_service_after_a_crash(service_name: &OsStr) -> ResultType<()> {
         // Windows wants SERVICE_START from whoever configures a restart.
         ServiceAccess::QUERY_CONFIG | ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
     )?;
-    if service
-        .get_failure_actions()?
-        .actions
-        .is_some_and(|actions| !actions.is_empty())
-    {
+    let does_something = |action: &ServiceAction| action.action_type != ServiceActionType::None;
+    let present = service.get_failure_actions()?.actions.unwrap_or_default();
+    if present.iter().any(does_something) {
         return Ok(());
     }
     // Windows repeats the last action for every further failure.

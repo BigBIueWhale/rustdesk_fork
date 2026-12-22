@@ -2,6 +2,9 @@
 mod ipc_auth;
 #[path = "ipc/framed.rs"]
 mod framed;
+#[cfg(any(windows, test))]
+#[path = "ipc/windows_program.rs"]
+mod windows_program;
 use framed::IpcFrameReader;
 #[cfg(any(target_os = "windows", test))]
 #[path = "ipc/clipboard_non_file.rs"]
@@ -7632,10 +7635,7 @@ fn running_server_uids_for_current_exe() -> ResultType<Vec<u32>> {
         if process.cmd().get(1).map_or(true, |arg| arg != "--server") {
             continue;
         }
-        let Ok(process_path) = std::fs::canonicalize(process.exe()) else {
-            continue;
-        };
-        if process_path != current_exe_path {
+        if process.exe() != current_exe_path {
             continue;
         }
         let Some(uid) = process.user_id().map(|uid| **uid as u32) else {

@@ -5914,6 +5914,10 @@ requirement and verifier traceability; it does not upgrade source evidence into 
   then every 30 seconds. The service sets this itself when it starts, because Windows Installer fails with error 1939
   when a package asks for it. The flag for stops with an error code is not used: Microsoft says that it takes effect
   only after a restart of the system, and it would undo a stop that an administrator asked for.
+- Whether a process runs our program is decided by the kernel's names of both, on Linux and macOS too
+  (`src/ipc/windows_program.rs`, `src/ipc/auth.rs`). Before, the service and its child opened the program of every
+  local client on the thread that answers everybody, so one on a share that stops answering could hold them up. The
+  macOS part is not compiled.
 - `src/platform/windows.rs` has no `abort()` any more. A password change with an unknown end replaces the child, which
   starts with what is stored.
 - Open: all of it on an installed Windows; an update started in the RustDesk terminal, whose programs belong to the

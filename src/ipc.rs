@@ -112,7 +112,10 @@ pub(crate) use ipc_auth::{
     WindowsServiceCredentialRequester,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub(crate) use ipc_auth::{authorize_cm_ipc_connection, authorize_whiteboard_ipc_connection};
+pub(crate) use ipc_auth::{
+    authorize_cm_ipc_connection, authorize_whiteboard_ipc_connection,
+    whiteboard_endpoint_belongs_to,
+};
 #[cfg(windows)]
 use ipc_auth::{authorize_windows_main_ipc_connection, authorize_windows_url_ipc_connection};
 #[cfg(windows)]

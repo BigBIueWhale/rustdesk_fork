@@ -1,7 +1,5 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::keyboard::input_source::{change_input_source, get_cur_session_input_source};
-#[cfg(target_os = "linux")]
-use crate::platform::linux::is_x11;
 use crate::{
     client::file_trait::FileManager,
     common::{make_fd_to_json, make_vec_fd_to_json},
@@ -1630,27 +1628,16 @@ pub fn main_get_main_display() -> SyncReturn<String> {
     let mut display_info = "".to_owned();
     #[cfg(not(target_os = "ios"))]
     {
-        #[cfg(not(target_os = "linux"))]
-        let is_linux_wayland = false;
-        #[cfg(target_os = "linux")]
-        let is_linux_wayland = !is_x11();
-
-        if !is_linux_wayland {
-            if let Ok(displays) = crate::display_service::try_get_displays() {
-                // to-do: Need to detect current display index.
-                if let Some(display) = displays.iter().next() {
-                    display_info = serde_json::to_string(&HashMap::from([
-                        ("w", display.width()),
-                        ("h", display.height()),
-                    ]))
-                    .unwrap_or_default();
-                }
+        if let Ok(displays) = crate::display_service::try_get_displays() {
+            // to-do: Need to detect current display index.
+            if let Some(display) = displays.iter().next() {
+                display_info = serde_json::to_string(&HashMap::from([
+                    ("w", display.width()),
+                    ("h", display.height()),
+                ]))
+                .unwrap_or_default();
             }
         }
-
-        // R-X12: the Wayland logical-display-size branch (scrap::wayland::display::get_displays) is
-        // removed — Wayland capture is compiled out (X11-pinned, is_x11()==true), so is_linux_wayland
-        // is always false; display_info comes from the X11 path above (the `if !is_linux_wayland`).
     }
     SyncReturn(display_info)
 }
@@ -2258,10 +2245,6 @@ pub fn main_on_main_window_close() {
 
 pub fn main_current_is_wayland() -> SyncReturn<bool> {
     SyncReturn(current_is_wayland())
-}
-
-pub fn main_is_login_wayland() -> SyncReturn<bool> {
-    SyncReturn(is_login_wayland())
 }
 
 pub fn main_hide_dock() -> SyncReturn<bool> {

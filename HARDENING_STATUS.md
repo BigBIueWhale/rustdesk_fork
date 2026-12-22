@@ -324,11 +324,17 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
-- The service holds the public port open while a password is set and passes the same socket to every server process. Whoever
-  connects while one is being replaced, as at the login or after a crash, waits for the next, and no other program can take
-  the port in between. A server process that has not served it for a minute is replaced. If another program had the port
-  before, the service tries again every five seconds, and the main window says so. (tested with the real socket and
-  processes; an installed service has not run with this)
+- The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
+  passes each one to the server process. Whoever connects while that one is being replaced, as at the login or after a crash,
+  waits for the next. Systemd keeps the port while the service itself starts again, and at boot the service starts before the
+  programs of other accounts. So nobody else gets the port or a connection, not even an intruder who had taken over a
+  server process before. (tested in one process, also in a flood; an installed service has not run with this)
+- A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
+  network folder, stays behind, and the next one starts beside it. If another program had the port before, the service
+  tries again every five seconds, and the main window says so. (read)
+- Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
+  30 seconds, so that the terminal and the files can be reached. (read)
+- A server that the user has started by hand does not keep the one of the service from starting. (tested)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
@@ -358,15 +364,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
-  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
-- An intruder who has taken over a server process can spoil the socket that the next ones share, for example with a filter,
-  and so keep the owner out until the service starts again. A socket that was only shut down is replaced.
-- Without anybody at the screen and without a login screen there is no server process. A viewer then waits until it gives up
-  and is not told why.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
   brings one (`supervise-daemon`); for SysV the init script would have to start a loop.
 - SysV, runit and the manual supervisor have no test that a command can start.

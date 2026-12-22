@@ -1505,7 +1505,7 @@ def admin_change(value, record, phase="apply", actor=None):
 
 
 def direct_listener(record, supervisor=None, uid=4001):
-    """The socket that the root service opened and its child serves."""
+    """The socket of the public port. Only the root service has it."""
     if child_record(supervisor, uid) != record:
         journal = run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout
         raise RuntimeError(f"serving child changed before listener proof\n{journal}")
@@ -1523,18 +1523,20 @@ def direct_listener(record, supervisor=None, uid=4001):
         return None
     if len(listeners) != 1 or listeners[0] <= 0:
         raise RuntimeError("direct listener is absent or ambiguous")
-    sockets = set()
-    for descriptor in (proc / "fd").iterdir():
-        try:
-            target = os.readlink(descriptor)
-        except FileNotFoundError:
-            # An unrelated connection descriptor may close during inspection.
-            continue
-        match = re.fullmatch(r"socket:\[([1-9][0-9]*)\]", target)
-        if match is not None:
-            sockets.add(int(match[1]))
-    if listeners[0] not in sockets or child_record(supervisor, uid) != record:
-        raise RuntimeError("direct listener is not served by the retained child")
+    sockets = {role: set() for role in ("supervisor", "pid")}
+    for role, found in sockets.items():
+        for descriptor in (Path("/proc") / str(record[role]) / "fd").iterdir():
+            try:
+                target = os.readlink(descriptor)
+            except FileNotFoundError:
+                # An unrelated connection descriptor may close during inspection.
+                continue
+            match = re.fullmatch(r"socket:\[([1-9][0-9]*)\]", target)
+            if match is not None:
+                found.add(int(match[1]))
+    if (listeners[0] not in sockets["supervisor"] or listeners[0] in sockets["pid"]
+            or child_record(supervisor, uid) != record):
+        raise RuntimeError("the direct listener has to belong to the service, and never to its child")
     return listeners[0]
 
 
@@ -3282,8 +3284,8 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
             raise RuntimeError("child recovery changed privileged endpoints")
         new_listener = login(recovered, "recovered")
         recovery_seconds = time.monotonic() - began
-        # The service holds the port through a crash of its child.
-        if (new_listener == old_listener) != child_only or recovery_seconds >= 35:
+        # The service holds the port through a crash of its child, and systemd through one of the service.
+        if new_listener != old_listener or recovery_seconds >= 35:
             raise RuntimeError("crash recovery did not restore a usable listener within 35 seconds")
         # Span more than RestartSec after the login, catching an immediately failing generation.
         deadline = time.monotonic() + 3

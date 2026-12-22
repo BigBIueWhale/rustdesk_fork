@@ -1,13 +1,53 @@
+use super::descriptors;
+use crate::direct_service::{door, public_address};
+use hbb_common::libc;
 use std::{
+    fs::File,
     io,
+    net::TcpListener,
     os::{
+        fd::{AsFd, AsRawFd},
         linux::net::SocketAddrExt,
         unix::{
             ffi::OsStrExt,
             net::{SocketAddr, UnixDatagram},
         },
     },
+    sync::atomic::{AtomicBool, Ordering},
 };
+
+static PORT_WAITS: AtomicBool = AtomicBool::new(false);
+
+/// systemd keeps the public port open while the service starts again, and passes it as the first
+/// descriptor after the usual three. The service closes everything but those three before it does
+/// anything else, so the port takes the place of the standard input meanwhile.
+pub fn put_stored_port_aside() {
+    let is = |name, value: &str| std::env::var(name).is_ok_and(|found| found == value);
+    if !is("LISTEN_PID", &std::process::id().to_string()) || !is("LISTEN_FDS", "1") {
+        return;
+    }
+    const FIRST: libc::c_int = libc::STDERR_FILENO + 1;
+    if unsafe { libc::dup2(FIRST, libc::STDIN_FILENO) } == libc::STDIN_FILENO {
+        PORT_WAITS.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The port that systemd has kept, if there is one and it is the right one.
+pub(super) fn take_stored_port() -> io::Result<Option<TcpListener>> {
+    if !PORT_WAITS.swap(false, Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let port = io::stdin().as_fd().try_clone_to_owned()?;
+    let null = File::open("/dev/null")?;
+    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let port = TcpListener::from(port);
+    if port.local_addr()? != public_address() {
+        return Err(io::ErrorKind::AddrNotAvailable.into());
+    }
+    door::listen(port).map(Some)
+}
 
 pub(super) struct ServiceNotification {
     socket: Option<UnixDatagram>,
@@ -34,16 +74,14 @@ impl ServiceNotification {
     }
 
     fn send(&mut self, message: &[u8]) -> io::Result<()> {
-        let Some(socket) = self.socket.as_ref() else {
-            return Ok(());
-        };
-        socket.send(message).and_then(|sent| {
-            if sent == message.len() {
-                Ok(())
-            } else {
-                Err(io::Error::new(io::ErrorKind::WriteZero, "Incomplete systemd notification"))
-            }
-        })
+        self.send_with(message, None)
+    }
+
+    fn send_with(&mut self, message: &[u8], port: Option<&TcpListener>) -> io::Result<()> {
+        match self.socket.as_ref() {
+            Some(socket) => descriptors::send(socket.as_fd(), message, port.map(AsFd::as_fd)),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn ready(&mut self) -> io::Result<()> {
@@ -53,6 +91,15 @@ impl ServiceNotification {
     /// systemd starts the service again if this does not come for the time in the unit.
     pub(super) fn alive(&mut self) -> io::Result<()> {
         self.send(b"WATCHDOG=1")
+    }
+
+    /// Keep the public port open while the service starts again after a crash or an update.
+    pub(super) fn keep_port(&mut self, port: &TcpListener) -> io::Result<()> {
+        self.send_with(b"FDSTORE=1\nFDNAME=port", Some(port))
+    }
+
+    pub(super) fn drop_port(&mut self) -> io::Result<()> {
+        self.send(b"FDSTOREREMOVE=1\nFDNAME=port")
     }
 
     pub(super) fn stopping(&mut self) -> io::Result<()> {
@@ -133,6 +180,18 @@ mod tests {
         drop(notification);
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(directory).unwrap();
+    }
+
+    #[test]
+    fn systemd_gets_the_port_itself() {
+        let (peer, mut notification, _) = abstract_peer();
+        let port = TcpListener::bind("127.0.0.1:0").unwrap();
+        notification.keep_port(&port).unwrap();
+        let (_, kept) = descriptors::receive(peer.as_fd()).unwrap().unwrap();
+        let kept = TcpListener::from(kept.unwrap());
+        assert_eq!(kept.local_addr().unwrap(), port.local_addr().unwrap());
+        notification.drop_port().unwrap();
+        receive(&peer, b"FDSTOREREMOVE=1\nFDNAME=port");
     }
 
     #[test]

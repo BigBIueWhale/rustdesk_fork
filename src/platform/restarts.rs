@@ -22,7 +22,8 @@ pub(crate) struct Restarts {
     not_before: Option<Instant>,
     /// Whether the network runtime of the child turns. If it does not, nobody can connect.
     pub(crate) network: Silence,
-    /// Whether the local IPC of the child answers.
+    /// Whether the local IPC of the child answers. If it does not, sessions may still work, and a
+    /// computer that is short of memory can take long to answer.
     pub(crate) ipc: Silence,
 }
 
@@ -35,6 +36,11 @@ pub(crate) struct Silence {
 
 impl Silence {
     pub(crate) const NETWORK: Duration = Duration::from_secs(60);
+    #[cfg(any(windows, test))]
+    pub(crate) const IPC: Duration = Duration::from_secs(10 * 60);
+    /// In the wrong session, a child is of little use, and only its IPC lets it be replaced.
+    #[cfg(windows)]
+    pub(crate) const IPC_IN_ANOTHER_SESSION: Duration = Duration::from_secs(60);
 
     pub(crate) fn heard(&mut self) {
         *self = Self::default();
@@ -98,7 +104,6 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
-    const PATIENT: Duration = Duration::from_secs(600);
 
     #[test]
     fn the_service_never_gives_up_on_a_child_that_fails_at_once() {
@@ -149,14 +154,14 @@ mod tests {
         let mut restarts = Restarts::default();
         let start = Instant::now();
         restarts.started(start);
-        for second in (0..PATIENT.as_secs()).step_by(10) {
+        for second in (0..Silence::IPC.as_secs()).step_by(10) {
             let now = start + SECOND * second as u32;
             restarts.network.heard();
-            assert!(!restarts.ipc.missed(now, PATIENT));
+            assert!(!restarts.ipc.missed(now, Silence::IPC));
         }
-        assert!(restarts.ipc.missed(start + PATIENT, PATIENT));
+        assert!(restarts.ipc.missed(start + Silence::IPC, Silence::IPC));
         // The next child starts with a clean slate, but gets more time.
         restarts.started(start);
-        assert!(!restarts.ipc.missed(start, PATIENT));
+        assert!(!restarts.ipc.missed(start, Silence::IPC));
     }
 }

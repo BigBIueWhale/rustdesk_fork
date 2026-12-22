@@ -1937,11 +1937,6 @@ const WINDOWS_SERVICE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 const WINDOWS_SERVICE_QUESTION_INTERVAL: Duration = Duration::from_secs(10);
 const WINDOWS_SERVICE_SESSION_QUESTION_INTERVAL: Duration = Duration::from_secs(1);
 const WINDOWS_SERVICE_QUESTION_TIMEOUT_MS: u64 = 3_000;
-/// How long the local IPC of the child may be silent. Its sessions may still work, and a computer
-/// that is short of memory can take long to answer. In the wrong session a child is of little use,
-/// and only its IPC lets it be replaced.
-const WINDOWS_SERVICE_IPC_PATIENCE: Duration = Duration::from_secs(10 * 60);
-const WINDOWS_SERVICE_IPC_PATIENCE_IN_ANOTHER_SESSION: Duration = Duration::from_secs(60);
 
 fn windows_service_status(
     current_state: ServiceState,
@@ -2620,10 +2615,12 @@ impl WindowsServerChild {
         let port = &mut self.port;
         let open = || port_reservation::open_public_port(port);
         if self.door.follow(door::is_wanted(), Instant::now(), open) {
-            // Every child learns the state and gets the socket only when it starts.
+            // A child gets the port only when it starts, and must not keep one that is closed. If
+            // the password was cleared, that ends the sessions, as every change of it does.
             self.stop(true, None).await;
         }
         if let Some(tree) = self.tree.as_mut() {
+            tree.page.tell(&self.door);
             let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
             let is_running = tree.main_process_is_running().unwrap_or_else(|err| {
                 log::error!("{err}");
@@ -2661,9 +2658,9 @@ impl WindowsServerChild {
                     Err(err) if moved || windows_service_child_is_silent(&err) => {
                         log::warn!("Server child {} does not answer: {err}", tree.identity.pid);
                         let patience = if moved {
-                            WINDOWS_SERVICE_IPC_PATIENCE_IN_ANOTHER_SESSION
+                            Silence::IPC_IN_ANOTHER_SESSION
                         } else {
-                            WINDOWS_SERVICE_IPC_PATIENCE
+                            Silence::IPC
                         };
                         if self.restarts.ipc.missed(Instant::now(), patience) {
                             log::error!("The local IPC of server child {} hangs", tree.identity.pid);

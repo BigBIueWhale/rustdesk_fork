@@ -4504,12 +4504,16 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
     ensure_secure_ipc_parent_dir(&path, postfix)?;
     #[cfg(target_os = "macos")]
     let should_scrub_parent_entries = ensure_secure_ipc_parent_dir(&path, postfix)?;
+    // The server of the service takes the place of another one of the same user, which the user may
+    // have started by hand or which is stuck. The computer could not be reached otherwise.
     #[cfg(target_os = "linux")]
-    if probe_existing_listener(postfix).await? {
+    let takes_over = crate::common::is_service_owned_server_process();
+    #[cfg(target_os = "linux")]
+    if !takes_over && probe_existing_listener(postfix).await? {
         return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "ipc listener is active").into());
     }
     #[cfg(target_os = "linux")]
-    let bind = prepare_ipc_listener_bind(&path, postfix)?;
+    let bind = prepare_ipc_listener_bind(&path, postfix, takes_over)?;
     #[cfg(target_os = "macos")]
     let existing_listener_alive = check_existing_listener(postfix).await?;
     #[cfg(target_os = "macos")]

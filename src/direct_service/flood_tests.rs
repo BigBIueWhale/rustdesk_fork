@@ -56,6 +56,15 @@ fn greeting(ticket: Option<Ticket>) -> Vec<u8> {
     }))
 }
 
+#[allow(dead_code)]
+#[path = "../../libs/portable/src/viewer.rs"]
+mod setup;
+
+#[test]
+fn setup_greets_like_a_viewer() {
+    assert_eq!(greeting(None), setup::GREETING);
+}
+
 /// A proof that is well formed, because its point is the base point of ristretto255, and wrong.
 fn wrong_proof() -> Vec<u8> {
     const POINT: [u8; 32] = *b"\xe2\xf2\xae\x0a\x6a\xbc\x4e\x71\xa8\x84\xa9\x61\xc5\x00\x51\x5f\

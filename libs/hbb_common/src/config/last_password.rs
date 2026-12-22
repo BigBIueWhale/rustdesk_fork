@@ -196,6 +196,44 @@ impl Config {
         Self::repair_stored_password();
     }
 
+    /// Takes over the password and the options from the settings of a release up to hardened.5, which kept them in
+    /// another place. They replace what is known here, and so does the port, which nobody could choose at that time.
+    /// Returns whether there was a password.
+    #[cfg(any(windows, test))]
+    pub fn take_former_settings(folder: &std::path::Path) -> Result<bool> {
+        let read = |file: PathBuf| match std::fs::read_to_string(folder.join(file.file_name().unwrap_or_default())) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            text => text.map(Some),
+        };
+        // Nobody is locked out without them, so they do not stop the password.
+        let take_options = || -> Result<()> {
+            let Some(text) = read(Config2::file())? else {
+                return Ok(());
+            };
+            let former = toml::from_str::<Config2>(&text)?;
+            Config2::update(|config| config.options = former.options.clone())
+        };
+        if let Err(err) = take_options() {
+            log::error!("The options of the former release cannot be taken over: {err}");
+        }
+        let Some(text) = read(Self::file())? else {
+            return Ok(false);
+        };
+        let Some(prs) = toml::from_str::<Config>(&text)?.readable_password() else {
+            return Ok(false);
+        };
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        let needed = Needed { prs, public_ports: Vec::new() };
+        next.hold(needed).ok_or_else(|| anyhow!("the former password cannot be sealed"))?;
+        // As with every change, the copy goes first.
+        next.store_result_without(Some(&file()))?;
+        *config = next;
+        advance_permanent_password_credential_generation(&mut generation);
+        Ok(true)
+    }
+
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
@@ -231,6 +269,11 @@ fn keep_copy_of(needed: Option<Needed>) {
         log::error!("There is no copy of the password until the next start: {err}");
     }
 }
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../../portable/src/viewer.rs"]
+mod setup;
 
 #[cfg(test)]
 pub(super) mod tests {
@@ -301,6 +344,22 @@ pub(super) mod tests {
             assert_eq!(after_restart(), prs("second password"));
             Config::repair_stored_password();
             assert_eq!(copied_password(), prs("second password"));
+        });
+    }
+
+    #[test]
+    fn setup_reads_the_settings_like_the_program() {
+        with_empty_settings(|settings| {
+            let read = || setup::answering_port(&fs::read_to_string(settings).unwrap_or_default());
+            assert_eq!(read(), None);
+            set("password");
+            assert_eq!(read(), Some(DIRECT_PORT as u16));
+            for (chosen, port) in [(&[4443, 21118][..], 4443), (&[443], 443), (&[21118], 21118)] {
+                Config::set_public_ports(chosen).unwrap();
+                assert_eq!(read(), Some(port));
+            }
+            set("");
+            assert_eq!(read(), None);
         });
     }
 
@@ -385,6 +444,55 @@ pub(super) mod tests {
 
     fn store_path_bytes(path: &Path, text: &str) {
         store_config_bytes_transaction(path, text.as_bytes(), ConfigStoreFault::None).unwrap();
+    }
+
+    #[test]
+    fn the_settings_of_a_former_release_move_here() {
+        with_empty_settings(|settings| {
+            let folder = settings.with_file_name("former");
+            fs::create_dir_all(&folder).unwrap();
+            let former = folder.join(settings.file_name().unwrap());
+            let former_options = folder.join(Config2::file().file_name().unwrap());
+            let _options = ConfigFileRestoreGuard::new(Config2::file());
+            let before = CONFIG2.read().unwrap().clone();
+            assert!(!Config::take_former_settings(&folder).unwrap());
+            assert_eq!(*CONFIG2.read().unwrap(), before);
+
+            set("former password");
+            fs::copy(settings, &former).unwrap();
+            for file in [settings, &file()] {
+                fs::remove_file(file).unwrap();
+            }
+            *CONFIG.write().unwrap() = Config::default();
+            // As hardened.1 wrote them.
+            let text = "rendezvous_server = ''\nnat_type = 0\nserial = 0\nunlock_pin = ''\ntrusted_devices = ''\n\n\
+                [options]\nenable-clipboard = 'N'\nallow-auto-disconnect = 'Y'\n";
+            fs::write(&former_options, text).unwrap();
+            assert!(Config::take_former_settings(&folder).unwrap());
+            assert_eq!(after_restart(), prs("former password"));
+            assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
+            let stored = toml::from_str::<Config2>(&fs::read_to_string(Config2::file()).unwrap()).unwrap();
+            assert_eq!(stored.options["enable-clipboard"], "N");
+
+            // They were in force until now, unlike those that a later release has left here.
+            set("password of a release that was removed");
+            Config::set_public_ports(&[4443]).unwrap();
+            fs::write(&former_options, "damaged").unwrap();
+            assert!(Config::take_former_settings(&folder).unwrap());
+            assert_eq!(after_restart(), prs("former password"));
+            assert_eq!(Config::public_ports(), [DIRECT_PORT as u16]);
+            assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
+            Config::repair_stored_password();
+            assert_eq!(copied_password(), prs("former password"));
+
+            fs::write(&former, "id = 'x'").unwrap();
+            assert!(!Config::take_former_settings(&folder).unwrap());
+            fs::write(&former, "not a file of ours").unwrap();
+            assert!(Config::take_former_settings(&folder).is_err());
+            assert_eq!(after_restart(), prs("former password"));
+            fs::remove_dir_all(&folder).unwrap();
+            *CONFIG2.write().unwrap() = before;
+        });
     }
 
     #[test]

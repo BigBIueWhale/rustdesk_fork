@@ -28,6 +28,10 @@ OUTPUT_NAME = "output"
 RENAME_NOREPLACE = 1
 MAX_STATE_BYTES = 128 * 1024
 MAX_REDIRECTS = 5
+MAX_ARCHIVE_BYTES = 2_000_000_000
+# The Windows media and the Build Tools layout are larger than every other archive.
+MAX_LARGE_ARCHIVE_BYTES = 10_000_000_000
+LARGE_ARCHIVES = frozenset({"vs-buildtools.layout.tar", "win11.iso"})
 CHUNK_SIZE = 1024 * 1024
 DOWNLOAD_TIMEOUT_SECONDS = 120
 SYSTEMD_IMAGE_DOWNLOAD_TIMEOUT_SECONDS = 300
@@ -206,6 +210,7 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
                 "rust-1.75.tar.xz",
                 "rust-std-1.75-x86_64-linux-android.tar.xz",
                 "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz",
+                "vs-buildtools.layout.tar",
             )
         ):
             fail("the one-entry fixed-archive manifest has a noncanonical destination")
@@ -220,10 +225,11 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
             "x86_64-34_r04.zip",
         )
         next_flutter = ("flutter-3.47.9.tar.xz", "flutter-windows-3.47.9.zip")
-        if names not in (dart_audit, android_emulator, next_flutter):
+        windows_golden = ("win/vcpkg.exe", "win11.iso")
+        if names not in (dart_audit, android_emulator, next_flutter, windows_golden):
             fail(
                 "the two-entry manifest is not the exact Dart-audit, Android-emulator "
-                "runtime or Flutter SDK source"
+                "runtime, Flutter SDK or golden Windows image source"
             )
         return
     if len(specs) == 3:
@@ -374,7 +380,8 @@ def parse_specs(raw_entries: Sequence[Sequence[str]]) -> tuple[ArchiveSpec, ...]
         if name in names:
             fail(f"duplicate archive destination: {name}")
         names.add(name)
-        if not size_raw.isdigit() or int(size_raw) <= 0 or int(size_raw) > 2_000_000_000:
+        limit = MAX_LARGE_ARCHIVE_BYTES if name in LARGE_ARCHIVES else MAX_ARCHIVE_BYTES
+        if not size_raw.isdigit() or not 0 < int(size_raw) <= limit:
             fail(f"archive size is invalid or unbounded: {name}")
         if (
             len(digest) != 64
@@ -1626,6 +1633,32 @@ def test_rust_android_x86_archive_specs() -> tuple[ArchiveSpec, ...]:
     )
 
 
+def test_windows_archive_specs() -> None:
+    def parse(*entries: tuple[str, int]) -> tuple[ArchiveSpec, ...]:
+        return parse_specs(
+            [
+                [name, f"https://example.invalid/{name}", str(size), "0" * 64, "example.invalid"]
+                for name, size in entries
+            ]
+        )
+
+    vcpkg = ("win/vcpkg.exe", 1)
+    parse(vcpkg, ("win11.iso", MAX_LARGE_ARCHIVE_BYTES))
+    parse(("vs-buildtools.layout.tar", MAX_LARGE_ARCHIVE_BYTES))
+    parse(("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES))
+    for entries in (
+        (vcpkg, ("win11.iso", MAX_LARGE_ARCHIVE_BYTES + 1)),
+        (("win/vcpkg.exe", MAX_ARCHIVE_BYTES + 1), ("win11.iso", 1)),
+        (("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES + 1),),
+        (("win11.iso", 1),),
+    ):
+        try:
+            parse(*entries)
+        except ContractError:
+            continue
+        fail("Windows-archive self-test accepted a wrong name or size")
+
+
 def test_android_emulator_archive_specs() -> tuple[ArchiveSpec, ...]:
     records: list[list[str]] = []
     for name in (
@@ -1941,6 +1974,7 @@ def self_test() -> None:
         flutter_specs = test_flutter_archive_specs()
         flutter_candidate_specs = test_flutter_candidate_archive_specs()
         flutter_model_specs = test_flutter_model_archive_specs()
+        test_windows_archive_specs()
         rust_android_x86_specs = test_rust_android_x86_archive_specs()
         android_emulator_specs = test_android_emulator_archive_specs()
         android_build_specs = test_android_build_archive_specs()

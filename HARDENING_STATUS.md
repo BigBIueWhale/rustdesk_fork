@@ -12324,6 +12324,15 @@ and `cpu-features`, whose ports download their sources from GitHub. The guest ha
 provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
 cannot be built until those archives are pinned and staged.
 
+The old Windows ISO and Build Tools layout were captured by hand, and both are gone. Their pins now name
+files that anyone can fetch again (2026-12-22): the Windows 11 Enterprise Evaluation 26H2 ISO, whose SHA-256
+Microsoft publishes, and a Build Tools 17.14.47 layout made from 647 listed files. `online-fetch.sh
+--windows-golden-inputs` acquires them with `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+library for a type check of the Windows code on Linux. A research download outside the acquisition VM
+matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects the old media:
+a product key for Windows 11 Pro, recommended components that the layout omits, and a vcpkg bootstrap that
+downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
+
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on
 the peer-reachable **viewer** surface retain the general native-memory-safety

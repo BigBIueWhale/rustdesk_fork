@@ -227,4 +227,5 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
+| [windows-vs-layout.py](./windows-vs-layout.py), [windows-vs-layout.tsv](./windows-vs-layout.tsv) | Pinned Visual Studio Build Tools files for the golden Windows image, and the program that lists and acquires them. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

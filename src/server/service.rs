@@ -240,7 +240,6 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
         }
     }
 
-    #[cfg(target_os = "linux")]
     pub fn send_to_ids(&self, msg: Message, ids: &[i32]) {
         let msg = Arc::new(msg);
         let mut lock = self.0.write().unwrap();

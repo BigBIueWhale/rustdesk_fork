@@ -25,7 +25,7 @@ use qos_apply::check_qos;
 #[path = "screenshot_png.rs"]
 mod screenshot_png;
 use screenshot_png::BoundedScreenshotPng;
-use super::capture_memory::{CaptureMemory, DoesNotFit};
+use super::capture_memory::{CaptureMemory, DoesNotFit, Need};
 use super::incoming_recording::{IncomingRecording, RecordingWorkers};
 #[cfg(test)]
 mod capture_stop_tests;
@@ -39,8 +39,6 @@ mod recording_only_tests;
 use crate::common::SimpleCallOnReturn;
 #[cfg(target_os = "linux")]
 use crate::platform::linux::is_x11;
-#[cfg(target_os = "linux")]
-use std::collections::btree_map::{BTreeMap, Entry};
 use crate::privacy_mode::{get_privacy_mode_conn_id, INVALID_PRIVACY_MODE_CONN_ID};
 #[cfg(windows)]
 use crate::{
@@ -69,7 +67,7 @@ use scrap::{
 #[cfg(windows)]
 use std::sync::Once;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{btree_map::{BTreeMap, Entry}, HashMap, HashSet},
     io::ErrorKind::WouldBlock,
     ops::{ControlFlow, Deref, DerefMut},
     sync::{Arc, Condvar, Mutex, OnceLock, Weak},
@@ -989,8 +987,8 @@ fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
     tell_no_picture(sp, format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"));
 }
 
-/// Tells each viewer of this display once in a minute.
-fn tell_no_picture(sp: &GenericService, text: String) {
+/// Tells each viewer of this display once in a minute. Returns whether it has told somebody now.
+fn tell_no_picture(sp: &GenericService, text: String) -> bool {
     const AGAIN: Duration = Duration::from_secs(60);
     static TOLD: Mutex<BTreeMap<(String, i32), Instant>> = Mutex::new(BTreeMap::new());
     // Who has had no picture yet is not among the receivers, and that is who needs this most.
@@ -1005,6 +1003,7 @@ fn tell_no_picture(sp: &GenericService, text: String) {
         }
         Entry::Occupied(_) => false,
     });
+    let tells = !ids.is_empty();
     let mut msg_out = Message::new();
     msg_out.set_message_box(MessageBox {
         msgtype: "custom-nook-nocancel-hasclose".to_owned(),
@@ -1013,16 +1012,26 @@ fn tell_no_picture(sp: &GenericService, text: String) {
         ..Default::default()
     });
     sp.send_to_ids(msg_out, &ids);
+    tells
+}
+
+/// What a capture of this size takes with the encoder that the viewers get now.
+fn capture_need(width: usize, height: usize) -> Need {
+    let vp9 = (Encoder::negotiated_codec() != CodecFormat::VP8).then(Encoder::vp9_uses_i444);
+    Need::of(width, height, vp9)
 }
 
 /// This display has to wait until there is memory for it. It is tried again as long as somebody wants to see it.
 fn wait_for_memory(sp: &GenericService, display: usize) {
-    log::warn!("{} does not begin: {DoesNotFit}", sp.name());
+    // A viewer that comes asks for a new picture. That was this try, and only the next question ends the wait.
+    sp.set_option_bool(OPTION_REFRESH, false);
     // The viewer translates this sentence.
-    tell_no_picture(sp, format!(
+    if tell_no_picture(sp, format!(
         "There is not enough memory to show display {{{}}}. Show fewer displays, or choose a lower resolution.",
         display + 1
-    ));
+    )) {
+        log::warn!("{} does not begin: {DoesNotFit}", sp.name());
+    }
     let begun = Instant::now();
     while sp.ok() && !sp.is_option_true(OPTION_REFRESH) && begun.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(100));
@@ -1104,7 +1113,7 @@ fn get_capturer_monitor(
         }
     }
     let service = get_service_name(VideoSource::Monitor, current);
-    let memory = CaptureMemory::hold(service, width, height).ok_or(DoesNotFit)?;
+    let memory = CaptureMemory::hold(service, capture_need(width, height)).ok_or(DoesNotFit)?;
     let capturer = create_capturer(capturer_privacy_mode_id, display, current)?;
     Ok(CapturerInfo {
         origin,
@@ -1142,7 +1151,7 @@ fn get_capturer_camera(
     let (width, height) = (camera.width as usize, camera.height as usize);
     // All cameras are of one generation, or on their way out.
     let service = get_service_name(VideoSource::Camera(0), current);
-    let memory = CaptureMemory::hold(service, width, height).ok_or(DoesNotFit)?;
+    let memory = CaptureMemory::hold(service, capture_need(width, height)).ok_or(DoesNotFit)?;
     #[cfg(not(target_os = "linux"))]
     let capturer = camera::Cameras::get_capturer(current)?;
     #[cfg(target_os = "linux")]

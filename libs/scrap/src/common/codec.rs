@@ -547,6 +547,11 @@ impl Encoder {
     }
 
     pub fn use_i444(config: &EncoderCfg) -> bool {
+        matches!(config, EncoderCfg::VPX(vpx) if vpx.codec == VpxVideoCodecId::VP9) && Self::vp9_uses_i444()
+    }
+
+    /// Whether VP9 would carry all colours for the viewers that there are now.
+    pub fn vp9_uses_i444() -> bool {
         let peers = PEER_DECODINGS.lock().unwrap();
         // Only VP9 carries I444, so a peer that cannot decode VP9 has no say in it.
         let viewers: Vec<_> = peers
@@ -557,17 +562,7 @@ impl Encoder {
         let prefer_i444 = viewers
             .iter()
             .all(|d| d.prefer_chroma == Chroma::I444.into());
-        let i444_useable = match config {
-            EncoderCfg::VPX(vpx) => match vpx.codec {
-                VpxVideoCodecId::VP8 => false,
-                VpxVideoCodecId::VP9 => viewers.iter().all(|d| d.i444.vp9),
-            },
-            #[cfg(feature = "hwcodec")]
-            EncoderCfg::HWRAM(_) => false,
-            #[cfg(feature = "vram")]
-            EncoderCfg::VRAM(_) => false,
-        };
-        prefer_i444 && i444_useable && !viewers.is_empty()
+        prefer_i444 && viewers.iter().all(|d| d.i444.vp9) && !viewers.is_empty()
     }
 }
 

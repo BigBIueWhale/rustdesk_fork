@@ -10,9 +10,34 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The picture that the system shares with us, a copy of the last one, the converted one, and the encoder, which takes the most:
-/// VP9 between 26 and 43 bytes for each pixel, VP8 between 14 and 25.
-const BYTES_PER_PIXEL: usize = 45;
+/// What a capture takes. `least` is for a screen on which nothing moves. The encoder takes more as soon as it needs it, and
+/// keeps it: `most` is for noise in brightness and colours. Measured with the pinned libvpx in sizes from 1280x800 to 3840x2160.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Need {
+    least: usize,
+    most: usize,
+}
+
+impl Need {
+    /// The picture that the system shares with us, and a copy of the last one.
+    const PICTURES: usize = 8;
+
+    /// `vp9` says whether it has all colours, which is 4:4:4. `None` is VP8.
+    pub(super) fn of(width: usize, height: usize, vp9: Option<bool>) -> Self {
+        // For each pixel, with the converted picture. The threads of VP9 have something of their own.
+        let (least, most, threads) = match vp9 {
+            None => (13, 37, 0),
+            Some(false) => (20, 45, 50 << 20),
+            Some(true) => (42, 92, 50 << 20),
+        };
+        let bytes = |each: usize| width.saturating_mul(height).saturating_mul(Self::PICTURES + each).saturating_add(threads);
+        Self { least: bytes(least), most: bytes(most) }
+    }
+
+    /// What one that runs may still take.
+    fn rest(self) -> usize { self.most - self.least }
+}
+
 /// What others on this computer may still need, unless it is small.
 const RESERVE: usize = 256 << 20;
 /// The only display may take nearly all that is free: without it the owner could not control the computer at all.
@@ -26,8 +51,8 @@ const GOES_ON_WITHIN: Duration = Duration::from_secs(5);
 /// The captures by the name of their service.
 #[derive(Default)]
 struct Captures {
-    running: BTreeMap<String, usize>,
-    /// Those that began a moment ago, and how much they will take.
+    running: BTreeMap<String, Need>,
+    /// Those that began a moment ago, and how much they may take.
     begun: Vec<(String, usize, Instant)>,
     ended: Vec<(String, usize, Instant)>,
 }
@@ -36,27 +61,30 @@ static CAPTURES: Mutex<Captures> =
     Mutex::new(Captures { running: BTreeMap::new(), begun: Vec::new(), ended: Vec::new() });
 
 impl Captures {
-    fn begin(&mut self, name: &str, bytes: usize, memory: Memory, now: Instant) -> bool {
+    fn begin(&mut self, name: &str, need: Need, memory: Memory, now: Instant) -> bool {
         self.begun.retain(|(_, _, at)| now.saturating_duration_since(*at) < IN_USE_AFTER);
         self.ended.retain(|(_, _, at)| now.saturating_duration_since(*at) < GOES_ON_WITHIN);
-        let goes_on = self.ended.iter().any(|(ended, held, _)| ended == name && bytes <= *held);
-        let promised: usize = self.begun.iter().filter(|(begun, ..)| begun != name).map(|(_, bytes, _)| *bytes).sum();
+        let goes_on = self.ended.iter().any(|(ended, held, _)| ended == name && need.most <= *held);
+        let begun = self.begun.iter().filter(|(begun, ..)| begun != name).map(|(_, bytes, _)| *bytes);
+        // Four quiet displays may fit, and then all of them begin to move.
+        let others = self.running.iter().filter(|(other, _)| *other != name && !self.begun.iter().any(|(begun, ..)| begun == *other));
+        let promised = begun.chain(others.map(|(_, need)| need.rest())).fold(0, usize::saturating_add);
         let reserve = if self.running.is_empty() { LAST_RESERVE } else { RESERVE.min(memory.total / 10) };
         let is_known = memory.free > 0;
-        if !goes_on && is_known && memory.free < bytes.saturating_add(promised).saturating_add(reserve) {
+        if !goes_on && is_known && memory.free < need.most.saturating_add(promised).saturating_add(reserve) {
             return false;
         }
         self.begun.retain(|(begun, ..)| begun != name);
         self.ended.retain(|(ended, ..)| ended != name);
-        self.begun.push((name.to_owned(), bytes, now));
-        self.running.insert(name.to_owned(), bytes);
+        self.begun.push((name.to_owned(), need.most, now));
+        self.running.insert(name.to_owned(), need);
         true
     }
 
     /// What it was promised stays promised for its three seconds, so quick openings and closings gain nothing.
     fn end(&mut self, name: &str, now: Instant) {
-        if let Some(bytes) = self.running.remove(name) {
-            self.ended.push((name.to_owned(), bytes, now));
+        if let Some(need) = self.running.remove(name) {
+            self.ended.push((name.to_owned(), need.most, now));
         }
     }
 }
@@ -85,10 +113,9 @@ impl Memory {
 pub(super) struct CaptureMemory(String);
 
 impl CaptureMemory {
-    /// `None` if a capture of this size does not fit now. `name` is that of its service.
-    pub(super) fn hold(name: String, width: usize, height: usize) -> Option<Self> {
-        let bytes = width.saturating_mul(height).saturating_mul(BYTES_PER_PIXEL);
-        let begins = CAPTURES.lock().unwrap().begin(&name, bytes, Memory::now(), Instant::now());
+    /// `None` if such a capture does not fit now. `name` is that of its service.
+    pub(super) fn hold(name: String, need: Need) -> Option<Self> {
+        let begins = CAPTURES.lock().unwrap().begin(&name, need, Memory::now(), Instant::now());
         begins.then_some(Self(name))
     }
 }
@@ -117,17 +144,51 @@ mod tests {
 
     const MIB: usize = 1 << 20;
 
-    const FOUR_K: usize = 3840 * 2160 * BYTES_PER_PIXEL;
-    const FULL_HD: usize = 1920 * 1080 * BYTES_PER_PIXEL;
+    /// They take between 200 and 400 MiB, and between 40 and 90.
+    const FOUR_K: Need = Need { least: 200 * MIB, most: 400 * MIB };
+    const FULL_HD: Need = Need { least: 40 * MIB, most: 90 * MIB };
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn each_codec_needs_what_was_measured() {
+        let mib = |vp9: Option<bool>| {
+            let Need { least, most } = Need::of(3840, 2160, vp9);
+            (least / MIB, most / MIB)
+        };
+        assert_eq!([mib(None), mib(Some(false)), mib(Some(true))], [(166, 355), (271, 469), (445, 841)]);
+        // No product of a wrong size becomes a small number.
+        assert_eq!(Need::of(usize::MAX, 2, Some(true)).most, usize::MAX);
+        assert_eq!(Need::of(usize::MAX, 2, Some(true)).rest(), 0);
+    }
+
+    /// Four displays on which nothing moves would fit. If a film begins on all of them, they would not.
+    #[test]
+    fn what_a_quiet_display_may_still_take_is_kept_for_it() {
+        let start = Instant::now();
+        let mut captures = Captures::default();
+        let mut free = 1_200;
+        let mut shown = 0;
+        for display in 0..4 {
+            let memory = Memory { total: 3_000 * MIB, free: free * MIB };
+            if captures.begin(&format!("monitor{display}"), FOUR_K, memory, start + SECOND * 10 * display) {
+                shown += 1;
+                free -= FOUR_K.least / MIB;
+            }
+        }
+        assert_eq!((shown, free), (2, 800), "both can still take 200, and the reserve is 256");
+        assert!(free * MIB > shown * FOUR_K.rest());
+        // When one is closed, there is room for another one.
+        captures.end("monitor0", start + SECOND * 50);
+        assert!(captures.begin("monitor3", FOUR_K, Memory { total: 3_000 * MIB, free: 1_000 * MIB }, start + SECOND * 60));
+    }
 
     #[test]
     fn a_capture_that_does_not_fit_is_not_begun_and_the_others_go_on() {
         let start = Instant::now();
         let with = |free: usize| Memory { total: 3_000 * MIB, free: free * MIB };
         let mut captures = Captures::default();
-        // All four at once, on a computer with 1,400 MiB free. None of them uses its memory yet.
-        let begun: Vec<_> = (0..4).map(|display| captures.begin(&format!("monitor{display}"), FOUR_K, with(1_400), start)).collect();
+        // All four at once, on a computer with 1,500 MiB free. None of them uses its memory yet.
+        let begun: Vec<_> = (0..4).map(|display| captures.begin(&format!("monitor{display}"), FOUR_K, with(1_500), start)).collect();
         assert_eq!(begun, [true, true, true, false]);
         // Then they do, and what is free shrinks. A second viewer gets no more.
         for later in 1..60 {
@@ -144,7 +205,7 @@ mod tests {
     #[test]
     fn a_viewer_that_opens_and_closes_as_fast_as_it_can_gains_nothing() {
         let start = Instant::now();
-        let memory = Memory { total: 3_000 * MIB, free: 1_400 * MIB };
+        let memory = Memory { total: 3_000 * MIB, free: 1_500 * MIB };
         let mut captures = Captures::default();
         let mut most = 0;
         for step in 0..1_000u32 {

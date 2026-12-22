@@ -196,10 +196,9 @@ def checked_inputs():
     python = ["/usr/bin/python3", "-I", "-S"]
     subprocess.run([*python, SCRIPTS / "online-input-provenance.py", "verify-subtree", "--tree", INPUTS / "cargo-vendor",
                     "--expected", PINS["SHA256_CARGO_VENDOR_CLOSURE_V1"]], check=True, stdout=subprocess.DEVNULL)
-    receipt = subprocess.run([*python, SCRIPTS / "online-pub-cache-output.py", "check-complete", "--online",
-                              PUB_CACHE.parent, "--uid", str(os.getuid()), "--gid", str(os.getgid())],
-                             check=True, stdout=subprocess.PIPE, text=True).stdout
-    if receipt != f"sha256={PUB_CACHE_SHA256}\n":
+    found = subprocess.run([*python, "-B", SCRIPTS / "pub-cache-digest.py", PUB_CACHE], check=True, stdout=subprocess.PIPE,
+                           text=True).stdout.strip()
+    if found != PUB_CACHE_SHA256:
         sys.exit(f"build: {PUB_CACHE} differs from its pin")
     mounts = ["--tmpfs", "/online"]
     for name in ("cargo-vendor", *files, *archives.values()):

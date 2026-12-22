@@ -235,7 +235,6 @@ readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
-readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
 readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
 readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
 readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
@@ -803,18 +802,6 @@ online_docker_run_cargo_semantic() {
         "$@"
 }
 
-# Pub resolution needs the pinned Flutter SDK and a complete cache in executable
-# scratch. Both the networked cache producer and the archive projection replay use
-# this one networkless, non-root, capability-free semantic authority.
-online_docker_run_pub_semantic() {
-    online_docker run --rm --pull=never --network=none --read-only \
-        --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
-        --cap-drop=ALL --security-opt=no-new-privileges \
-        --pids-limit=512 --memory=8g --memory-swap=8g --cpus=4 \
-        --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=5g \
-        "$@"
-}
-
 # Exact archive acquisition needs outbound HTTPS but no compiler-sized scratch,
 # executable temporary storage, or broad cache/source authority.
 online_docker_run_archive_acquisition() {
@@ -862,97 +849,6 @@ prepare_online_root() {
     fi
     [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_DIR")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
         || die "online cache root is not current-user-private mode 0700"
-}
-
-prepare_retired_online_input_root() {
-    [ -d "$ONLINE_STATE_ROOT" ] && [ ! -L "$ONLINE_STATE_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_STATE_ROOT")" \
-             = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "online cache state root is not acquisition-identity-owned mode 0700"
-    if [ -e "$RETIRED_ONLINE_INPUT_ROOT" ] || [ -L "$RETIRED_ONLINE_INPUT_ROOT" ]; then
-        [ -d "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ] \
-            || die "retired online-input root is not one real directory"
-    else
-        /usr/bin/install -d -m 0700 -- "$RETIRED_ONLINE_INPUT_ROOT"
-    fi
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$RETIRED_ONLINE_INPUT_ROOT")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "retired online-input root is not acquisition-identity-owned mode 0700"
-    [ "$(/usr/bin/stat -c '%d' -- "$RETIRED_ONLINE_INPUT_ROOT")" \
-       = "$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" ] \
-        || die "retired online-input root is not on the online filesystem"
-}
-
-retire_archived_online_input() {
-    [ "$#" -eq 2 ] || die "retired online-input cleanup requires PATH and LABEL"
-    local archive="$1" label="$2" archive_parent archive_id
-    archive_parent="$(/usr/bin/dirname -- "$archive")" \
-        || die "cannot derive $label archive parent"
-    [ "$archive_parent" = "$RETIRED_ONLINE_INPUT_ROOT" ] \
-        || die "$label archive is outside the retired online-input root"
-    [ -d "$archive" ] && [ ! -L "$archive" ] \
-        || die "$label archive is not one real directory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$archive")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "$label archive is not acquisition-identity-owned mode 0700"
-    archive_id="$(/usr/bin/stat -c '%d:%i' -- "$archive")" \
-        || die "cannot record $label archive identity"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$archive" --expected-identity "$archive_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore $label archive traversal before retirement"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$archive" --expected-identity "$archive_id" \
-        || die "cannot retire the exact $label archive"
-    [ ! -e "$archive" ] && [ ! -L "$archive" ] \
-        || die "$label archive survived exact retirement"
-}
-
-retire_empty_online_input_root() {
-    [ "$#" -eq 0 ] || die "retired online-input root cleanup takes no arguments"
-    [ -d "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ] \
-        || die "retired online-input root is not one real directory before cleanup"
-    local retired_root_id
-    retired_root_id="$(/usr/bin/stat -c '%d:%i' -- "$RETIRED_ONLINE_INPUT_ROOT")" \
-        || die "cannot record retired online-input root identity"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-empty-private-root "$RETIRED_ONLINE_INPUT_ROOT" \
-        --expected-identity "$retired_root_id" \
-        || die "cannot retire the empty online-input record root"
-    [ ! -e "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ] \
-        || die "empty retired online-input root survived cleanup"
-}
-
-retire_empty_online_input_root_if_present() {
-    [ "$#" -eq 0 ] || die "conditional retired online-input root cleanup takes no arguments"
-    if [ ! -e "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ]; then
-        return 0
-    fi
-    prepare_retired_online_input_root
-    retire_empty_online_input_root
-}
-
-reconcile_retired_online_input_archives() {
-    [ "$#" -eq 0 ] || die "retired online-input reconciliation takes no arguments"
-    if [ ! -e "$RETIRED_ONLINE_INPUT_ROOT" ] && [ ! -L "$RETIRED_ONLINE_INPUT_ROOT" ]; then
-        return 0
-    fi
-    prepare_retired_online_input_root
-    local archives=() archive archive_name
-    mapfile -d '' archives < <(
-        /usr/bin/find "$RETIRED_ONLINE_INPUT_ROOT" -mindepth 1 -maxdepth 1 -print0
-    ) || die "cannot enumerate retired online-input archives"
-    for archive in "${archives[@]}"; do
-        archive_name="${archive##*/}"
-        [[ "$archive_name" =~ ^(pub-cache|gradle-home)-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+-[0-9a-f]+$ ]] \
-            || die "retired online-input root contains an unknown entry: $archive_name"
-        retire_archived_online_input "$archive" "interrupted completed replacement"
-        log "Interrupted completed online-input replacement archive was exactly retired: $archive_name"
-    done
-    retire_empty_online_input_root
 }
 
 # The installed-systemd behavior gate needs a real PID-1/cgroup environment but
@@ -1840,9 +1736,7 @@ maintenance_discover_gradle_dependencies() {
     verify_sha256 "$sdk" "$SHA256_FLUTTER_LINUX"
     verify_sha256 "$ONLINE_DIR/rust-$RUST_VERSION.tar.xz" "$SHA256_RUST_1_75"
     verify_sha256 "$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz" "$SHA256_LLVM_15_0_6"
-    [ "$(pub_cache_output_tool check-complete --online "$ONLINE_DIR" \
-          --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")" = \
-      "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+    [ "$(pub_cache_digest "$ONLINE_DIR/pub-cache")" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
         || die "the Pub cache for Gradle discovery differs from its pin: $ONLINE_DIR/pub-cache"
     mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache \
         "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
@@ -2203,220 +2097,15 @@ stage_cargo_ndk() {
         make_cargo_tool "" "$ANDROID_BUILDER_IMAGE_ID" cargo-ndk "$CARGO_NDK_VERSION" ""
 }
 
-# ── The flutter pub cache (R-B7): hosted + git deps, staged to ./online/inputs/pub-cache ──
-# Pub receives the canonical cache path but only through one nested private output
-# mount. The exact pinned Flutter archive and committed source authority remain
-# read-only. Both the app and pinned flutter_tools lockfiles are enforced.
-pub_cache_output_tool() {
-    [ -n "${GRADLE_SOURCE_AUTHORITY:-}" ] \
-        || die "Pub-cache output authority requires the exact source snapshot"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/online-pub-cache-output.py" "$@"
-}
-
-pub_cache_provenance_args() {
-    printf '%s\0' \
-        --source-commit "$GRADLE_SOURCE_COMMIT" \
-        --source-tree "$GRADLE_SOURCE_TREE" \
-        --source-archive-sha256 "$GRADLE_SOURCE_ARCHIVE_SHA256" \
-        --flutter-version "$FLUTTER_VERSION" \
-        --flutter-archive-sha256 "$SHA256_FLUTTER_LINUX"
-}
-
-retire_pub_cache_output_staging() {
-    local staging="$1" staging_id="$2" disposition archive
-    disposition="$(
-        pub_cache_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-    )" || die "cannot reconcile private Pub-cache output staging"
-    log "Pub-cache output staging reconciliation: $disposition"
-    if [ "$disposition" = replaced ] || [ "$disposition" = replaced-staged ]; then
-        prepare_retired_online_input_root
-        archive="$(
-            pub_cache_output_tool archive-replaced \
-                --online "$ONLINE_DIR" --staging "$staging" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" || die "cannot archive the completed Pub-cache replacement record"
-        [ -d "$archive" ] && [ ! -L "$archive" ] \
-            || die "Pub-cache replacement-record archive is not one real directory"
-        [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-            || die "private Pub-cache staging survived archival"
-        retire_archived_online_input "$archive" "completed Pub-cache replacement"
-        retire_empty_online_input_root
-        log "Displaced Pub cache and its completed replacement record were exactly retired"
-        return 0
-    fi
-    case "$disposition" in
-        unpublished|published|unselected-while-occupied|replacement-prepared) ;;
-        *) die "private Pub-cache output staging has an unknown disposition" ;;
-    esac
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Pub-cache output staging traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Pub-cache output staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Pub-cache output staging survived retirement"
-    retire_empty_online_input_root_if_present
-}
-
-recover_pub_cache_output_staging() {
-    local stale=() staging staging_id
-    reconcile_retired_online_input_archives
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name '.rustdesk-pub-cache.*' -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Pub-cache output staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_pub_cache_output_staging "$staging" "$staging_id"
-    done
-}
-
-prepare_pub_cache_output_staging() {
-    PUB_CACHE_OUTPUT_STAGING="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-pub-cache.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Pub-cache output staging"
-    PUB_CACHE_OUTPUT_STAGING_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$PUB_CACHE_OUTPUT_STAGING"
-    )"
-    readonly PUB_CACHE_OUTPUT_STAGING PUB_CACHE_OUTPUT_STAGING_ID
-    if ! pub_cache_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        "${PUB_CACHE_PROVENANCE_ARGS[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$PUB_CACHE_OUTPUT_STAGING" \
-            --expected-identity "$PUB_CACHE_OUTPUT_STAGING_ID" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Pub-cache output preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$PUB_CACHE_OUTPUT_STAGING" \
-            --expected-identity "$PUB_CACHE_OUTPUT_STAGING_ID" \
-            || die "failed Pub-cache output preparation left non-retirable private staging"
-        die "cannot prepare private Pub-cache output staging"
-    fi
-    PUB_CACHE_OUTPUT_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$PUB_CACHE_OUTPUT_STAGING/output"
-    )"
-    readonly PUB_CACHE_OUTPUT_ID
-}
-
-restore_pub_cache_output_traversal() {
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$PUB_CACHE_OUTPUT_STAGING/output" \
-        --expected-identity "$PUB_CACHE_OUTPUT_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Pub-cache output traversal"
-}
-
-verify_pub_cache_resolution() {
-    local cache="$1" builder="$DEB_BUILDER_CONFIG_ID"
-    local -a pub_cache_mounts
-    [ -d "$cache" ] && [ ! -L "$cache" ] \
-        || die "Pub-cache semantic candidate is not one real directory"
-    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$cache" /online/pub-cache \
-        "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
-    online_docker_run_pub_semantic \
-        --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        "${pub_cache_mounts[@]}" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY,target=/authority,readonly,bind-recursive=disabled" \
-        --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --workdir /tmp \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-        umask 077
-        mkdir /tmp/toolchain /tmp/home /tmp/project
-        tar -C /tmp/toolchain --exclude=flutter/.pub-preload-cache -xf /inputs/flutter.tar.xz
-        cp -a /authority/flutter/. /tmp/project/
-        chmod -R u+rwX /tmp/project
-        export HOME=/tmp/home PUB_CACHE=/online/pub-cache CI=true
-        export PUB_HOSTED_URL=https://pub.dev
-        export FLUTTER_SUPPRESS_ANALYTICS=true
-        export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_OPTIONAL_LOCKS=0
-        export PATH=/tmp/toolchain/flutter/bin:/tmp/toolchain/flutter/bin/cache/dart-sdk/bin:/usr/bin:/bin
-        authority_lock="$(sha256sum /authority/flutter/pubspec.lock | awk "{print \$1}")"
-        tools_lock="$(sha256sum /tmp/toolchain/flutter/packages/flutter_tools/pubspec.lock | awk "{print \$1}")"
-        (cd /tmp/toolchain/flutter/packages/flutter_tools \
-            && dart pub get --offline --enforce-lockfile >/dev/null)
-        [ "$tools_lock" = "$(sha256sum /tmp/toolchain/flutter/packages/flutter_tools/pubspec.lock | awk "{print \$1}")" ]
-        /authority/scripts/finalize-flutter-tools-offline.sh \
-            /tmp/toolchain/flutter \
-            "$RUSTDESK_FLUTTER_VERSION" \
-            "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256"
-        (cd /tmp/project && dart pub get --offline --enforce-lockfile >/dev/null)
-        (cd /tmp/project && flutter pub get --offline --enforce-lockfile >/dev/null)
-        [ "$authority_lock" = "$(sha256sum /tmp/project/pubspec.lock | awk "{print \$1}")" ]
-
-        git_specs=(
-          "dynamic_layouts|24cb88413fa5181d949ddacbb30a65d5c459e7d9|.|https://github.com/rustdesk-org/dynamic_layouts.git"
-          "window_size|eb3964990cf19629c89ff8cb4a37640c7b3d5601|plugins/window_size|https://github.com/google/flutter-desktop-embedding.git"
-        )
-        [ "${#git_specs[@]}" -eq 2 ]
-        for spec in "${git_specs[@]}"; do
-            IFS="|" read -r package resolved package_path url <<<"$spec"
-            checkouts=(/online/pub-cache/git/*-"$resolved")
-            [ "${#checkouts[@]}" -eq 1 ] && [ -d "${checkouts[0]}" ]
-            checkout="${checkouts[0]}"
-            [ "$(cat "$checkout/.git/pub-packages")" = "$package_path" ]
-            [ "$(/usr/bin/git -c safe.directory="$checkout" -C "$checkout" rev-parse --verify "HEAD^{commit}")" = "$resolved" ]
-            [ -z "$(/usr/bin/git -c safe.directory="$checkout" -C "$checkout" status --porcelain=v1 --untracked-files=all)" ]
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" diff --no-ext-diff --quiet --
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" diff --cached --no-ext-diff --quiet --
-            remote="$(
-                /usr/bin/git -c safe.directory="$checkout" -C "$checkout" \
-                    config --path --get remote.origin.url
-            )"
-            case "$remote" in /online/pub-cache/git/cache/*) ;; *) exit 1 ;; esac
-            [ -d "$remote" ] && [ ! -L "$remote" ]
-            [ "$(
-                /usr/bin/git -c safe.directory="$remote" --git-dir="$remote" \
-                    config --get remote.origin.url
-            )" = "$url" ]
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" \
-                fsck --full --no-dangling --no-reflogs >/dev/null
-            /usr/bin/git -c safe.directory="$remote" --git-dir="$remote" \
-                fsck --full --no-dangling --no-reflogs >/dev/null
-            /usr/bin/git -c safe.directory="$remote" --git-dir="$remote" \
-                cat-file -e "${resolved}^{commit}"
-            tree_listing=/tmp/pub-cache-git-tree
-            /usr/bin/git -c safe.directory="$checkout" -C "$checkout" \
-                ls-tree -rz --full-tree -r HEAD >"$tree_listing"
-            bad_mode=""
-            while IFS= read -r -d "" entry; do
-                mode="${entry%% *}"
-                case "$mode" in 100644|100755|120000) ;; *) bad_mode="$mode"; break ;; esac
-            done <"$tree_listing"
-            rm -f -- "$tree_listing"
-            [ -z "$bad_mode" ]
-            [ -f "$checkout/$package_path/pubspec.yaml" ]
-            grep -qE "^name:[[:space:]]*$package\$" "$checkout/$package_path/pubspec.yaml"
-        done
-    '
-}
-
-produce_pub_cache_candidate() {
-    local output="$1" builder="$DEB_BUILDER_CONFIG_ID"
-    [ -d "$output" ] && [ ! -L "$output" ] \
-        || die "Pub-cache producer output is not one real directory"
+# The packages that flutter/pubspec.lock and the lock of Flutter's own tools name, as Pub stores them. What changes with time goes: Pub's
+# notes about answers of its server, and Git's records of when something was fetched.
+make_pub_cache() {
     online_docker_run \
         --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/online/pub-cache" \
-        --mount "type=bind,source=$GRADLE_SOURCE_BUILD/flutter,target=/project-source,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$1,target=/online/pub-cache" \
+        --mount "type=bind,source=$REPO_ROOT/flutter,target=/project-source,readonly,bind-recursive=disabled" \
         --workdir /tmp \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
+        "$DEB_BUILDER_IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
         umask 077
         mkdir /tmp/toolchain /tmp/home /tmp/project
         tar -C /tmp/toolchain --exclude=flutter/.pub-preload-cache -xf /inputs/flutter.tar.xz
@@ -2460,178 +2149,34 @@ produce_pub_cache_candidate() {
     '
 }
 
+pub_cache_digest() {
+    /usr/bin/python3 -B -I -S "$SCRIPT_DIR/pub-cache-digest.py" "$1"
+}
+
 stage_pub_cache() {
-    local builder="$DEB_BUILDER_CONFIG_ID"
-    local status=0 reproduction_status=0 source_status=0 input_status=0 output_status=0
-    local reproduction_output_status=0 semantic_status=0 reproduction_semantic_status=0
-    local pin_status=0 publication_status=0
-    local lock_fd receipt="" seal_receipt="" digest="" reproduction_receipt="" reproduction_digest=""
-    local reproduction="" current=0 replace_existing=0
+    local cache="$ONLINE_DIR/pub-cache" new="$ONLINE_DIR/.rustdesk-pub-cache" digest
+    if [ -e "$cache" ]; then
+        [ "$(pub_cache_digest "$cache")" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+            || die "$cache is not the pinned one, for example that of another Flutter version; move it out of ./online/inputs"
+        log "the Pub cache is there and equals its pin"
+        return 0
+    fi
     load_image deb-builder
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Pub-cache output serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Pub-cache output transaction already owns the online root"
-    prepare_gradle_source
     verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
-    recover_pub_cache_output_staging
-    mapfile -d '' PUB_CACHE_PROVENANCE_ARGS < <(pub_cache_provenance_args)
-    readonly PUB_CACHE_PROVENANCE_ARGS
-    if [ -e "$ONLINE_DIR/pub-cache" ] || [ -L "$ONLINE_DIR/pub-cache" ]; then
-        if receipt="$(
-            pub_cache_output_tool check-complete \
-                --online "$ONLINE_DIR" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" \
-           && [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-           && [ "${BASH_REMATCH[1]}" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
-           && verify_pub_cache_resolution "$ONLINE_DIR/pub-cache"
-        then
-            current=1
-        elif seal_receipt="$(
-            pub_cache_output_tool seal-exact-existing \
-                --online "$ONLINE_DIR" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                --expected-digest "$SHA256_PUB_CACHE_CLOSURE_V1"
-        )" \
-           && [[ "$seal_receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-           && [ "${BASH_REMATCH[1]}" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
-           && receipt="$(
-               pub_cache_output_tool check-complete \
-                   --online "$ONLINE_DIR" \
-                   --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-           )" \
-           && [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]] \
-           && [ "${BASH_REMATCH[1]}" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] \
-           && verify_pub_cache_resolution "$ONLINE_DIR/pub-cache"
-        then
-            current=1
-            log "Exact pinned Pub cache root finality was recovered without replacing its closure"
-        else
-            replace_existing=1
-            log "existing Pub cache is stale, unpinned, or semantically incomplete; preparing one verified replacement"
-        fi
+    if [ -e "$new" ]; then
+        # From a run that was interrupted.
+        /usr/bin/chmod -R u+rwX -- "$new"
+        /usr/bin/rm -rf -- "$new"
     fi
-    if [ "$current" -eq 0 ]; then
-        prepare_pub_cache_output_staging
-        log "staging both enforced Pub lock closures into one private output; ./online/inputs remains read-only"
-        produce_pub_cache_candidate "$PUB_CACHE_OUTPUT_STAGING/output" || status=$?
-        if [ "$status" -eq 0 ]; then
-            reproduction="$ONLINE_FETCH_TMP/pub-cache-reproduction"
-            [ ! -e "$reproduction" ] && [ ! -L "$reproduction" ] \
-                || die "private Pub-cache reproduction root already exists"
-            /usr/bin/install -d -m 0700 "$reproduction" \
-                || die "cannot create private Pub-cache reproduction root"
-            log "independently reproducing the cold Pub closure before publication"
-            produce_pub_cache_candidate "$reproduction" || reproduction_status=$?
-        fi
-    fi
-    (verify_gradle_source_unchanged) || source_status=$?
-    retire_gradle_source_build
-    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
-        || input_status=$?
-    if [ "$current" -eq 0 ]; then
-        restore_pub_cache_output_traversal
-        receipt="$(
-            pub_cache_output_tool verify \
-                --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${PUB_CACHE_PROVENANCE_ARGS[@]}"
-        )" || output_status=$?
-        if [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-            digest="${BASH_REMATCH[1]}"
-        else
-            output_status=1
-        fi
-        if [ "$status" -eq 0 ] && [ "$reproduction_status" -eq 0 ] \
-           && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-           && [ "$output_status" -eq 0 ]; then
-            reproduction_receipt="$(
-                pub_cache_output_tool verify-reproduction \
-                    --cache "$reproduction" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-            )" || reproduction_output_status=$?
-            if [[ "$reproduction_receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-                reproduction_digest="${BASH_REMATCH[1]}"
-            else
-                reproduction_output_status=1
-            fi
-            if [ "$reproduction_output_status" -eq 0 ] \
-               && [ "$reproduction_digest" != "$digest" ]; then
-                if ! pub_cache_output_tool compare-reproductions \
-                    --first-cache "$PUB_CACHE_OUTPUT_STAGING/output" \
-                    --second-cache "$reproduction" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-                then
-                    : # The bounded diagnostic is emitted by the trusted helper.
-                fi
-                log "independent Pub-cache reproductions differ: first=$digest second=$reproduction_digest"
-                reproduction_output_status=1
-            fi
-        fi
-        if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-           && [ "$input_status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-            verify_pub_cache_resolution "$PUB_CACHE_OUTPUT_STAGING/output" \
-                || semantic_status=$?
-        fi
-        if [ "$status" -eq 0 ] && [ "$reproduction_status" -eq 0 ] \
-           && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-           && [ "$output_status" -eq 0 ] && [ "$reproduction_output_status" -eq 0 ] \
-           && [ "$semantic_status" -eq 0 ]; then
-            verify_pub_cache_resolution "$reproduction" \
-                || reproduction_semantic_status=$?
-        fi
-        if [ "$status" -eq 0 ] && [ "$reproduction_status" -eq 0 ] \
-           && [ "$source_status" -eq 0 ] && [ "$input_status" -eq 0 ] \
-           && [ "$output_status" -eq 0 ] && [ "$reproduction_output_status" -eq 0 ] \
-           && [ "$semantic_status" -eq 0 ] && [ "$reproduction_semantic_status" -eq 0 ] \
-           && [ "$digest" != "$SHA256_PUB_CACHE_CLOSURE_V1" ]; then
-            log "reproduced Pub-cache closure differs from its committed pin: sha256=$digest"
-            pin_status=1
-        fi
-        if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-           && [ "$input_status" -eq 0 ] && [ "$output_status" -eq 0 ] \
-           && [ "$reproduction_status" -eq 0 ] \
-           && [ "$reproduction_output_status" -eq 0 ] \
-           && [ "$semantic_status" -eq 0 ] \
-           && [ "$reproduction_semantic_status" -eq 0 ] \
-           && [ "$pin_status" -eq 0 ]; then
-            if [ "$replace_existing" -eq 1 ]; then
-                prepare_retired_online_input_root
-                pub_cache_output_tool replace \
-                    --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-                    --retired-root "$RETIRED_ONLINE_INPUT_ROOT" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                    "${PUB_CACHE_PROVENANCE_ARGS[@]}" \
-                    --expected-digest "$digest" \
-                    || publication_status=$?
-            else
-                pub_cache_output_tool publish \
-                    --online "$ONLINE_DIR" --staging "$PUB_CACHE_OUTPUT_STAGING" \
-                    --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                    "${PUB_CACHE_PROVENANCE_ARGS[@]}" \
-                    --expected-digest "$digest" \
-                    || publication_status=$?
-            fi
-        fi
-        retire_pub_cache_output_staging \
-            "$PUB_CACHE_OUTPUT_STAGING" "$PUB_CACHE_OUTPUT_STAGING_ID"
-    fi
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Pub-cache output transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "networked Pub-cache source postcondition failed"
-    [ "$input_status" -eq 0 ] || die "networked Pub-cache Flutter-input postcondition failed"
-    [ "$output_status" -eq 0 ] || die "networked Pub-cache output postcondition failed"
-    [ "$status" -eq 0 ] || die "networked Pub-cache producer failed"
-    [ "$reproduction_status" -eq 0 ] || die "independent Pub-cache producer failed"
-    [ "$reproduction_output_status" -eq 0 ] || die "independent Pub-cache output differs"
-    [ "$semantic_status" -eq 0 ] || die "networkless Pub-cache semantic replay failed"
-    [ "$reproduction_semantic_status" -eq 0 ] \
-        || die "independent networkless Pub-cache semantic replay failed"
-    [ "$pin_status" -eq 0 ] || die "reproduced Pub-cache closure is not the committed closure"
-    [ "$publication_status" -eq 0 ] || die "networked Pub-cache output publication failed"
-    log "Pub cache is cold-reproduced, structurally closed, pin-bound, and both enforced lockfiles resolve offline"
+    /usr/bin/install -d -m 0700 -- "$new"
+    log "making the Pub cache"
+    make_pub_cache "$new"
+    /usr/bin/chmod -R u=rX,go= -- "$new"
+    digest="$(pub_cache_digest "$new")"
+    [ "$digest" = "$SHA256_PUB_CACHE_CLOSURE_V1" ] || die "the new Pub cache has the digest $digest and not the pinned one: $new"
+    /usr/bin/sync -f "$new"
+    /usr/bin/mv -T -- "$new" "$cache"
+    log "the Pub cache is made and equals its pin"
 }
 
 # ── vcpkg overlay distfiles (R-B12(a)) ─────────────────────────────────────────
@@ -3346,317 +2891,28 @@ stage_windows_engine() {
     acquire_file flutter-windows-engine.tar.gz "$SHA256_FLUTTER_WIN_ENGINE" make_windows_engine "$SIZE_FLUTTER_WIN_ENGINE"
 }
 
-# ── The Windows flutter_tools Pub cache (§12.2): exact hosted closure ───────────
-flutter_pub_cache_output_tool() {
-    [ -n "${GRADLE_SOURCE_AUTHORITY:-}" ] \
-        || die "Flutter Pub-cache output authority requires the exact source snapshot"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py" "$@"
+# The packages of Flutter's own tools for the Windows VM, which has no network: those that their lock names, out of the Pub cache.
+make_flutter_tools_archive() {
+    local list="$ONLINE_FETCH_TMP/flutter-tools-packages"
+    /usr/bin/python3 -I -c '
+import re, sys, tarfile
+archive = tarfile.open(sys.argv[1], "r|xz")
+lock = next(archive.extractfile(file).read().decode() for file in archive
+            if file.name == "flutter/packages/flutter_tools/pubspec.lock")
+for name, fields in re.findall(r"^  (\S+):\n((?:    .*\n)+)", lock, re.MULTILINE):
+    if "    source: hosted\n" in fields:
+        version = re.search(r"^    version: \"(.+)\"$", fields, re.MULTILINE)[1]
+        print(f"hosted/pub.dev/{name}-{version}", f"hosted-hashes/pub.dev/{name}-{version}.sha256", sep="\n")
+' "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" | LC_ALL=C /usr/bin/sort >"$list"
+    /usr/bin/tar --directory="$ONLINE_DIR/pub-cache" --create --format=gnu --sort=name --hard-dereference \
+        --mtime=@1700000000 --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w --files-from="$list" \
+        | /usr/bin/gzip -n -9 >"$1"
 }
 
-flutter_pub_cache_output_args() {
-    local source_digest="$1"
-    printf '%s\0' \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --flutter-version "$FLUTTER_VERSION" \
-        --builder "$ANDROID_BUILDER_CONFIG_ID" \
-        --source-digest "$source_digest" \
-        --flutter-source-sha256 "$SHA256_FLUTTER_LINUX" \
-        --flutter-tools-lock-sha256 "$SHA256_FLUTTER_TOOLS_LOCK" \
-        --sha256 "$SHA256_FLUTTER_PUB_CACHE" \
-        --size "$SIZE_FLUTTER_PUB_CACHE"
-}
-
-verify_flutter_pub_cache_source() {
-    local phase="$1" receipt
-    receipt="$(
-        pub_cache_output_tool check-complete \
-            --online "$ONLINE_DIR" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-    )" || die "$phase: Pub-cache source projection is incomplete or unsafe"
-    if [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-        printf '%s\n' "${BASH_REMATCH[1]}"
-    else
-        die "$phase: Pub-cache source validator returned a malformed receipt"
-    fi
-}
-
-verify_flutter_pub_cache_flutter_source() {
-    local phase="$1" source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    [ -f "$source" ] && [ ! -L "$source" ] \
-        || die "$phase: Flutter source archive is not one real file"
-    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_LINUX" ] \
-        || die "$phase: Flutter source archive length changed"
-    verify_sha256 "$source" "$SHA256_FLUTTER_LINUX"
-}
-
-retire_flutter_pub_cache_staging() {
-    local staging="$1" staging_id="$2" source_digest="$3" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(flutter_pub_cache_output_args "$source_digest")
-    disposition="$(
-        flutter_pub_cache_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Flutter Pub-cache staging"
-    log "Flutter Pub-cache staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Flutter Pub-cache staging traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Flutter Pub-cache staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Flutter Pub-cache staging survived retirement"
-}
-
-recover_flutter_pub_cache_staging() {
-    local source_digest="$1"
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-flutter-pub-cache.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Flutter Pub-cache staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_flutter_pub_cache_staging \
-            "$staging" "$staging_id" "$source_digest"
-    done
-}
-
-verify_flutter_pub_cache_archive_resolution() {
-    local archive="$1" builder="$ANDROID_BUILDER_CONFIG_ID"
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    [ -f "$archive" ] && [ ! -L "$archive" ] \
-        || die "Flutter Pub-cache semantic input is not one real file"
-    online_docker_run_pub_semantic \
-        --mount "type=bind,source=$source,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$archive,target=/inputs/pub-cache.tar.gz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py,target=/authority/online-flutter-pub-cache-output.py,readonly,bind-recursive=disabled" \
-        --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SHA256=$SHA256_FLUTTER_PUB_CACHE" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SIZE=$SIZE_FLUTTER_PUB_CACHE" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-        umask 077
-        /usr/bin/mkdir /tmp/toolchain /tmp/pub-cache /tmp/home
-        /usr/bin/cp /inputs/pub-cache.tar.gz /tmp/pub-cache.tar.gz
-        /usr/bin/chmod 0400 /tmp/pub-cache.tar.gz
-        /usr/bin/python3 -I -S \
-            /authority/online-flutter-pub-cache-output.py verify-archive \
-            --archive /tmp/pub-cache.tar.gz \
-            --uid "'"$ONLINE_FETCH_UID"'" --gid "'"$ONLINE_FETCH_GID"'" \
-            --sha256 "$RUSTDESK_FLUTTER_PUB_CACHE_SHA256" \
-            --size "$RUSTDESK_FLUTTER_PUB_CACHE_SIZE"
-        /usr/bin/tar -C /tmp/toolchain --extract --file=/inputs/flutter.tar.xz \
-            --no-same-owner --no-same-permissions
-        /usr/bin/tar -C /tmp/pub-cache --extract --file=/tmp/pub-cache.tar.gz \
-            --no-same-owner --no-same-permissions
-        export HOME=/tmp/home
-        export PUB_CACHE=/tmp/pub-cache
-        export PUB_HOSTED_URL=https://pub.dev
-        export CI=true
-        export FLUTTER_SUPPRESS_ANALYTICS=true
-        export GIT_CONFIG_NOSYSTEM=1
-        export GIT_CONFIG_GLOBAL=/dev/null
-        export GIT_ATTR_NOSYSTEM=1
-        export GIT_NO_REPLACE_OBJECTS=1
-        export GIT_OPTIONAL_LOCKS=0
-        export PATH=/tmp/toolchain/flutter/bin:/tmp/toolchain/flutter/bin/cache/dart-sdk/bin:/usr/bin:/bin
-        tools=/tmp/toolchain/flutter/packages/flutter_tools
-        before="$(
-            /usr/bin/sha256sum "$tools/pubspec.lock" \
-                | /usr/bin/cut -d" " -f1
-        )"
-        [ "$before" = "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        (
-            cd "$tools"
-            dart pub get --offline --enforce-lockfile >/dev/null
-        )
-        after="$(
-            /usr/bin/sha256sum "$tools/pubspec.lock" \
-                | /usr/bin/cut -d" " -f1
-        )"
-        [ "$after" = "$before" ]
-    '
-}
-
-# Flutter's Windows SDK bundles only flutter_tools runtime dependencies. The
-# exact hosted + hosted-hashes projection supplies its locked development closure
-# to the networkless Windows provision. Packaging is itself offline: the complete
-# source cache is read-only, one pre-created private inode is the only writable
-# host mount, and an independent process validates the complete logical archive
-# and resolves the pinned flutter_tools lock before no-clobber publication.
 stage_flutter_pub_cache() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 source_status=0 input_status=0 output_status=0
-    local semantic_status=0 publication_status=0 lock_fd staging staging_id
-    local source_digest after_digest
-    local destination="$ONLINE_DIR/flutter-pub-cache.tar.gz"
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    local output_args=()
-    load_image android-builder
-    prepare_gradle_source
-    retire_gradle_source_build
-    [ -f "$FLUTTER_PUB_CACHE_OUTPUT_HELPER" ] \
-        && [ ! -L "$FLUTTER_PUB_CACHE_OUTPUT_HELPER" ] \
-        || die "Flutter Pub-cache output helper is not one real source file"
-    [ -f "$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py" ] \
-        && [ ! -L "$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py" ] \
-        || die "exact source authority lacks the Flutter Pub-cache output helper"
-    verify_flutter_pub_cache_flutter_source \
-        "before Flutter Pub-cache transaction"
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Flutter Pub-cache serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another online-output transaction already owns the online root"
-    source_digest="$(
-        verify_flutter_pub_cache_source \
-            "before Flutter Pub-cache transaction"
-    )"
-    mapfile -d '' output_args < <(flutter_pub_cache_output_args "$source_digest")
-    recover_flutter_pub_cache_staging "$source_digest"
-    if [ -e "$destination" ] || [ -L "$destination" ]; then
-        flutter_pub_cache_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Flutter Pub-cache archive is incomplete or unsafe"
-        verify_flutter_pub_cache_archive_resolution "$destination" \
-            || die "existing Flutter Pub-cache archive fails offline flutter_tools resolution"
-        after_digest="$(
-            verify_flutter_pub_cache_source \
-                "after occupied Flutter Pub-cache validation"
-        )"
-        [ "$after_digest" = "$source_digest" ] \
-            || die "Pub-cache source changed during occupied-output validation"
-        verify_flutter_pub_cache_flutter_source \
-            "after occupied Flutter Pub-cache validation"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Flutter Pub-cache transaction lock"
-        exec {lock_fd}<&-
-        log "Windows flutter_tools Pub cache already staged and exactly validated"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d \
-            "$ONLINE_DIR/.rustdesk-flutter-pub-cache.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Flutter Pub-cache staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! flutter_pub_cache_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Flutter Pub-cache preparation left non-restorable staging"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Flutter Pub-cache preparation left non-retirable staging"
-        die "cannot prepare private Flutter Pub-cache staging"
-    fi
-    log "packaging the exact flutter_tools Pub cache into one private output"
-    online_docker_run_offline \
-        --mount "type=bind,source=$ONLINE_DIR/pub-cache,target=/inputs/pub-cache,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$source,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/online-flutter-pub-cache-output.py,target=/authority/online-flutter-pub-cache-output.py,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$staging/output,target=/outputs/pub-cache.tar.gz" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SHA256=$SHA256_FLUTTER_PUB_CACHE" \
-        --env "RUSTDESK_FLUTTER_PUB_CACHE_SIZE=$SIZE_FLUTTER_PUB_CACHE" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-        export LC_ALL=C
-        lock=/tmp/flutter-tools.pubspec.lock
-        /usr/bin/tar -xOf /inputs/flutter.tar.xz \
-            flutter/packages/flutter_tools/pubspec.lock >"$lock"
-        [ "$(/usr/bin/sha256sum "$lock" | /usr/bin/cut -d" " -f1)" \
-            = "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ]
-        cd /inputs/pub-cache
-        /usr/bin/python3 -I -S \
-            /authority/online-flutter-pub-cache-output.py \
-            write-projection-manifest \
-            --cache /inputs/pub-cache --lockfile "$lock" \
-            --lock-sha256 "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" \
-            | /usr/bin/tar --null --verbatim-files-from --no-recursion \
-            --hard-dereference --sort=name --mtime=@1700000000 \
-            --owner=0 --group=0 --numeric-owner \
-            --mode="u+rwX,go+rX,go-w" \
-            --files-from=- -cf - \
-            | /usr/bin/python3 -I -S \
-                /authority/online-flutter-pub-cache-output.py normalize-tar \
-            | /usr/bin/gzip -n -9 \
-            | /usr/bin/python3 -I -S \
-                /authority/online-flutter-pub-cache-output.py write-bounded \
-                --output /outputs/pub-cache.tar.gz \
-                --uid "'"$ONLINE_FETCH_UID"'" --gid "'"$ONLINE_FETCH_GID"'" \
-                --sha256 "$RUSTDESK_FLUTTER_PUB_CACHE_SHA256" \
-                --size "$RUSTDESK_FLUTTER_PUB_CACHE_SIZE"
-    ' || status=$?
-    if after_digest="$(
-        verify_flutter_pub_cache_source \
-            "after Flutter Pub-cache producer"
-    )"; then
-        [ "$after_digest" = "$source_digest" ] || source_status=1
-    else
-        source_status=1
-    fi
-    verify_flutter_pub_cache_flutter_source \
-        "after Flutter Pub-cache producer" \
-        || input_status=$?
-    flutter_pub_cache_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$input_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ]; then
-        verify_flutter_pub_cache_archive_resolution "$staging/output" \
-            || semantic_status=$?
-    else
-        semantic_status=1
-    fi
-    if after_digest="$(
-        verify_flutter_pub_cache_source \
-            "after Flutter Pub-cache semantic validation"
-    )"; then
-        [ "$after_digest" = "$source_digest" ] || source_status=1
-    else
-        source_status=1
-    fi
-    verify_flutter_pub_cache_flutter_source \
-        "after Flutter Pub-cache semantic validation" \
-        || input_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$input_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ] \
-       && [ "$semantic_status" -eq 0 ]; then
-        flutter_pub_cache_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_flutter_pub_cache_staging \
-        "$staging" "$staging_id" "$source_digest"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Flutter Pub-cache transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "Flutter Pub-cache source postcondition failed"
-    [ "$input_status" -eq 0 ] || die "Flutter source postcondition failed"
-    [ "$output_status" -eq 0 ] || die "Flutter Pub-cache output postcondition failed"
-    [ "$status" -eq 0 ] || die "Flutter Pub-cache packager failed"
-    [ "$semantic_status" -eq 0 ] || die "Flutter Pub-cache semantic replay failed"
-    [ "$publication_status" -eq 0 ] || die "Flutter Pub-cache publication failed"
-    log "Windows flutter_tools Pub cache exactly validated and checked-published"
+    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
+    stage_pub_cache
+    acquire_file flutter-pub-cache.tar.gz "$SHA256_FLUTTER_PUB_CACHE" make_flutter_tools_archive "$SIZE_FLUTTER_PUB_CACHE"
 }
 
 # ── The exact signed WiX v4.0.5 NuGet source (§12.2 milestone-2, the .msi) ──────

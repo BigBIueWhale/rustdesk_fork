@@ -252,12 +252,6 @@ case "$#:${1:-}" in
             ANDROID_RUNTIME_EXTENSION=${14}
         fi
         ;;
-    1:--dart-audit)
-        MODE=dart-audit
-        ;;
-    1:--rust-audit)
-        MODE=rust-audit
-        ;;
     11:--linux-flutter-app-replay|12:--linux-flutter-app-replay)
         if [ "$#" -eq 12 ]; then
             case "${12}" in
@@ -459,8 +453,6 @@ readonly DEB_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/deb-builder.docker.tar
 readonly ANDROID_BUILDER_ARCHIVE="$ONLINE_INPUTS/build-images/android-builder.docker.tar.gz"
 readonly DEV_CHECK_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/devcheck.docker.tar.gz"
 readonly PA_RUNTIME_CANDIDATE="$PROJECT_STORAGE/online/candidates/pa-runtime/pa-runtime-candidate.tar.gz"
-readonly DART_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/dart-audit.docker.tar.gz"
-readonly RUST_AUDIT_IMAGE_ARCHIVE="$ONLINE_INPUTS/verifier-images/rust-audit.docker.tar.gz"
 SEALED_INPUT_ROOT=$ONLINE_INPUTS
 if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ]; then
     SEALED_INPUT_ROOT=$PROJECT_STORAGE/online
@@ -593,14 +585,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         readonly OVERLAY_SIZE=48G
         readonly VM_MEMORY=14336
     fi
-elif [ "$MODE" = dart-audit ]; then
-    readonly VM_TIMEOUT_SECONDS=300
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
-elif [ "$MODE" = rust-audit ]; then
-    readonly VM_TIMEOUT_SECONDS=600
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=4096
 else
     readonly VM_TIMEOUT_SECONDS=150
     readonly OVERLAY_SIZE=6G
@@ -2244,47 +2228,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
              "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Flutter-peer Cargo vendor root metadata differs'
-elif [ "$MODE" = rust-audit ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Rust-audit input root metadata differs'
-    for input in \
-        "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG" \
-        "$RUST_AUDIT_IMAGE_ARCHIVE:$SIZE_RUST_AUDIT_IMAGE_ARCHIVE:$SHA256_RUST_AUDIT_IMAGE_ARCHIVE" \
-        "$VIRTIOFSD_PACKAGE:$SIZE_VERIFIER_VM_VIRTIOFSD_PACKAGE:$SHA256_VERIFIER_VM_VIRTIOFSD_PACKAGE"; do
-        path=${input%%:*}
-        remainder=${input#*:}
-        size=${remainder%%:*}
-        digest=${remainder#*:}
-        [ -f "$path" ] && [ ! -L "$path" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$path")" = \
-                 "$HOST_UID:$HOST_GID:400:1:$size" ] \
-            || fail "sealed Rust-audit input metadata differs: $path"
-        verify_sha256 "$path" "$digest"
-    done
-    verify_sha512 "$VIRTIOFSD_PACKAGE" "$SHA512_VERIFIER_VM_VIRTIOFSD_PACKAGE"
-    [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Package)" = virtiofsd ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Version)" = \
-             "$VERIFIER_VM_VIRTIOFSD_PACKAGE_VERSION" ] \
-        && [ "$(/usr/bin/dpkg-deb --field "$VIRTIOFSD_PACKAGE" Architecture)" = amd64 ] \
-        || fail 'authenticated virtiofsd package identity differs'
-    [ -d "$CARGO_VENDOR_ROOT" ] && [ ! -L "$CARGO_VENDOR_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
-             "$HOST_UID:$HOST_GID:500" ] \
-        || fail 'sealed Cargo vendor root metadata differs'
-elif [ "$MODE" = dart-audit ]; then
-    [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/readlink -f -- "$ONLINE_INPUTS")" = "$ONLINE_INPUTS" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
-             "$HOST_UID:$HOST_GID:700" ] \
-        || fail 'sealed Dart-audit input root metadata differs'
-    [ -f "$DART_AUDIT_IMAGE_ARCHIVE" ] && [ ! -L "$DART_AUDIT_IMAGE_ARCHIVE" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$DART_AUDIT_IMAGE_ARCHIVE")" = \
-             "$HOST_UID:$HOST_GID:400:1:$SIZE_DART_AUDIT_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Dart-audit image archive metadata differs'
-    verify_sha256 "$DART_AUDIT_IMAGE_ARCHIVE" "$SHA256_DART_AUDIT_IMAGE_ARCHIVE"
 fi
 /usr/bin/python3 -I -S - "$BASE" <<'PY'
 import json
@@ -2479,47 +2422,7 @@ PY
     [[ "$FLUTTER_APP_BUILD_CONTEXT" != *"'"* ]] && [[ "$FLUTTER_APP_BUILD_CONTEXT" != *$'\n'* ]] \
         || fail 'Linux Flutter app build context is not one shell-inert argument'
 fi
-DART_SOURCE_COMMIT=
-DART_SOURCE_TREE=
-DART_SOURCE_ARCHIVE_SHA256=
-if [ "$MODE" = dart-audit ]; then
-    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-        || fail 'focused Dart audit requires the one checked-out master authority'
-    DART_SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
-        || fail 'cannot resolve focused Dart-audit source commit'
-    DART_SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
-        || fail 'cannot resolve focused Dart-audit source tree'
-    [ "$DART_SOURCE_COMMIT" = \
-      "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-        && [ "$DART_SOURCE_COMMIT" = \
-             "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/remotes/origin/master)" ] \
-        || fail 'focused Dart-audit source differs from pushed master'
-    [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-        || fail 'focused Dart audit requires a clean source tree'
-    [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
-        || fail 'Git replacement refs are forbidden'
-fi
 
-RUST_AUDIT_SOURCE_COMMIT=
-RUST_AUDIT_SOURCE_TREE=
-RUST_AUDIT_SOURCE_ARCHIVE_SHA256=
-if [ "$MODE" = rust-audit ]; then
-    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-        || fail 'focused Rust audit requires the one checked-out master authority'
-    RUST_AUDIT_SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
-        || fail 'cannot resolve focused Rust-audit source commit'
-    RUST_AUDIT_SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
-        || fail 'cannot resolve focused Rust-audit source tree'
-    [ "$RUST_AUDIT_SOURCE_COMMIT" = \
-      "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-        && [ "$RUST_AUDIT_SOURCE_COMMIT" = \
-             "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/remotes/origin/master)" ] \
-        || fail 'focused Rust-audit source differs from pushed master'
-    [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-        || fail 'focused Rust audit requires a clean source tree'
-    [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
-        || fail 'Git replacement refs are forbidden'
-fi
 
 if [ "$MODE" = flutter-peer-presentation ]; then
     for required_directory in \
@@ -2739,8 +2642,6 @@ readonly RUST_TEST_SOURCE_ARCHIVE=$VM_TRANSIENT/source.tar
 readonly ANDROID_OWNER_SOURCE_ARCHIVE=$VM_TRANSIENT/android-owner-source.tar
 readonly ANDROID_EMULATOR_SOURCE_ARCHIVE=$VM_TRANSIENT/android-emulator-source.tar
 readonly FLUTTER_PEER_SOURCE_ARCHIVE=$VM_TRANSIENT/flutter-peer-source.tar
-readonly DART_SOURCE_ARCHIVE=$VM_TRANSIENT/dart-source.tar
-readonly RUST_AUDIT_SOURCE_ARCHIVE=$VM_TRANSIENT/rust-audit-source.tar
 readonly VIRTIOFS_SOCKET=$RUN/vfs-input.sock
 readonly VIRTIOFSD_LOG=$RUN/virtiofsd-input.log
 readonly FLUTTER_FAILURE_ROOT=$RUN/flutter-peer-failure
@@ -2915,38 +2816,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         || fail 'extracted virtiofsd binary is absent or ambiguous'
     /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
     verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
-elif [ "$MODE" = dart-audit ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$DART_SOURCE_COMMIT" \
-        >"$DART_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact focused Dart-audit source archive'
-    /usr/bin/chmod 0400 "$DART_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$DART_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'focused Dart-audit source archive metadata differs'
-    DART_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$DART_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-elif [ "$MODE" = rust-audit ]; then
-    vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "$RUST_AUDIT_SOURCE_COMMIT" \
-        >"$RUST_AUDIT_SOURCE_ARCHIVE" \
-        || fail 'cannot create the exact focused Rust-audit source archive'
-    /usr/bin/chmod 0400 "$RUST_AUDIT_SOURCE_ARCHIVE"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$RUST_AUDIT_SOURCE_ARCHIVE")" = \
-      "$HOST_UID:$HOST_GID:400:1" ] \
-        || fail 'focused Rust-audit source archive metadata differs'
-    RUST_AUDIT_SOURCE_ARCHIVE_SHA256="$(
-        /usr/bin/sha256sum "$RUST_AUDIT_SOURCE_ARCHIVE" | /usr/bin/awk '{ print $1 }'
-    )"
-    /usr/bin/install -d -m 0700 -- "$RUN/virtiofsd-package"
-    /usr/bin/dpkg-deb --extract "$VIRTIOFSD_PACKAGE" "$RUN/virtiofsd-package" \
-        || fail 'cannot extract the authenticated virtiofsd package privately'
-    VIRTIOFSD_BINARY="$RUN/virtiofsd-package/usr/libexec/virtiofsd"
-    [ -f "$VIRTIOFSD_BINARY" ] && [ ! -L "$VIRTIOFSD_BINARY" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%h:%s' -- "$VIRTIOFSD_BINARY")" = \
-             "$HOST_UID:$HOST_GID:1:$SIZE_VERIFIER_VM_VIRTIOFSD_BINARY" ] \
-        || fail 'extracted virtiofsd binary is absent or ambiguous'
-    /usr/bin/chmod 0500 "$VIRTIOFSD_BINARY"
-    verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
 fi
 
 # The guest reads the files of the commit. They go into its medium straight from here, because the workspace may hold
@@ -3088,18 +2957,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
             "polkit-runtime-candidate.tar.gz=$PROJECT_STORAGE/online/candidates/polkit-runtime/polkit-runtime-candidate.tar.gz"
         )
     fi
-elif [ "$MODE" = dart-audit ]; then
-    payload_identity=(-uid 4000 -gid 4000)
-    lifecycle_payload_grafts=(
-        "source.tar=$DART_SOURCE_ARCHIVE"
-        "dart-audit.docker.tar.gz=$DART_AUDIT_IMAGE_ARCHIVE"
-    )
-elif [ "$MODE" = rust-audit ]; then
-    payload_identity=(-uid 1000 -gid 1000)
-    lifecycle_payload_grafts=(
-        "source.tar=$RUST_AUDIT_SOURCE_ARCHIVE"
-        "rust-audit.docker.tar.gz=$RUST_AUDIT_IMAGE_ARCHIVE"
-    )
 fi
 if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
     media_commit=$FOCUSED_TEST_COMMIT
@@ -3383,10 +3240,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
             8) guest_invocation+=' --input-congestion-soak' ;;
         esac
     fi
-elif [ "$MODE" = dart-audit ]; then
-    guest_invocation+=" --dart-audit /mnt/rustdesk-verifier-inputs/source.tar $DART_SOURCE_COMMIT $DART_SOURCE_TREE $DART_SOURCE_ARCHIVE_SHA256 /mnt/rustdesk-verifier-inputs/dart-audit.docker.tar.gz"
-elif [ "$MODE" = rust-audit ]; then
-    guest_invocation+=" --rust-audit /mnt/rustdesk-verifier-inputs/source.tar $RUST_AUDIT_SOURCE_COMMIT $RUST_AUDIT_SOURCE_TREE $RUST_AUDIT_SOURCE_ARCHIVE_SHA256 /mnt/rustdesk-verifier-inputs/rust-audit.docker.tar.gz"
 fi
 guest_report=VERIFIER_VM_CLOUD_INIT
 guest_output=') 2>&1 | /usr/bin/python3 -I -S /mnt/rustdesk-verifier-inputs/repo/scripts/bounded-unix-stream-capture.py --guest-output'
@@ -3480,7 +3333,7 @@ if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engin
     /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
     report_listener_delta during "$NEW_DURING"
 fi
-if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ] || [ "$MODE" = rust-audit ]; then
+if [ "$MODE" = rust-tests ] || [ "$MODE" = android-owner-tests ] || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] || [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-runtime ] || [ "$MODE" = flutter-peer-presentation ]; then
     start_virtiofsd sealed-input "$SEALED_INPUT_ROOT" \
         "$(/usr/bin/stat -c '%d:%i' -- "$SEALED_INPUT_ROOT")" \
         "$VIRTIOFS_SOCKET" "$VIRTIOFSD_LOG"

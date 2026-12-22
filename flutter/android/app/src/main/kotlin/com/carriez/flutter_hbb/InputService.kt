@@ -166,6 +166,10 @@ class InputService : AccessibilityService() {
         }
     }
 
+    /**
+     * An event that does not fit is dropped, for example a click while another viewer drags something
+     * or the rest of a drag whose start was not delivered. False ends the session.
+     */
     @Synchronized
     internal fun onMouseInput(
         owner: ControlledInputOwner,
@@ -174,7 +178,7 @@ class InputService : AccessibilityService() {
         _y: Int,
     ): Boolean {
         if (destroyed || owner !in activeInputOwners) {
-            return false
+            return true
         }
         val activePointerOwner = pointerOwner
         if (activePointerOwner != null) {
@@ -182,7 +186,7 @@ class InputService : AccessibilityService() {
                 pointerSequence != PointerSequence.MOUSE ||
                 (mask != 0 && mask != LEFT_MOVE && mask != LEFT_UP)
             ) {
-                return false
+                return true
             }
         }
         // Rust sends the position of the peer's pointer with every event, also with a button.
@@ -199,7 +203,7 @@ class InputService : AccessibilityService() {
         // left button down, was up
         if (mask == LEFT_DOWN) {
             if (leftIsDown || pointerOwner != null) {
-                return false
+                return true
             }
             pointerOwner = owner
             pointerSequence = PointerSequence.MOUSE
@@ -219,7 +223,7 @@ class InputService : AccessibilityService() {
         // left down, was down
         if (leftIsDown) {
             if (pointerOwner != owner) {
-                return false
+                return true
             }
             continueGesture(mouseX, mouseY)
         }
@@ -250,7 +254,7 @@ class InputService : AccessibilityService() {
         // long WHEEL_BUTTON_DOWN -> GLOBAL_ACTION_RECENTS
         if (mask == WHEEL_BUTTON_DOWN) {
             if (pendingRecentAction != null) {
-                return false
+                return true
             }
             return scheduleRecentAction(owner)
         }
@@ -260,7 +264,7 @@ class InputService : AccessibilityService() {
             val pending = pendingRecentAction
             if (pending != null) {
                 if (pending.owner != owner) {
-                    return false
+                    return true
                 }
                 cancelRecentAction(owner)
                 performGlobalAction(GLOBAL_ACTION_HOME)
@@ -304,6 +308,7 @@ class InputService : AccessibilityService() {
         return true
     }
 
+    /** Drops what does not fit, as [onMouseInput] does. */
     @Synchronized
     internal fun onTouchInput(
         owner: ControlledInputOwner,
@@ -312,19 +317,19 @@ class InputService : AccessibilityService() {
         _y: Int,
     ): Boolean {
         if (destroyed || owner !in activeInputOwners) {
-            return false
+            return true
         }
         when (mask) {
             TOUCH_PAN_UPDATE -> {
                 if (pointerOwner != owner || pointerSequence != PointerSequence.TOUCH) {
-                    return false
+                    return true
                 }
                 movePointerTo(mouseX - _x * SCREEN_INFO.scale, mouseY - _y * SCREEN_INFO.scale)
                 continueGesture(mouseX, mouseY)
             }
             TOUCH_PAN_START -> {
                 if (pointerOwner != null) {
-                    return false
+                    return true
                 }
                 pointerOwner = owner
                 pointerSequence = PointerSequence.TOUCH
@@ -333,7 +338,7 @@ class InputService : AccessibilityService() {
             }
             TOUCH_PAN_END -> {
                 if (pointerOwner != owner || pointerSequence != PointerSequence.TOUCH) {
-                    return false
+                    return true
                 }
                 endGesture(mouseX, mouseY)
                 pointerOwner = null
@@ -1013,6 +1018,7 @@ class InputService : AccessibilityService() {
         // Size here doesn't matter, we won't show this view.
         fakeEditTextForTextStateCalculation?.layoutParams = LayoutParams(100, 100)
         fakeEditTextForTextStateCalculation?.onPreDraw()
+        MainService.inputControlStarted()
         Log.d(logTag, "onServiceConnected!")
     }
 
@@ -1040,6 +1046,7 @@ class InputService : AccessibilityService() {
         if (ctx === this) {
             ctx = null
         }
+        MainService.inputControlEnded()
         super.onDestroy()
     }
 

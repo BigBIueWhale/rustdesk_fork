@@ -2066,7 +2066,7 @@ pub const DIRECT_PORT: i32 = 21118;
 #[inline]
 pub fn is_service_ipc_postfix(postfix: &str) -> bool {
     matches!(postfix, "_service" | "_service_password")
-        || cfg!(any(target_os = "linux", target_os = "macos")) && postfix == "_service_credential"
+        || cfg!(target_os = "macos") && postfix == "_service_credential"
 }
 
 // Keep Linux/macOS IPC parent directory rules in one place to avoid drift between
@@ -5733,6 +5733,9 @@ fn normalize_custom_fps(value: &str) -> String {
     }
 }
 
+/// Orders what the windows of this process store about a peer.
+static PEER_STORE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 impl PeerConfig {
     /// The settings of a host in the form that a session uses. A new host has the user's defaults.
     pub fn load(id: &str) -> Result<PeerConfig, HostSettingsError> {
@@ -5844,7 +5847,19 @@ impl PeerConfig {
         }
     }
 
+    /// Stores the settings of a peer, but not its interrupted transfers: another window to the same computer
+    /// can have saved them since this copy was read. Only `set_transfer` changes them.
     pub fn store(&self, id: &str) -> crate::ResultType<()> {
+        let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut config = self.clone();
+        let saved = Self::load_path_with_status(Self::path(id));
+        if matches!(saved.status, ConfigLoadStatus::Loaded) {
+            config.transfer = saved.into_value().transfer;
+        }
+        config.store_all(id)
+    }
+
+    fn store_all(&self, id: &str) -> crate::ResultType<()> {
         let _lock = CONFIG.read().unwrap();
         Self::store_path(&Self::path(id), self, Some(id))
     }
@@ -5932,12 +5947,18 @@ impl PeerConfig {
     }
 
     pub fn set_transfer(id: &str, transfer: &TransferSerde) -> crate::ResultType<()> {
+        Self::change_transfer(id, |saved| *saved = transfer.clone()).map(|_| ())
+    }
+
+    /// Another window can save the list at the same time, so this reads and writes it in one step.
+    pub fn change_transfer(id: &str, change: impl FnOnce(&mut TransferSerde)) -> crate::ResultType<TransferSerde> {
+        let _order = PEER_STORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut config = Self::load_for_write(id)?;
-        if config.transfer == *transfer {
-            return Ok(());
-        }
-        config.transfer = transfer.clone();
-        config.store(id)
+        let before = config.transfer.clone();
+        change(&mut config.transfer);
+        let after = config.transfer.clone();
+        if after != before { config.store_all(id)?; }
+        Ok(after)
     }
 
     pub fn add_port_forward(
@@ -8946,7 +8967,9 @@ unrelated = "preserved"
         const ROOT_UID: u32 = 0;
         const USER_UID: u32 = 1000;
 
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        let service_postfixes = ["_service", "_service_password"];
+        #[cfg(target_os = "macos")]
         let service_postfixes = ["_service", "_service_password", "_service_credential"];
 
         for postfix in service_postfixes {

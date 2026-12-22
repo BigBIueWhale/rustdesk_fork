@@ -16,7 +16,7 @@ becomes a sentence under "works" or disappears.
 ## Current verdict
 
 No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. The Android app builds and works as a viewer in an emulator. For Windows there is no finished current program
+computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
 yet, and nobody has tried a current one on macOS or iOS.
 
 | System | Being controlled | As viewer | What exists |
@@ -24,7 +24,7 @@ yet, and nobody has tried a current one on macOS or iOS.
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
-| Android, arm64 | compiled | used in an emulator (x86_64) | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
+| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
@@ -43,13 +43,15 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
   skipping
 - the network lost and back, the remote computer restarted, logged out, its login screen, and logging in over the
   connection
-- the terminal with `sudo`, IPv6 tools, and an update of RustDesk inside of it with `apt`
+- the terminal with `sudo`, IPv6 tools, an update of RustDesk inside of it with `apt`, a program that prints without end and
+  Ctrl+C, fast typing, and Korean with its input method
+- a folder of 20,000 files opened over 800 kbit/s, a home folder with odd names sent to an SMB drive and to a FAT stick
+- a photo of 42 MB pasted right after it was copied, and Esc while a larger one was on its way
+- five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
 What was found there and is still wrong:
 
-- **First.** A network loss during a file transfer ends the transfer with an error instead of continuing it. Started
-  again, it asks for each file that is there already.
 
 Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
 covered the Connect button.
@@ -105,8 +107,8 @@ directions.
 - On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
   another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
   port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
-  and the socket pair over which it reports to the service (`ServiceChildBootstrap` in `src/platform/linux.rs`); that pair can
-  carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
+  and the socket to the service, its standard input (`src/platform/linux/service_child.rs`); that socket can carry the
+  listener. Without a password nothing may listen, so the service has to open and close the port with the
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
@@ -128,6 +130,8 @@ control only. (tested on Linux; read elsewhere)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
+- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
+  or a call brings it to the front.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**
@@ -145,6 +149,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
+  connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
   decoder)
 - A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
@@ -202,10 +208,14 @@ sessions take no keys.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
+- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
+  into a folder that they are in. (tested)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
+- Nobody is told what was left out of a copied folder; only the log says it.
+- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
   nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
 - The iOS viewer gets text only.
@@ -224,11 +234,23 @@ sessions take no keys.
 
 - Receiving into every place that the account may write to: any file system, sticks, network drives, linked folders. A file
   arrives under a temporary name beside its destination and gets its name when it is complete.
-- Folders of any size and depth. A file that cannot be read or saved is skipped and named at the end; the rest arrives.
-- An interrupted file continues where it stopped, after a comparison of its content.
+- Folders of any size and depth, also whole drives: they are listed in pieces while they are copied, so the first file moves
+  at once, and the display says "10000+" until the total is known. An older version still sends one list of at most about
+  325,000 files. A file that cannot be read or saved is skipped and named at the end; the rest arrives.
+- A transfer goes on by itself after a lost network, a closed window, a crash or a restart, also when files at the source
+  come, change and disappear meanwhile. A test breaks 200 transfers at random places, by either side: each file that was
+  there all the time arrives whole and once, or is named. What has arrived of an unfinished file stays beside its
+  destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
+  used)
+- Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
+- A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
+  by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
+  stays and is named at the end. (tested)
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
+- A folder that cannot be opened says why, and a large one on a slow line has a minute. Only the folder that was clicked last
+  appears. The lists show at once what a copy has brought, also when it ended with an error, and keep the selection. (tested)
 - Any number of selected items. 32 run at a time in each direction, and the others wait, also over a lost connection. (tested,
   not yet used)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
@@ -238,12 +260,19 @@ sessions take no keys.
 
 **Open.**
 
-- Folders with more than about 325,000 files do not fit into the one message that lists them.
+- The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
+- A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
+- If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
+  meanwhile. That version does not tell that there is one.
+- A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
+- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
+- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
+  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: NTFS and shares on Windows, SMB and NFS, shared storage on Android, macOS.
+- Never run: NTFS and shares on Windows, NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
   that is not his. Another account could lead the receiver elsewhere. The direct path works.
@@ -299,6 +328,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
+  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
+  installed service has not run with this)
+- When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
+  controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
+  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+- The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
+  that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
+  second account; an installed service has not run with this)
+- Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
+  (tested for the places, not with real prompts)
+- A user without a home folder can be controlled; his settings are not kept. (type check only)
+- The kernel ends the server process when the service ends, however that happens. (tested)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
@@ -312,14 +354,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Open.**
 
-- The service leaves a record of its child in `/run/rustdesk/service-child.record`. If another process gets the same number in
-  the same boot, the service refuses to start until a restart or until the file is deleted.
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
-- When a slow computer does not answer `loginctl` within a second, the server process and with it the connection end.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
   not run.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
+  two, the server process could connect there and show that account's desktop.
+- SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.
 
@@ -390,33 +432,46 @@ Everything here is read only. A legitimate Apple computer is needed.
 typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
 paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
 
-**Works by reading**, and compiled:
+**Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
-- *Safe against a peer.* Without a granted screen capture a peer can neither see nor type, so it cannot tap through Android's
-  own consent. A peer writes only to shared storage, not to the private files of the app.
+- *Without anybody beside it.* After a restart, a crash, a kill or an update of the app the service comes back by itself.
+  After repeated crashes the pauses grow. Only a person ends it, with Stop or in Android's list of active apps, and that holds over
+  a restart and an update. While Android gives no screen capture, Input Control shows the screen,
+  about three pictures per second (one on Android 11) and without sound. Connecting turns the screen on; without input it gets dim. So the owner can
+  unlock the phone and answer Android's question about the capture from afar. (used on Android 14 in an emulator, controlled
+  from Linux: restart, crashes, update, a locked phone with a PIN; changes were visible after 0.2 to 0.8 seconds. A kill for
+  memory, the dimming and that Stop holds are only read.)
+- *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
+  the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
-- *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
-  end of a session each finish on their own. If the service ends without being asked to, a notice says so.
+- *Service.* The permanent notification names who is connected. The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
+  end of a session each finish on their own. If Android does not let the service start again, a notice says so.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** being controlled, sending files, swiping the app away, changing
-the network, restarting, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files. And the attacks: a peer that taps while Android's question is shown, broken data
-sent to the exported entry, a window of another app over a dangerous button, and twenty crashes of the entry in a row.
+**Open: in an emulator and on a phone** sending files, swiping the app away, changing
+the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
+and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
+app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
-- **First.** After a restart, a crash and, from Android 15 on, after the screen was locked, the picture comes back only when
-  somebody at the phone answers Android's question. The rule that keeps a peer away from that question stops only somebody who
-  has the password already. Whether the owner may answer it remotely has to be weighed again.
-- **First.** After a crash the service does not start again by itself; only a restart of the phone or a person brings it back.
-  With the exemption from battery saving, which the app asks for, Android would allow it.
-- The screen of a controlled phone stays on only while RustDesk is in front.
+- **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
+  to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
+- From Android 16 on, only a person at the phone can allow the fast capture: Android ignores the tap of an accessibility
+  service on that button. A notice on the phone offers it. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
+- From Android 13 on, the field for the PIN is black in every picture, and typed digits probably do not reach it. The owner has to
+  tap the digits without seeing them. (read; the emulator shows the field, because it is a test version of Android)
+- Android's Advanced Protection on Android 17 switches Input Control off. (read)
+- Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
+  Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
+  Some makers end apps in ways of their own. (read)
+- Not tried yet: a consent that is used only hours later (Android 14 and later let it expire after five minutes, unless the app
+  prepares for it, which it now does), two crashes of a library in a row, and whether Stop holds.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.

@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/utils/event_loop.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
+    show FfiException;
 import 'package:get/get.dart';
 import 'package:path/path.dart' as path;
 import 'package:flutter_hbb/web/dummy.dart'
@@ -95,6 +97,10 @@ typedef AddJobRequest = Future<void> Function(
     int fileNum);
 typedef ResumeJobRequest = Future<void> Function(
     SessionID sessionId, int actionId, bool isRemote);
+
+/// A lost connection ends its requests at once, so this is only for a computer that is still connected
+/// and does not answer. A large folder on a slow line needs some of it.
+const kFileRequestTimeout = Duration(minutes: 1);
 
 class FileFetcherRequests {
   const FileFetcherRequests({
@@ -322,6 +328,8 @@ class FileModel {
         getPeerPlatform: () => parent.target?.ffiModel.pi.platform,
         comparePeerVersion: (version) =>
             versionCmp(parent.target?.ffiModel.pi.version ?? '', version),
+        listsInPieces: () =>
+            parent.target?.ffiModel.pi.features.fileListPieces ?? false,
         jobController: jobController,
         fileFetcher: fileFetcher,
         translateText: translate,
@@ -334,6 +342,8 @@ class FileModel {
         getPeerPlatform: () => parent.target?.ffiModel.pi.platform,
         comparePeerVersion: (version) =>
             versionCmp(parent.target?.ffiModel.pi.version ?? '', version),
+        listsInPieces: () =>
+            parent.target?.ffiModel.pi.features.fileListPieces ?? false,
         jobController: jobController,
         fileFetcher: fileFetcher,
         translateText: translate,
@@ -392,11 +402,14 @@ class FileModel {
 
   Future<void> refreshAll(SessionID expectedSessionId) async {
     if (!_isCurrentSession(expectedSessionId)) return;
-    if (!isWeb) {
-      await localController.refresh(expectedSessionId: expectedSessionId);
-      if (!_isCurrentSession(expectedSessionId)) return;
-    }
-    await remoteController.refresh(expectedSessionId: expectedSessionId);
+    // Side by side, because a drive that hangs must not hold up the other list.
+    await Future.wait([
+      if (!isWeb)
+        localController.refresh(
+            expectedSessionId: expectedSessionId, quiet: true),
+      remoteController.refresh(
+          expectedSessionId: expectedSessionId, quiet: true),
+    ]);
   }
 
   void receiveFileDir(
@@ -408,6 +421,12 @@ class FileModel {
     }
     fileFetcher.tryCompleteTask(
         expectedSessionId, evt['value'], evt['is_local']);
+  }
+
+  void receiveFolderError(
+      Map<String, dynamic> evt, SessionID expectedSessionId) {
+    if (!_isCurrentSession(expectedSessionId)) return;
+    fileFetcher.tryFailDirectory(expectedSessionId, evt['path'], evt['err']);
   }
 
   void receiveEmptyDirs(
@@ -422,7 +441,10 @@ class FileModel {
   void handleJobError(Map<String, dynamic> evt, SessionID expectedSessionId) {
     if (!_isCurrentSession(expectedSessionId)) return;
     fileFetcher.tryCompleteRecursiveTaskWithError(expectedSessionId, evt);
-    jobController.jobError(evt, expectedSessionId);
+    // What arrived before the error is there.
+    if (jobController.jobError(evt, expectedSessionId)) {
+      unawaited(refreshAll(expectedSessionId));
+    }
   }
 
   bool postOverrideFileConfirm(
@@ -676,10 +698,14 @@ class FileController {
   final IsCurrentSession isCurrentSession;
   final GetPeerPlatform getPeerPlatform;
   final ComparePeerVersion comparePeerVersion;
+  final bool Function() listsInPieces;
   final FileControllerRequests _requests;
   final TranslateText _translate;
+  final void Function(String text) showMessage;
 
   final FileFetcher fileFetcher;
+
+  static bool _oneList() => false;
 
   final options = DirectoryOptions().obs;
   final directory = FileDirectory().obs;
@@ -692,6 +718,15 @@ class FileController {
   final DirectoryData Function() getOtherSideDirectoryData;
   late final SelectedItems selectedItems = SelectedItems(isLocal: isLocal);
 
+  // The folder that was asked for last. A late answer for another one is ignored.
+  Future<bool>? _opening;
+  String? _openingPath;
+  int _openings = 0;
+  bool _refreshAfterOpening = false;
+
+  /// Whether opening a folder takes so long that one should see it.
+  final isSlow = false.obs;
+
   FileController(
       {required this.isLocal,
       required this.getSessionID,
@@ -699,10 +734,12 @@ class FileController {
       required this.isCurrentSession,
       required this.getPeerPlatform,
       required this.comparePeerVersion,
+      this.listsInPieces = _oneList,
       required this.jobController,
       required this.fileFetcher,
       required this.getOtherSideDirectoryData,
       required TranslateText translateText,
+      this.showMessage = showToast,
       FileControllerRequests? requests})
       : _requests = requests ?? FileControllerRequests.native,
         _translate = translateText;
@@ -712,6 +749,10 @@ class FileController {
     options.value.clear();
     history.clear();
     selectedItems.clear();
+    _openings++;
+    _opening = null;
+    _refreshAfterOpening = false;
+    isSlow.value = false;
   }
 
   String get homePath => options.value.home;
@@ -772,11 +813,17 @@ class FileController {
         options.value.home,
       };
       for (final dir in dirs) {
-        if (await _openDirectoryPath(dir,
-            isBack: true, expectedSessionId: expectedSessionId)) {
+        final opening = _openDirectoryPath(dir,
+            isBack: true, expectedSessionId: expectedSessionId, quiet: true);
+        final openings = _openings;
+        // The saved folder can be on a drive that no longer answers.
+        if (await opening.timeout(const Duration(seconds: 5),
+            onTimeout: () => false)) {
           return true;
         }
         if (!_isCurrentSession(expectedSessionId)) return false;
+        // The user has chosen a folder meanwhile.
+        if (openings != _openings) return true;
       }
       return false;
     }
@@ -831,11 +878,18 @@ class FileController {
     });
   }
 
-  Future<bool> refresh({SessionID? expectedSessionId}) async {
+  Future<bool> refresh(
+      {SessionID? expectedSessionId, bool quiet = false}) async {
+    final opening = _opening;
+    if (opening != null) {
+      // The answer on its way can be older than what has changed.
+      _refreshAfterOpening = true;
+      return await opening;
+    }
     // "." can be both a refresh command and a real remote directory path.
     // Refresh must bypass openDirectory's command dispatch to avoid recursion.
     return await _openDirectoryPath(directory.value.path,
-        isBack: true, expectedSessionId: expectedSessionId);
+        isBack: true, expectedSessionId: expectedSessionId, quiet: quiet);
   }
 
   Future<bool> openDirectory(String path,
@@ -879,14 +933,16 @@ class FileController {
     }
   }
 
+  /// With [quiet], nobody has asked for the folder just now, so a failure is not worth a message.
   Future<bool> _openDirectoryPath(String path,
-      {bool isBack = false, SessionID? expectedSessionId}) async {
+      {bool isBack = false,
+      SessionID? expectedSessionId,
+      bool quiet = false}) {
     final selectedSessionId = expectedSessionId ?? sessionId;
-    if (!_isCurrentSession(selectedSessionId)) return false;
+    if (!_isCurrentSession(selectedSessionId)) return Future.value(false);
     if (!isBack) {
       pushHistory();
     }
-    final showHidden = options.value.showHidden;
     final isWindows = options.value.isWindows;
     // process /C:\ -> C:\ on Windows
     if (isWindows && path.length > 1 && path[0] == '/') {
@@ -895,19 +951,67 @@ class FileController {
         path = "$path\\";
       }
     }
+    final running = _opening;
+    if (running != null && path == _openingPath) return running;
+    final number = ++_openings;
+    _openingPath = path;
+    return _opening = _fetchAndShow(path, selectedSessionId, number, quiet)
+        .whenComplete(() {
+      if (number != _openings) return;
+      _opening = null;
+      if (_refreshAfterOpening) {
+        _refreshAfterOpening = false;
+        unawaited(refresh(expectedSessionId: selectedSessionId, quiet: true));
+      }
+    });
+  }
+
+  Future<bool> _fetchAndShow(
+      String path, SessionID selectedSessionId, int number, bool quiet) async {
+    bool isWanted() =>
+        number == _openings && _isCurrentSession(selectedSessionId);
+    isSlow.value = false;
+    final slowTimer = Timer(const Duration(milliseconds: 500), () {
+      if (isWanted()) isSlow.value = true;
+    });
     try {
-      final fd = await fileFetcher.fetchDirectory(path, isLocal, showHidden,
+      final fd = await fileFetcher.fetchDirectory(
+          path, isLocal, options.value.showHidden,
           expectedSessionId: selectedSessionId);
-      if (!_isCurrentSession(selectedSessionId)) return false;
+      if (!isWanted()) return false;
+      final isWindows = options.value.isWindows;
       if (!isLocal) fd.checkEntryNames(isWindows);
       fd.format(isWindows, sort: sortBy.value, ascending: sortAscending);
+      // A copy that ends must not undo what the user is selecting.
+      final selected = fd.path == directory.value.path
+          ? {for (final item in selectedItems.items) item.name}
+          : const <String>{};
       selectedItems.clear();
+      fd.entries
+          .where((entry) => selected.contains(entry.name))
+          .forEach(selectedItems.items.add);
       directory.value = fd;
       return true;
     } catch (e) {
       debugPrint("Failed to openDirectory $path: $e");
+      if (!quiet && isWanted()) showMessage(_openingFailure(e));
       return false;
+    } finally {
+      slowTimer.cancel();
+      if (number == _openings) isSlow.value = false;
     }
+  }
+
+  String _openingFailure(Object error) {
+    final reason = switch (error) {
+      TimeoutException() => 'Timeout',
+      FfiException(:final message) => message,
+      StateError(:final message) => message,
+      FormatException(:final message) => message,
+      _ => 'Failed',
+    };
+    // The text comes from the other computer.
+    return "${_translate('Error')}: ${_translate(reason.characters.take(200).string)}";
   }
 
   void pushHistory() {
@@ -1016,8 +1120,9 @@ class FileController {
     final toPath = otherSideData.directory.path;
     final isPeerWindows = otherSideData.options.isWindows;
     final showHidden = otherSideData.options.showHidden;
-    final enumerateEmptyDirectories =
-        !isWeb && (isLocal || comparePeerVersion('1.3.3') >= 0);
+    final enumerateEmptyDirectories = !isWeb &&
+        !listsInPieces() &&
+        (isLocal || comparePeerVersion('1.3.3') >= 0);
 
     // A name the destination cannot hold fails its own entry, not the others.
     Object? firstError;
@@ -1144,7 +1249,9 @@ class FileController {
       final removeAsLeaf = item.isFile || item.isDirectoryLink;
       var title = "";
       var content = "";
-      late final List<_FileOperationEntry> entries;
+      late List<_FileOperationEntry> entries;
+      // A large folder is listed and deleted in pieces.
+      var more = false;
       if (removeAsLeaf) {
         title = _translate("Are you sure you want to delete this file?");
         content = item.name;
@@ -1189,6 +1296,7 @@ class FileController {
         entries = fd.entries
             .map(_FileOperationEntry.fromEntry)
             .toList(growable: false);
+        more = fd.more;
       } else {
         entries = [];
       }
@@ -1205,69 +1313,103 @@ class FileController {
         deleteJobId = id;
       }
 
-      for (var i = 0; i < entries.length; i++) {
+      // The files of the pieces before this one.
+      var before = 0;
+      var allRemoved = true;
+      Future<void> removeListed(int i) async {
+        final last = before + entries.length - 1;
+        final res = await _removeFileAndWait(
+            selectedSessionId, entries[i].path, before + i, deleteJobId);
         if (!_isCurrentSession(selectedSessionId)) return;
-        final dirShow = !removeAsLeaf && item.isDirectory
-            ? "${_translate("Are you sure you want to delete the file of this directory?")}\n"
-            : "";
-        final count = entries.length > 1 ? "${i + 1}/${entries.length}" : "";
-        content = "$dirShow\n\n${entries[i].path}".trim();
-        final confirm = await _showRemoveDialog(
-          count.isEmpty ? title : "$title ($count)",
-          content,
-          !removeAsLeaf && item.isDirectory,
-          selectedSessionId,
-          manager,
-          confirmationState,
-        );
-        if (!_isCurrentSession(selectedSessionId)) return;
-        try {
-          if (confirm == true) {
-            final res = await _removeFileAndWait(selectedSessionId,
-                entries[i].path, i, deleteJobId);
-            if (!_isCurrentSession(selectedSessionId)) return;
-            if (removeAsLeaf) removeDeletedEntry(item, listedEntry);
-            if (!removeAsLeaf &&
-                item.isDirectory &&
-                res['file_num'] == (entries.length - 1).toString()) {
-              if (!await _sendRemoveEmptyDir(selectedSessionId, item.path,
-                  deleteJobId, isWindows)) return;
-              removeDeletedEntry(item, listedEntry);
-            }
-          } else {
-            jobController.updateJobStatus(selectedSessionId, deleteJobId,
-                file_num: i, error: "cancel");
+        if (removeAsLeaf) {
+          removeDeletedEntry(item, listedEntry);
+        } else if (item.isDirectory &&
+            !more &&
+            res['file_num'] == last.toString()) {
+          if (await _sendRemoveEmptyDir(
+              selectedSessionId, item.path, deleteJobId, isWindows)) {
+            removeDeletedEntry(item, listedEntry);
           }
-          if (confirmationState.remember) {
-            if (confirm == true) {
-              for (var j = i + 1; j < entries.length; j++) {
-                final res = await _removeFileAndWait(selectedSessionId,
-                    entries[j].path, j, deleteJobId);
-                if (!_isCurrentSession(selectedSessionId)) return;
-                if (!removeAsLeaf &&
-                    item.isDirectory &&
-                    res['file_num'] == (entries.length - 1).toString()) {
-                  if (!await _sendRemoveEmptyDir(selectedSessionId, item.path,
-                      deleteJobId, isWindows)) return;
-                  removeDeletedEntry(item, listedEntry);
-                }
-              }
-            } else {
-              jobController.updateJobStatus(selectedSessionId, deleteJobId,
-                  error: "cancel",
-                  file_num: entries.length,
-                  state: JobState.done);
-            }
-            break;
-          }
-        } catch (error) {
-          if (!_isCurrentSession(selectedSessionId)) return;
-          jobController.updateJobStatus(selectedSessionId, deleteJobId,
-              file_num: i,
-              error: error.toString(),
-              state: JobState.error);
-          rethrow;
         }
+      }
+
+      while (true) {
+        for (var i = 0; i < entries.length; i++) {
+          if (!_isCurrentSession(selectedSessionId)) return;
+          final dirShow = !removeAsLeaf && item.isDirectory
+              ? "${_translate("Are you sure you want to delete the file of this directory?")}\n"
+              : "";
+          final known = before + entries.length;
+          final count = known > 1 || more
+              ? "${before + i + 1}/$known${more ? '+' : ''}"
+              : "";
+          content = "$dirShow\n\n${entries[i].path}".trim();
+          final confirm = confirmationState.remember && before > 0
+              ? true
+              : await _showRemoveDialog(
+                  count.isEmpty ? title : "$title ($count)",
+                  content,
+                  !removeAsLeaf && item.isDirectory,
+                  selectedSessionId,
+                  manager,
+                  confirmationState,
+                );
+          if (!_isCurrentSession(selectedSessionId)) return;
+          try {
+            if (confirm == true) {
+              await removeListed(i);
+              if (!_isCurrentSession(selectedSessionId)) return;
+            } else {
+              allRemoved = false;
+              jobController.updateJobStatus(selectedSessionId, deleteJobId,
+                  file_num: before + i, error: "cancel");
+            }
+            if (confirmationState.remember) {
+              if (confirm == true) {
+                for (var j = i + 1; j < entries.length; j++) {
+                  await removeListed(j);
+                  if (!_isCurrentSession(selectedSessionId)) return;
+                }
+              } else {
+                jobController.updateJobStatus(selectedSessionId, deleteJobId,
+                    error: "cancel",
+                    file_num: before + entries.length,
+                    state: JobState.done);
+              }
+              break;
+            }
+          } catch (error) {
+            if (!_isCurrentSession(selectedSessionId)) return;
+            jobController.updateJobStatus(selectedSessionId, deleteJobId,
+                file_num: before + i,
+                error: error.toString(),
+                state: JobState.error);
+            rethrow;
+          }
+        }
+        // A file that the user has kept would be in the next piece again.
+        if (!more || !allRemoved) break;
+        before += entries.length;
+        final listId = jobController.allocateJobId(selectedSessionId);
+        if (listId == null) return;
+        final next = await fileFetcher.fetchDirectoryRecursiveToRemove(
+            listId, item.path, items.isLocal, true,
+            expectedSessionId: selectedSessionId);
+        if (!_isCurrentSession(selectedSessionId)) return;
+        if (next.path.isEmpty) next.path = item.path;
+        next.format(isWindows);
+        entries = next.entries
+            .map(_FileOperationEntry.fromEntry)
+            .toList(growable: false);
+        more = next.more;
+        if (entries.isEmpty && !more) {
+          if (await _sendRemoveEmptyDir(
+              selectedSessionId, item.path, deleteJobId, isWindows)) {
+            removeDeletedEntry(item, listedEntry);
+          }
+          break;
+        }
+        jobController.addFilesToDelete(deleteJobId, entries.length);
       }
     }
     if (_isCurrentSession(selectedSessionId)) {
@@ -1615,6 +1757,13 @@ class JobController {
     return jobID;
   }
 
+  void addFilesToDelete(int id, int count) {
+    final index = getJob(id);
+    if (index == -1) return;
+    jobTable[index].fileCount += count;
+    jobTable.refresh();
+  }
+
   int? addDeleteDirJob(Entry file, bool isRemote, int fileCount,
       SessionID expectedSessionId) {
     final jobID = allocateJobId(expectedSessionId);
@@ -1711,11 +1860,13 @@ class JobController {
     jobTable.refresh();
   }
 
-  void jobError(Map<String, dynamic> evt, SessionID expectedSessionId) {
-    if (!isCurrentSession(expectedSessionId)) return;
+  /// Whether files may have changed.
+  bool jobError(Map<String, dynamic> evt, SessionID expectedSessionId) {
+    if (!isCurrentSession(expectedSessionId)) return false;
     final id = _eventInt(evt['id'], minimum: 1);
     final errValue = evt['err'];
-    if (id == null || errValue is! String) return;
+    if (id == null || errValue is! String) return false;
+    var isTransfer = false;
     final err = errValue;
     jobResultListener.tryCompleteError(expectedSessionId, evt);
     final jobIndex = getJob(id);
@@ -1724,8 +1875,9 @@ class JobController {
       // As with successful deletion, only the exact command waiter may apply
       // a delete error after dispatch finality. Unmatched events are inert.
       if (job.type == JobType.deleteFile || job.type == JobType.deleteDir) {
-        return;
+        return false;
       }
+      isTransfer = job.type == JobType.transfer;
       job.state = JobState.error;
       job.err = err;
       job.recvJobRes = true;
@@ -1749,6 +1901,7 @@ class JobController {
       }
     }
     debugPrint("jobError $evt");
+    return isTransfer;
   }
 
   void updateJobStatus(SessionID expectedSessionId, int id,
@@ -1876,14 +2029,12 @@ class JobController {
       currJobId = allocated;
     }
 
-    if (!isAutoStart) {
-      if (!(isDesktop || isWebDesktop)) {
-        // Don't add to job table if not auto start on mobile.
-        // Because mobile does not support job list view now.
-        return;
-      }
+    final hasJobList = isDesktop || isWebDesktop;
+    // Mobile does not support job list view now. A transfer from an earlier
+    // session would run there without anybody seeing it.
+    if (!isAutoStart && !hasJobList) return;
 
-      // Add to job table if not auto start on desktop.
+    if (hasJobList && getJob(currJobId) == -1) {
       String fileName = path.basename(isRemote ? remote : to);
       final jobProgress = JobProgress()
         ..type = JobType.transfer
@@ -1903,9 +2054,26 @@ class JobController {
         currJobId, isRemote ? remote : to, isRemote ? to : remote, fileNum);
     if (!isCurrentSession(expectedSessionId)) return;
 
-    if (isAutoStart) {
+    final index = getJob(currJobId);
+    if (index != -1 && jobTable[index].state == JobState.paused) {
+      await resumeJob(currJobId, expectedSessionId: expectedSessionId);
+    } else {
       await _requests.resumeJob(expectedSessionId, currJobId, isRemote);
     }
+  }
+
+  /// The connection is lost. The transfers are saved, and they go on when the
+  /// viewer has connected again.
+  void pauseTransfers(SessionID expectedSessionId) {
+    if (!isCurrentSession(expectedSessionId)) return;
+    for (final job in jobTable) {
+      if (job.type == JobType.transfer &&
+          (job.state == JobState.inProgress || job.state == JobState.none)) {
+        job.state = JobState.paused;
+        job.speed = 0;
+      }
+    }
+    jobTable.refresh();
   }
 
   Future<bool> resumeJob(int jobId, {SessionID? expectedSessionId}) async {
@@ -1969,7 +2137,9 @@ class JobController {
       debugPrint('Failed to update folder summary: invalid event');
       return;
     }
-    if (decoded is! Map<String, dynamic> || decoded.length != 3) {
+    final more = decoded is Map<String, dynamic> ? decoded['more'] : null;
+    if (decoded is! Map<String, dynamic> ||
+        decoded.length != (more is bool ? 4 : 3)) {
       debugPrint('Failed to update folder summary: invalid event');
       return;
     }
@@ -2000,6 +2170,7 @@ class JobController {
     if (job.type != JobType.transfer) return;
     job.fileCount = fileCount;
     job.totalSize = bytes;
+    job.listGoesOn = more == true;
     jobTable.refresh();
   }
 
@@ -2026,7 +2197,7 @@ class JobController {
 class JobResultListener {
   JobResultListener(
       {this.maxPending = _kMaxPendingFileRequests,
-      this.requestTimeout = const Duration(seconds: 5)}) {
+      this.requestTimeout = kFileRequestTimeout}) {
     if (maxPending < 1) {
       throw ArgumentError.value(maxPending, 'maxPending');
     }
@@ -2276,7 +2447,7 @@ class FileFetcher {
   FileFetcher(this.getSessionID,
       {FileFetcherRequests? requests,
       this.maxPending = _kMaxPendingFileRequests,
-      this.requestTimeout = const Duration(seconds: 2)})
+      this.requestTimeout = kFileRequestTimeout})
       : _requests = requests ?? FileFetcherRequests.native {
     if (maxPending < 1) {
       throw ArgumentError.value(maxPending, 'maxPending');
@@ -2495,6 +2666,23 @@ class FileFetcher {
     return false;
   }
 
+  bool tryFailDirectory(
+      SessionID expectedSessionId, Object? path, Object? error) {
+    if (path is! String || error is! String) return false;
+    final pending = _remoteTasks[path];
+    if (pending == null ||
+        pending.expectedSessionId != expectedSessionId ||
+        pending.responseReceived) {
+      return false;
+    }
+    pending.completeResponseError(StateError(error));
+    if (pending.dispatchSettled) {
+      _remoteTasks.remove(path);
+      _releasePendingTask(pending);
+    }
+    return true;
+  }
+
   // Validate the raw event at the response owner rather than trusting the
   // event handler to derive an action identity.
   bool tryCompleteRecursiveTaskWithError(
@@ -2545,6 +2733,12 @@ class FileFetcher {
       final res = await _readLocal(_requests.readLocalDirectory,
           selectedSessionId, path, showHidden);
       return FileDirectory.fromJson(jsonDecode(res));
+    }
+    final asked = _remoteTasks[path];
+    if (asked != null &&
+        asked.expectedSessionId == selectedSessionId &&
+        !asked.isCompleted) {
+      return asked.future;
     }
     final pending = _reserve(_remoteTasks, path, selectedSessionId, false,
         'Remote directory request');
@@ -2626,12 +2820,15 @@ class FileDirectory {
   List<Entry> entries = [];
   int id = 0;
   String path = "";
+  // These are the first files only.
+  bool more = false;
 
   FileDirectory();
 
   FileDirectory.fromJson(Map<String, dynamic> json) {
     id = json['id'];
     path = json['path'];
+    more = json['more'] == true;
     json['entries'].forEach((v) {
       entries.add(Entry.fromJson(v));
     });
@@ -2708,6 +2905,8 @@ extension JobStateDisplay on JobState {
         return translate("Finished");
       case JobState.error:
         return translate("Error");
+      case JobState.paused:
+        return translate("Goes on when you connect again");
       default:
         return "";
     }
@@ -2726,6 +2925,8 @@ class JobProgress {
   var finishedSize = 0;
   var totalSize = 0;
   var fileCount = 0;
+  // More files are being found, so the count and the size are not the totals.
+  var listGoesOn = false;
   // [isRemote == true] means [remote -> local]
   // var isRemote = false;
   // to-do use enum
@@ -2741,10 +2942,11 @@ class JobProgress {
   int lastTransferredSize = 0;
 
   double get percent =>
-      totalSize > 0
+      totalSize > 0 && !listGoesOn
           ? (finishedSize / totalSize).clamp(0.0, 1.0).toDouble()
           : 0.0;
-  String get percentText => '${(percent * 100).toStringAsFixed(0)}%';
+  String get percentText =>
+      listGoesOn ? '' : '${(percent * 100).toStringAsFixed(0)}%';
 
   clear() {
     type = JobType.none;
@@ -2757,6 +2959,7 @@ class JobProgress {
     jobName = "";
     fileName = "";
     fileCount = 0;
+    listGoesOn = false;
     remote = "";
     to = "";
     err = "";
@@ -2786,10 +2989,13 @@ class JobProgress {
       handledFileCount = fileCount;
       finishedSize = totalSize;
     }
-    final filesStr = "$handledFileCount/$fileCount files";
-    final sizeStr = totalSize > 0 ? readableFileSize(totalSize.toDouble()) : "";
+    final orMore = listGoesOn ? "+" : "";
+    final filesStr = "$handledFileCount/$fileCount$orMore files";
+    final sizeStr = totalSize > 0
+        ? "${readableFileSize(totalSize.toDouble())}$orMore"
+        : "";
     final sizePercentStr = totalSize > 0 && finishedSize > 0
-        ? "${readableFileSize(finishedSize.toDouble())} / ${readableFileSize(totalSize.toDouble())}"
+        ? "${readableFileSize(finishedSize.toDouble())} / $sizeStr"
         : "";
     if (type == JobType.deleteFile) {
       return display();
@@ -2953,7 +3159,7 @@ class SelectedItems {
 
   void selectAll(List<Entry> entries) {
     items.clear();
-    items.addAll(entries);
+    items.addAll(entries.where((entry) => !entry.isDrive));
   }
 
   static bool valid(RxList<Entry> items) {

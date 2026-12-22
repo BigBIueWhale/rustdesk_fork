@@ -4,7 +4,7 @@ use std::{fmt, sync::Arc};
 
 pub(crate) const USER_PASSWORD_IPC_POSTFIX: &str = "_password";
 pub(crate) const SERVICE_PASSWORD_IPC_POSTFIX: &str = "_service_password";
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 pub(crate) const SERVICE_CREDENTIAL_IPC_POSTFIX: &str = "_service_credential";
 pub(crate) const MACOS_AUTHORIZATION_MAX_BYTES: usize = 1024;
 
@@ -20,7 +20,7 @@ pub(crate) const REQUEST_HEADER_BYTES: usize = 36;
 pub(crate) const STATUS_FRAME_BYTES: usize = 32;
 pub(crate) const ACK_FRAME_BYTES: usize = 28;
 const REQUEST_BODY_MAX_BYTES: usize = UNATTENDED_PASSWORD_MAX_BYTES + MACOS_AUTHORIZATION_MAX_BYTES;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 const CREDENTIAL_REPLICA_BYTES: usize = 44;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,9 +28,9 @@ const CREDENTIAL_REPLICA_BYTES: usize = 44;
 pub(crate) enum SensitivePayloadKind {
     Password = 1,
     PasswordWithAuthorization = 2,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
     CredentialSnapshotRequest = 3,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
     CredentialReplica = 4,
 }
 
@@ -39,9 +39,9 @@ impl SensitivePayloadKind {
         match value {
             1 => Ok(Self::Password),
             2 => Ok(Self::PasswordWithAuthorization),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
             3 => Ok(Self::CredentialSnapshotRequest),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
             4 => Ok(Self::CredentialReplica),
             _ => bail!("unsupported sensitive password request kind"),
         }
@@ -208,13 +208,13 @@ impl SensitiveRequestHeader {
             {
                 bail!("password request has invalid authorization metadata")
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
             SensitivePayloadKind::CredentialSnapshotRequest
                 if self.password_len != 0 || self.authorization_len != 0 =>
             {
                 bail!("credential snapshot request has a body")
             }
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
             SensitivePayloadKind::CredentialReplica
                 if self.authorization_len != 0
                     || !matches!(self.password_len, 0 | CREDENTIAL_REPLICA_BYTES) =>
@@ -566,7 +566,7 @@ where
         .map_err(UnixSensitivePasswordSendError::Uncertain)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 pub(crate) async fn send_credential_snapshot_request_unix<T>(
     stream: &mut T,
     operation_id: hbb_common::uuid::Uuid,
@@ -589,7 +589,7 @@ where
     with_deadline(deadline, stream.shutdown()).await
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 pub(crate) async fn send_credential_replica_unix<T>(
     stream: &mut T,
     operation_id: hbb_common::uuid::Uuid,
@@ -646,7 +646,7 @@ where
     Ok(request)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 pub(crate) async fn receive_credential_snapshot_request_unix<T>(
     stream: &mut T,
     deadline: hbb_common::tokio::time::Instant,
@@ -663,7 +663,7 @@ where
     Ok(request.operation_id())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
 pub(crate) async fn receive_credential_replica_unix<T>(
     stream: &mut T,
     expected_operation_id: hbb_common::uuid::Uuid,

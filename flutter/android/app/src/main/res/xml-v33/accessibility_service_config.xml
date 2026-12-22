@@ -4,4 +4,5 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:accessibilityFlags="flagInputMethodEditor"
     android:description="@string/accessibility_service_description"
-    android:canPerformGestures="true"/>
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true"/>

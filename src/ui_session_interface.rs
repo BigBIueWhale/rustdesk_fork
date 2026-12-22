@@ -988,6 +988,11 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
+    /// The systems from which and to which files are transferred.
+    pub fn path_styles(&self, is_remote: bool) -> (PathStyle, PathStyle) {
+        (self.path_style(is_remote), self.path_style(!is_remote))
+    }
+
     /// What `transfer_destination` changed in the name of the item.
     pub fn changed_destination(
         &self,
@@ -2169,8 +2174,11 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
         entries: &Vec<FileEntry>,
         path: String,
         is_local: bool,
-        only_count: bool,
+        // There are more files than these.
+        more: bool,
     );
+    /// The number and the size of the files of a transfer, as far as they are `complete`.
+    fn update_job_totals(&self, id: i32, files: usize, size: u64, complete: bool);
     fn confirm_delete_files(&self, id: i32, i: i32, name: String);
     fn override_file_confirm(
         &self,
@@ -2213,6 +2221,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn is_multi_ui_session(&self) -> bool;
     fn update_record_status(&self, status: crate::client::recording::RecordingStatus);
     fn update_empty_dirs(&self, _res: ReadEmptyDirsResponse) {}
+    fn folder_error(&self, _folder: &str, _error: &str) {}
     fn handle_screenshot_resp(
         &self,
         sid: String,
@@ -3079,7 +3088,6 @@ mod scroll_direction_tests {
             session.lc.write().unwrap().get_config().reverse_mouse_wheel =
                 if reversed { "Y" } else { "N" }.into();
             assert_eq!(session.get_reverse_mouse_wheel().unwrap(), reversed);
-            let before = mismatches.len();
             for mask in [MOUSE_TYPE_WHEEL, MOUSE_TYPE_TRACKPAD, 0] {
                 for (x, y) in [(3, 0), (-3, 0), (0, 7), (0, -7), (3, -7), (-3, 7)] {
                     session.send_mouse(mask, x, y, true, true, true, true);
@@ -3102,14 +3110,10 @@ mod scroll_direction_tests {
                     assert!(receiver.recv().now_or_never().is_none());
                 }
             }
-            println!("SCROLL_DIRECTION_PHASE phase={phase} reversed={reversed} commands=18 mismatches={}",
-                mismatches.len() - before);
         }
         assert!(session.thread.lock().unwrap().is_none());
         session.sender.write().unwrap().take();
-        assert!(receiver.recv().now_or_never().unwrap().is_none());
-        println!("SCROLL_DIRECTION_NATIVE target={} commands={observed} mismatches={} peer=absent channel=retired",
-            std::env::consts::OS, mismatches.len());
+        assert!(receiver.recv().now_or_never().unwrap().unwrap().is_err());
         assert_eq!(observed, 54);
         assert!(mismatches.is_empty(), "scroll direction mismatches: {mismatches:?}");
     }

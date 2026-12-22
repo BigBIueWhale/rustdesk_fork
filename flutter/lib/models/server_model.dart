@@ -8,7 +8,6 @@ import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../common.dart';
 import '../desktop/pages/server_page.dart' as desktop;
@@ -24,11 +23,6 @@ import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart' as native;
 
 const kLoginDialogTag = "LOGIN";
-
-// R-X7/R-A6: the `use-temporary-password` token is excised (the OTP path is gone; the permanent
-// password is the box's sole credential). Only the permanent/both methods survive.
-const kUsePermanentPassword = "use-permanent-password";
-const kUseBothPasswords = "use-both-passwords";
 
 class CmClientStateReconciliation {
   const CmClientStateReconciliation({
@@ -150,25 +144,18 @@ class ServerModel with ChangeNotifier {
   bool _inputOk = false;
   bool _audioOk = false;
   bool _fileOk = false;
+  bool _backgroundOk = false;
+  bool _unusedOk = false;
   // M1/R-G1: the clipboard capability has NO Android runtime permission (no OS "half"). Under the
   // pinned policy (enable-clipboard=Y, R-S16) it is always granted, so it carries no toggle/flag
   // here — it is shown READ-ONLY ("Set by policy") from the funnel, not driven by a model bool.
   bool hideCm = false;
-  String _verificationMethod = "";
-  // R-X7/R-G4: the rotating OTP credential is excised (no temporary-password backend) — its
-  // length / numeric-mode state and the OTP-refresh sync are removed from this model; the
-  // permanent password is the box's sole credential.
-  String _approveMode = "";
-
-  final _serverPasswd =
-      TextEditingController(text: translate("Generating ..."));
 
   final tabController = DesktopTabController(tabType: DesktopTabType.cm);
 
   final List<Client> _clients = [];
   int _clientStateRevision = 0;
-
-  Timer? cmHiddenTimer;
+  bool _hasSessions = false;
 
   late final ServerStatusRefreshLoop _statusRefreshLoop;
 
@@ -196,20 +183,11 @@ class ServerModel with ChangeNotifier {
 
   bool get fileOk => _fileOk;
 
-  String get verificationMethod {
-    final index = [
-      kUsePermanentPassword,
-      kUseBothPasswords
-    ].indexOf(_verificationMethod);
-    if (index < 0) {
-      return kUseBothPasswords;
-    }
-    return _verificationMethod;
-  }
+  /// Whether Android lets the service start again from the background.
+  bool get backgroundOk => _backgroundOk;
 
-  String get approveMode => _approveMode;
-
-  TextEditingController get serverPasswd => _serverPasswd;
+  /// Whether Android leaves the app alone when nobody has opened it for months.
+  bool get unusedOk => _unusedOk;
 
   List<Client> get clients => _clients;
 
@@ -218,19 +196,6 @@ class ServerModel with ChangeNotifier {
   WeakReference<FFI> parent;
 
   ServerModel(this.parent) {
-    /*
-    // initital _hideCm at startup
-    final verificationMethod =
-        bind.mainGetOptionSync(key: kOptionVerificationMethod);
-    final approveMode = bind.mainGetOptionSync(key: kOptionApproveMode);
-    _hideCm = option2bool(
-        'allow-hide-cm', bind.mainGetOptionSync(key: 'allow-hide-cm'));
-    if (!(approveMode == 'password' &&
-        verificationMethod == kUsePermanentPassword)) {
-      _hideCm = false;
-    }
-    */
-
     _statusRefreshLoop = ServerStatusRefreshLoop(
       interval: const Duration(milliseconds: 500),
       refresh: _refreshStatus,
@@ -271,8 +236,6 @@ class ServerModel with ChangeNotifier {
       final snapshot = await bind.cmGetClientsState();
       await updateClientState(snapshot, clientStateRevision);
     }
-
-    await updatePasswordModel();
   }
 
   void _refreshIncomingRecordingStatus() {
@@ -306,55 +269,18 @@ class ServerModel with ChangeNotifier {
 
     _fileOk = await AndroidPermissionManager.check(kManageExternalStorage);
 
+    _backgroundOk = await AndroidPermissionManager.check(
+        kRequestIgnoreBatteryOptimizations);
+
+    _unusedOk = await AndroidPermissionManager.check(kKeepWhenUnused);
+
     notifyListeners();
   }
 
-  Future<void> updatePasswordModel() async {
-    var update = false;
-    final verificationMethod =
-        await bind.mainGetOption(key: kOptionVerificationMethod);
-    final approveMode = await bind.mainGetOption(key: kOptionApproveMode);
-    /*
-    var hideCm = option2bool(
-        'allow-hide-cm', await bind.mainGetOption(key: 'allow-hide-cm'));
-    if (!(approveMode == 'password' &&
-        verificationMethod == kUsePermanentPassword)) {
-      hideCm = false;
-    }
-    */
-    if (_approveMode != approveMode) {
-      _approveMode = approveMode;
-      update = true;
-    }
-    final oldPwdText = _serverPasswd.text;
-    // R-X7/R-G3: the permanent password is never shown here (it is set via the menu / Safety
-    // settings) — under the pinned use-permanent-password policy (R-S16) this field is always the
-    // hidden "-" placeholder; the temporary-password display path (and the stop-service gate it
-    // shared) is excised.
-    _serverPasswd.text = '-';
-    if (oldPwdText != _serverPasswd.text) {
-      update = true;
-    }
-    if (_verificationMethod != verificationMethod) {
-      _verificationMethod = verificationMethod;
-      update = true;
-    }
-    /*
-    if (_hideCm != hideCm) {
-      _hideCm = hideCm;
-      if (desktopType == DesktopType.cm) {
-        if (hideCm) {
-          await hideCmWindow();
-        } else {
-          await showCmWindow();
-        }
-      }
-      update = true;
-    }
-    */
-    if (update) {
-      notifyListeners();
-    }
+  /// The state is read again afterwards, whatever the person chose.
+  Future<void> requestSystemSetting(String type) async {
+    await AndroidPermissionManager.request(type);
+    await checkAndroidPermission();
   }
 
   /// M1 / R-G7 / R-S16: request the Android RECORD_AUDIO runtime permission. This is
@@ -463,7 +389,8 @@ class ServerModel with ChangeNotifier {
 
   static const _startServiceDialogTag = 'start-service';
 
-  Future<bool> _confirmServiceCommand(String text, String tag) async {
+  Future<bool> _confirmServiceCommand(String text, String tag,
+      {String more = ''}) async {
     final confirmed = await parent.target?.dialogManager
         .show<bool>((setState, close, context) {
       submit() => close(true);
@@ -474,7 +401,8 @@ class ServerModel with ChangeNotifier {
           const SizedBox(width: 10),
           Text(translate("Warning")),
         ]),
-        content: Text(translate(text)),
+        content: Text([translate(text), if (more.isNotEmpty) translate(more)]
+            .join('\n\n')),
         actions: [
           dialogButton("Cancel", onPressed: close.call, isOutline: true),
           dialogButton("OK", onPressed: submit),
@@ -490,7 +418,9 @@ class ServerModel with ChangeNotifier {
   Future<void> confirmStopService() =>
       _runAndroidServiceUiCommand('MainService stop request', () async {
         if (await _confirmServiceCommand(
-            "android_stop_service_tip", 'stop-service')) {
+            "android_stop_service_tip", 'stop-service',
+            more:
+                'Nobody can connect again until somebody starts it on this device, also after a restart.')) {
           await stopService();
         }
       });
@@ -610,9 +540,6 @@ class ServerModel with ChangeNotifier {
         break;
       case "service":
         changed = _androidServiceUiState.observeRunning(value);
-        break;
-      case "service_failed":
-        changed = _androidServiceUiState.observeFailure();
         break;
       case "input":
         // M2 / R-S16: no enable-keyboard write — the key is policy-pinned Y (R-S16), so the write was
@@ -737,16 +664,6 @@ class ServerModel with ChangeNotifier {
         closable: false,
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
-    Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
-    });
-    // Only do the hidden task when on Desktop.
-    if (client.authorized && isDesktop) {
-      cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
-        cmHiddenTimer = null;
-      });
-    }
     parent.target?.chatModel
         .updateConnIdOfKey(MessageKey(client.peerId, client.id));
   }
@@ -876,6 +793,11 @@ class ServerModel with ChangeNotifier {
   void _commitClientStateMutation() {
     _clientStateRevision += 1;
     parent.target?.cmFileModel.reconcileClients(_clients);
+    final hadSessions = _hasSessions;
+    _hasSessions = _clients.any((client) => !client.disconnected);
+    if (desktopType == DesktopType.cm && _hasSessions && !hadSessions) {
+      unawaited(minimizeCmWindow());
+    }
   }
 
   void jumpTo(int id) {

@@ -49,12 +49,15 @@
             android:name=".BootReceiver"
             android:enabled="true"
             android:exported="false">
-            <!-- R-X6: exported=false (BOOT_COMPLETED is a protected system broadcast,
+            <!-- R-X6: exported=false (both are protected system broadcasts,
                  still delivered to a non-exported receiver) and the upstream
                  debug-boot test broadcast action removed, so no installed app can
                  fake a boot to auto-start the controlled side. -->
             <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

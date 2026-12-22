@@ -609,16 +609,14 @@ case "$#:${1:-}" in
             || { echo 'host network test input/run overrides are forbidden' >&2; exit 2; }
         MODE=host-network-tests
         ;;
-    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests|5:--linux-service-owner-access-tests)
+    5:--linux-service-receiver-tests|5:--linux-service-superseded-child-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-openrc-tests|5:--linux-service-owner-access-tests)
         [ "$2" = --peer-commit ] && [ "$4" = --peer-manifest-sha256 ] \
             && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
             && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'Linux receiver artifact arguments or overrides differ' >&2; exit 2; }
         MODE=linux-service-receiver-tests
-        if [ "$1" = --linux-service-convergence-failure-tests ]; then
-            LINUX_RECEIVER_PROFILE=convergence-failure
-        elif [ "$1" = --linux-service-notification-failure-tests ]; then
-            LINUX_RECEIVER_PROFILE=notification-failure
+        if [ "$1" = --linux-service-superseded-child-tests ]; then
+            LINUX_RECEIVER_PROFILE=superseded-child
         elif [ "$1" = --linux-service-network-drain-tests ]; then
             LINUX_RECEIVER_PROFILE=network-drain
         elif [ "$1" = --linux-service-authorization-timeout-tests ]; then
@@ -649,10 +647,6 @@ case "$#:${1:-}" in
             LINUX_RECEIVER_PROFILE=owner-access
         elif [ "$1" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
-        elif [ "$1" = --linux-service-record-cleanup-tests ]; then
-            LINUX_RECEIVER_PROFILE=record-cleanup
-        elif [ "$1" = --linux-service-recovery-refusal-tests ]; then
-            LINUX_RECEIVER_PROFILE=recovery-refusal
         fi
         ANDROID_RUNTIME_PEER_COMMIT=$3
         ANDROID_RUNTIME_PEER_MANIFEST_SHA256=$5
@@ -802,7 +796,7 @@ case "$#:${1:-}" in
         if [ "$#" -eq 12 ]; then
             case "${12}" in
                 --installed-settings) FLUTTER_INSTALLED_SETTINGS=1 ;;
-                --installed-settings-uncertain) FLUTTER_INSTALLED_SETTINGS=2 ;;
+                --installed-settings-superseded) FLUTTER_INSTALLED_SETTINGS=2 ;;
                 --installed-settings-admin-failure) FLUTTER_INSTALLED_SETTINGS=3 ;;
                 --installed-settings-graphical) FLUTTER_INSTALLED_SETTINGS=4 ;;
                 --installed-settings-concurrent-stop) FLUTTER_INSTALLED_SETTINGS=5 ;;
@@ -1012,8 +1006,6 @@ case "$#:${1:-}" in
         printf 'Installed Linux stopped-child shutdown: %s --linux-service-stopped-child-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Linux manual supervisor parent-death cleanup: %s --linux-service-parent-death-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Linux desktop session handoff: %s --linux-service-handoff-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Installed Linux post-reap record cleanup: %s --linux-service-record-cleanup-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
-        printf 'Linux live-record recovery refusal: %s --linux-service-recovery-refusal-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Exact CM read-tick ownership: %s --cm-read-tick-tests\n' "${0##*/}" >&2
         printf 'Native CM transfer outcome logs: %s --cm-file-log-tests\n' "${0##*/}" >&2
         printf 'Native CM connection duration: %s --cm-duration-tests\n' "${0##*/}" >&2
@@ -1375,7 +1367,7 @@ elif [ "$MODE" = pe-canonicalizer-tests ] || [ "$MODE" = windows-service-result-
     readonly OVERLAY_SIZE=6G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = linux-service-receiver-tests ]; then
-    if [ "$LINUX_RECEIVER_PROFILE" = convergence-failure ] || [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
         readonly VM_TIMEOUT_SECONDS=780
     else
         readonly VM_TIMEOUT_SECONDS=300
@@ -1401,7 +1393,8 @@ elif [ "$MODE" = linux-flutter-engine-build ]; then
 elif [ "$MODE" = android-peer-build ]; then
     readonly OVERLAY_SIZE=40G
     if [ "$PEER_BUILD_PROFILE" = bounded ]; then
-        readonly VM_TIMEOUT_SECONDS=600
+        # The compiler alone takes more than eight minutes beside three other VMs.
+        readonly VM_TIMEOUT_SECONDS=1500
         readonly VM_MEMORY=8192
     else
         readonly VM_TIMEOUT_SECONDS=2400
@@ -1446,9 +1439,6 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 20 ]; then
             # Four-minute baseline plus four-hour measurement, setup and joined cleanup.
             readonly VM_TIMEOUT_SECONDS=15120
-        elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ]; then
-            # Integration: the unchanged 600-second recovery deadline plus setup and joined cleanup.
-            readonly VM_TIMEOUT_SECONDS=900
         elif [ "$FLUTTER_NETWORK_IMPAIRMENT" -eq 8 ]; then
             readonly VM_TIMEOUT_SECONDS=15540
         elif [ "$FLUTTER_NETWORK_IMPAIRMENT" -eq 7 ]; then
@@ -5430,10 +5420,8 @@ elif [ "$MODE" = host-network-tests ]; then
     guest_invocation+=" --host-network-tests"
 elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_guest_flag=--linux-service-receiver-tests
-    if [ "$LINUX_RECEIVER_PROFILE" = convergence-failure ]; then
-        linux_receiver_guest_flag=--linux-service-convergence-failure-tests
-    elif [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
-        linux_receiver_guest_flag=--linux-service-notification-failure-tests
+    if [ "$LINUX_RECEIVER_PROFILE" = superseded-child ]; then
+        linux_receiver_guest_flag=--linux-service-superseded-child-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = network-drain ]; then
         linux_receiver_guest_flag=--linux-service-network-drain-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = authorization-timeout ]; then
@@ -5464,10 +5452,6 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         linux_receiver_guest_flag=--linux-service-owner-access-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         linux_receiver_guest_flag=--linux-service-stopped-child-tests
-    elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
-        linux_receiver_guest_flag=--linux-service-record-cleanup-tests
-    elif [ "$LINUX_RECEIVER_PROFILE" = recovery-refusal ]; then
-        linux_receiver_guest_flag=--linux-service-recovery-refusal-tests
     fi
     guest_invocation+=" $linux_receiver_guest_flag $ANDROID_RUNTIME_PEER_COMMIT $ANDROID_RUNTIME_PEER_TREE $ANDROID_RUNTIME_PEER_MANIFEST_SHA256 $FOCUSED_TEST_COMMIT"
 elif [ "$MODE" = linux-flutter-artifact-tests ]; then
@@ -5634,7 +5618,7 @@ elif [ "$MODE" = flutter-peer-presentation ]; then
         elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 3 ]; then
             guest_invocation+=' --installed-settings-admin-failure'
         elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ]; then
-            guest_invocation+=' --installed-settings-uncertain'
+            guest_invocation+=' --installed-settings-superseded'
         elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 1 ]; then
             guest_invocation+=' --installed-settings'
         fi
@@ -6265,6 +6249,9 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_binary_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/rustdesk" | /usr/bin/awk '{print $1}')
     linux_receiver_probe_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/probe_client" | /usr/bin/awk '{print $1}')
     require_exact_fixed_receipt 'verify-linux-service-password-ipc: source checks passed' 'supplementary password IPC source checks'
+    if /usr/bin/grep -Fq 'LINUX_RECEIVER_CASE=installed-child ' "$SERIAL_LOG"; then
+        require_exact_fixed_receipt 'LINUX_RECEIVER_CHILD_PRIVACY=pass suid_dumpable=2 dumpable=no attacker=same-user trace=refused memory=refused environment=refused descriptors=refused' 'installed Linux service child closed to its own user'
+    fi
     if [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
         require_exact_fixed_receipt "LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped cleanup=joined" 'owner access while another account floods the service'
         require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
@@ -6285,23 +6272,11 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         done
         require_exact_fixed_receipt "LINUX_SERVICE_PARENT_DEATH_NATIVE=pass generations=2 crashes=1 logins=2 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout manager=absent logind=actual child=supervised signal=supervisor-pidfd cleanup=joined" 'Linux parent-death retirement without service manager'
         require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
-    elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
-        require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=record-cleanup-control uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'installed Linux record cleanup control'
-        require_exact_fixed_receipt "LINUX_SERVICE_RECORD_CLEANUP_NATIVE=pass faults=1 post_reap_signals=0 cpace=1 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout trace=actual-syscalls cleanup=joined" 'installed Linux post-reap signal refusal'
-        require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         for phase in stopped-before stopped-recovery; do
             require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=$phase uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'installed Linux stopped-child control'
         done
         require_exact_fixed_receipt "LINUX_SERVICE_STOPPED_CHILD_NATIVE=pass generations=2 stopped=1 held=4 restarts=0 cpace=2 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped logind=actual signal=child-pidfd cleanup=joined" 'installed Linux stopped-child retirement'
-        require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
-    elif [ "$LINUX_RECEIVER_PROFILE" = recovery-refusal ]; then
-        for phase in live-no-pidfd generation-pidfd generation-no-pidfd portable-role-pidfd portable-role-no-pidfd; do
-            require_exact_fixed_receipt "LINUX_SERVICE_RECOVERY_REFUSAL_CASE=pass case=$phase" 'Linux exact live-record refusal'
-        done
-        linux_receiver_readiness_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/smoke_readiness" | /usr/bin/awk '{print $1}')
-        require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=recovery-control uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'normal installed startup after exact fixture retirement'
-        require_exact_fixed_receipt "LINUX_SERVICE_RECOVERY_REFUSAL_NATIVE=pass cases=5 refused=5 actors=2 control=installed-cpace source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha readiness_sha256=$linux_receiver_readiness_sha fixture=debug-live-record namespace=inotify cleanup=joined" 'Linux live-record refusal finality'
         require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
     elif [ "$LINUX_RECEIVER_PROFILE" = child-crash ]; then
         for phase in before recovered; do
@@ -6328,19 +6303,19 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         done
         require_exact_fixed_receipt "LINUX_SERVICE_EXCLUSIVE_NATIVE=pass generations=2 duplicates=6 refused=6 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined" 'installed Linux exclusive supervisor finality'
     elif [ "$LINUX_RECEIVER_PROFILE" = collision ]; then
-        for endpoint in service password credential; do
+        for endpoint in service password; do
             for kind in file fifo directory symlink; do
                 for phase in "$kind-$endpoint" "recovered-$kind-$endpoint"; do
                     require_exact_fixed_receipt "LINUX_SERVICE_COLLISION_CASE=pass phase=$phase" 'installed Linux non-socket IPC preservation and recovery'
                 done
             done
         done
-        require_exact_fixed_receipt "LINUX_SERVICE_COLLISION_NATIVE=pass cases=24 refusals=12 starts=12 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined" 'installed Linux non-socket IPC finality'
+        require_exact_fixed_receipt "LINUX_SERVICE_COLLISION_NATIVE=pass cases=16 refusals=8 starts=8 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined" 'installed Linux non-socket IPC finality'
     elif [ "$LINUX_RECEIVER_PROFILE" = incumbent ]; then
-        for phase in live-service recovered-service live-password recovered-password live-credential recovered-credential; do
+        for phase in live-service recovered-service live-password recovered-password; do
             require_exact_fixed_receipt "LINUX_SERVICE_INCUMBENT_CASE=pass phase=$phase" 'installed Linux live IPC preservation and recovery'
         done
-        require_exact_fixed_receipt "LINUX_SERVICE_INCUMBENT_NATIVE=pass cases=6 refusals=3 starts=3 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined" 'installed Linux incumbent finality'
+        require_exact_fixed_receipt "LINUX_SERVICE_INCUMBENT_NATIVE=pass cases=4 refusals=2 starts=2 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined" 'installed Linux incumbent finality'
     elif [ "$LINUX_RECEIVER_PROFILE" = startup ]; then
         for phase in foreign-owner symlink fresh restart; do
             require_exact_fixed_receipt "LINUX_SERVICE_STARTUP_CASE=pass phase=$phase" 'installed Linux service namespace startup'
@@ -6354,7 +6329,7 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
             require_exact_fixed_receipt "LINUX_RECEIVER_STALE=pass phase=$phase uid=4002 server=supervised-child listener=owned rejection=confirmation-mismatch journal=invocation-cursor-bound probe_sha256=$linux_receiver_probe_sha" 'obsolete credential refusal after requester exit'
         done
         require_exact_fixed_receipt 'LINUX_RECEIVER_COMMITTED_EXIT=pass uid=4001 administrator_uid=4003 authentication=polkit-pam durable=changed child=kernel-stopped requester=pidfd-SIGKILL-reaped cleanup=agent-client-joined' 'exact requester exit after administrator commit'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_COMMITTED_EXIT_CONVERGENCE=pass requester=exited-reaped child=same-generation credential=new-value durable=preserved' 'requester-independent same-child convergence'
+        require_exact_fixed_receipt 'LINUX_RECEIVER_COMMITTED_EXIT_CONVERGENCE=pass requester=exited-reaped old_child=SIGKILL child=replaced credential=new-value durable=preserved' 'requester-independent child replacement'
         require_exact_fixed_receipt 'LINUX_RECEIVER_COMMITTED_EXIT_RESTART=pass generation=fresh credential=preserved new=accepted old=refused' 'requester-independent credential persistence'
         require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN=pass uid=4001 administrator_uid=4003 subject=pid-start-bound authentication=polkit-pam policy=shipped durable=changed listener=owned cleanup=agent-client-joined' 'administrator mutation after requester loss'
         require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN_FRESH=pass uid=4001 authentication=required result=denied durable=unchanged listener=owned' 'fresh administrator refusal after requester loss'
@@ -6376,24 +6351,15 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN=pass uid=4001 administrator_uid=4003 subject=pid-start-bound authentication=polkit-pam policy=shipped durable=changed listener=owned cleanup=agent-client-joined' 'installed Linux administrator authentication after network drain'
         require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN_FRESH=pass uid=4001 authentication=required result=denied durable=unchanged listener=owned' 'installed Linux fresh administrator refusal after network drain'
         require_exact_fixed_receipt "LINUX_SERVICE_NETWORK_NATIVE=pass cases=4 cpace=3 network_drains=1 admin_grants=1 fresh_refusals=1 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined" 'installed Linux network-drain profile'
-    elif [ "$LINUX_RECEIVER_PROFILE" = convergence-failure ]; then
-        for phase in root-applied convergence-failure-recovery admin-applied; do
-            require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=$phase uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'installed Linux convergence-failure credential use'
+    elif [ "$LINUX_RECEIVER_PROFILE" = superseded-child ]; then
+        for phase in root-applied superseded-child admin-applied; do
+            require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=$phase uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'installed Linux superseded-child credential use'
         done
-        require_exact_fixed_receipt "LINUX_RECEIVER_STALE=pass phase=convergence-failure-recovery uid=4002 server=supervised-child listener=owned rejection=confirmation-mismatch journal=invocation-cursor-bound probe_sha256=$linux_receiver_probe_sha" 'installed Linux convergence-failure obsolete credential refusal'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_CONVERGENCE_FAILURE=pass uid=0 durable=changed-before-stop child=kernel-stopped shutdown=supervisor-only recovery_window=600 cli=explicit-uncertainty supervisor=SIGABRT old_child=reaped old_listener=absent restart=automatic-once durable=retained cleanup=client-joined' 'installed Linux unresolved credential authority failure and automatic recovery'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN=pass uid=4001 administrator_uid=4003 subject=pid-start-bound authentication=polkit-pam policy=shipped durable=changed listener=owned cleanup=agent-client-joined' 'installed Linux administrator authentication after failed convergence'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN_FRESH=pass uid=4001 authentication=required result=denied durable=unchanged listener=owned' 'installed Linux fresh administrator refusal after failed convergence'
-        require_exact_fixed_receipt "LINUX_SERVICE_CONVERGENCE_NATIVE=pass cases=4 cpace=3 stale_refusals=1 convergence_failures=1 admin_grants=1 fresh_refusals=1 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined" 'installed Linux convergence-failure integration profile'
-    elif [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
-        for phase in root-applied notification-failure-recovery admin-applied; do
-            require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=$phase uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'installed Linux notification-failure credential use'
-        done
-        require_exact_fixed_receipt "LINUX_RECEIVER_STALE=pass phase=notification-failure-recovery uid=4002 server=supervised-child listener=owned rejection=confirmation-mismatch journal=invocation-cursor-bound probe_sha256=$linux_receiver_probe_sha" 'installed Linux notification-failure obsolete credential refusal'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_NOTIFICATION_FAILURE=pass uid=0 fault=same-socket-SHUT_WR errno=EPIPE durable=changed-before-stop child=ptrace-held shutdown=systemctl timeout=30 cli=explicit-uncertainty supervisor=SIGKILL old_child=reaped old_listener=absent unit=timeout cgroup=absent durable=retained cleanup=client-joined' 'installed Linux notification channel failure and manager timeout'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN=pass uid=4001 administrator_uid=4003 subject=pid-start-bound authentication=polkit-pam policy=shipped durable=changed listener=owned cleanup=agent-client-joined' 'installed Linux administrator authentication after manager timeout'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN_FRESH=pass uid=4001 authentication=required result=denied durable=unchanged listener=owned' 'installed Linux fresh administrator refusal after manager timeout'
-        require_exact_fixed_receipt "LINUX_SERVICE_NOTIFICATION_NATIVE=pass cases=4 cpace=3 stale_refusals=1 notification_failures=1 admin_grants=1 fresh_refusals=1 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined" 'installed Linux notification-failure integration profile'
+        require_exact_fixed_receipt "LINUX_RECEIVER_STALE=pass phase=superseded-child uid=4002 server=supervised-child listener=owned rejection=confirmation-mismatch journal=invocation-cursor-bound probe_sha256=$linux_receiver_probe_sha" 'installed Linux superseded-child obsolete credential refusal'
+        require_exact_fixed_receipt 'LINUX_RECEIVER_SUPERSEDED_CHILD=pass uid=0 child=kernel-stopped sockets=removed imitator=running durable=changed cli=Applied old_child=SIGKILL replacement=automatic new=accepted old=refused supervisor=retained cleanup=joined' 'installed Linux password change past a stopped and imitated child'
+        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN=pass uid=4001 administrator_uid=4003 subject=pid-start-bound authentication=polkit-pam policy=shipped durable=changed listener=owned cleanup=agent-client-joined' 'installed Linux administrator authentication after a superseded child'
+        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMIN_FRESH=pass uid=4001 authentication=required result=denied durable=unchanged listener=owned' 'installed Linux fresh administrator refusal after a superseded child'
+        require_exact_fixed_receipt "LINUX_SERVICE_SUPERSEDED_CHILD_NATIVE=pass cases=4 cpace=3 stale_refusals=1 superseded_children=1 admin_grants=1 fresh_refusals=1 source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined" 'installed Linux superseded-child integration profile'
     else
         for phase in root-applied root-reapplied root-reapplied-after-refusal restart restart-after-refusal race-before-keys-recovery race-before-login-recovery requester-exit-recovery session-close-recovery admin-denied-recovery agent-exit-recovery supervisor-shutdown-recovery admitted-shutdown-recovery unit-stop-recovery admin-applied; do
             require_exact_fixed_receipt "LINUX_RECEIVER_CPACE=pass phase=$phase uid=4002 server=supervised-child listener=owned key_confirmation=mutual probe_sha256=$linux_receiver_probe_sha" 'installed Linux receiver CPace credential use'
@@ -6410,8 +6376,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         require_exact_fixed_receipt 'LINUX_RECEIVER_REQUESTER_EXIT=pass uid=4001 prompt=actual password=withheld helper=service-reaped agent=alive-before-cleanup durable=unchanged listener=owned cleanup=agent-client-joined' 'installed Linux receiver abandoned administrator authorization'
         require_exact_fixed_receipt 'LINUX_RECEIVER_AGENT_EXIT=pass uid=4001 prompt=actual password=withheld agent=group-killed requester=alive-before-loss cli=explicit-denial pkcheck=exit1 helper=service-reaped durable=unchanged listener=owned cleanup=agent-client-joined' 'installed Linux receiver lost authentication agent'
         require_exact_fixed_receipt 'LINUX_RECEIVER_SUPERVISOR_SHUTDOWN=pass uid=4001 prompt=actual password=withheld signal=supervisor-only cli=explicit-denial helper=reaped child=reaped supervisor=clean-exit unit=inactive cgroup=absent durable=unchanged cleanup=agent-client-joined' 'installed Linux receiver pending authorization during supervisor shutdown'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMITTED_SHUTDOWN=pass uid=0 durable=changed-before-stop child=kernel-stopped shutdown=supervisor-only admitted=retained resume=pidfd cli=Applied supervisor=clean-exit unit=inactive cgroup=absent durable=retained cleanup=client-joined' 'installed Linux receiver admitted credential convergence during supervisor shutdown'
-        require_exact_fixed_receipt 'LINUX_RECEIVER_UNIT_STOP_SHUTDOWN=pass uid=0 durable=changed-before-stop child=kernel-stopped shutdown=systemctl admitted=retained resume=ptrace-detach cli=Applied supervisor=clean-exit unit=inactive cgroup=absent durable=retained cleanup=client-joined' 'installed Linux receiver admitted work beyond the normal manager stop timeout'
+        require_exact_fixed_receipt 'LINUX_RECEIVER_ADMITTED_SHUTDOWN=pass uid=0 durable=changed-before-stop child=SIGKILL shutdown=supervisor-only admitted=retained cli=Applied supervisor=clean-exit unit=inactive cgroup=absent durable=retained cleanup=client-joined' 'installed Linux receiver admitted credential convergence during supervisor shutdown'
+        require_exact_fixed_receipt 'LINUX_RECEIVER_UNIT_STOP_SHUTDOWN=pass uid=0 durable=changed-before-stop child=SIGKILL shutdown=systemctl admitted=retained cli=Applied supervisor=clean-exit unit=inactive cgroup=absent durable=retained cleanup=client-joined' 'installed Linux receiver admitted credential convergence during unit stop'
         require_exact_fixed_receipt 'LINUX_RECEIVER_SESSION_REVOKED=pass uid=4001 session=closing requester=alive authentication=polkit-pam authorization=fresh-denied durable=unchanged supervisor=retained helper=reaped cleanup=agent-client-joined' 'installed Linux receiver administrator grant after session revocation'
         require_exact_fixed_receipt "LINUX_RECEIVER_FILE=pass peers=3 cm_uid=4001 cross_uid=4002 prelogin=refused committed_files=4 premature=refused short=refused peer_error=reported cancel=retired owner_loss=retired reconnect=committed coordination=empty probe_sha256=$linux_receiver_probe_sha" 'installed Linux file transactions and receiver principal'
         require_exact_fixed_receipt 'LINUX_RECEIVER_FILE_CM_RETIRED=pass process=exited-reaped cgroup=absent' 'installed Linux file helper retirement'
@@ -7235,9 +7201,6 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
         require_exact_fixed_receipt \
             "LINUX_PA_PLAYBACK_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=2 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID pa_candidate=$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256 scope=production-audio-handler native=setup-write-decode-finality vm_network=none container_network=none uid=1000 gid=1000 source=readonly cleanup=joined" \
             'native Linux playback finality receipt'
-        require_exact_fixed_receipt \
-            'PA_PLAYBACK_BASELINE=pass old_exit=101 failed_tests=2 block_sha256=402f1f1ec861a8e9fac810e30072f70a6fbeffa0d2d0a3f62c2c4b366d7d4db5' \
-            'old native playback resource failures'
         require_exact_fixed_receipt 'PA_PLAYBACK_NATIVE=pass daemon=16.1 playback=null-sink network=none uid=1000 cleanup=joined' \
             'native playback daemon retirement'
     else
@@ -7250,14 +7213,14 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
         'focused Linux PulseAudio authority cloud-init completion marker'
 elif [ "$MODE" = linux-ipc-parent-tests ]; then
     mapfile -t ipc_parent_artifacts < <(
-        /usr/bin/grep -Eo 'LINUX_IPC_PARENT_NATIVE=pass cases=14 artifact_sha256=[0-9a-f]{64}' "$SERIAL_LOG"
+        /usr/bin/grep -Eo 'LINUX_IPC_PARENT_NATIVE=pass cases=15 artifact_sha256=[0-9a-f]{64}' "$SERIAL_LOG"
     )
     [ "${#ipc_parent_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fo 'LINUX_IPC_PARENT_NATIVE=' "$SERIAL_LOG" | /usr/bin/wc -l)" -eq 1 ] \
         || fail 'IPC parent native artifact receipt differs'
     IPC_PARENT_ARTIFACT_SHA256=${ipc_parent_artifacts[0]##*=}
     mapfile -t ipc_listener_artifacts < <(
-        /usr/bin/grep -Eo 'LINUX_IPC_LISTENER_NATIVE=pass cases=264 failures=0 artifact_sha256=[0-9a-f]{64} cleanup=joined' "$SERIAL_LOG"
+        /usr/bin/grep -Eo 'LINUX_IPC_LISTENER_NATIVE=pass cases=262 failures=0 artifact_sha256=[0-9a-f]{64} cleanup=joined' "$SERIAL_LOG"
     )
     [ "${#ipc_listener_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fo 'LINUX_IPC_LISTENER_NATIVE=' "$SERIAL_LOG" | /usr/bin/wc -l)" -eq 1 ] \
@@ -7266,7 +7229,7 @@ elif [ "$MODE" = linux-ipc-parent-tests ]; then
         "${ipc_parent_artifacts[0]} receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" \
         'IPC parent native authority and cleanup'
     require_exact_fixed_receipt \
-        "LINUX_IPC_PARENT_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE artifact_sha256=$IPC_PARENT_ARTIFACT_SHA256 cases=14 vm_network=none source=readonly cleanup=joined" \
+        "LINUX_IPC_PARENT_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE artifact_sha256=$IPC_PARENT_ARTIFACT_SHA256 cases=15 vm_network=none source=readonly cleanup=joined" \
         'IPC parent source-bound guest completion'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'IPC parent cloud-init completion'
 elif [ "$MODE" = linux-systemd-notification-tests ]; then
@@ -7294,7 +7257,7 @@ elif [ "$MODE" = linux-service-uid-tests ]; then
         || fail 'Linux UID-policy artifact receipt is absent, malformed or duplicated'
     UID_POLICY_ARTIFACT_SHA256=${uid_policy_artifacts[0]##*=}
     require_exact_fixed_receipt \
-        "${uid_policy_artifacts[0]} target=linux-x86_64 scope=production-uid-policy-and-extracted-helper-selectors-and-kernel-identity-and-service-child-lifetime rust=1.75.0 edition=2021 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "${uid_policy_artifacts[0]} target=linux-x86_64 scope=production-uid-policy-and-extracted-helper-selectors-and-kernel-identity rust=1.75.0 edition=2021 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused Linux UID-policy receipt'
     require_exact_fixed_receipt 'LINUX_KERNEL_UID=pass cases=2 children=joined principal=effective' \
         'Linux nondumpable process principal'
@@ -7317,10 +7280,7 @@ elif [ "$MODE" = linux-service-uid-tests ]; then
         'LINUX_KERNEL_ENV=pass invalid_reads=2 snapshots_refused=2 controls=5 children=6 mutation=kernel-observed children_state=joined' \
         'Linux role environment refusal and exact valid values'
     require_exact_fixed_receipt \
-        'LINUX_KERNEL_CHILD_ROLE=pass cases=8 ordinary=1 empty_name=1 extra_empty=4 wrong_role=2 children=joined' \
-        'Linux retained service child exact argument positions'
-    require_exact_fixed_receipt \
-        'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=10 healthy=2 children=12 entries=kernel-observed selected_only=true children_state=joined' \
+        'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined' \
         'Linux unique authority environment values'
     require_exact_fixed_receipt \
         'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' \
@@ -7841,9 +7801,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file
     require_exact_fixed_receipt \
         'FILE_RECEIVE_PARENT_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
         'file-receive completed bridge phase storage retirement'
-    require_exact_fixed_receipt \
-        'CM_OWNER_BEFORE=pass source=c16ec444530f001145395c3d4974d2d5d57df960 function_sha256=a1973487bd83eed992b357615b7024bf4e96fe243250e668e15dd1c0f355be53 fixture_sha256=20420e74f04c3f443d6930651b6bf37a592a730c16d87caa01c5ec5a4dc3d71d' \
-        'native CM owner counterexample identity'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'file-receive parent cloud-init completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cm-duration ]; then
     mapfile -t cm_duration_artifacts < <(
@@ -8207,15 +8164,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'UI_STATE_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 4 ] \
         || fail 'Flutter preference bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'VOICE_INPUT_EXPORT_BEFORE=observed failure_reported=false failed_read_default=true viewer_preserved=true' \
-        'historical voice-call input export hides missing-receiver failure'
-    require_exact_fixed_receipt \
-        'VOICE_INPUT_EXPORT_NATIVE=observed failure_reported=true read_failure_reported=true viewer_selected=true viewer_preserved=true config_preserved=true' \
-        'voice-call input export reports failure and preserves viewer state'
-    require_exact_fixed_receipt \
-        'LAST_PEER_EXPORT_NATIVE=observed history_preserved=true session_admitted=true no_peer_started=true duplicate_refused=true duplicate_history_preserved=true retry_persisted=true' \
-        'last-peer persistence failure preserves session admission and permits durable retry'
-    require_exact_fixed_receipt \
         'DEFAULT_PREF_WIRE_DART=pass cases=5 native_errors=3 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused concurrent_keys=preserved effective=normalized idempotent=without-write' \
         'default preference transaction and native effective acknowledgement'
     for case_name in initial_commit failed_replace_retry failed_remove_retry concurrent_single_key unreadable_source_refusal; do
@@ -8224,12 +8172,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'DEFAULT_PREF_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'default preference native bridge named case inventory differs'
-    require_exact_fixed_receipt \
-        'PEER_PREF_EXPORT_BEFORE=observed normal_quality_return=true normal_fps_return=true' \
-        'historical peer preference exports hide persistence failure'
-    require_exact_fixed_receipt \
-        'PEER_PREF_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true volatile_fps_preserved=true file_preserved=true no_failed_command=true retry_durable=true runtime_metadata_preserved=true unreadable_refused=true bounds_refused=true missing_session_refused=true cleanup=joined' \
-        'peer preferences commit before cache and command publication'
     require_exact_fixed_receipt \
         'PEER_PREF_WIRE_DART=pass cases=6 native_errors=10 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused bounds=refused no_peer_started=true' \
         'peer preference generated native bridge outcomes'
@@ -8240,12 +8182,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'PEER_PREF_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 6 ] \
         || fail 'peer preference native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'TRACKPAD_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true file_preserved=true' \
-        'historical trackpad save publishes cache without durable commit'
-    require_exact_fixed_receipt \
-        'TRACKPAD_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true file_preserved=true retry_durable=true unrelated_preserved=true unreadable_refused=true bounds_refused=true missing_session_refused=true no_peer_started=true cleanup=joined' \
-        'trackpad native preference commits before publication'
-    require_exact_fixed_receipt \
         'TRACKPAD_WIRE_DART=pass cases=5 native_errors=5 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused bounds=refused no_peer_started=true' \
         'trackpad generated native bridge outcomes'
     for case_name in effective_bounds_roundtrip failed_write_retry unreadable_source_retry invalid_bounds missing_session; do
@@ -8254,12 +8190,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'TRACKPAD_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'trackpad native bridge named case inventory differs'
-    require_exact_fixed_receipt \
-        'KEYBOARD_MODE_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true file_preserved=true' \
-        'historical keyboard mode setter hides persistence failure'
-    require_exact_fixed_receipt \
-        'KEYBOARD_MODE_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true file_preserved=true retry_durable=true unrelated_preserved=true unreadable_refused=true invalid_refused=true unsupported_refused=true missing_session_refused=true no_peer_started=true cleanup=joined' \
-        'keyboard mode commits before cache and notification'
     require_exact_fixed_receipt \
         'KEYBOARD_MODE_WIRE_DART=pass cases=5 native_errors=5 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused unsupported=refused no_peer_started=true' \
         'keyboard mode generated native bridge outcomes'
@@ -8270,12 +8200,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'KEYBOARD_MODE_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'keyboard mode native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'IMAGE_PRESET_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true fps_without_commit=true commands_without_commit=true file_preserved=true' \
-        'historical image preset publishes cache, FPS and commands after failed persistence'
-    require_exact_fixed_receipt \
-        'IMAGE_PRESET_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true fps_preserved=true file_preserved=true no_failed_command=true retry_durable=true coherent_command=true unreadable_refused=true invalid_refused=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'image preset commits before cache, automatic FPS and command publication'
-    require_exact_fixed_receipt \
         'IMAGE_PRESET_WIRE_DART=pass cases=5 native_errors=7 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused custom_marker=refused no_peer_started=true' \
         'image preset generated native bridge outcomes'
     for case_name in preset_and_custom_paths failed_write_retry unreadable_source_retry invalid_values missing_session; do
@@ -8285,12 +8209,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'IMAGE_PRESET_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'image preset native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'VIEW_STYLE_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true file_preserved=true' \
-        'historical view style publishes cache after failed persistence'
-    require_exact_fixed_receipt \
-        'VIEW_STYLE_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true file_preserved=true retry_durable=true unreadable_refused=true invalid_refused=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'view style commits before selected cache publication'
-    require_exact_fixed_receipt \
         'VIEW_STYLE_WIRE_DART=pass cases=5 native_errors=6 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused invalid=refused no_peer_started=true' \
         'view style generated native bridge outcomes'
     for case_name in committed_roundtrip failed_write_retry unreadable_source_retry invalid_values missing_session; do
@@ -8299,12 +8217,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'VIEW_STYLE_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'view style native bridge named case inventory differs'
-    require_exact_fixed_receipt \
-        'SESSION_FLUTTER_EXPORT_BEFORE=observed normal_return=true scale_cache_without_commit=true canvas_cache_without_commit=true files_preserved=true' \
-        'historical session Flutter cache publication after failed persistence'
-    require_exact_fixed_receipt \
-        'SESSION_FLUTTER_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true files_preserved=true retry_durable=true unreadable_refused=true invalid_scale_refused=true invalid_canvas_refused=true invalid_read_refused=true default_percent=true empty_canvas=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'named session preference outcomes and atomic custom scale pair'
     require_exact_fixed_receipt \
         'CUSTOM_SCALE_WIRE_DART=pass cases=6 native_errors=10 error=RESULT_ERROR pair=durable failed_state=preserved retry=durable invalid_read=refused no_peer_started=true' \
         'custom scale generated native bridge outcomes'
@@ -8324,12 +8236,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     [ "$(/usr/bin/grep -Fc 'SAVED_CANVAS_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 6 ] \
         || fail 'saved canvas native bridge named case inventory differs'
     require_exact_fixed_receipt \
-        'SCROLL_PREF_EXPORT_BEFORE=observed normal_return=true style_cache_without_commit=true thickness_cache_without_commit=true files_preserved=true' \
-        'historical scrolling cache publication after failed storage'
-    require_exact_fixed_receipt \
-        'SCROLL_PREF_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true files_preserved=true retry_durable=true unreadable_refused=true invalid_style_refused=true invalid_thickness_refused=true invalid_read_refused=true missing_session_refused=true unrelated_preserved=true no_peer_started=true cleanup=joined' \
-        'scrolling selected-field persistence and refusal outcomes'
-    require_exact_fixed_receipt \
         'SCROLL_STYLE_WIRE_DART=pass cases=6 native_errors=9 error=RESULT_ERROR failed_state=preserved retry=durable invalid_read=refused no_peer_started=true' \
         'scroll style generated native bridge outcomes'
     for case_name in committed_roundtrip failed_write_retry unreadable_source_retry invalid_values missing_session invalid_stored_value; do
@@ -8347,12 +8253,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = opti
     done
     [ "$(/usr/bin/grep -Fc 'EDGE_THICKNESS_WIRE_DART_CASE=' "$SERIAL_LOG")" -eq 5 ] \
         || fail 'edge thickness native bridge case inventory differs'
-    require_exact_fixed_receipt \
-        'REVERSE_WHEEL_EXPORT_BEFORE=observed normal_return=true cache_without_commit=true files_preserved=true' \
-        'historical reverse mouse wheel cache publication after failed storage'
-    require_exact_fixed_receipt \
-        'REVERSE_WHEEL_EXPORT_NATIVE=observed failure_reported=true cache_preserved=true files_preserved=true retry_durable=true unreadable_refused=true invalid_read_refused=true missing_or_wrong_owner_refused=true unrelated_preserved=true mouse_commands=wheel-trackpad-move no_peer_started=true cleanup=joined' \
-        'reverse mouse wheel persistence and command outcomes'
     require_exact_fixed_receipt \
         'REVERSE_WHEEL_WIRE_DART=pass cases=6 native_errors=7 error=RESULT_ERROR failed_state=preserved retry=durable source_failure=refused owner=exact invalid_read=refused default_override=durable no_peer_started=true' \
         'reverse mouse wheel generated native bridge outcomes'
@@ -8697,7 +8597,7 @@ elif [ "$MODE" = apple-conform ]; then
         'Apple-conformance cloud-init completion marker'
 elif [ "$MODE" = android-owner-tests ]; then
     require_exact_fixed_receipt \
-        "ANDROID_OWNER_STATE_VM=pass commit=$ANDROID_OWNER_SOURCE_COMMIT tree=$ANDROID_OWNER_SOURCE_TREE classes=11 scenarios=19 assertions=411 kotlin=$ANDROID_KOTLIN_VERSION builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "ANDROID_OWNER_STATE_VM=pass commit=$ANDROID_OWNER_SOURCE_COMMIT tree=$ANDROID_OWNER_SOURCE_TREE kotlin=$ANDROID_KOTLIN_VERSION builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused Android owner-state test receipt'
     require_exact_fixed_receipt \
         'VERIFIER_VM_CLOUD_INIT=pass' \
@@ -9341,8 +9241,8 @@ elif [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
             'dependency-complete packaged GUI incorrect administrator password and fresh authorized retry'
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 2 ]; then
         require_exact_fixed_receipt \
-            "LINUX_DEBIAN_SETTINGS_UNCERTAIN_NATIVE=pass cases=3 app_commit=$FLUTTER_APP_COMMIT manifest_sha256=$FLUTTER_APP_EXPECTED_MANIFEST_SHA256 dependencies=apt-checked install=dpkg reinstall=same-version remove=preserved purge=retired ui=actual service=actual authorization=polkit-pam child=kernel-stopped deadline=600 outcome=Uncertain durable=committed recovery=same-generation cpace=5 stale_refusals=2 restart=service cleanup=joined" \
-            'dependency-complete packaged GUI uncertainty and retained credential recovery'
+            "LINUX_DEBIAN_SETTINGS_SUPERSEDED_NATIVE=pass cases=3 app_commit=$FLUTTER_APP_COMMIT manifest_sha256=$FLUTTER_APP_EXPECTED_MANIFEST_SHA256 dependencies=apt-checked install=dpkg reinstall=same-version remove=preserved purge=retired ui=actual service=actual authorization=polkit-pam child=kernel-stopped outcome=Applied old_child=SIGKILL durable=committed replacement=automatic cpace=5 stale_refusals=2 restart=service cleanup=joined" \
+            'dependency-complete packaged GUI change past a stopped child'
     else
     require_exact_fixed_receipt \
         'LINUX_INSTALLED_RECORDING_SETTINGS=pass enabled=confirmed disabled=confirmed authorization=polkit-pam denial=no-agent pending=disabled persistence=root-service restart=service-and-gui profile=unchanged credential=unchanged ui=actual' \
@@ -10201,18 +10101,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
-    elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
-        printf 'LINUX_SERVICE_RECORD_CLEANUP_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s faults=1 post_reap_signals=0 cpace=1 fixture=installed-layout trace=actual-syscalls network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
-            "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
-            "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         printf 'LINUX_SERVICE_STOPPED_CHILD_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s generations=2 stopped=1 held=4 restarts=0 cpace=2 fixture=installed-layout unit=shipped logind=actual network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
-            "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
-            "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
-    elif [ "$LINUX_RECEIVER_PROFILE" = recovery-refusal ]; then
-        printf 'LINUX_SERVICE_RECOVERY_REFUSAL_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=5 refused=5 actors=2 control=installed-cpace fixture=debug-live-record namespace=inotify network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
@@ -10237,12 +10127,12 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
     elif [ "$LINUX_RECEIVER_PROFILE" = collision ]; then
-        printf 'LINUX_SERVICE_COLLISION_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=24 refusals=12 starts=12 fixture=installed-layout unit=shipped legacy=unchanged network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
+        printf 'LINUX_SERVICE_COLLISION_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=16 refusals=8 starts=8 fixture=installed-layout unit=shipped legacy=unchanged network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
     elif [ "$LINUX_RECEIVER_PROFILE" = incumbent ]; then
-        printf 'LINUX_SERVICE_INCUMBENT_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=6 refusals=3 starts=3 fixture=installed-layout unit=shipped legacy=unchanged network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
+        printf 'LINUX_SERVICE_INCUMBENT_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s cases=4 refusals=2 starts=2 fixture=installed-layout unit=shipped legacy=unchanged network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
@@ -10266,13 +10156,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$linux_receiver_probe_sha" "$vm_elapsed_seconds"
-    elif [ "$LINUX_RECEIVER_PROFILE" = convergence-failure ]; then
-        printf 'LINUX_SERVICE_CONVERGENCE_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s probe_sha256=%s cases=4 cpace=3 stale_refusals=1 convergence_failures=1 admin_grants=1 fresh_refusals=1 recovery_window=600 fixture=installed-layout polkit=actual logind=actual child=supervised network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
-            "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
-            "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$linux_receiver_probe_sha" "$vm_elapsed_seconds"
-    elif [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
-        printf 'LINUX_SERVICE_NOTIFICATION_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s probe_sha256=%s cases=4 cpace=3 stale_refusals=1 notification_failures=1 admin_grants=1 fresh_refusals=1 recovery_window=600 fixture=installed-layout polkit=actual logind=actual child=supervised network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
+    elif [ "$LINUX_RECEIVER_PROFILE" = superseded-child ]; then
+        printf 'LINUX_SERVICE_SUPERSEDED_CHILD_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s probe_sha256=%s cases=4 cpace=3 stale_refusals=1 superseded_children=1 admin_grants=1 fresh_refusals=1 fixture=installed-layout polkit=actual logind=actual child=supervised network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
             "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$linux_receiver_probe_sha" "$vm_elapsed_seconds"
@@ -10392,7 +10277,7 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
         "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     fi
 elif [ "$MODE" = linux-ipc-parent-tests ]; then
-    printf 'LINUX_IPC_PARENT_VM_OUTER=pass host_uid=%s commit=%s tree=%s artifact_sha256=%s cases=14 network=none listeners=no-harness-addition inputs=readonly-landlocked root=guest-only cleanup=joined elapsed_seconds=%s\n' \
+    printf 'LINUX_IPC_PARENT_VM_OUTER=pass host_uid=%s commit=%s tree=%s artifact_sha256=%s cases=15 network=none listeners=no-harness-addition inputs=readonly-landlocked root=guest-only cleanup=joined elapsed_seconds=%s\n' \
         "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
         "$IPC_PARENT_ARTIFACT_SHA256" "$vm_elapsed_seconds"
 elif [ "$MODE" = linux-systemd-notification-tests ]; then

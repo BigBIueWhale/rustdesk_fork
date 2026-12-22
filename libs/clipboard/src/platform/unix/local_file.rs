@@ -14,7 +14,7 @@ use std::{
     collections::HashSet,
     fs::File,
     io::{BufRead, BufReader, Read, Seek},
-    os::unix::prelude::PermissionsExt,
+    os::unix::{fs::MetadataExt, prelude::PermissionsExt},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::SystemTime,
@@ -42,22 +42,15 @@ pub(super) struct LocalFile {
 }
 
 impl LocalFile {
-    pub fn try_open(relative_root: &Path, path: &Path) -> Result<Self, CliprdrError> {
-        let mt = std::fs::metadata(path).map_err(|e| CliprdrError::FileError {
-            path: path.to_string_lossy().to_string(),
-            err: e,
-        })?;
-        let size = mt.len() as u64;
+    pub(super) fn new(relative_root: &Path, path: &Path, mt: &std::fs::Metadata) -> std::io::Result<Self> {
+        let size = mt.len();
         let is_dir = mt.is_dir();
         let read_only = mt.permissions().readonly();
         let system = false;
         let hidden = path.to_string_lossy().starts_with('.');
         let archive = false;
         let normal = !(is_dir || read_only || system || hidden || archive);
-        let last_write_time = mt.modified().map_err(|e| CliprdrError::FileError {
-            path: path.to_string_lossy().to_string(),
-            err: e,
-        })?;
+        let last_write_time = mt.modified()?;
 
         let perm = mt.permissions().mode();
 
@@ -223,47 +216,9 @@ impl LocalFile {
     }
 }
 
+/// The copied files, and folders with all that is in them. Links are followed. What cannot be read is
+/// left out, because one locked folder must not keep all the others from being pasted.
 pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<Vec<LocalFile>, CliprdrError> {
-    fn constr_file_lst(
-        relative_root: &Path,
-        path: &Path,
-        file_list: &mut Vec<LocalFile>,
-        visited: &mut HashSet<PathBuf>,
-    ) -> Result<(), CliprdrError> {
-        // prevent fs loop
-        if visited.contains(path) {
-            return Ok(());
-        }
-        visited.insert(path.to_path_buf());
-
-        let local_file = LocalFile::try_open(relative_root, path)?;
-        file_list.push(local_file);
-
-        let mt = std::fs::metadata(path).map_err(|e| CliprdrError::FileError {
-            path: path.to_string_lossy().to_string(),
-            err: e,
-        })?;
-
-        if mt.is_dir() {
-            let dir = std::fs::read_dir(path).map_err(|e| CliprdrError::FileError {
-                path: path.to_string_lossy().to_string(),
-                err: e,
-            })?;
-            for entry in dir {
-                let entry = entry.map_err(|e| CliprdrError::FileError {
-                    path: path.to_string_lossy().to_string(),
-                    err: e,
-                })?;
-                let path = entry.path();
-                constr_file_lst(relative_root, &path, file_list, visited)?;
-            }
-        }
-        Ok(())
-    }
-
-    let mut file_list = Vec::new();
-    let mut visited = HashSet::new();
-
     let relative_root = paths
         .first()
         .ok_or(CliprdrError::InvalidRequest {
@@ -272,12 +227,89 @@ pub(super) fn construct_file_list(paths: &[PathBuf]) -> Result<Vec<LocalFile>, C
         .parent()
         .ok_or(CliprdrError::InvalidRequest {
             description: "empty parent".to_string(),
-        })?
-        .to_path_buf();
+        })?;
+    let mut listing = Listing {
+        relative_root,
+        files: Vec::new(),
+        visited: HashSet::new(),
+        around: Vec::new(),
+        left_out: 0,
+        first_error: None,
+    };
     for path in paths {
-        constr_file_lst(&relative_root, path, &mut file_list, &mut visited)?;
+        listing.around = path
+            .ancestors()
+            .skip(1)
+            .filter_map(|folder| std::fs::metadata(folder).ok())
+            .map(|folder| identity(&folder))
+            .collect();
+        listing.add(path);
     }
-    Ok(file_list)
+    match listing.first_error {
+        Some(error) if listing.files.is_empty() => Err(error),
+        Some(error) => {
+            log::warn!("{} copied items are left out, the first: {error}", listing.left_out);
+            Ok(listing.files)
+        }
+        None => Ok(listing.files),
+    }
+}
+
+fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+struct Listing<'a> {
+    relative_root: &'a Path,
+    files: Vec<LocalFile>,
+    visited: HashSet<PathBuf>,
+    /// The folders around the current item. A link back to one of them has no end.
+    around: Vec<(u64, u64)>,
+    left_out: usize,
+    first_error: Option<CliprdrError>,
+}
+
+impl Listing<'_> {
+    fn add(&mut self, path: &Path) {
+        if !self.visited.insert(path.to_path_buf()) {
+            return;
+        }
+        if let Err(err) = self.try_add(path) {
+            self.left_out += 1;
+            self.first_error.get_or_insert_with(|| CliprdrError::FileError {
+                path: path.to_string_lossy().to_string(),
+                err,
+            });
+        }
+    }
+
+    fn try_add(&mut self, path: &Path) -> std::io::Result<()> {
+        let metadata = std::fs::metadata(path)?;
+        if metadata.is_file() {
+            self.files.push(LocalFile::new(self.relative_root, path, &metadata)?);
+            return Ok(());
+        }
+        let refused = |reason: &str| std::io::Error::new(std::io::ErrorKind::Other, reason);
+        if !metadata.is_dir() {
+            // Reading a pipe would wait for somebody who writes to it.
+            return Err(refused("it is a device, a pipe or a socket"));
+        }
+        if path.file_name().is_none() {
+            return Err(refused("a whole file system has no name"));
+        }
+        let folder = identity(&metadata);
+        if self.around.contains(&folder) {
+            return Err(refused("this link leads to a folder that it is in"));
+        }
+        let entries = std::fs::read_dir(path)?;
+        self.files.push(LocalFile::new(self.relative_root, path, &metadata)?);
+        self.around.push(folder);
+        for entry in entries.flatten() {
+            self.add(&entry.path());
+        }
+        self.around.pop();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -440,6 +472,43 @@ mod file_list_test {
         use std::time::{Duration, SystemTime};
         assert!(encoded_time(SystemTime::UNIX_EPOCH - Duration::new(11_644_473_600, 1)).is_err());
         assert!(encoded_time(SystemTime::UNIX_EPOCH + Duration::new(1_833_029_933_770, 955_161_600)).is_err());
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_left_out() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("copied-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("locked")).unwrap();
+        std::fs::create_dir_all(home.join("open/empty")).unwrap();
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        for file in ["home/a.txt", "home/locked/b.txt", "home/open/c.txt", "elsewhere/d.txt"] {
+            std::fs::write(root.join(file), file).unwrap();
+        }
+        symlink("/nowhere", home.join("dangling")).unwrap();
+        symlink("/", home.join("system")).unwrap();
+        symlink("..", home.join("open/back")).unwrap();
+        symlink("../elsewhere", home.join("linked")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(home.join("pipe")).status().unwrap().success());
+        let lock = |mode| std::fs::set_permissions(home.join("locked"), PermissionsExt::from_mode(mode)).unwrap();
+        lock(0o000);
+
+        let list = |paths: &[PathBuf]| super::construct_file_list(paths).map(|files| {
+            let mut names: Vec<_> = files.iter()
+                .map(|file| file.path.strip_prefix(&root).unwrap().to_str().unwrap().to_owned()).collect();
+            names.sort();
+            names
+        });
+        let whole = list(&[home.clone()]);
+        let others = list(&["dangling", "locked", "a.txt"].map(|name| home.join(name)));
+        let nothing = list(&["dangling", "locked"].map(|name| home.join(name)));
+        lock(0o700);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(whole.unwrap(), ["home", "home/a.txt", "home/linked", "home/linked/d.txt", "home/open",
+            "home/open/c.txt", "home/open/empty"]);
+        assert_eq!(others.unwrap(), ["home/a.txt"]);
+        assert!(nothing.is_err());
     }
 
     #[test]

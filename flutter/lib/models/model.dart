@@ -786,6 +786,8 @@ class FfiModel with ChangeNotifier {
       parent.target?.routeTerminalResponse(evt);
     } else if (name == 'file_dir') {
       parent.target?.fileModel.receiveFileDir(evt, sessionId);
+    } else if (name == 'folder_error') {
+      parent.target?.fileModel.receiveFolderError(evt, sessionId);
     } else if (name == 'empty_dirs') {
       parent.target?.fileModel.receiveEmptyDirs(evt, sessionId);
     } else if (name == 'job_progress') {
@@ -1288,6 +1290,9 @@ class FfiModel with ChangeNotifier {
       {bool? hasCancel}) async {
     final owner = parent.target;
     if (owner == null || !owner.isCurrentSession(sessionId)) return;
+    if (hasRetry && owner.connType == ConnType.fileTransfer) {
+      owner.fileModel.jobController.pauseTransfers(sessionId);
+    }
     _timer?.cancel();
     _timer = null;
     final retryGeneration = _reconnectScheduleAuthority
@@ -1615,6 +1620,7 @@ class FfiModel with ChangeNotifier {
       }
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
+      _pi.features.fileListPieces = features['file_list_pieces'] == true;
       if (!isCache) {
         _pi.setResolutions(evt['resolutions']);
       }
@@ -6383,6 +6389,8 @@ class Resolution {
 
 class Features {
   bool privacyMode = false;
+  // Transfers list their files in pieces, which also have the empty folders.
+  bool fileListPieces = false;
 }
 
 const kInvalidDisplayIndex = -1;

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Installed-layout Linux receiver behavior in the owned zero-NIC systemd VM."""
 
+import contextlib
 import ctypes
 import errno
 import fcntl
@@ -26,13 +27,11 @@ import termios
 import threading
 import time
 import tomllib
-import uuid
 
 
 MEDIA = Path("/mnt/rustdesk-verifier-inputs")
 WORK = Path("/var/tmp/rustdesk-linux-service-receiver")
 PRIMARY = Path("/usr/share/rustdesk/rustdesk")
-CHILD = PRIMARY.with_name("rustdesk-service-child")
 PROBE = WORK / "probe_client"
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
 ADMIN_PASSWORD = "Receiver-admin-PAM-2026!"
@@ -250,34 +249,33 @@ def install_polkit(archive_sha, manifest_sha):
           "libpam-systemd=252.39-1~deb12u2 packages=82", flush=True)
 
 
+def server_children(supervisor):
+    """PID and start time of every live server child, as the kernel shows them."""
+    children = []
+    for proc in Path("/proc").iterdir():
+        if proc.name.isdigit():
+            try:
+                fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+                argv = (proc / "cmdline").read_bytes().split(b"\0")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if int(fields[1]) == supervisor and fields[0] not in (b"Z", b"X") and b"--service-owned-server" in argv:
+                children.append((int(proc.name), int(fields[19])))
+    return children
+
+
 def child_record(supervisor=None, uid=4001):
     main = supervisor if supervisor is not None else int(run(
         ["/usr/bin/systemctl", "show", "rustdesk.service",
          "--property=MainPID", "--value"]).stdout.strip())
     if main <= 1:
         raise RuntimeError("installed supervisor is absent")
-    path = Path("/run/rustdesk/service-child.record")
-    metadata = path.lstat()
-    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
-            or (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode)) != (0, 0, 0o600)
-            or not 0 < metadata.st_size <= 1024):
-        raise RuntimeError("child record authority differs")
-    raw = path.read_bytes()
-    matched = re.fullmatch(rb"version=1\npid=([1-9][0-9]*)\nstart_time=([1-9][0-9]*)\n"
-                           rb"boot_id=([0-9a-f-]{36})\nexe_dev=([0-9]+)\nexe_ino=([1-9][0-9]*)\n"
-                           rb"uid=" + str(uid).encode() + rb"\ngeneration=([0-9a-f-]{36})\n"
-                           rb"role=--server\+--service-owned-server\n", raw)
-    if matched is None:
-        raise RuntimeError("child record grammar or selected UID differs")
-    pid, start, boot, dev, ino, generation = [v.decode() for v in matched.groups()]
-    if boot != Path("/proc/sys/kernel/random/boot_id").read_text().strip():
-        raise RuntimeError("child boot identity differs")
-    if str(uuid.UUID(generation)) != generation:
-        raise RuntimeError("child generation is noncanonical")
-    proc = Path("/proc") / pid
-    fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-    if fields[0] in (b"Z", b"X") or int(fields[19]) != int(start):
-        raise RuntimeError("child start identity differs")
+    children = server_children(main)
+    if len(children) != 1:
+        raise RuntimeError(f"the service has {len(children)} server children")
+    pid, start = children[0]
+    proc = Path("/proc") / str(pid)
+    started = Path(f"/proc/{main}/stat").read_bytes().rsplit(b") ", 1)[1].split()[19].decode()
     status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines() if ":" in line)
     if status["PPid"].strip() != str(main) or status["Uid"].split() != [str(uid)] * 4:
         raise RuntimeError("child principal or direct parent differs")
@@ -286,15 +284,15 @@ def child_record(supervisor=None, uid=4001):
     if status["NoNewPrivs"].strip() != "0":
         raise RuntimeError("the owner's programs would inherit no-new-privileges")
     executable = (proc / "exe").stat()
-    expected = CHILD.stat()
-    if (executable.st_dev, executable.st_ino) != (int(dev), int(ino)) or (int(dev), int(ino)) != (expected.st_dev, expected.st_ino):
+    expected = PRIMARY.stat()
+    if (executable.st_dev, executable.st_ino) != (expected.st_dev, expected.st_ino):
         raise RuntimeError("child executable is not the retained installed child object")
     argv = (proc / "cmdline").read_bytes().split(b"\0")
-    if re.fullmatch(rb"/proc/self/fd/[0-9]+", argv[0]) is None or argv[1:] != [b"--server", b"--service-owned-server", b""]:
+    if argv != [os.fsencode(PRIMARY), b"--server", b"--service-owned-server", b""]:
         raise RuntimeError("child exact executable role differs")
     if (proc / "cgroup").read_text() != Path(f"/proc/{main}/cgroup").read_text():
         raise RuntimeError("child is outside its supervisor's systemd cgroup")
-    return {"supervisor": main, "pid": int(pid), "start": int(start), "generation": generation}
+    return {"supervisor": main, "pid": pid, "start": start, "generation": f"{main}-{started}"}
 
 
 def ready(previous=None, child_replacement=False, uid=4001, serving=False):
@@ -798,616 +796,260 @@ def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, be
             os.close(fd)
 
 
-class TracedChildStop:
-    def __init__(self, pid):
-        self.pid = pid
-        self.attached = set()
-        self.libc = ctypes.CDLL(None, use_errno=True)
-        self.libc.ptrace.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
-        self.libc.ptrace.restype = ctypes.c_long
-        try:
-            deadline = time.monotonic() + 3
-            while True:
-                tids = {int(task.name) for task in Path(f"/proc/{pid}/task").iterdir()}
-                if not tids or len(tids) > 512 or not self.attached.issubset(tids):
-                    raise RuntimeError("retained guest child thread inventory changed or exceeded its bound")
-                if not self.attached and any((Path(f"/proc/{pid}/task/{tid}/stat").read_bytes()
-                        .rsplit(b") ", 1)[1].split()[0] != b"T") for tid in tids):
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("retained child threads did not finish their group stop")
-                    time.sleep(0.005)
-                    continue
-                for tid in sorted(tids - self.attached):
-                    self.call(0x4206, tid)  # PTRACE_SEIZE each retained child thread.
-                    self.attached.add(tid)
-                    self.call(0x4207, tid)  # SIGCONT cannot release PTRACE_INTERRUPT.
-                    while True:
-                        waited, status = os.waitpid(tid, os.WNOHANG | 0x40000000)  # __WALL
-                        if waited == tid:
-                            if not os.WIFSTOPPED(status):
-                                raise RuntimeError("owned tracee exited before its stop barrier")
-                            break
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError("owned tracee did not enter its stop barrier")
-                        time.sleep(0.005)
-                if {int(task.name) for task in Path(f"/proc/{pid}/task").iterdir()} == self.attached:
-                    break
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("retained child threads did not settle into the stop barrier")
-        except BaseException:
-            self.release()
-            raise
-
-    def call(self, request, tid):
-        if self.libc.ptrace(request, tid, None, None) == -1:
-            raise OSError(ctypes.get_errno(), "owned guest child ptrace operation failed")
-
-    def release(self):
-        for tid in sorted(self.attached, reverse=True):
-            self.call(17, tid)  # PTRACE_DETACH each exact retained tracee.
-            self.attached.remove(tid)
-
-    def reap_killed(self):
-        observed = []
-        deadline = time.monotonic() + 5
-        for tid in sorted(self.attached, reverse=True):
-            while True:
-                waited, status = os.waitpid(tid, os.WNOHANG | 0x40000000)
-                if waited == tid:
-                    if not os.WIFSIGNALED(status) or os.WTERMSIG(status) != signal.SIGKILL:
-                        raise RuntimeError("retained child tracee did not die from the manager's SIGKILL")
-                    observed.append({"tid": tid, "signal": os.WTERMSIG(status)})
-                    self.attached.remove(tid)
-                    break
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("manager-killed tracee was not reaped within its bound")
-                time.sleep(0.005)
-        return observed
+# A child that does not take a change is killed CHANGE_LIMIT seconds after root began with it.
+CHANGE_LIMIT = 4
 
 
-def fail_supervisor_notification(supervisor, start, pidfd):
-    guard()
-    if os.uname().machine != "x86_64":
-        raise RuntimeError("notification fault requires the pinned Linux x86_64 syscall ABI")
-    addresses = [entry.removeprefix(b"NOTIFY_SOCKET=") for entry in
-                 (supervisor / "environ").read_bytes().split(b"\0") if entry.startswith(b"NOTIFY_SOCKET=")]
-    if len(addresses) != 1 or not addresses[0].startswith((b"/", b"@")):
-        raise RuntimeError("owned supervisor lacks one canonical manager notification address")
-    address = addresses[0]
-    peer = b"\0" + address[1:] if address.startswith(b"@") else address
-    descriptors = sorted(int(entry.name) for entry in (supervisor / "fd").iterdir())
-    if not descriptors or len(descriptors) > 8192:
-        raise RuntimeError("owned supervisor descriptor inventory exceeded its bound")
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.syscall.restype = ctypes.c_long
-    matches = []
+@contextlib.contextmanager
+def held_child(record):
+    """Stop the child, as its desktop user can. It never runs again if it is killed meanwhile."""
+    fd = os.pidfd_open(record["pid"])
     try:
-        for fd in descriptors:
-            duplicate = libc.syscall(ctypes.c_long(438), ctypes.c_int(pidfd), ctypes.c_int(fd), ctypes.c_uint(0))
-            if duplicate == -1:
-                error = ctypes.get_errno()
-                if error == errno.EBADF:
-                    continue  # An unrelated descriptor may close during this bounded inventory.
-                raise OSError(error, "owned supervisor pidfd_getfd failed")
-            if not stat.S_ISSOCK(os.fstat(duplicate).st_mode):
-                os.close(duplicate)
-                continue
-            owned = socket.socket(fileno=duplicate)
-            try:
-                if owned.family != socket.AF_UNIX or owned.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) != socket.SOCK_DGRAM:
-                    continue
-                try:
-                    connected = os.fsencode(owned.getpeername())
-                except OSError as error:
-                    if error.errno == errno.ENOTCONN:
-                        continue
-                    raise
-                if connected == peer:
-                    matches.append((fd, owned, os.fstat(duplicate).st_ino))
-                    owned = None
-            finally:
-                if owned is not None:
-                    owned.close()
-        if (len(matches) != 1 or select.select([pidfd], [], [], 0)[0]
-                or int((supervisor / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19]) != start):
-            raise RuntimeError("notification fault lost its unique retained supervisor socket")
-        fd, owned, inode = matches[0]
-        if (supervisor / "fd" / str(fd)).readlink() != Path(f"socket:[{inode}]"):
-            raise RuntimeError("owned supervisor notification descriptor identity changed")
-        owned.shutdown(socket.SHUT_WR)
-        try:
-            owned.send(b"EXTEND_TIMEOUT_USEC=30000000")
-        except OSError as error:
-            if error.errno != errno.EPIPE:
-                raise
-        else:
-            raise RuntimeError("actual notification socket did not fail after SHUT_WR")
-        observed = {"supervisor_pid": int(supervisor.name), "supervisor_start": start,
-                    "fd": fd, "socket_inode": inode, "notify_address": os.fsdecode(address),
-                    "fault": "pidfd_getfd-same-socket-SHUT_WR", "send_errno": errno.EPIPE}
-        print("LINUX_RECEIVER_NOTIFICATION_FAULT_OBSERVED=" + json.dumps(observed, sort_keys=True), flush=True)
-        return observed
-    finally:
-        for _, owned, _ in matches:
-            owned.close()
-
-
-def admitted_password_shutdown(value, record, fail_convergence=False, unit_stop=False, notification_failure=False):
-    listener = direct_listener(record)
-    if listener is None:
-        raise RuntimeError("admitted shutdown has no retained serving listener")
-    before = credential()
-    supervisor = Path("/proc") / str(record["supervisor"])
-    child = Path("/proc") / str(record["pid"])
-    supervisor_start = int((supervisor / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
-    identities = {"supervisor": (supervisor, supervisor_start), "child": (child, record["start"])}
-    pidfds = {}
-    client = None
-    child_stopped = False
-    trace_stop = None
-    stopped_state = b"t" if unit_stop else b"T"
-    unit_reference = ServiceUnitResultReference()
-    try:
-        for role, (proc, expected_start) in identities.items():
-            pidfds[role] = os.pidfd_open(int(proc.name))
-            fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-            if (int(fields[19]) != expected_start or fields[0] in (b"Z", b"X")
-                    or select.select([pidfds[role]], [], [], 0)[0]):
-                raise RuntimeError(f"admitted shutdown lost its retained {role}")
-        status = dict(line.split(":", 1) for line in (supervisor / "status").read_text().splitlines() if ":" in line)
-        properties = dict(line.split("=", 1) for line in run(
-            ["/usr/bin/systemctl", "show", "rustdesk.service",
-             "--property=MainPID,InvocationID,ControlGroup,ActiveState,NRestarts"]).stdout.splitlines())
-        invocation = properties.get("InvocationID", "")
-        cgroup = "/system.slice/rustdesk.service"
-        if (properties.get("MainPID") != str(record["supervisor"]) or properties.get("ActiveState") != "active"
-                or properties.get("ControlGroup") != cgroup or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
-                or status["Uid"].split() != ["0"] * 4 or not (supervisor / "exe").samefile(PRIMARY)
-                or (supervisor / "cmdline").read_bytes().split(b"\0")[1:] != [b"--service", b""]
-                or (supervisor / "cgroup").read_text() != "0::" + cgroup + "\n"
-                or child_record() != record):
-            raise RuntimeError("admitted shutdown lacks the exact installed authority")
-        run(["/usr/bin/journalctl", "--sync"], timeout=5)
-        cursor = json.loads(run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager",
-                                "--output=json", "-n", "1"]).stdout)["__CURSOR"]
-        signal.pidfd_send_signal(pidfds["child"], signal.SIGSTOP)
-        child_stopped = True
+        if child_record() != record or select.select([fd], [], [], 0)[0]:
+            raise RuntimeError("held-child fixture lost its exact child")
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
         deadline = time.monotonic() + 3
-        while (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()[0] != b"T":
-            if time.monotonic() >= deadline or select.select([pidfds["child"]], [], [], 0)[0]:
-                raise RuntimeError("retained child did not reach the actual kernel stop barrier")
+        while stopped_receiver_threads(record) is None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("child did not reach its kernel stop barrier")
             time.sleep(0.005)
-        if unit_stop:
-            # Group stop keeps thread IDs alive while ptrace takes exact ownership.
-            trace_stop = TracedChildStop(record["pid"])
-            signal.pidfd_send_signal(pidfds["child"], signal.SIGCONT)
-            if (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()[0] != stopped_state:
-                raise RuntimeError("group-stop release escaped the retained tracing barrier")
-        client = subprocess.Popen([str(PRIMARY), "--password-stdin"], env=ENV,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        yield fd
+    finally:
+        try:
+            if not select.select([fd], [], [], 0)[0]:
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+        finally:
+            os.close(fd)
+
+
+def root_request(value, supervisor):
+    """Start one root command that changes the password, outside the service."""
+    client = subprocess.Popen([str(PRIMARY), "--password-stdin"], env=ENV, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
         requester = Path("/proc") / str(client.pid)
         deadline = time.monotonic() + 3
         while (requester / "cmdline").read_bytes().split(b"\0") != [os.fsencode(PRIMARY), b"--password-stdin", b""]:
             if client.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError("admitted root requester did not reach its exact image and role")
+                raise RuntimeError("root requester did not reach its exact image and role")
             time.sleep(0.005)
-        requester_start = int((requester / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
         status = dict(line.split(":", 1) for line in (requester / "status").read_text().splitlines() if ":" in line)
         if (status["Uid"].split() != ["0"] * 4 or not (requester / "exe").samefile(PRIMARY)
-                or (requester / "cgroup").read_text() == (supervisor / "cgroup").read_text()):
-            raise RuntimeError("admitted requester is not independent exact-image root")
+                or (requester / "cgroup").read_text() == Path(f"/proc/{supervisor}/cgroup").read_text()):
+            raise RuntimeError("root requester is not an independent exact-image process")
         client.stdin.write(value + "\n")
         client.stdin.close()
         client.stdin = None
-        deadline = time.monotonic() + 5
-        while (changed := credential()) == before:
-            if client.poll() is not None or time.monotonic() >= deadline:
-                raise RuntimeError("actual admitted root request did not change durable credential")
+        return client
+    except BaseException:
+        client.kill()
+        client.wait(timeout=5)
+        raise
+
+
+def wait_commit(before, client):
+    deadline = time.monotonic() + 5
+    while (changed := credential()) == before:
+        if client.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError("admitted root request did not change the durable credential")
+        time.sleep(0.005)
+    return changed
+
+
+def retire_clients(clients):
+    for client in clients:
+        if client.poll() is None:
+            client.kill()
+        client.communicate(timeout=5)
+
+
+def service_authority(record):
+    """The exact installed supervisor of this child, and the journal position to read on from."""
+    supervisor = Path("/proc") / str(record["supervisor"])
+    start = int((supervisor / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+    status = dict(line.split(":", 1) for line in (supervisor / "status").read_text().splitlines() if ":" in line)
+    unit = unit_properties("MainPID", "InvocationID", "ControlGroup", "ActiveState", "NRestarts")
+    cgroup = "/system.slice/rustdesk.service"
+    if (unit["MainPID"] != str(record["supervisor"]) or unit["ActiveState"] != "active"
+            or unit["ControlGroup"] != cgroup or re.fullmatch(r"[0-9a-f]{32}", unit["InvocationID"]) is None
+            or status["Uid"].split() != ["0"] * 4 or not (supervisor / "exe").samefile(PRIMARY)
+            or (supervisor / "cmdline").read_bytes().split(b"\0")[1:] != [b"--service", b""]
+            or (supervisor / "cgroup").read_text() != "0::" + cgroup + "\n" or child_record() != record):
+        raise RuntimeError("shutdown fixture lacks the exact installed authority")
+    run(["/usr/bin/journalctl", "--sync"], timeout=5)
+    cursor = json.loads(run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager",
+                             "--output=json", "-n", "1"]).stdout)["__CURSOR"]
+    return start, unit, cursor
+
+
+def unit_properties(*names):
+    return dict(line.split("=", 1) for line in run(
+        ["/usr/bin/systemctl", "show", "rustdesk.service", "--property=" + ",".join(names)]).stdout.splitlines())
+
+
+def service_messages(cursor):
+    run(["/usr/bin/journalctl", "--sync"], timeout=5)
+    return [json.loads(line) for line in run(
+        ["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "--output=json",
+         "--output-fields=__CURSOR,_BOOT_ID,_PID,_UID,_TRANSPORT,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,UNIT,MESSAGE",
+         "--after-cursor=" + cursor, "-n", "400"], timeout=5).stdout.splitlines()]
+
+
+def supervisor_messages(cursor, record, invocation):
+    """What the supervisor itself logged, without the child's output that it copies."""
+    expected = {"_PID": str(record["supervisor"]), "_UID": "0", "_TRANSPORT": "stdout",
+                "_SYSTEMD_UNIT": "rustdesk.service", "_SYSTEMD_INVOCATION_ID": invocation}
+    return [text for item in service_messages(cursor) if all(item.get(k) == v for k, v in expected.items())
+            and isinstance(text := item.get("MESSAGE"), str)]
+
+
+def is_retired(pid, start):
+    try:
+        return int(Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()[19]) != start
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def listener_is_absent(listener):
+    return not any(len(fields := line.split()) >= 10 and fields[3] == "0A" and fields[9] == str(listener)
+                   for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
+
+
+def superseded_child(value, old, record, probe_sha):
+    """R-S11ih: the password changes while the child is stopped, its user's sockets are gone and
+    another process of that user imitates its role."""
+    before, listener = credential(), direct_listener(record)
+    supervisor_start, unit, cursor = service_authority(record)
+    sockets = Path("/tmp/RustDesk-4001")
+    child_fd = os.pidfd_open(record["pid"])
+    imitator = client = None
+    try:
+        signal.pidfd_send_signal(child_fd, signal.SIGSTOP)
+        deadline = time.monotonic() + 3
+        while stopped_receiver_threads(record) is None:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("superseded child did not reach its kernel stop barrier")
             time.sleep(0.005)
-        if (client.poll() is not None or child_record() != record
-                or (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()[0] != stopped_state
-                or any(select.select([fd], [], [], 0)[0] for fd in pidfds.values())):
-            raise RuntimeError("durable change lost its pending requester or stopped-child barrier")
-        fault = fail_supervisor_notification(supervisor, supervisor_start, pidfds["supervisor"]) if notification_failure else None
-        began = time.monotonic()
-        if unit_stop:
-            run(["/usr/bin/systemctl", "stop", "--no-block", "rustdesk.service"], timeout=5)
-        else:
-            signal.pidfd_send_signal(pidfds["supervisor"], signal.SIGTERM)
-        time.sleep(0.05)
-        expected = {"_PID": str(record["supervisor"]), "_UID": "0", "_TRANSPORT": "stdout",
-                    "_SYSTEMD_UNIT": "rustdesk.service", "_SYSTEMD_INVOCATION_ID": invocation,
-                    "_BOOT_ID": Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")}
-        shutdowns = []
-        while not shutdowns and time.monotonic() - began < 0.5:
-            messages = [json.loads(line) for line in run(
-                ["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "--output=json",
-                 "--after-cursor=" + cursor, "-n", "40"], timeout=5).stdout.splitlines()]
-            shutdowns = [item for item in messages if all(item.get(k) == v for k, v in expected.items())
-                         and "R-T9: graceful shutdown initiated" in item.get("MESSAGE", "")]
-            if not shutdowns:
-                time.sleep(0.005)
-        fields = (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-        if (client.poll() is not None or credential() != changed or int(fields[19]) != record["start"]
-                or fields[0] != stopped_state or len(shutdowns) != 1
-                or any(select.select([fd], [], [], 0)[0] for fd in pidfds.values())):
-            raise RuntimeError("shutdown cancelled admitted work or completed before child convergence")
-        if notification_failure:
-            if trace_stop is None or not unit_stop:
-                raise RuntimeError("notification failure requires the installed unit's retained tracing barrier")
-            print("LINUX_RECEIVER_NOTIFICATION_BARRIER_OBSERVED=" + json.dumps(
-                {**record, "requester_pid": client.pid, "requester_start": requester_start,
-                 "durable_changed": True, "requester_alive": True, "child_state": "t",
-                 "child_threads": sorted(trace_stop.attached), "supervisor_alive": True,
-                 "shutdown_journal": shutdowns[0], "fault": fault}, sort_keys=True), flush=True)
-            while not select.select([pidfds["supervisor"]], [], [], 0.05)[0]:
-                elapsed = time.monotonic() - began
-                if elapsed >= 45 or client.poll() is not None or credential() != changed:
-                    raise RuntimeError("notification loss escaped its pending mutation/manager-timeout boundary")
-                if elapsed < 29:
-                    fields = (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-                    if fields[0] != b"t" or int(fields[19]) != record["start"]:
-                        raise RuntimeError("notification-failure child escaped its held tracing barrier")
-            failure_seconds = time.monotonic() - began
-            trace_deaths = trace_stop.reap_killed()
-            child_stopped = False
-            deadline = time.monotonic() + 10
-            retired = {}
-            while True:
-                outcome = dict(line.split("=", 1) for line in run(
-                    ["/usr/bin/systemctl", "show", "rustdesk.service",
-                     "--property=ActiveState,SubState,Result,MainPID,ExecMainPID,ExecMainCode,ExecMainStatus,"
-                     "InvocationID,NRestarts,TimeoutStopUSec"]).stdout.splitlines())
-                for role, (proc, expected_start) in identities.items():
-                    exited = bool(select.select([pidfds[role]], [], [], 0)[0])
-                    try:
-                        reaped = int((proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19]) != expected_start
-                    except (FileNotFoundError, ProcessLookupError):
-                        reaped = True
-                    retired[role] = {"exited": exited, "reaped": reaped}
-                if (outcome.get("ActiveState") == "failed" and all(item["exited"] and item["reaped"] for item in retired.values())
-                        and not Path("/sys/fs/cgroup" + cgroup).exists()):
-                    break
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("manager-killed service generation did not retire within its bound")
-                time.sleep(0.02)
-            run(["/usr/bin/journalctl", "--sync"], timeout=5)
-            messages = [json.loads(line) for line in run(
-                ["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "--output=json",
-                 "--output-fields=__CURSOR,__MONOTONIC_TIMESTAMP,_BOOT_ID,_PID,_UID,_TRANSPORT,"
-                 "_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,INVOCATION_ID,UNIT,MESSAGE",
-                 "--after-cursor=" + cursor, "-n", "100"], timeout=5).stdout.splitlines()]
-            root_messages = [item for item in messages if all(item.get(k) == v for k, v in expected.items())]
-            errors = [item for item in root_messages if "systemd stop extension" in item.get("MESSAGE", "")
-                      and "Broken pipe (os error 32)" in item.get("MESSAGE", "")]
-            manager_timeouts = [item for item in messages if item.get("_PID") == "1" and item.get("_UID") == "0"
-                               and item.get("_BOOT_ID") == expected["_BOOT_ID"] and item.get("UNIT") == "rustdesk.service"
-                               and "stop-sigterm" in item.get("MESSAGE", "") and "timed out" in item.get("MESSAGE", "")]
-            listener_absent = not any(len(fields := line.split()) >= 10 and fields[3] == "0A" and fields[9] == str(listener)
-                                      for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
-            observed = {**record, "supervisor_start": supervisor_start, "seconds": failure_seconds,
-                        "fault": fault, "unit_outcome": outcome, "unit_reference_held_at_outcome": True,
-                        "trace_deaths": trace_deaths, "retired": retired, "listener_inode": listener,
-                        "listener_absent": listener_absent, "cgroup_absent": not Path("/sys/fs/cgroup" + cgroup).exists(),
-                        "durable_retained": credential() == changed, "fixture_resumed_child": False,
-                        "requester_pid": client.pid, "requester_start": requester_start,
-                        "root_error_count": len(errors), "root_messages": errors[:1] + errors[-1:],
-                        "root_normal_exit": any(item.get("MESSAGE", "").endswith("librustdesk::platform::linux] Exit")
-                                                for item in root_messages), "manager_timeouts": manager_timeouts}
-            print("LINUX_RECEIVER_NOTIFICATION_TIMEOUT_OBSERVED=" + json.dumps(observed, sort_keys=True), flush=True)
-            if (not 29 <= failure_seconds <= 45 or outcome != {
-                    "ActiveState": "failed", "SubState": "failed", "Result": "timeout", "MainPID": "0",
-                    "ExecMainPID": str(record["supervisor"]), "ExecMainCode": "2", "ExecMainStatus": "9",
-                    "InvocationID": invocation, "NRestarts": properties["NRestarts"], "TimeoutStopUSec": "30s"}
-                    or len(errors) < 2 or len(manager_timeouts) != 1 or not listener_absent
-                    or credential() != changed or client.poll() is not None
-                    or any(item.get("MESSAGE", "").endswith("librustdesk::platform::linux] Exit") for item in root_messages)):
-                raise RuntimeError("actual manager timeout did not prove retained notification errors and uncertain finality")
-            progress_at = 60
-            while True:
-                elapsed = time.monotonic() - began
-                if elapsed > 625 or credential() != changed:
-                    raise RuntimeError("uncertain requester exceeded its recovery bound or changed durable state")
-                try:
-                    stdout, stderr = client.communicate(timeout=0.1)
-                except subprocess.TimeoutExpired as pending:
-                    if len(pending.output or b"") + len(pending.stderr or b"") > 2 * 1024 * 1024:
-                        raise RuntimeError("uncertain requester output exceeded its capture bound")
-                else:
-                    if len(stdout.encode()) + len(stderr.encode()) > 2 * 1024 * 1024:
-                        raise RuntimeError("uncertain requester output exceeded its capture bound")
-                    break
-                if elapsed >= progress_at:
-                    print(f"LINUX_RECEIVER_NOTIFICATION_WAIT seconds={elapsed:.1f} unit=failed requester=unknown durable=retained", flush=True)
-                    progress_at += 30
-                time.sleep(0.05)
-            print("LINUX_RECEIVER_NOTIFICATION_CLIENT_OBSERVED=" + json.dumps(
-                {"requester_pid": client.pid, "requester_start": requester_start, "seconds": time.monotonic() - began,
-                 "cli_exit": client.returncode, "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:],
-                 "stdout_bytes": len(stdout.encode()), "stderr_bytes": len(stderr.encode()),
-                 "stdout_sha256": hashlib.sha256(stdout.encode()).hexdigest(),
-                 "stderr_sha256": hashlib.sha256(stderr.encode()).hexdigest(),
-                 "durable_retained": credential() == changed}, sort_keys=True), flush=True)
-            if (client.returncode != 1 or "Done!" in stdout or not 590 <= time.monotonic() - began <= 625
-                    or "Password change outcome remains unknown; it may have been applied" not in stderr
-                    or credential() != changed):
-                raise RuntimeError("manager-killed mutation did not retain an explicit unknown client outcome")
-            unit_reference.close()
-            print("LINUX_RECEIVER_NOTIFICATION_FAILURE=pass uid=0 fault=same-socket-SHUT_WR errno=EPIPE "
-                  "durable=changed-before-stop child=ptrace-held shutdown=systemctl timeout=30 "
-                  "cli=explicit-uncertainty supervisor=SIGKILL old_child=reaped old_listener=absent "
-                  "unit=timeout cgroup=absent durable=retained cleanup=client-joined", flush=True)
-            return
-        if unit_stop:
-            while time.monotonic() - began < 40:
-                fields = (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-                status = dict(line.split(":", 1) for line in (child / "status").read_text().splitlines() if ":" in line)
-                if (client.poll() is not None or credential() != changed
-                        or fields[0] != stopped_state or int(fields[19]) != record["start"]
-                        or int(status["TracerPid"]) != os.getpid()
-                        or any(select.select([fd], [], [], 0)[0] for fd in pidfds.values())):
-                    raise RuntimeError("normal systemd stop killed or cancelled admitted credential work")
-                if any((Path(f"/proc/{record['pid']}/task/{tid}/stat").read_bytes()
-                        .rsplit(b") ", 1)[1].split()[0] != b"t") for tid in trace_stop.attached):
-                    raise RuntimeError("a retained child thread escaped the native stop barrier")
-                time.sleep(0.1)
-            stop_properties = dict(line.split("=", 1) for line in run(
-                ["/usr/bin/systemctl", "show", "rustdesk.service",
-                 "--property=MainPID,ActiveState,SubState,KillMode,Type,NotifyAccess,TimeoutStopUSec,NRestarts"]).stdout.splitlines())
-            if stop_properties != {"MainPID": str(record["supervisor"]), "ActiveState": "deactivating",
-                                   "SubState": "stop-sigterm", "KillMode": "process", "Type": "notify",
-                                   "NotifyAccess": "main", "TimeoutStopUSec": "30s",
-                                   "NRestarts": properties["NRestarts"]}:
-                raise RuntimeError("normal stop did not retain the notified supervisor past the original timeout")
-            print("LINUX_RECEIVER_UNIT_STOP_PENDING=" + json.dumps(stop_properties, sort_keys=True), flush=True)
-        held_seconds = time.monotonic() - began
-        barrier_name = "UNIT_STOP" if unit_stop else "CONVERGENCE" if fail_convergence else "ADMITTED"
-        print(f"LINUX_RECEIVER_{barrier_name}_BARRIER_OBSERVED=" + json.dumps(
-            {**record, "requester_pid": client.pid, "requester_start": requester_start,
-             "durable_changed": True, "requester_alive": True, "child_state": stopped_state.decode(),
-             "child_threads": sorted(trace_stop.attached) if trace_stop is not None else None,
-             "supervisor_alive": True, "held_seconds": held_seconds, "shutdown_journal": shutdowns[0]},
-            sort_keys=True), flush=True)
-        if fail_convergence:
-            progress_at = 0
-            child_exit_observed = None
-            while not select.select([pidfds["supervisor"]], [], [], 0)[0]:
-                elapsed = time.monotonic() - began
-                if elapsed >= 625:
-                    raise RuntimeError("unresolved authority did not fail-stop after its full recovery window")
-                if client.poll() is not None and (client.returncode != 1 or elapsed < 590):
-                    raise RuntimeError("unconverged credential requester reported a premature terminal result")
-                try:
-                    fields = (child / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-                    still_stopped = int(fields[19]) == record["start"] and fields[0] == b"T"
-                except (FileNotFoundError, ProcessLookupError):
-                    still_stopped = False
-                if not still_stopped:
-                    if elapsed < 590 or not select.select([pidfds["child"]], [], [], 0.2)[0]:
-                        raise RuntimeError("convergence-failure child escaped its retained kernel stop barrier")
-                    if child_exit_observed is None:
-                        supervisor_exited = bool(select.select([pidfds["supervisor"]], [], [], 0)[0])
-                        core_dumping = None
-                        if not supervisor_exited:
-                            try:
-                                parent_fields = (supervisor / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-                                if int(parent_fields[19]) == supervisor_start:
-                                    status = dict(line.split(":", 1) for line in (supervisor / "status").read_text().splitlines() if ":" in line)
-                                    core_dumping = status.get("CoreDumping", "").strip()
-                            except (FileNotFoundError, ProcessLookupError):
-                                pass
-                        child_exit_observed = {"seconds": elapsed, "child_exited": True,
-                                               "supervisor_exited": supervisor_exited,
-                                               "supervisor_core_dumping": core_dumping,
-                                               "fixture_resumed_child": False}
-                        print("LINUX_RECEIVER_CONVERGENCE_CHILD_EXIT_OBSERVED=" +
-                              json.dumps(child_exit_observed, sort_keys=True), flush=True)
-                if elapsed >= progress_at:
-                    child_state_note = "kernel-exited" if child_exit_observed else "kernel-stopped"
-                    print(f"LINUX_RECEIVER_CONVERGENCE_WAIT seconds={elapsed:.1f} child={child_state_note} "
-                          "durable=changed requester=not-Applied supervisor=draining", flush=True)
-                    progress_at += 30
-                select.select([pidfds["supervisor"]], [], [], 0.02)
-            failure_seconds = time.monotonic() - began
-            deadline = time.monotonic() + 1
-            while True:
-                outcome = dict(line.split("=", 1) for line in run(
-                    ["/usr/bin/systemctl", "show", "rustdesk.service",
-                     "--property=ActiveState,SubState,Result,MainPID,ExecMainPID,ExecMainCode,ExecMainStatus,InvocationID"]
-                ).stdout.splitlines())
-                if (outcome.get("MainPID") == "0"
-                        and outcome.get("ExecMainPID") == str(record["supervisor"])
-                        and outcome.get("ExecMainStatus") == str(signal.SIGABRT)):
-                    break
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.01)
-            print("LINUX_RECEIVER_CONVERGENCE_EXIT_OBSERVED=" + json.dumps(
-                {**record, "supervisor_start": supervisor_start, "seconds": failure_seconds,
-                 "unit_outcome": outcome, "unit_reference_held_at_outcome": True,
-                 "fixture_resumed_child": False, "requester_exit_at_failure": client.poll()}, sort_keys=True), flush=True)
-            if (not 590 <= failure_seconds <= 625 or outcome.get("MainPID") != "0"
-                    or outcome.get("ExecMainPID") != str(record["supervisor"])
-                    or outcome.get("ExecMainStatus") != str(signal.SIGABRT)
-                    or (outcome.get("ExecMainCode"), outcome.get("Result")) not in
-                    (("2", "signal"), ("3", "core-dump"))
-                    or outcome.get("InvocationID") != invocation
-                    or outcome.get("ActiveState") not in ("deactivating", "activating")):
-                raise RuntimeError("unresolved supervisor authority was not an exact SIGABRT unit failure")
-            unit_reference.close()
-            stdout, stderr = client.communicate(timeout=5)
-            if (client.returncode != 1 or "Done!" in stdout
-                    or "Password change outcome remains unknown; it may have been applied" not in stderr):
-                raise RuntimeError("unconverged root request did not retain an explicit uncertain outcome")
-            run(["/usr/bin/journalctl", "--sync"], timeout=5)
-            barrier_timestamp = int(shutdowns[0]["__MONOTONIC_TIMESTAMP"])
-            terminal_query = run(
-                ["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "--output=json",
-                 "--output-fields=__CURSOR,__MONOTONIC_TIMESTAMP,_BOOT_ID,_PID,_UID,_TRANSPORT,"
-                 "_STREAM_ID,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,MESSAGE",
-                 "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "40"], timeout=5)
-            messages = [json.loads(line) for line in terminal_query.stdout.splitlines()]
-            root_messages = [item for item in messages if all(item.get(k) == v for k, v in expected.items())
-                             and isinstance(item.get("__MONOTONIC_TIMESTAMP"), str)
-                             and item["__MONOTONIC_TIMESTAMP"].isdecimal()
-                             and int(item["__MONOTONIC_TIMESTAMP"]) > barrier_timestamp]
-            terminal_journal = {
-                "replica_failed": any("Linux durable credential changed but its runtime replica did not converge"
-                                      in item.get("MESSAGE", "") for item in root_messages),
-                "authority_aborted": any(
-                    "Linux password admission transactions drained with unresolved authority; terminating"
-                    in item.get("MESSAGE", "") for item in root_messages),
-                "normal_exit": any(item.get("MESSAGE", "").endswith("librustdesk::platform::linux] Exit")
-                                   for item in root_messages),
-            }
-            print("LINUX_RECEIVER_CONVERGENCE_JOURNAL_OBSERVED=" + json.dumps(
-                {"expected_authority": expected, "baseline_cursor": cursor, "unit_outcome": outcome,
-                 "after_monotonic_usec": barrier_timestamp, "query_exit": terminal_query.returncode,
-                 "cli_exit": client.returncode, "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:],
-                 "checks": terminal_journal, "queried_messages": messages, "root_messages": root_messages},
-                sort_keys=True), flush=True)
-            if (terminal_query.returncode != 0 or not terminal_journal["replica_failed"]
-                    or not terminal_journal["authority_aborted"]
-                    or terminal_journal["normal_exit"]):
-                diagnostic = run(
-                    ["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "--output=json",
-                     "--output-fields=__CURSOR,__MONOTONIC_TIMESTAMP,_BOOT_ID,_PID,_UID,_TRANSPORT,"
-                     "_STREAM_ID,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID,_EXE,_COMM,MESSAGE",
-                     "-n", "60"], timeout=5)
-                for line in diagnostic.stdout.splitlines():
-                    print("LINUX_RECEIVER_CONVERGENCE_JOURNAL_DIAGNOSTIC=" +
-                          json.dumps(json.loads(line), sort_keys=True), flush=True)
-                raise RuntimeError("exact root journal did not prove unresolved-replica fail-stop")
-            recovered = ready(record)
-            deadline = time.monotonic() + 10
-            while (recovered_listener := direct_listener(recovered)) is None:
-                if time.monotonic() >= deadline:
-                    raise RuntimeError("automatically recovered child has no serving listener")
-                time.sleep(0.05)
-            recovered_unit = dict(line.split("=", 1) for line in run(
-                ["/usr/bin/systemctl", "show", "rustdesk.service",
-                 "--property=ActiveState,SubState,Result,MainPID,InvocationID,NRestarts"]).stdout.splitlines())
-            retired = {}
-            for role, (proc, expected_start) in identities.items():
-                exited = bool(select.select([pidfds[role]], [], [], 0)[0])
-                try:
-                    reaped = int((proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19]) != expected_start
-                except (FileNotFoundError, ProcessLookupError):
-                    reaped = True
-                retired[role] = {"exited": exited, "reaped": reaped}
-            listener_absent = not any(len(fields := line.split()) >= 10 and fields[3] == "0A"
-                                      and fields[9] == str(listener)
-                                      for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
-            durable_retained = credential() == changed
-            observed = {**record, "supervisor_start": supervisor_start, "listener_inode": listener,
-                        "requester_pid": client.pid, "requester_start": requester_start, "requester_uid": 0,
-                        "child_barrier": "pidfd-SIGSTOP/kernel-T", "fixture_resumed_child": False,
-                        "shutdown_signal": "supervisor-pidfd-SIGTERM", "durable_changed_before_shutdown": True,
-                        "held_after_shutdown_seconds": held_seconds, "failure_seconds": failure_seconds,
-                        "elapsed_seconds": time.monotonic() - began, "unit_outcome": outcome,
-                        "unit_reference_held_at_outcome": True, "cli_exit": client.returncode,
-                        "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:], "retired": retired,
-                        "listener_absent": listener_absent, "durable_retained": durable_retained,
-                        "root_journal": root_messages, "recovered": recovered,
-                        "child_exit_observed": child_exit_observed,
-                        "recovered_unit": recovered_unit, "recovered_listener_inode": recovered_listener,
-                        "restarts_before": properties["NRestarts"]}
-            print("LINUX_RECEIVER_CONVERGENCE_FAILURE_OBSERVED=" + json.dumps(observed, sort_keys=True), flush=True)
-            if (not all(item["exited"] and item["reaped"] for item in retired.values())
-                    or not listener_absent or recovered_listener == listener or not durable_retained
-                    or recovered_unit.get("ActiveState") != "active" or recovered_unit.get("SubState") != "running"
-                    or recovered_unit.get("Result") != "success"
-                    or recovered_unit.get("MainPID") != str(recovered["supervisor"])
-                    or recovered_unit.get("InvocationID") == invocation
-                    or not re.fullmatch(r"[0-9a-f]{32}", recovered_unit.get("InvocationID", ""))
-                    or int(recovered_unit["NRestarts"]) != int(properties["NRestarts"]) + 1):
-                raise RuntimeError("failed service generation did not retire into exactly one automatic recovery")
-            print("LINUX_RECEIVER_CONVERGENCE_FAILURE=pass uid=0 durable=changed-before-stop "
-                  "child=kernel-stopped shutdown=supervisor-only recovery_window=600 "
-                  "cli=explicit-uncertainty supervisor=SIGABRT old_child=reaped old_listener=absent "
-                  "restart=automatic-once durable=retained cleanup=client-joined", flush=True)
-            return recovered
-        released_at = time.monotonic()
-        if trace_stop is not None:
-            trace_stop.release()
-        else:
-            signal.pidfd_send_signal(pidfds["child"], signal.SIGCONT)
-        child_stopped = False
-        stdout, stderr = client.communicate(timeout=5)
-        reply_seconds = time.monotonic() - released_at
-        retired = {}
-        while time.monotonic() - released_at < 20:
-            for role, (proc, expected_start) in identities.items():
-                exited = bool(select.select([pidfds[role]], [], [], 0)[0])
-                try:
-                    reaped = int((proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19]) != expected_start
-                except (FileNotFoundError, ProcessLookupError):
-                    reaped = True
-                retired[role] = {"exited": exited, "reaped": reaped}
-            if all(item["exited"] and item["reaped"] for item in retired.values()):
-                break
-            time.sleep(0.02)
-        outcome = dict(line.split("=", 1) for line in run(
-            ["/usr/bin/systemctl", "show", "rustdesk.service",
-             "--property=ActiveState,SubState,Result,MainPID,ExecMainCode,ExecMainStatus"]).stdout.splitlines())
-        unit_reference.close()
-        while Path("/sys/fs/cgroup" + cgroup).exists() and time.monotonic() - released_at < 20:
-            time.sleep(0.02)
-        elapsed = time.monotonic() - began
-        run(["/usr/bin/journalctl", "--sync"], timeout=5)
-        messages = [json.loads(line) for line in run(
-            ["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "--output=json",
-             "--after-cursor=" + cursor, "-n", "100"]).stdout.splitlines()]
-        root_messages = [item for item in messages if all(item.get(k) == v for k, v in expected.items())]
-        exits = [item for item in root_messages if item.get("MESSAGE", "").endswith("librustdesk::platform::linux] Exit")]
-        listener_absent = not any(len(fields := line.split()) >= 10 and fields[3] == "0A" and fields[9] == str(listener)
-                                  for line in Path("/proc/net/tcp").read_text().splitlines()[1:])
-        retained_durable = credential() == changed
-        print(f"LINUX_RECEIVER_{barrier_name}_SHUTDOWN_OBSERVED=" + json.dumps(
-            {**record, "supervisor_start": supervisor_start, "listener_inode": listener,
-             "requester_pid": client.pid, "requester_start": requester_start, "requester_uid": 0,
-             "child_barrier": "ptrace/kernel-t" if unit_stop else "pidfd-SIGSTOP/kernel-T", "durable_changed_before_shutdown": True,
-             "held_after_shutdown_seconds": held_seconds, "incomplete_while_child_stopped": True,
-             "shutdown_signal": "systemctl-stop" if unit_stop else "supervisor-pidfd-SIGTERM",
-             "resume_signal": "PTRACE_DETACH" if unit_stop else "child-pidfd-SIGCONT",
-             "reply_seconds": reply_seconds, "elapsed_seconds": elapsed, "retired": retired,
-             "cli_exit": client.returncode, "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:],
-             "durable_retained": retained_durable, "listener_absent": listener_absent,
-             "unit_outcome": outcome, "unit_reference_held_at_outcome": True,
-             "cgroup_absent": not Path("/sys/fs/cgroup" + cgroup).exists(), "root_journal": root_messages},
-            sort_keys=True), flush=True)
-        if (client.returncode != 0 or stdout.strip() != "Done!" or stderr or reply_seconds > 5
-                or time.monotonic() - released_at >= 20
-                or not all(item["exited"] and item["reaped"] for item in retired.values())
-                or outcome != {"ActiveState": "inactive", "SubState": "dead", "Result": "success",
-                               "MainPID": "0", "ExecMainCode": "1", "ExecMainStatus": "0"}
-                or not retained_durable or not listener_absent or Path("/sys/fs/cgroup" + cgroup).exists()
-                or len(exits) != 1 or any(" ERROR " in item.get("MESSAGE", "") for item in root_messages)):
-            raise RuntimeError("admitted credential did not converge before a clean supervisor drain")
+        removed = sorted(path.name for path in sockets.iterdir() if path.is_socket())
+        for name in removed:
+            (sockets / name).unlink()
+        imitator = subprocess.Popen(
+            ["/usr/bin/setpriv", "--reuid=4001", "--regid=4001", "--clear-groups", "--inh-caps=-all",
+             "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs", str(PRIMARY), "--server"],
+            env={**ENV, "HOME": "/home/rdreceiver4001", "USER": "rdreceiver4001"}, cwd="/",
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        deadline = time.monotonic() + 10
+        while not (sockets / "ipc").is_socket():
+            if imitator.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError("imitating server did not take over the user's endpoint")
+            time.sleep(0.05)
+        client = root_request(value, record["supervisor"])
+        changed = wait_commit(before, client)
+        committed_at = time.monotonic()
+        stdout, stderr = client.communicate(timeout=15)
+        seconds = time.monotonic() - committed_at
+        killed = bool(select.select([child_fd], [], [], 0)[0]) and is_retired(record["pid"], record["start"])
+        imitating = imitator.poll() is None
+        messages = supervisor_messages(cursor, record, unit["InvocationID"])
+        verdicts = [text for text in messages if f"Killed service child pid {record['pid']}" in text]
+        print("LINUX_RECEIVER_SUPERSEDED_CHILD_OBSERVED=" + json.dumps(
+            {**record, "removed_sockets": removed, "imitator_pid": imitator.pid, "imitating": imitating,
+             "seconds": seconds, "killed": killed, "verdicts": verdicts, "cli_exit": client.returncode,
+             "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:]}, sort_keys=True), flush=True)
+        if (client.returncode != 0 or stdout.strip() != "Done!" or stderr or not killed or not imitating
+                or seconds > CHANGE_LIMIT + 1 or len(verdicts) != 1 or credential() != changed
+                or not removed or not listener_is_absent(listener)):
+            raise RuntimeError("a revoked password outlived its limit, or its change was not reported as applied")
     finally:
         try:
-            if child_stopped and not select.select([pidfds["child"]], [], [], 0)[0]:
-                if trace_stop is not None:
-                    trace_stop.release()
-                else:
-                    signal.pidfd_send_signal(pidfds["child"], signal.SIGCONT)
+            if not select.select([child_fd], [], [], 0)[0]:
+                signal.pidfd_send_signal(child_fd, signal.SIGCONT)
         finally:
-            try:
-                if client is not None:
-                    if client.poll() is None:
-                        client.kill()
-                        client.communicate(timeout=5)
-                    for pipe in (client.stdin, client.stdout, client.stderr):
-                        if pipe is not None:
-                            pipe.close()
-            finally:
-                unit_reference.close()
-                for fd in pidfds.values():
-                    os.close(fd)
-    print(f"LINUX_RECEIVER_{barrier_name}_SHUTDOWN=pass uid=0 durable=changed-before-stop child=kernel-stopped "
+            os.close(child_fd)
+            if imitator is not None:
+                imitator.kill()
+                imitator.wait(timeout=5)
+            if client is not None:
+                retire_clients([client])
+    # The imitator held the endpoint that the next child needs. Without it, that child starts.
+    replacement = ready(record, child_replacement=True, serving=True)
+    if (is_retired(record["supervisor"], supervisor_start) or credential() != changed
+            or unit_properties("NRestarts", "ActiveState") != {
+                "NRestarts": unit["NRestarts"], "ActiveState": "active"}):
+        raise RuntimeError("replacing the child disturbed its supervisor or the durable credential")
+    keyed(value, "superseded-child", replacement, probe_sha)
+    stale_refused(old, "superseded-child", replacement, probe_sha)
+    print("LINUX_RECEIVER_SUPERSEDED_CHILD=pass uid=0 child=kernel-stopped sockets=removed imitator=running "
+          "durable=changed cli=Applied old_child=SIGKILL replacement=automatic new=accepted old=refused "
+          "supervisor=retained cleanup=joined", flush=True)
+    return replacement
+
+
+def admitted_password_shutdown(value, record, unit_stop=False):
+    """Stop the service while an admitted change still waits for a child that cannot run."""
+    before, listener = credential(), direct_listener(record)
+    if listener is None:
+        raise RuntimeError("admitted shutdown has no retained serving listener")
+    supervisor_start, unit, cursor = service_authority(record)
+    supervisor_fd = os.pidfd_open(record["supervisor"])
+    reference = ServiceUnitResultReference()
+    client = None
+    try:
+        with held_child(record) as child_fd:
+            client = root_request(value, record["supervisor"])
+            changed = wait_commit(before, client)
+            committed_at = time.monotonic()
+            if unit_stop:
+                run(["/usr/bin/systemctl", "stop", "--no-block", "rustdesk.service"], timeout=5)
+            else:
+                signal.pidfd_send_signal(supervisor_fd, signal.SIGTERM)
+            # The service waits for the change that it has admitted, and so does its caller.
+            while (held_seconds := time.monotonic() - committed_at) < CHANGE_LIMIT - 1:
+                if (client.poll() is not None or credential() != changed
+                        or select.select([supervisor_fd], [], [], 0)[0]):
+                    raise RuntimeError("shutdown cancelled admitted work or completed before its result")
+                time.sleep(0.05)
+            stopping = unit_properties("MainPID", "ActiveState", "SubState", "NRestarts")
+            started = [text for text in supervisor_messages(cursor, record, unit["InvocationID"])
+                       if "R-T9: graceful shutdown initiated" in text]
+            if len(started) != 1 or unit_stop and stopping != {
+                    "MainPID": str(record["supervisor"]), "ActiveState": "deactivating",
+                    "SubState": "stop-sigterm", "NRestarts": unit["NRestarts"]}:
+                raise RuntimeError("the service did not wait for its admitted change while it stopped")
+            if not select.select([child_fd], [], [], 5)[0]:
+                raise RuntimeError("the child outlived the limit of the change that it missed")
+        released_at = time.monotonic()
+        stdout, stderr = client.communicate(timeout=5)
+        reply_seconds = time.monotonic() - released_at
+        cgroup = Path("/sys/fs/cgroup/system.slice/rustdesk.service")
+        while (time.monotonic() - released_at < 20
+               and not (select.select([supervisor_fd], [], [], 0)[0] and not cgroup.exists())):
+            time.sleep(0.02)
+        outcome = unit_properties("ActiveState", "SubState", "Result", "MainPID", "ExecMainCode", "ExecMainStatus")
+        retired = {"supervisor": is_retired(record["supervisor"], supervisor_start),
+                   "child": is_retired(record["pid"], record["start"])}
+        messages = supervisor_messages(cursor, record, unit["InvocationID"])
+        name = "UNIT_STOP" if unit_stop else "ADMITTED"
+        print(f"LINUX_RECEIVER_{name}_SHUTDOWN_OBSERVED=" + json.dumps(
+            {**record, "listener_inode": listener, "held_seconds": held_seconds, "stopping": stopping,
+             "reply_seconds": reply_seconds, "retired": retired, "unit_outcome": outcome,
+             "cli_exit": client.returncode, "cli_stdout": stdout[-4096:], "cli_stderr": stderr[-4096:],
+             "root_journal": messages}, sort_keys=True), flush=True)
+        if (client.returncode != 0 or stdout.strip() != "Done!" or stderr or not all(retired.values())
+                or outcome != {"ActiveState": "inactive", "SubState": "dead", "Result": "success",
+                               "MainPID": "0", "ExecMainCode": "1", "ExecMainStatus": "0"}
+                or credential() != changed or not listener_is_absent(listener) or cgroup.exists()
+                or sum(text.endswith("librustdesk::platform::linux] Exit") for text in messages) != 1
+                or any(" ERROR " in text for text in messages)):
+            raise RuntimeError("admitted credential did not converge before a clean supervisor drain")
+    finally:
+        reference.close()
+        os.close(supervisor_fd)
+        if client is not None:
+            retire_clients([client])
+    print(f"LINUX_RECEIVER_{name}_SHUTDOWN=pass uid=0 durable=changed-before-stop child=SIGKILL "
           f"shutdown={'systemctl' if unit_stop else 'supervisor-only'} admitted=retained "
-          f"resume={'ptrace-detach' if unit_stop else 'pidfd'} cli=Applied supervisor=clean-exit "
-          "unit=inactive cgroup=absent durable=retained cleanup=client-joined", flush=True)
+          "cli=Applied supervisor=clean-exit unit=inactive cgroup=absent durable=retained cleanup=client-joined", flush=True)
 
 
 def close_admin_requester_session(client, agent, start, record, actor):
@@ -1476,26 +1118,21 @@ def admitted_admin_requester_exit(value, record, probe_sha):
             time.sleep(0.005)
         admitted = admin_change(value, record, "committed-requester-exit")
         if (credential() == before or credential() != admitted["credential_digest"]
-                or stopped_receiver_threads(record) != admitted["child_threads"]
-                or Path(f"/proc/{admitted['requester_pid']}").exists()
-                or direct_listener(record) != listener):
-            raise RuntimeError("admitted requester exit lost durable state or its stopped receiver")
-        released_at = time.monotonic()
-        signal.pidfd_send_signal(child_fd, signal.SIGCONT)
+                or Path(f"/proc/{admitted['requester_pid']}").exists()):
+            raise RuntimeError("admitted requester exit lost its durable state")
+        # Nobody asks any more, but the stopped child still has to give way to the new value.
+        if not select.select([child_fd], [], [], CHANGE_LIMIT + 2)[0]:
+            raise RuntimeError("a change without its requester left the old child running")
         stopped = False
-        # Allow the production one-second replica retry to run. Only the actual
-        # peer confirmation below establishes that this same child uses the value.
-        time.sleep(2)
-        keyed(value, "committed-requester-exit", record, probe_sha)
-        if credential() != admitted["credential_digest"]:
+        replacement = ready(record, child_replacement=True)
+        keyed(value, "committed-requester-exit", replacement, probe_sha)
+        if credential() != admitted["credential_digest"] or not listener_is_absent(listener):
             raise RuntimeError("requester-independent convergence rewrote durable state")
         print("LINUX_RECEIVER_COMMITTED_EXIT_CONVERGENCE_OBSERVED=" + json.dumps(
-            {**admitted, **record, "listener_inode": listener,
-             "seconds_after_release": time.monotonic() - released_at,
-             "same_child": True, "durable_preserved": True}, sort_keys=True), flush=True)
+            {**admitted, "replacement": replacement, "durable_preserved": True}, sort_keys=True), flush=True)
         print("LINUX_RECEIVER_COMMITTED_EXIT_CONVERGENCE=pass requester=exited-reaped "
-              "child=same-generation credential=new-value durable=preserved", flush=True)
-        return admitted["credential_digest"]
+              "old_child=SIGKILL child=replaced credential=new-value durable=preserved", flush=True)
+        return admitted["credential_digest"], replacement
     finally:
         try:
             if stopped and not select.select([child_fd], [], [], 0)[0]:
@@ -1788,10 +1425,8 @@ def admin_change(value, record, phase="apply", actor=None):
     changed = credential() != before
     if phase == "committed-requester-exit":
         if (committed_exit is None or not changed
-                or credential() != committed_exit["credential_digest"]
-                or stopped_receiver_threads(record) != committed_exit["child_threads"]
-                or direct_listener(record) != listener):
-            raise RuntimeError("committed state or child barrier changed during requester cleanup")
+                or credential() != committed_exit["credential_digest"]):
+            raise RuntimeError("committed state changed during requester cleanup")
         print("LINUX_RECEIVER_COMMITTED_EXIT_OBSERVED=" + json.dumps(committed_exit, sort_keys=True), flush=True)
         print("LINUX_RECEIVER_COMMITTED_EXIT=pass uid=4001 administrator_uid=4003 "
               "authentication=polkit-pam durable=changed child=kernel-stopped "
@@ -1877,6 +1512,34 @@ def direct_listener(record, supervisor=None, uid=4001):
     if listeners[0] not in sockets or child_record(supervisor, uid) != record:
         raise RuntimeError("direct listener is not owned by the retained child")
     return listeners[0]
+
+
+def child_is_private(record):
+    """Another process of the desktop user cannot trace the running child or read it."""
+    # The kernel gives these files to root exactly while the process is not dumpable.
+    if (Path(f"/proc/{record['pid']}").stat().st_uid != 4001
+            or Path(f"/proc/{record['pid']}/environ").stat().st_uid != 0):
+        raise RuntimeError("service child is dumpable or runs as another user")
+    attack = (
+        "import ctypes, os, sys\n"
+        "pid = int(sys.argv[1])\n"
+        "libc = ctypes.CDLL(None, use_errno=True)\n"
+        "libc.ptrace.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]\n"
+        "libc.ptrace.restype = ctypes.c_long\n"
+        "assert libc.ptrace(0x4206, pid, None, None) == -1 and ctypes.get_errno() == 1\n"
+        "for way in (lambda: open(f'/proc/{pid}/mem', 'rb'), lambda: open(f'/proc/{pid}/environ', 'rb').read(1),\n"
+        "            lambda: os.listdir(f'/proc/{pid}/fd')):\n"
+        "    try:\n"
+        "        way()\n"
+        "    except PermissionError:\n"
+        "        continue\n"
+        "    raise SystemExit('the child is open to its user')\n")
+    result = subprocess.run(["/usr/bin/python3", "-I", "-S", "-c", attack, str(record["pid"])], env=ENV, timeout=10,
+                            capture_output=True, text=True, user=4001, group=4001, extra_groups=[])
+    if result.returncode != 0 or child_record() != record:
+        raise RuntimeError(f"another process of the desktop user reached the service child: {result.stderr}")
+    print("LINUX_RECEIVER_CHILD_PRIVACY=pass suid_dumpable=2 dumpable=no attacker=same-user trace=refused "
+          "memory=refused environment=refused descriptors=refused", flush=True)
 
 
 def keyed(value, phase, record, probe_sha):
@@ -1975,7 +1638,7 @@ def installed_file_transfer(value, record, probe_sha):
             status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines() if ":" in line)
             fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
             executable = (proc / "exe").stat()
-            installed = CHILD.stat()
+            installed = PRIMARY.stat()
             if ((uid, gid) != (4001, 4001) or status["Uid"].split() != ["4001"] * 4
                     or status["Gid"].split() != ["4001"] * 4 or int(status["PPid"]) != record["pid"]
                     or status["Groups"].split() not in ([], ["4001"])
@@ -1983,7 +1646,7 @@ def installed_file_transfer(value, record, probe_sha):
                     or status["NoNewPrivs"].strip() != "0"
                     or any(int(status[key], 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb"))
                     or (executable.st_dev, executable.st_ino) != (installed.st_dev, installed.st_ino)
-                    or (proc / "cmdline").read_bytes() != os.fsencode(CHILD) + b"\0--cm\0"
+                    or (proc / "cmdline").read_bytes() != os.fsencode(PRIMARY) + b"\0--cm\0"
                     or (proc / "cgroup").read_text() != Path(f"/proc/{record['pid']}/cgroup").read_text()
                     or select.select([cm_fd], [], [], 0)[0] or fields[0] in (b"Z", b"X")):
                 raise RuntimeError("installed CM is not the exact unprivileged server child")
@@ -2515,381 +2178,11 @@ def installed_desktop(scenario, close_session=False, settings=False, session_con
     print("LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed", flush=True)
 
 
-def recovery_refusals(commit, binary_sha, probe_sha, readiness_spec):
-    runtime = Path("/run/rustdesk")
-    record_path = runtime / "service-child.record"
-    parent = Path("/run/RustDesk-service")
-    unit = Path("/etc/systemd/system/rustdesk.service")
-    if any(os.path.lexists(p) for p in (runtime, parent, unit)):
-        raise RuntimeError("recovery refusal fixture requires absent service state")
-    readiness = WORK / "smoke_readiness"
-    shutil.copyfile(MEDIA / "receiver/smoke_readiness", readiness)
-    readiness.chmod(0o755)
-    if readiness.stat().st_size != readiness_spec["bytes"] or digest(readiness) != readiness_spec["sha256"]:
-        raise RuntimeError("retained readiness probe bytes differ")
-    runtime.mkdir(mode=0o700)
-    generation = str(uuid.uuid4())
-    actors = []
-    watch = None
-    started = False
-
-    def snapshot():
-        st = record_path.lstat()
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 1024:
-            raise RuntimeError("recovery fixture record type or size differs")
-        return {"identity": [st.st_dev, st.st_ino, st.st_uid, st.st_gid, st.st_mode,
-                             st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns],
-                "sha256": digest(record_path)}
-
-    def alive(actor):
-        process = actor["process"]
-        proc = Path("/proc") / str(process.pid)
-        fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-        exe = (proc / "exe").stat()
-        status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines() if ":" in line)
-        if (process.poll() is not None or select.select([actor["pidfd"]], [], [], 0)[0]
-                or fields[0] in (b"Z", b"X") or int(fields[19]) != actor["start"]
-                or int(fields[1]) != os.getpid() or status["Uid"].split() != [str(actor["uid"])] * 4
-                or [exe.st_dev, exe.st_ino] != actor["executable"]
-                or (proc / "cmdline").read_bytes() != actor["argv"]):
-            raise RuntimeError("recovery refusal changed a retained actor identity")
-        argv = [str(readiness), "parked", str(process.pid), str(actor["start"]), "1000"]
-        if actor["uid"]:
-            argv = ["/usr/bin/setpriv", "--reuid=4002", "--regid=4002", "--clear-groups",
-                    "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs", *argv]
-        result = run(argv, timeout=3, allowed=(0, 1))
-        return result.returncode == 0 and result.stdout == "SMOKE_TYPED_IPC_READY state=parked\n" and not result.stderr
-
-    def protected_events():
-        events = []
-        while select.select([watch], [], [], 0)[0]:
-            data = os.read(watch, 65536)
-            offset = 0
-            while offset < len(data):
-                _, mask, _, size = struct.unpack_from("iIII", data, offset)
-                name = data[offset + 16:offset + 16 + size].rstrip(b"\0")
-                offset += 16 + size
-                if mask & 0x4000:
-                    raise RuntimeError("recovery namespace observation overflowed")
-                if name == b"RustDesk-service":
-                    events.append(mask)
-            if offset != len(data):
-                raise RuntimeError("recovery namespace event is incomplete")
-        return events
-
-    try:
-        for role, uid, args, extra in (
-                ("recorded", 0, ["--server", "--service-owned-server"],
-                 {"RUSTDESK_SERVICE_OWNED_SERVER_LAUNCH_PARENT": str(os.getpid()),
-                  "RUSTDESK_SERVICE_OWNED_SERVER_GENERATION": generation,
-                  "RD_SERVICE_SMOKE_UNSUPERVISED_RECOVERY_FIXTURE": "1", "HOME": "/root"}),
-                ("portable", 4002, ["--server"], {"HOME": "/home/rdreceiver4002", "USER": "rdreceiver4002"})):
-            log = WORK / ("recovery-" + role + ".log")
-            stream = log.open("xb")
-            argv = [str(PRIMARY), *args]
-            if uid:
-                argv = ["/usr/bin/setpriv", "--reuid=4002", "--regid=4002", "--clear-groups",
-                        "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs", *argv]
-            process = subprocess.Popen(argv, env={**ENV, "RUST_LOG": "info", **extra}, cwd="/",
-                                       stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT)
-            stream.close()
-            actor = {"process": process, "pidfd": os.pidfd_open(process.pid), "uid": uid, "role": role, "log": log}
-            actors.append(actor)
-            proc = Path("/proc") / str(process.pid)
-            deadline = time.monotonic() + 10
-            expected_argv = b"\0".join(a.encode() for a in [str(PRIMARY), *args]) + b"\0"
-            while (proc / "cmdline").read_bytes() != expected_argv:
-                if process.poll() is not None or time.monotonic() >= deadline:
-                    raise RuntimeError("recovery actor did not execute the installed image")
-                time.sleep(0.02)
-            fields = (proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-            exe = (proc / "exe").stat()
-            if digest(proc / "exe") != binary_sha:
-                raise RuntimeError("recovery actor image differs")
-            actor.update(start=int(fields[19]), executable=[exe.st_dev, exe.st_ino], argv=expected_argv)
-            while not alive(actor):
-                if time.monotonic() >= deadline:
-                    raise RuntimeError(f"recovery actor did not become typed parked: {log.read_text()[-4096:]}")
-                time.sleep(0.05)
-        libc = ctypes.CDLL(None, use_errno=True)
-        watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-        if watch < 0 or libc.inotify_add_watch(watch, b"/run", 0x100 | 0x200 | 0x40 | 0x80) < 0:
-            raise RuntimeError("cannot observe protected namespace creation")
-        cases = (("live-no-pidfd", actors[0], generation, True, "Kernel lacks required pidfd_open for live Linux service child"),
-                 ("generation-pidfd", actors[0], str(uuid.uuid4()), False, "service generation is absent or duplicated"),
-                 ("generation-no-pidfd", actors[0], str(uuid.uuid4()), True, "Refusing ambiguous Linux service child recovery without pidfd"),
-                 ("portable-role-pidfd", actors[1], generation, False, "exact service-owned role marker is absent"),
-                 ("portable-role-no-pidfd", actors[1], generation, True, "Refusing ambiguous Linux service child recovery without pidfd"))
-        for label, actor, recorded_generation, unavailable, reason in cases:
-            body = ("version=1\n" + f"pid={actor['process'].pid}\nstart_time={actor['start']}\n"
-                    + f"boot_id={Path('/proc/sys/kernel/random/boot_id').read_text().strip()}\n"
-                    + f"exe_dev={actor['executable'][0]}\nexe_ino={actor['executable'][1]}\n"
-                    + f"uid={actor['uid']}\ngeneration={recorded_generation}\nrole=--server+--service-owned-server\n").encode()
-            with record_path.open("xb") as stream:
-                os.fchmod(stream.fileno(), 0o600)
-                stream.write(body)
-                stream.flush()
-                os.fsync(stream.fileno())
-            before = snapshot()
-            if protected_events() or parent.exists() or not all(alive(a) for a in actors):
-                raise RuntimeError("recovery fixture lost its initial boundary")
-            env = {**ENV, "RUST_LOG": "info"}
-            if unavailable:
-                env["RD_SERVICE_SMOKE_FORCE_PIDFD_UNAVAILABLE"] = "1"
-            began = time.monotonic()
-            result = run(["/usr/bin/rustdesk", "--service"], env=env, timeout=10, allowed=(0, 1))
-            output = result.stdout + result.stderr
-            events = protected_events()
-            if (result.returncode != 1 or reason not in output
-                    or "Linux service lifecycle authority failed closed:" not in output
-                    or (unavailable and "Smoke forced pidfd_open unavailable" not in output)
-                    or snapshot() != before or events or parent.exists()
-                    or (runtime / "service-child.record.tmp").exists()
-                    or not all(alive(a) for a in actors)):
-                raise RuntimeError(f"record recovery did not refuse and preserve {label}: {output[-4096:]}")
-            print("LINUX_SERVICE_RECOVERY_REFUSAL_OBSERVED=" + json.dumps(
-                {"case": label, "record": before, "record_text": body.decode(), "exit": result.returncode,
-                 "stdout": result.stdout, "stderr": result.stderr, "elapsed_seconds": time.monotonic() - began,
-                 "namespace_events": events, "actors_parked": True, "pidfd_unavailable": unavailable,
-                 "actors": [{"role": a["role"], "pid": a["process"].pid, "start": a["start"],
-                             "uid": a["uid"], "executable": a["executable"]} for a in actors]}, sort_keys=True), flush=True)
-            if snapshot() != before:
-                raise RuntimeError("recovery record changed before exact fixture retirement")
-            record_path.unlink()
-            print(f"LINUX_SERVICE_RECOVERY_REFUSAL_CASE=pass case={label}", flush=True)
-        for actor in actors:
-            if not alive(actor):
-                raise RuntimeError("recovery actor failed its final parked observation")
-            signal.pidfd_send_signal(actor["pidfd"], signal.SIGTERM)
-            if actor["process"].wait(timeout=10) != 0 or not select.select([actor["pidfd"]], [], [], 0)[0]:
-                raise RuntimeError("recovery actor did not shut down cleanly")
-        if protected_events() or parent.exists():
-            raise RuntimeError("refused recovery created protected service authority")
-        shutil.copyfile(MEDIA / "repo/res/rustdesk.service", unit)
-        run(["/usr/bin/systemctl", "daemon-reload"])
-        started = True
-        run(["/usr/bin/systemctl", "start", "rustdesk.service"])
-        control_events = protected_events()
-        if not any(mask & (0x100 | 0x80) for mask in control_events):
-            raise RuntimeError("namespace observer missed the normal startup control")
-        record = ready()
-        value = "Receiver-recovery-control-2026!"
-        change(0, value, True)
-        keyed(value, "recovery-control", record, probe_sha)
-        pidfds = [os.pidfd_open(record[key]) for key in ("supervisor", "pid")]
-        try:
-            run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=40)
-            deadline = time.monotonic() + 5
-            while Path("/sys/fs/cgroup/system.slice/rustdesk.service").exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            if (any(not select.select([fd], [], [], 0)[0] for fd in pidfds)
-                    or any(Path(f"/proc/{record[key]}").exists() for key in ("supervisor", "pid"))
-                    or record_path.exists() or Path("/sys/fs/cgroup/system.slice/rustdesk.service").exists()):
-                raise RuntimeError("normal recovery control did not retire its exact service tree")
-        finally:
-            for fd in pidfds:
-                os.close(fd)
-        print("LINUX_SERVICE_RECOVERY_CONTROL_OBSERVED=" + json.dumps(
-            {"record": record, "namespace_events": control_events, "processes_reaped": True,
-             "cgroup_absent": True, "record_absent": True}, sort_keys=True), flush=True)
-        print(f"LINUX_SERVICE_RECOVERY_REFUSAL_NATIVE=pass cases=5 refused=5 actors=2 control=installed-cpace "
-              f"source={commit} binary_sha256={binary_sha} readiness_sha256={readiness_spec['sha256']} "
-              "fixture=debug-live-record namespace=inotify cleanup=joined", flush=True)
-    except BaseException:
-        for actor in actors:
-            with actor["log"].open("rb") as stream:
-                stream.seek(max(0, actor["log"].stat().st_size - 4096))
-                print("LINUX_SERVICE_RECOVERY_ACTOR_DIAGNOSTIC=" + json.dumps(
-                    {"role": actor["role"], "pid": actor["process"].pid,
-                     "output_tail": stream.read(4096).decode("utf-8", errors="replace")}, sort_keys=True), flush=True)
-        raise
-    finally:
-        if started:
-            run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=40)
-        if watch is not None and watch >= 0:
-            os.close(watch)
-        for actor in actors:
-            process = actor["process"]
-            try:
-                if process.poll() is None:
-                    signal.pidfd_send_signal(actor["pidfd"], signal.SIGKILL)
-                process.wait(timeout=10)
-                if actor["log"].stat().st_size > 131072:
-                    raise RuntimeError("recovery actor log exceeded its bound")
-            finally:
-                os.close(actor["pidfd"])
-
-
-def record_cleanup_retry(commit, binary_sha, probe_sha, actor, session, pam):
-    if os.uname().machine != "x86_64":
-        raise RuntimeError("record-cleanup syscall observer requires the pinned x86_64 VM")
-    unit = Path("/etc/systemd/system/rustdesk.service")
-    record_path = Path("/run/rustdesk/service-child.record")
-    if unit.exists() or record_path.parent.exists():
-        raise RuntimeError("record-cleanup fixture requires absent service state")
-    shutil.copyfile(MEDIA / "repo/res/rustdesk.service", unit)
-    run(["/usr/bin/systemctl", "daemon-reload"])
-    libc = ctypes.CDLL(None, use_errno=True)
-    libc.ptrace.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
-    libc.ptrace.restype = ctypes.c_long
-    pidfds = []
-    traced = paused = False
-    supervisor = None
-    reference = ServiceUnitResultReference()
-
-    def trace(request, address=0, data=0):
-        result = libc.ptrace(request, supervisor, address, data)
-        if result == -1:
-            raise OSError(ctypes.get_errno(), "record-cleanup supervisor trace failed")
-        return result
-
-    def wait_trace(deadline):
-        while time.monotonic() < deadline:
-            pid, status = os.waitpid(supervisor, os.WNOHANG | 0x40000000)
-            if pid == supervisor:
-                return status
-            time.sleep(0.001)
-        raise RuntimeError("record-cleanup syscall observation exceeded its deadline")
-
-    try:
-        run(["/usr/bin/systemctl", "start", "rustdesk.service"])
-        record = ready()
-        supervisor = record["supervisor"]
-        supervisor_proc = Path("/proc") / str(supervisor)
-        if (digest(supervisor_proc / "exe") != binary_sha
-                or (supervisor_proc / "cmdline").read_bytes() != b"/usr/bin/rustdesk\0--service\0"):
-            raise RuntimeError("record-cleanup supervisor image or role differs")
-        supervisor_start = int((supervisor_proc / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
-        for pid in (supervisor, record["pid"]):
-            pidfds.append(os.pidfd_open(pid))
-        if child_record() != record or any(select.select([fd], [], [], 0)[0] for fd in pidfds):
-            raise RuntimeError("record-cleanup process ownership changed")
-        value = "Receiver-record-cleanup-2026!"
-        change(0, value, True)
-        durable = credential()
-        keyed(value, "record-cleanup-control", record, probe_sha)
-        raw_record = record_path.read_bytes()
-        metadata = record_path.lstat()
-        trace(0x4206, data=1 | 0x100000)  # SEIZE with TRACESYSGOOD and EXITKILL.
-        traced = True
-        trace(0x4207)  # INTERRUPT the retained supervisor's lifecycle thread only.
-        status = wait_trace(time.monotonic() + 3)
-        if not os.WIFSTOPPED(status) or status >> 16 != 128:
-            raise RuntimeError("record-cleanup supervisor did not reach the trace barrier")
-        paused = True
-        actor.stdin.write(b"close\n")
-        actor.stdin.flush()
-        if pam.reply(actor) != {"session": session, "phase": "closed"}:
-            raise RuntimeError("record-cleanup desktop did not close its PAM session")
-        events = []
-        active = None
-        injected = False
-        calls = 0
-        deadline = time.monotonic() + 30
-        deliver = 0
-        while True:
-            trace(24, data=deliver)  # SYSCALL; preserve ordinary signal delivery.
-            paused = False
-            status = wait_trace(deadline)
-            if os.WIFEXITED(status) or os.WIFSIGNALED(status):
-                traced = False
-                if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 1:
-                    raise RuntimeError("record-cleanup error did not produce the expected service failure")
-                break
-            if not os.WIFSTOPPED(status):
-                raise RuntimeError("record-cleanup trace returned an unknown process state")
-            paused = True
-            stopped_signal = os.WSTOPSIG(status)
-            deliver = 0
-            if stopped_signal != (signal.SIGTRAP | 0x80):
-                if status >> 16:
-                    raise RuntimeError("record-cleanup trace reported an unexpected ptrace event")
-                deliver = stopped_signal
-                continue
-            info = ctypes.create_string_buffer(128)
-            size = trace(0x420e, ctypes.sizeof(info), ctypes.byref(info))  # GET_SYSCALL_INFO.
-            data = info.raw
-            if size > len(data) or size < 24 or struct.unpack_from("I", data, 4)[0] != 0xc000003e:
-                raise RuntimeError("record-cleanup syscall ABI differs")
-            if data[0] == 1:
-                if size < 80:
-                    raise RuntimeError("record-cleanup syscall entry is incomplete")
-                number, *args = struct.unpack_from("7Q", data, 24)
-                active = (number, args)
-                calls += 1
-                if calls > 10000:
-                    raise RuntimeError("record-cleanup syscall count exceeded its bound")
-                if number == 62 and args[:2] == [record["pid"], signal.SIGTERM]:
-                    absent = not Path(f"/proc/{record['pid']}").exists()
-                    if injected and (not absent or not select.select([pidfds[1]], [], [], 0)[0]):
-                        raise RuntimeError("record-cleanup reaped child identity is no longer absent")
-                    events.append({"event": "term-entry", "after_reap": injected, "pid_absent": absent})
-            elif data[0] == 2:
-                if size < 33:
-                    raise RuntimeError("record-cleanup syscall exit is incomplete")
-                result = struct.unpack_from("q", data, 24)[0]
-                if active is not None:
-                    number, args = active
-                    if number == 62 and args[:2] == [record["pid"], signal.SIGTERM]:
-                        events.append({"event": "term-exit", "after_reap": injected, "result": result})
-                    if number == 61 and args[0] == record["pid"] and result == record["pid"]:
-                        if (injected or Path(f"/proc/{record['pid']}").exists()
-                                or not select.select([pidfds[1]], [], [], 0)[0]):
-                            raise RuntimeError("record-cleanup wait did not reap the original child exactly once")
-                        current = record_path.lstat()
-                        if ((current.st_dev, current.st_ino, current.st_uid, current.st_mode, current.st_nlink)
-                                != (metadata.st_dev, metadata.st_ino, metadata.st_uid, metadata.st_mode, metadata.st_nlink)
-                                or record_path.read_bytes() != raw_record):
-                            raise RuntimeError("record changed before the exact post-reap fault")
-                        record_path.unlink()
-                        injected = True
-                        events.append({"event": "reaped-record-unlinked", "pid": result,
-                                       "record_sha256": hashlib.sha256(raw_record).hexdigest()})
-                active = None
-            else:
-                raise RuntimeError("record-cleanup observer lacks syscall entry/exit information")
-        run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=40)
-        deadline = time.monotonic() + 5
-        while (supervisor_proc.exists() or Path("/sys/fs/cgroup/system.slice/rustdesk.service").exists()) and time.monotonic() < deadline:
-            time.sleep(0.02)
-        if (not injected or supervisor_proc.exists() or not all(select.select([fd], [], [], 0)[0] for fd in pidfds)
-                or Path("/sys/fs/cgroup/system.slice/rustdesk.service").exists() or credential() != durable):
-            raise RuntimeError("record-cleanup fixture did not retire the exact service tree")
-        before = [e for e in events if e["event"] == "term-exit" and not e["after_reap"]]
-        after = [e for e in events if e["event"] == "term-exit" and e["after_reap"]]
-        if before != [{"event": "term-exit", "after_reap": False, "result": 0}]:
-            raise RuntimeError("record-cleanup trace lacks its real successful-signal control")
-        print("LINUX_SERVICE_RECORD_CLEANUP_OBSERVED=" + json.dumps(
-            {"record": record, "supervisor_start": supervisor_start, "events": events, "syscalls": calls,
-             "post_reap_signals": len(after), "exit": 1, "durable_unchanged": True,
-             "processes_reaped": True, "cgroup_absent": True, "fault": "exact-record-unlink-after-wait4"},
-            sort_keys=True), flush=True)
-        if after:
-            raise RuntimeError("record-cleanup retry signalled an already reaped child")
-        print(f"LINUX_SERVICE_RECORD_CLEANUP_NATIVE=pass faults=1 post_reap_signals=0 cpace=1 source={commit} "
-              f"binary_sha256={binary_sha} probe_sha256={probe_sha} fixture=installed-layout "
-              "trace=actual-syscalls cleanup=joined", flush=True)
-    finally:
-        try:
-            if traced:
-                if not paused:
-                    trace(0x4207)
-                    status = wait_trace(time.monotonic() + 3)
-                    if not os.WIFSTOPPED(status):
-                        raise RuntimeError("record-cleanup trace cleanup lost its stop barrier")
-                trace(17)  # DETACH before requesting normal service cleanup.
-            run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=40)
-        finally:
-            reference.close()
-            for fd in pidfds:
-                os.close(fd)
-
-
 def stopped_child_shutdown(commit, binary_sha, probe_sha):
     unit = Path("/etc/systemd/system/rustdesk.service")
-    record_path = Path("/run/rustdesk/service-child.record")
+    runtime = Path("/run/rustdesk")
     cgroup = Path("/sys/fs/cgroup/system.slice/rustdesk.service")
-    if any(os.path.lexists(p) for p in (unit, record_path.parent, cgroup)):
+    if any(os.path.lexists(p) for p in (unit, runtime, cgroup)):
         raise RuntimeError("stopped-child fixture requires absent service state")
     shutil.copyfile(MEDIA / "repo/res/rustdesk.service", unit)
     run(["/usr/bin/systemctl", "daemon-reload"])
@@ -2932,12 +2225,6 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
             result[role] = {"exited": bool(select.select([identity["pidfd"]], [], [], 0)[0]), "reaped": reaped}
         return result
 
-    def record_snapshot():
-        st = record_path.lstat()
-        return {"metadata": [st.st_dev, st.st_ino, st.st_uid, st.st_gid, st.st_mode,
-                             st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns],
-                "sha256": digest(record_path)}
-
     def stopped(record):
         proc = Path("/proc") / str(record["pid"])
         states = {p.name: (p / "stat").read_bytes().rsplit(b") ", 1)[1].split()[0].decode()
@@ -2962,9 +2249,9 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
         if (outcome["ActiveState"] != "inactive" or outcome["SubState"] != "dead"
                 or outcome["Result"] != "success" or outcome["MainPID"] != "0"
                 or outcome["ExecMainCode"] != "1" or outcome["ExecMainStatus"] != "0"
-                or outcome["NRestarts"] != "0" or record_path.exists() or credential() != durable):
+                or outcome["NRestarts"] != "0" or credential() != durable):
             raise RuntimeError(f"stopped-child service stop was not complete: {outcome}")
-        return {"unit": outcome, "processes": result, "record_absent": True, "cgroup_absent": True}
+        return {"unit": outcome, "processes": result, "cgroup_absent": True}
 
     try:
         run(["/usr/bin/systemctl", "start", "rustdesk.service"])
@@ -2977,7 +2264,6 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
         durable = credential()
         keyed(value, "stopped-before", old, probe_sha)
         old_listener = direct_listener(old)
-        snapshot = record_snapshot()
         signal.pidfd_send_signal(old_processes["child"]["pidfd"], signal.SIGSTOP)
         deadline = time.monotonic() + 3
         while True:
@@ -2987,10 +2273,10 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
             if time.monotonic() >= deadline:
                 raise RuntimeError("exact child did not enter complete group stop")
             time.sleep(0.02)
-        if child_record() != old or record_snapshot() != snapshot or properties() != before:
+        if child_record() != old or properties() != before:
             raise RuntimeError("stopping the child changed service authority")
         print("LINUX_SERVICE_STOPPED_CHILD_INJECTION=" + json.dumps(
-            {"record": old, "unit": before, "record_snapshot": snapshot, "stopped": observed,
+            {"record": old, "unit": before, "stopped": observed,
              "listener_inode": old_listener, "signal": "SIGSTOP", "target": "child-pidfd"}, sort_keys=True), flush=True)
         began = time.monotonic()
         run(["/usr/bin/systemctl", "stop", "--no-block", "rustdesk.service"], timeout=2)
@@ -3001,7 +2287,7 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
             current = properties()
             if (not observed["threads"] or set(observed["threads"].values()) != {"T"}
                     or any(v["exited"] or v["reaped"] for v in retired(old_processes).values())
-                    or child_record() != old or record_snapshot() != snapshot or credential() != durable
+                    or child_record() != old or credential() != durable
                     or current["ActiveState"] not in ("active", "deactivating")
                     or (pending is not None and (current["ActiveState"] != "deactivating" or not observed["term_pending"]))
                     or current["MainPID"] != before["MainPID"]
@@ -3014,7 +2300,7 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
             samples += 1
             time.sleep(0.1)
         print("LINUX_SERVICE_STOPPED_CHILD_HELD=" + json.dumps(
-            {"record": old, "unit": current, "record_snapshot": record_snapshot(), "stopped": observed,
+            {"record": old, "unit": current, "stopped": observed,
              "pending_observed_seconds": pending - began, "held_seconds": time.monotonic() - pending,
              "samples": samples}, sort_keys=True), flush=True)
         first_stop = clean_stop(old_processes, began + 20, durable)
@@ -3024,7 +2310,7 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
             raise RuntimeError("stopped-child termination timing or listener retirement differs")
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
-            if properties() != first_stop["unit"] or cgroup.exists() or record_path.exists():
+            if properties() != first_stop["unit"] or cgroup.exists():
                 raise RuntimeError("explicit stop was followed by an automatic restart")
             time.sleep(0.2)
         run(["/usr/bin/systemctl", "start", "rustdesk.service"])
@@ -3058,10 +2344,9 @@ def stopped_child_shutdown(commit, binary_sha, probe_sha):
 
 def service_session_handoff(commit, binary_sha, probe_sha):
     unit = Path("/etc/systemd/system/rustdesk.service")
-    record_path = Path("/run/rustdesk/service-child.record")
     cgroup = Path("/sys/fs/cgroup/system.slice/rustdesk.service")
     pam = pam_module()
-    if any(os.path.lexists(p) for p in (unit, record_path.parent, cgroup)) or pam.sessions():
+    if any(os.path.lexists(p) for p in (unit, Path("/run/rustdesk"), cgroup)) or pam.sessions():
         raise RuntimeError("session handoff requires absent service and desktop state")
     confdir = WORK / "pam"
     confdir.mkdir(mode=0o700)
@@ -3077,7 +2362,7 @@ def service_session_handoff(commit, binary_sha, probe_sha):
 
     def endpoints(supervisor):
         result = {}
-        for suffix in ("_service", "_service_password", "_service_credential"):
+        for suffix in ("_service", "_service_password"):
             path = Path("/run/RustDesk-service") / ("ipc" + suffix)
             st = path.lstat()
             if not stat.S_ISSOCK(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o666):
@@ -3219,18 +2504,13 @@ def service_session_handoff(commit, binary_sha, probe_sha):
         began = time.monotonic()
         close_session(second_actor)
         child_retired(second, second_fd, began + 15)
-        while record_path.exists():
-            stable()
-            if time.monotonic() >= began + 15:
-                raise RuntimeError("sessionless supervisor did not retire the reaped child's record")
-            time.sleep(0.02)
         deadline = time.monotonic() + 3
         samples = 0
         while time.monotonic() < deadline:
             stable()
-            if record_path.exists() or any(len(f := line.split()) >= 10 and f[1].endswith(":527E") and f[3] == "0A"
-                                          for line in Path("/proc/net/tcp").read_text().splitlines()[1:]):
-                raise RuntimeError("closing sessions retained a child record or direct listener")
+            if any(len(f := line.split()) >= 10 and f[1].endswith(":527E") and f[3] == "0A"
+                   for line in Path("/proc/net/tcp").read_text().splitlines()[1:]):
+                raise RuntimeError("closing sessions retained a direct listener")
             samples += 1
             time.sleep(0.1)
         observations.append({"phase": "sessionless", "child": second, "child_reaped": True,
@@ -3241,7 +2521,7 @@ def service_session_handoff(commit, binary_sha, probe_sha):
             raise RuntimeError("sessionless supervisor did not stop cleanly")
         if (terminal["ExecMainCode"], terminal["ExecMainStatus"]) != ("1", "0"):
             raise RuntimeError("sessionless supervisor did not exit zero")
-        if cgroup.exists() or record_path.exists() or Path(f"/proc/{supervisor}").exists() or not select.select([supervisor_fd], [], [], 0)[0]:
+        if cgroup.exists() or Path(f"/proc/{supervisor}").exists() or not select.select([supervisor_fd], [], [], 0)[0]:
             raise RuntimeError("sessionless service cleanup is incomplete")
         print("LINUX_SERVICE_HANDOFF_OBSERVED=" + json.dumps(
             {"initial": initial, "terminal": terminal, "endpoints": initial_endpoints,
@@ -3289,8 +2569,7 @@ def flood_service_sockets(blocking):
         raise RuntimeError("the flood runs only as the other account of the owned VM")
     stopped = []
     signal.signal(signal.SIGTERM, lambda *_: stopped.append(True))
-    paths = [f"/run/RustDesk-service/ipc{name}"
-             for name in ("_service", "_service_password", "_service_credential")]
+    paths = [f"/run/RustDesk-service/ipc{name}" for name in ("_service", "_service_password")]
     counts = {"connected": 0, "full": 0, "absent": 0}
     held = []
 
@@ -3438,8 +2717,7 @@ def service_openrc(commit, binary_sha, probe_sha):
     runtime = Path("/run/openrc")
     runlevel = Path("/etc/runlevels/rustdesk-fixture")
     pidfile = Path("/run/rustdesk.pid")
-    record_path = Path("/run/rustdesk/service-child.record")
-    if any(os.path.lexists(path) for path in (unit, script, runtime, runlevel, pidfile, record_path.parent)):
+    if any(os.path.lexists(path) for path in (unit, script, runtime, runlevel, pidfile, Path("/run/rustdesk"))):
         raise RuntimeError("OpenRC scenario requires absent manager/service state")
     manager_env = {**ENV, "PATH": "/sbin:/usr/sbin:/usr/bin:/bin"}
     libc = ctypes.CDLL(None, use_errno=True)
@@ -3502,7 +2780,7 @@ def service_openrc(commit, binary_sha, probe_sha):
                 raise RuntimeError("OpenRC supervisor exited before readiness")
             try:
                 record = child_record(owned["pid"])
-                for suffix in ("_service", "_service_password", "_service_credential"):
+                for suffix in ("_service", "_service_password"):
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
                         endpoint.settimeout(1)
                         endpoint.connect(f"/run/RustDesk-service/ipc{suffix}")
@@ -3601,8 +2879,7 @@ def service_openrc(commit, binary_sha, probe_sha):
                                  "operation_seconds": time.monotonic() - began})
             active = None
             print("LINUX_OPENRC_OBSERVED=" + json.dumps(observations[-1], sort_keys=True), flush=True)
-        final = {"record_present": os.path.lexists(record_path),
-                 "started_services": sorted(path.name for path in (runtime / "started").iterdir()),
+        final = {"started_services": sorted(path.name for path in (runtime / "started").iterdir()),
                  "credential_unchanged": credential() == durable,
                  "script_unchanged": digest(script) == digest(source),
                  "systemd_unit_present": os.path.lexists(unit),
@@ -3619,7 +2896,7 @@ def service_openrc(commit, binary_sha, probe_sha):
             except FileNotFoundError:
                 extra_children.append({"pid": int(pid), "state": "absent"})
         print("LINUX_OPENRC_FINAL=" + json.dumps({**final, "extra_children": extra_children}, sort_keys=True), flush=True)
-        if (final["record_present"] or final["started_services"] or not final["credential_unchanged"]
+        if (final["started_services"] or not final["credential_unchanged"]
                 or not final["script_unchanged"] or final["systemd_unit_present"]
                 or final["children_after"] != before_children):
             raise RuntimeError("OpenRC final lifecycle state differs; see LINUX_OPENRC_FINAL")
@@ -3664,8 +2941,7 @@ def service_openrc(commit, binary_sha, probe_sha):
 
 def service_parent_death(commit, binary_sha, probe_sha):
     unit = Path("/etc/systemd/system/rustdesk.service")
-    record_path = Path("/run/rustdesk/service-child.record")
-    if any(os.path.lexists(p) for p in (unit, record_path.parent, Path("/run/RustDesk-service"))):
+    if any(os.path.lexists(p) for p in (unit, Path("/run/rustdesk"), Path("/run/RustDesk-service"))):
         raise RuntimeError("manual supervisor fixture requires absent service state")
     libc = ctypes.CDLL(None, use_errno=True)
     libc.prctl.restype = ctypes.c_int
@@ -3696,7 +2972,7 @@ def service_parent_death(commit, binary_sha, probe_sha):
                     raise RuntimeError("manual supervisor exited before readiness")
                 try:
                     record = child_record(supervisor.pid)
-                    for suffix in ("_service", "_service_password", "_service_credential"):
+                    for suffix in ("_service", "_service_password"):
                         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as endpoint:
                             endpoint.settimeout(1)
                             endpoint.connect(f"/run/RustDesk-service/ipc{suffix}")
@@ -3739,7 +3015,6 @@ def service_parent_death(commit, binary_sha, probe_sha):
             print(f"LINUX_SERVICE_PARENT_DEATH_LOGIN=pass generation={generation} uid=4002 cpace=mutual "
                   f"remote=peer-info probe_sha256={probe_sha}", flush=True)
             if generation == 1:
-                before_record = record_path.read_bytes()
                 began = time.monotonic()
                 signal.pidfd_send_signal(supervisor_fd, signal.SIGKILL)
                 if supervisor.wait(timeout=5) != -signal.SIGKILL:
@@ -3751,14 +3026,12 @@ def service_parent_death(commit, binary_sha, probe_sha):
                     raise RuntimeError("adopted service child did not terminate by parent-death SIGKILL")
                 child_pid = None
                 elapsed = time.monotonic() - began
-                if elapsed >= 5 or record_path.read_bytes() != before_record:
-                    raise RuntimeError("parent-death retirement exceeded deadline or changed durable record")
+                if elapsed >= 5:
+                    raise RuntimeError("parent-death retirement exceeded deadline")
             else:
                 signal.pidfd_send_signal(supervisor_fd, signal.SIGTERM)
                 if supervisor.wait(timeout=20) != 0 or not select.select([child_fd], [], [], 0)[0]:
                     raise RuntimeError("manual restarted service did not retire normally")
-                if record_path.exists():
-                    raise RuntimeError("normal manual shutdown retained its child record")
                 child_pid = None
                 elapsed = None
             if (Path(f"/proc/{record['pid']}").exists() or unit.exists() or sibling.poll() is not None
@@ -3812,7 +3085,6 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
     unit = Path("/etc/systemd/system/rustdesk.service")
     runtime = Path("/run/rustdesk")
     parent = Path("/run/RustDesk-service")
-    record_path = runtime / "service-child.record"
     cgroup = Path("/sys/fs/cgroup/system.slice/rustdesk.service")
     if any(os.path.lexists(p) for p in (unit, runtime, parent, cgroup)):
         raise RuntimeError("crash fixture requires absent service state")
@@ -3872,7 +3144,7 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
     def endpoints(record):
         authority(parent, 0o711, directory=True)
         observed = {}
-        for suffix in ("_service", "_service_password", "_service_credential"):
+        for suffix in ("_service", "_service_password"):
             endpoint = parent / ("ipc" + suffix)
             st = endpoint.lstat()
             if (not stat.S_ISSOCK(st.st_mode)
@@ -3922,7 +3194,6 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
         old_endpoints = endpoints(old)
         runtime_before = authority(runtime, 0o700, directory=True)
         lease_before = authority(runtime / "service-supervisor.lock", 0o600)
-        old_record = {"identity": authority(record_path, 0o600), "sha256": digest(record_path)}
         change(0, value, True)
         durable = credential()
         old_listener = login(old, "before")
@@ -3984,8 +3255,8 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
                 or credential() != durable):
             raise RuntimeError(f"automatic crash recovery changed authority or restarted repeatedly: {after}")
         new_endpoints = endpoints(recovered)
-        if child_only and (new_endpoints != old_endpoints or digest(record_path) == old_record["sha256"]):
-            raise RuntimeError("child recovery changed privileged endpoints or retained the old child record")
+        if child_only and new_endpoints != old_endpoints:
+            raise RuntimeError("child recovery changed privileged endpoints")
         new_listener = login(recovered, "recovered")
         recovery_seconds = time.monotonic() - began
         if new_listener == old_listener or recovery_seconds >= 35:
@@ -4004,12 +3275,12 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
         if (terminal["ActiveState"] != "inactive" or terminal["SubState"] != "dead"
                 or terminal["Result"] != "success" or terminal["MainPID"] != "0"
                 or terminal["ExecMainCode"] != "1" or terminal["ExecMainStatus"] != "0"
-                or cgroup.exists() or record_path.exists() or not all_retired(new_processes)
+                or cgroup.exists() or not all_retired(new_processes)
                 or credential() != durable):
             raise RuntimeError(f"recovered service did not stop and reap cleanly: {terminal}")
         print(prefix + "_OBSERVED=" + json.dumps(
             {"before": before, "after": after, "terminal": terminal, "old": old, "recovered": recovered,
-             "old_record": old_record, "runtime_identity": runtime_before, "lease_identity": lease_before,
+             "runtime_identity": runtime_before, "lease_identity": lease_before,
              "old_endpoints": old_endpoints, "new_endpoints": new_endpoints,
              "old_listener": old_listener, "new_listener": new_listener, "accepted_socket": accepted,
              "eof_seconds": eof_seconds, "retirement_seconds": retirement_seconds, "recovery_seconds": recovery_seconds,
@@ -4197,8 +3468,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
         namespace = snapshot(parent)
         runtime = Path("/run/rustdesk")
         lease = runtime / "service-supervisor.lock"
-        child_before = snapshot(runtime / "service-child.record") if record else None
-        expected_entries = ["service-child.record", "service-supervisor.lock"] if record else ["service-supervisor.lock"]
+        expected_entries = ["service-supervisor.lock"]
         expected_processes = {str(pid), str(record["pid"])} if record else {str(pid)}
 
         def lease_identity():
@@ -4246,12 +3516,11 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                     child.communicate(timeout=10)
             expected = {"exited": False, "unit": expected_unit, "namespace": namespace,
                         "lease": lease_before, "entries": expected_entries,
-                        "child": record, "child_record": child_before}
+                        "child": record}
             actual = {"exited": bool(select.select([pidfd], [], [], 0)[0]), "unit": properties(),
                       "namespace": snapshot(parent), "lease": lease_identity(),
                       "entries": sorted(p.name for p in runtime.iterdir()),
-                      "child": child_record() if record else None,
-                      "child_record": snapshot(runtime / "service-child.record") if record else None}
+                      "child": child_record() if record else None}
             # Session refresh runs short-lived commands in this cgroup. Prove the
             # retained members here and require whole-cgroup retirement at stop.
             cgroup_processes = set(Path("/sys/fs/cgroup/system.slice/rustdesk.service/cgroup.procs").read_text().split())
@@ -4270,7 +3539,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                      "expected_processes": sorted(expected_processes), "cgroup_processes": sorted(cgroup_processes),
                      "process_details": processes, "outcomes": outcomes[-count:]}, sort_keys=True), flush=True)
                 raise RuntimeError("duplicate launch disturbed the incumbent service generation")
-            for postfix in ("_service", "_service_password", "_service_credential"):
+            for postfix in ("_service", "_service_password"):
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                     peer.settimeout(5)
                     peer.connect(str(parent / ("ipc" + postfix)))
@@ -4281,7 +3550,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                  "incumbent": pid, "unit": expected_unit, "namespace": namespace,
                  "lease": lease_before, "outcomes": outcomes[-count:],
                  "cgroup_processes": sorted(cgroup_processes),
-                 "child": record, "child_record": child_before}, sort_keys=True), flush=True)
+                 "child": record}, sort_keys=True), flush=True)
         return outcomes
 
     def stop():
@@ -4292,7 +3561,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
             if time.monotonic() >= deadline:
                 raise RuntimeError("startup service cgroup survived stop")
             time.sleep(0.02)
-        if properties()["MainPID"] != "0" or Path("/run/rustdesk/service-child.record").exists():
+        if properties()["MainPID"] != "0":
             raise RuntimeError("startup service retained a process or child record")
 
     fixture(legacy)
@@ -4311,7 +3580,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
         parent.mkdir(mode=0o711)
         parent.chmod(0o711)
     if incumbents:
-        phases = tuple(f"{kind}-{endpoint}" for endpoint in ("service", "password", "credential")
+        phases = tuple(f"{kind}-{endpoint}" for endpoint in ("service", "password")
                        for kind in ("live", "recovered"))
         prefix = "LINUX_SERVICE_INCUMBENT"
     elif collisions:
@@ -4320,7 +3589,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
         os.chown(collision_target, 4002, 4002)
         target_before = snapshot(collision_target)
         phases = tuple(f"{recovery}{kind}-{endpoint}"
-                       for endpoint in ("service", "password", "credential")
+                       for endpoint in ("service", "password")
                        for kind in ("file", "fifo", "directory", "symlink")
                        for recovery in ("", "recovered-"))
         prefix = "LINUX_SERVICE_COLLISION"
@@ -4342,15 +3611,13 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                 link_before = link_identity()
                 before = snapshot(target)
             elif live:
-                suffix = {"service": "_service", "password": "_service_password",
-                          "credential": "_service_credential"}[phase.split("-", 1)[1]]
+                suffix = {"service": "_service", "password": "_service_password"}[phase.split("-", 1)[1]]
                 occupied = parent / ("ipc" + suffix)
                 listener = occupy(occupied)
                 before = socket_identity(occupied)
             elif collision:
                 kind, endpoint_name = phase.split("-")
-                suffix = {"service": "_service", "password": "_service_password",
-                          "credential": "_service_credential"}[endpoint_name]
+                suffix = {"service": "_service", "password": "_service_password"}[endpoint_name]
                 occupied = parent / ("ipc" + suffix)
                 remove_stale_socket(occupied)
                 if kind == "directory":
@@ -4394,7 +3661,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                     st = parent.lstat()
                     if (not stat.S_ISDIR(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o711)):
                         raise RuntimeError("ready service parent authority differs")
-                    for postfix in ("_service", "_service_password", "_service_credential"):
+                    for postfix in ("_service", "_service_password"):
                         endpoint = parent / ("ipc" + postfix)
                         st = endpoint.lstat()
                         if (not stat.S_ISSOCK(st.st_mode) or (st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)) != (0, 0, 0o666)):
@@ -4420,7 +3687,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
                         keyed(value, phase, current_child, desktop_probe_sha)
                         duplicates, network = login_across_duplicates(
                             value, current_child, lambda: duplicate_launches(pid, pidfd, observed, current_child))
-                    elif Path("/run/rustdesk/service-child.record").exists():
+                    elif server_children(pid):
                         raise RuntimeError("sessionless startup unexpectedly launched a desktop child")
                     elif exclusive:
                         duplicates = duplicate_launches(pid, pidfd, observed)
@@ -4493,12 +3760,12 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
         print(f"{prefix}_NATIVE=pass generations=2 duplicates=6 refused=6 source={commit} "
               f"binary_sha256={binary_sha} fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined{desktop_result}", flush=True)
         return
-    total = 24 if collisions else 6 if incumbents else 4
+    total = 16 if collisions else 4
     print(f"{prefix}_NATIVE=pass cases={total} refusals={total // 2} starts={total // 2} source={commit} "
           f"binary_sha256={binary_sha} fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined", flush=True)
 
 
-def tests(args, convergence_failure=False, notification_failure=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, recovery=False, child_crash=False, stopped_child=False, record_cleanup=False, parent_death=False, handoff=False, openrc=False, owner_access=False):
+def tests(args, superseded=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, child_crash=False, stopped_child=False, parent_death=False, handoff=False, openrc=False, owner_access=False):
     guard()
     checked = run(["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
                    "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
@@ -4516,8 +3783,8 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
     if description["context"]["source_commit"] != commit or description["context"]["source_tree"] != tree:
         raise RuntimeError("production artifact source differs")
     spec = description["files"]["rustdesk"]
-    if PRIMARY.stat().st_size != spec["bytes"] or digest(PRIMARY) != spec["sha256"] or digest(CHILD) != spec["sha256"]:
-        raise RuntimeError("installed primary/child bytes differ")
+    if PRIMARY.stat().st_size != spec["bytes"] or digest(PRIMARY) != spec["sha256"]:
+        raise RuntimeError("installed program differs")
     probe_spec = description["files"]["probe_client"]
     metadata = PROBE.lstat()
     if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
@@ -4541,15 +3808,8 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
     if parent_death:
         installed_desktop(lambda: service_parent_death(commit, spec["sha256"], probe_spec["sha256"]))
         return
-    if record_cleanup:
-        installed_desktop(lambda actor, session, pam: record_cleanup_retry(
-            commit, spec["sha256"], probe_spec["sha256"], actor, session, pam), close_session=True)
-        return
     if stopped_child:
         installed_desktop(lambda: stopped_child_shutdown(commit, spec["sha256"], probe_spec["sha256"]))
-        return
-    if recovery:
-        installed_desktop(lambda: recovery_refusals(commit, spec["sha256"], probe_spec["sha256"], description["files"]["smoke_readiness"]))
         return
     if crash or child_crash:
         installed_desktop(lambda: service_crash(commit, spec["sha256"], probe_spec["sha256"], child_only=child_crash))
@@ -4560,7 +3820,7 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
     if startup or incumbent or collisions or exclusive:
         startup_namespace(commit, spec["sha256"], incumbents=incumbent, collisions=collisions, exclusive=exclusive)
         return
-    file_workflow = not any((convergence_failure, notification_failure, network_drain, authorization_timeout, committed_requester_exit))
+    file_workflow = not any((superseded, network_drain, authorization_timeout, committed_requester_exit))
     pam = pam_module()
     confdir = WORK / "pam"
     confdir.mkdir(mode=0o700)
@@ -4606,9 +3866,12 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
         shutil.copyfile(MEDIA / "repo/res/rustdesk.service", "/etc/systemd/system/rustdesk.service")
         run(["/usr/bin/systemctl", "daemon-reload"])
         started = True
+        # Ubuntu's crash handler sets this at every start.
+        Path("/proc/sys/fs/suid_dumpable").write_text("2")
         run(["/usr/bin/systemctl", "start", "rustdesk.service"])
         first = ready()
         print(f"LINUX_RECEIVER_CASE=installed-child observed={json.dumps(first, sort_keys=True)}", flush=True)
+        child_is_private(first)
         change(0, "Receiver-fixture-first-2026!", True)
         before = credential()
         if child_record() != first:
@@ -4617,7 +3880,7 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
         keyed("Receiver-fixture-first-2026!", "root-applied", first, probe_spec["sha256"])
         if committed_requester_exit:
             value = "Receiver-committed-exit-2026!"
-            committed = admitted_admin_requester_exit(value, first, probe_spec["sha256"])
+            committed, first = admitted_admin_requester_exit(value, first, probe_spec["sha256"])
             stale_refused("Receiver-fixture-first-2026!", "committed-requester-exit", first, probe_spec["sha256"])
             run(["/usr/bin/systemctl", "restart", "rustdesk.service"], timeout=40)
             second = ready(first)
@@ -4636,25 +3899,9 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
             run(["/usr/bin/systemctl", "start", "rustdesk.service"])
             second = ready(first)
             keyed("Receiver-fixture-first-2026!", "network-drain-recovery", second, probe_spec["sha256"])
-        elif convergence_failure:
-            second = admitted_password_shutdown("Receiver-fixture-convergence-2026!", first, fail_convergence=True)
-            keyed("Receiver-fixture-convergence-2026!", "convergence-failure-recovery", second, probe_spec["sha256"])
-            stale_refused("Receiver-fixture-first-2026!", "convergence-failure-recovery", second, probe_spec["sha256"])
-        elif notification_failure:
-            admitted_password_shutdown("Receiver-fixture-notification-2026!", first, unit_stop=True, notification_failure=True)
-            run(["/usr/bin/systemctl", "start", "rustdesk.service"])
-            second = ready(first)
-            recovered_unit = dict(line.split("=", 1) for line in run(
-                ["/usr/bin/systemctl", "show", "rustdesk.service",
-                 "--property=ActiveState,SubState,Result,MainPID,InvocationID,NRestarts"]).stdout.splitlines())
-            if (second["supervisor"] == first["supervisor"] or recovered_unit.get("MainPID") != str(second["supervisor"])
-                    or recovered_unit.get("ActiveState") != "active" or recovered_unit.get("Result") != "success"
-                    or recovered_unit.get("SubState") != "running"):
-                raise RuntimeError("manager-timeout recovery did not establish a fresh installed generation")
-            print("LINUX_RECEIVER_NOTIFICATION_RECOVERY_OBSERVED=" + json.dumps(
-                {"previous": first, "recovered": second, "unit": recovered_unit}, sort_keys=True), flush=True)
-            keyed("Receiver-fixture-notification-2026!", "notification-failure-recovery", second, probe_spec["sha256"])
-            stale_refused("Receiver-fixture-first-2026!", "notification-failure-recovery", second, probe_spec["sha256"])
+        elif superseded:
+            second = superseded_child("Receiver-fixture-convergence-2026!", "Receiver-fixture-first-2026!",
+                                      first, probe_spec["sha256"])
         else:
             for uid in (4001, 4002):
                 change(uid, f"Receiver-refused-{uid}-2026!", False)
@@ -4724,7 +3971,7 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
                     retired = int(fields[19]) != second["start"]
                 except (FileNotFoundError, ProcessLookupError):
                     retired = True
-                if retired and not Path("/run/rustdesk/service-child.record").exists():
+                if retired:
                     break
                 if time.monotonic() >= deadline:
                     raise RuntimeError("closed desktop retained its old service-child identity")
@@ -4826,14 +4073,8 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
               f"probe_sha256={probe_spec['sha256']} fixture=installed-layout polkit=actual logind=actual "
               "child=supervised cleanup=joined", flush=True)
         return
-    if convergence_failure:
-        print(f"LINUX_SERVICE_CONVERGENCE_NATIVE=pass cases=4 cpace=3 stale_refusals=1 convergence_failures=1 "
-              f"admin_grants=1 fresh_refusals=1 source={commit} binary_sha256={spec['sha256']} "
-              f"probe_sha256={probe_spec['sha256']} fixture=installed-layout polkit=actual logind=actual "
-              "child=supervised cleanup=joined", flush=True)
-        return
-    if notification_failure:
-        print(f"LINUX_SERVICE_NOTIFICATION_NATIVE=pass cases=4 cpace=3 stale_refusals=1 notification_failures=1 "
+    if superseded:
+        print(f"LINUX_SERVICE_SUPERSEDED_CHILD_NATIVE=pass cases=4 cpace=3 stale_refusals=1 superseded_children=1 "
               f"admin_grants=1 fresh_refusals=1 source={commit} binary_sha256={spec['sha256']} "
               f"probe_sha256={probe_spec['sha256']} fixture=installed-layout polkit=actual logind=actual "
               "child=supervised cleanup=joined", flush=True)
@@ -4913,10 +4154,8 @@ if __name__ == "__main__":
         desktop(4003, 78)
     elif len(sys.argv) == 4 and sys.argv[1] == "--polkit-agent":
         polkit_agent(*sys.argv[2:])
-    elif len(sys.argv) == 7 and sys.argv[-1] == "--convergence-failure":
-        tests(sys.argv[1:6], convergence_failure=True)
-    elif len(sys.argv) == 7 and sys.argv[-1] == "--notification-failure":
-        tests(sys.argv[1:6], notification_failure=True)
+    elif len(sys.argv) == 7 and sys.argv[-1] == "--superseded-child":
+        tests(sys.argv[1:6], superseded=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--network-drain":
         tests(sys.argv[1:6], network_drain=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--authorization-timeout":
@@ -4951,10 +4190,6 @@ if __name__ == "__main__":
         tests(sys.argv[1:6], owner_access=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--stopped-child":
         tests(sys.argv[1:6], stopped_child=True)
-    elif len(sys.argv) == 7 and sys.argv[-1] == "--record-cleanup":
-        tests(sys.argv[1:6], record_cleanup=True)
-    elif len(sys.argv) == 7 and sys.argv[-1] == "--recovery-refusal":
-        tests(sys.argv[1:6], recovery=True)
     elif len(sys.argv) == 6:
         tests(sys.argv[1:])
     else:

@@ -104,7 +104,14 @@ flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./fl
 if grep -F '[SEVERE]' /tmp/bridge; then exit 1; fi
 step bridge
 """
-BUILD_DEB = BRIDGE + r"""python3 build.py --flutter --unix-file-copy-paste
+BUILD_DEB = BRIDGE + r"""if [ "${2:-}" = test ]; then
+    # Only here do these tests meet our own libvpx: those of scripts/fast use Debian's, which has none of our limits.
+    CARGO_TARGET_DIR=/native/tests cargo test --offline --locked -p scrap --test frame_size_limit --test size_change \
+        >/tmp/tests 2>&1 || { tail -n 60 /tmp/tests; exit 1; }
+    rm -rf /native/tests
+    step the tests of libvpx
+fi
+python3 build.py --flutter --unix-file-copy-paste
 # The root service loads these libraries. A search path into a build directory, which does not exist on the owner's
 # computer, would let any account there create it and put a library of its own into the service.
 dpkg-deb -x rustdesk-*.deb /tmp/package
@@ -266,8 +273,8 @@ def git(*words, **options):
     return subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", TREE, *words], check=True, **options)
 
 
-def build_once(kind, commit, image, inputs, work):
-    """Build once from nothing. Return the package."""
+def build_once(kind, commit, image, inputs, work, *test):
+    """Build once from nothing. Return the package. With the word "test", a .deb also runs the tests of our libvpx."""
     fast.remove(work)
     (work / "src").mkdir(parents=True)
     source = subprocess.Popen(["/usr/bin/git", "--no-replace-objects", "-C", TREE, "archive", "--format=tar", commit],
@@ -285,7 +292,7 @@ def build_once(kind, commit, image, inputs, work):
     mounts = [*inside(image), "--bind", work / "src", "/src", "--bind", work / "native", "/native",
               "--bind", layer / "all", "/opt/flutter"]
     if kind == "deb":
-        script, arguments, result = BUILD_DEB, ["x64-linux"], "rustdesk-*.deb"
+        script, arguments, result = BUILD_DEB, ["x64-linux", *test], "rustdesk-*.deb"
     else:
         abi, native, rust, flutter = ANDROID[kind]
         script, arguments = BUILD_APK, [native, abi, rust, flutter]
@@ -396,7 +403,7 @@ def main():
     held = fast.lock(work)
     packages, digests = [], []
     for name in ("first", "second")[:1 if "--once" in sys.argv else 2]:
-        package = build_once(kind, commit, image, inputs, work / name)
+        package = build_once(kind, commit, image, inputs, work / name, *([] if packages else ["test"]))
         if kind == "deb":
             check_deb(package, version)
         packages.append(package)

@@ -104,8 +104,6 @@ const String kOptionEnableTunnel = "enable-tunnel";
 const String kOptionEnableRemoteRestart = "enable-remote-restart";
 const String kOptionEnableBlockInput = "enable-block-input";
 const String kOptionEnablePrivacyMode = "enable-privacy-mode";
-const String kOptionVerificationMethod = "verification-method";
-const String kOptionApproveMode = "approve-mode";
 // R-X7/R-G4: the numeric-OTP option key is dropped — the one-time password is excised.
 const String kOptionCollapseToolbar = "collapse_toolbar";
 const String kOptionHideToolbar = "hide-toolbar";
@@ -386,6 +384,8 @@ const kRecordAudio = "android.permission.RECORD_AUDIO";
 const kManageExternalStorage = "android.permission.MANAGE_EXTERNAL_STORAGE";
 const kRequestIgnoreBatteryOptimizations =
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS";
+// Not a permission, but Android's setting for apps that nobody has opened for months.
+const kKeepWhenUnused = "android.intent.action.AUTO_REVOKE_PERMISSIONS";
 // R-X6: kSystemAlertWindow (SYSTEM_ALERT_WINDOW) removed — the permission was dropped
 // from the manifest with the excised floating window; no Dart code requests/checks it.
 const kAndroid13Notification = "android.permission.POST_NOTIFICATIONS";

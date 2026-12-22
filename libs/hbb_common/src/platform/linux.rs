@@ -1193,6 +1193,22 @@ fn capture_loginctl_output(
                 });
             }
         }
+        let output = (!eof).then(|| stdout.as_raw_fd());
+        let child = owner.pidfd.as_ref().filter(|_| status.is_none()).map(|pidfd| pidfd.as_raw_fd());
+        wait_for_child(output, child, lookup.deadline);
+    }
+}
+
+/// Until there is output, until the child has ended, or until it is time to look for a cancellation or at the
+/// deadline. What has come already is left out, or this would return at once for ever.
+fn wait_for_child(output: Option<RawFd>, child: Option<RawFd>, deadline: std::time::Instant) {
+    const LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+    // The kernel skips negative numbers.
+    let mut waited = [output, child]
+        .map(|fd| libc::pollfd { fd: fd.unwrap_or(-1), events: libc::POLLIN, revents: 0 });
+    let left = deadline.saturating_duration_since(std::time::Instant::now()).min(LOOK);
+    let failed = unsafe { libc::poll(waited.as_mut_ptr(), 2, left.as_millis() as libc::c_int + 1) } < 0;
+    if failed && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
 }
@@ -1904,6 +1920,28 @@ mod tests {
     const XRDP: Option<&str> = Some("UID=1000\nTYPE=x11\nORIGINAL_TYPE=x11\nCLASS=user\nDISPLAY=:10\n");
 
     #[test]
+    fn the_wait_for_an_answer_rests_and_ends_with_it() {
+        let sleeps = || -> u64 {
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let count = status.lines().find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"));
+            count.unwrap().trim().parse().unwrap()
+        };
+        // It says something late, and ends still later. Or something goes on after it that keeps the output open.
+        for script in ["sleep 0.5; echo answer; exec >&-; sleep 0.5", "echo answer; sleep 1 &"] {
+            let began = std::time::Instant::now();
+            let mut lookup = LoginctlLookup::new(began + std::time::Duration::from_secs(20), &|| false);
+            let before = sleeps();
+            let mut command = Command::new("/bin/sh");
+            let output = capture_loginctl_output(command.args(["-c", script]), &mut lookup).unwrap();
+            assert_eq!(output.stdout, b"answer\n");
+            assert!(output.status.success());
+            let (sleeps, took) = (sleeps() - before, began.elapsed().as_millis() as u64);
+            assert!(sleeps < 15 + took / 25, "{} times in {} ms: {}", sleeps, took, script);
+            assert!(took < 1500, "{} ms: {}", took, script);
+        }
+    }
+
+    #[test]
     fn one_answer_tells_whether_a_session_is_on_the_screen_and_where_its_x_server_is() {
         // As loginctl prints it, in its own order.
         let look = |seat: &str, display: &str, scope: &str, state: &str| {
@@ -1920,12 +1958,12 @@ mod tests {
         assert!(look("seat0", ":0", "session-3.scope", "active").unwrap().x11_authority.is_none());
 
         for state in ["online", "closing", ""] {
-            assert!(look("seat0", ":0", own, state).is_none(), "{state:?}");
+            assert!(look("seat0", ":0", own, state).is_none(), "{}", state);
         }
         for seat in ["", "seat1"] {
-            assert!(look(seat, ":0", own, "active").is_none(), "{seat:?}");
+            assert!(look(seat, ":0", own, "active").is_none(), "{}", seat);
             // If a line break got through nevertheless.
-            assert!(look(seat, ":0\nSeat=seat0", own, "active").is_none(), "{seat:?}");
+            assert!(look(seat, ":0\nSeat=seat0", own, "active").is_none(), "{}", seat);
         }
         assert!(look("seat0", ":0\nState=active", own, "closing").is_none());
     }

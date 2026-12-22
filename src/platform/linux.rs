@@ -26,7 +26,7 @@ pub(crate) use connections::Passed;
 pub(crate) use descriptors::{block_on_without_waits, refuse_descriptors};
 pub use screen::{inherited_links, take_links};
 pub use systemd::stored_port;
-pub use wishes::{ask_restart, forget_restart};
+pub use wishes::{ask_restart, forget_restart, is_updating, LIMIT_OF_UPDATE};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -799,6 +799,11 @@ fn try_start_server_(
     if credentials.is_some() {
         require_private_suid_dumpable()?;
     }
+    let (uid, gid) = credentials
+        .as_ref()
+        .map_or((0, 0), |credentials| (credentials.uid, credentials.gid));
+    crate::ipc::make_folder_for_server(uid, gid)
+        .map_err(|err| anyhow!("The server child gets no folder for its sockets: {err}"))?;
     let mut of_the_user = vec![
         ("DISPLAY", desktop.display.clone().into()),
         ("XAUTHORITY", desktop.xauth.clone().into()),
@@ -844,7 +849,8 @@ fn try_start_server_(
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
     let child = ServiceChild::launch(
         &mut command,
-        credentials.as_ref().map_or(0, |credentials| credentials.uid),
+        uid,
+        desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
         crate::direct_service::guesses::server_secret(),
         public_port.door.state(),
         crate::ipc::read_linux_service_child_state,
@@ -1119,6 +1125,12 @@ pub fn start_os_service() -> ResultType<()> {
     .map_err(|err| anyhow!("Failed to install Linux service shutdown handlers: {err}"))?;
 
     let _lease = acquire_service_lease()?;
+    if Config::has_former_passwords() {
+        log::warn!(
+            "The passwords of the older version go on, each only for the desktop of its account. \
+             Nobody can connect where there was none. Set a new one: sudo rustdesk --password"
+        );
+    }
     // Before any program is started, which would inherit it.
     let stored_port = systemd::take_stored_port().unwrap_or_else(|err| {
         log::warn!("The public port that systemd has kept is of no use: {err}");
@@ -1208,10 +1220,13 @@ pub fn start_os_service() -> ResultType<()> {
             // A login screen that fails after an update of a driver leaves only a text prompt. Then
             // the owner needs the terminal and his files, and these work without a desktop.
             // Somebody who logs in there does not end the owner's session.
-            let served = if desktop.is_only_text() { &nobody } else { &desktop };
+            // The passwords of an older version open neither, but the session of their own account.
+            let is_former = Config::has_former_passwords();
+            let served = if desktop.is_only_text() && !is_former { &nobody } else { &desktop };
             let principal = match selected_service_child_principal(served)? {
-                None if without_desktop.get_or_insert_with(Instant::now).elapsed()
-                    >= WITHOUT_DESKTOP_LIMIT =>
+                None if !is_former
+                    && without_desktop.get_or_insert_with(Instant::now).elapsed()
+                        >= WITHOUT_DESKTOP_LIMIT =>
                 {
                     Some(ServiceChildPrincipal::RootService)
                 }

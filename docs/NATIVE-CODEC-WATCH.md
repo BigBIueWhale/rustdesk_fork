@@ -3,7 +3,7 @@
 The program contains four libraries written in C that read data of others: libsodium (encryption), libvpx (video), libyuv (pictures) and opus
 (sound). They are built from source, with our patches, from the recipes in `res/vcpkg`. `scripts/pins.env` names each version and its SHA-512.
 
-`scripts/audit.sh` and `scripts/dart-audit.sh` do not see these libraries. **Before each release, and when you read about a hole, look at the
+`scripts/known-holes` does not see these libraries. **Before each release, and when you read about a hole, look at the
 places below by hand.** A hole that a hostile computer can reach has to be corrected before a release.
 `scripts/native-codec-watch.sh` only checks that recipes, pins and archives fit together.
 
@@ -25,8 +25,6 @@ For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
 - The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
 - Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
   ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs` and `picture_memory.rs` with our libvpx before it makes the package.
-- Two test paths, the Flutter peer build and the host side of the Android emulator, still read older ready-made libraries. They should use the
-  script too.
 
 ## libsodium
 

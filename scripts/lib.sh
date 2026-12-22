@@ -14,7 +14,6 @@
 #   source "$SCRIPT_DIR/lib.sh"
 #   load_pins
 #   require_cmd cargo rustc
-#   assert_version "rustc 1.75" "$(rustc --version)"
 
 # Strict mode for any script that sources us (callers should also set it).
 set -euo pipefail
@@ -40,13 +39,6 @@ ONLINE_STATE_ROOT="$PROJECT_STORAGE/online"
 ONLINE_DIR="${ONLINE_DIR:-$ONLINE_STATE_ROOT/inputs}"
 PINS_FILE="$LIB_DIR/pins.env"
 
-# The stable R-B2 Android signing key lives here by DEFAULT (a gitignored secret under .harness-state,
-# generated ONCE by gen-android-keystore.sh, reused for every release). gen-android-keystore.sh
-# writes to these paths by default. Override with
-# ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASS_FILE only to point at a key kept somewhere else.
-DEFAULT_ANDROID_KEYSTORE="$PROJECT_STORAGE/.harness-state/android-keystore/rustdesk-fork.jks"
-DEFAULT_ANDROID_KEYSTORE_PASS_FILE="$PROJECT_STORAGE/.harness-state/android-keystore/pass"
-
 # ── Logging / failure ─────────────────────────────────────────────────────────
 log()  { printf '\033[0;36m[harness]\033[0m %s\n' "$*" >&2; }
 warn() { printf '\033[0;33m[harness:warn]\033[0m %s\n' "$*" >&2; }
@@ -63,25 +55,12 @@ load_pins() {
     [ -n "${RUST_VERSION:-}" ] || die "pins.env is missing RUST_VERSION — refusing to guess"
 }
 
-# ── Environment validation (exact versions, then abort) ───────────────────────
-# require_cmd: each named tool MUST be on PATH, else abort. Presence only — pair
-# with assert_version for the version check.
+# require_cmd: each named tool MUST be on PATH, else abort.
 require_cmd() {
     local missing=()
     local c
     for c in "$@"; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
     [ ${#missing[@]} -eq 0 ] || die "required tool(s) not found: ${missing[*]}"
-}
-
-# assert_version EXPECT ACTUAL: ACTUAL must CONTAIN the EXACT pinned EXPECT string,
-# else abort. Validates the pinned version, not mere presence (R-B9). Example:
-#   assert_version "$RUST_VERSION" "$(rustc --version)"   # "1.75" in "rustc 1.75.0 ..."
-assert_version() {
-    local expect="$1" actual="$2"
-    case "$actual" in
-        *"$expect"*) log "version OK: matched '$expect'" ;;
-        *) die "version mismatch: expected to find '$expect', got '$actual' — pin from pins.env, do not upgrade in place" ;;
-    esac
 }
 
 # ── SHA-256 verification of ./online artifacts (R-B10/R-B12), fail-closed ──────
@@ -199,75 +178,8 @@ verify_online_pinned_archives() {
         "win/rust-${RUST_VERSION}.0-x86_64-pc-windows-msvc.msi" "$SHA256_RUST_MSVC_1_75" \
         "win/Git-2.45.2-64-bit.exe" "$SHA256_GIT_WIN_2_45_2" \
         "win/vcpkg.exe" "$SHA256_VCPKG_TOOL_WINDOWS" \
-        "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz" "$SHA256_RUST_STD_WINDOWS_1_75" \
-        "dart-audit-inputs/Pub-all.zip" "$OSV_DB_PUB_SHA256" \
-        "dart-audit-inputs/osv-scanner" "$OSV_SCANNER_SHA256"
+        "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz" "$SHA256_RUST_STD_WINDOWS_1_75"
     verify_sha512 "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV"
-}
-
-require_pinned_builder_image() {
-    [ "$#" -eq 3 ] \
-        || die "require_pinned_builder_image requires ROLE IMAGE_REF PROVENANCE_EXECUTOR"
-    local role="$1" image_ref="$2" provenance_executor="$3"
-    local prefix base image_id dockerfile_sha dpkg_sha
-    case "$role" in
-        deb-builder) prefix=DEB_BUILDER; base="ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" ;;
-        android-builder) prefix=ANDROID_BUILDER; base="ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" ;;
-        win-helper) prefix=WIN_HELPER; base="ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" ;;
-        *) die "unknown builder image role: $role" ;;
-    esac
-    local image_var="${prefix}_IMAGE_ID" dockerfile_var="SHA256_${prefix}_DOCKERFILE" dpkg_var="SHA256_${prefix}_DPKG_MANIFEST"
-    image_id="${!image_var:-}"
-    dockerfile_sha="${!dockerfile_var:-}"
-    dpkg_sha="${!dpkg_var:-}"
-    [ -n "$image_id" ] && [ -n "$dockerfile_sha" ] && [ -n "$dpkg_sha" ] \
-        || die "pins.env is missing $image_var, $dockerfile_var, or $dpkg_var"
-    [[ "$provenance_executor" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] \
-        && declare -F "$provenance_executor" >/dev/null \
-        || die "pinned builder-image provenance executor is unavailable"
-    local args=()
-    if [ "$role" = android-builder ] \
-        || [ "$role" = deb-builder ] \
-        || [ "$role" = win-helper ]; then
-        local required=(
-            "${prefix}_CONFIG_ID"
-            "${prefix}_MANIFEST_ID"
-            "${prefix}_BOOTSTRAP_IMAGE_ID"
-            "${prefix}_BOOTSTRAP_MANIFEST_ID"
-            "SHA256_${prefix}_CERTIFICATION_DOCKERFILE"
-            SOURCE_DATE_EPOCH_PIN
-        )
-        local name
-        for name in "${required[@]}"; do
-            [ -n "${!name:-}" ] || die "pins.env is missing $name"
-        done
-        local config_var="${prefix}_CONFIG_ID"
-        local manifest_var="${prefix}_MANIFEST_ID"
-        local bootstrap_image_var="${prefix}_BOOTSTRAP_IMAGE_ID"
-        local bootstrap_manifest_var="${prefix}_BOOTSTRAP_MANIFEST_ID"
-        local certification_dockerfile_var="SHA256_${prefix}_CERTIFICATION_DOCKERFILE"
-        args=(
-            verify-local --role "$role" --expected-id "$image_id" --base "$base"
-            --dockerfile-sha "${!certification_dockerfile_var}"
-            --recipe-sha "$dockerfile_sha" --dpkg-sha "$dpkg_sha"
-            --bootstrap-image-id "${!bootstrap_image_var}"
-            --bootstrap-manifest-id "${!bootstrap_manifest_var}"
-            --source-date-epoch "$SOURCE_DATE_EPOCH_PIN"
-            --config-id "${!config_var}"
-            --manifest-id "${!manifest_var}"
-        )
-        [ -n "$image_ref" ] || image_ref="${!config_var}"
-        [ "$image_ref" = "${!config_var}" ] \
-            || die "pinned $role runtime reference must equal $config_var"
-    else
-        args=(
-            verify-local --role "$role" --expected-id "$image_id" --base "$base"
-            --dockerfile-sha "$dockerfile_sha" --dpkg-sha "$dpkg_sha"
-        )
-    fi
-    [ -z "$image_ref" ] || args+=(--image-ref "$image_ref")
-    "$provenance_executor" "${args[@]}" \
-        || die "pinned $role image provenance verification failed"
 }
 
 # verify_online_shas NAME1 SHA1 NAME2 SHA2 ...: re-verify each ./online artifact against its pinned
@@ -284,30 +196,6 @@ verify_online_shas() {
         shift 2
     done
     log "./online artifact SHAs re-verified against pins.env"
-}
-
-# assert_source_date_epoch: the reproducible-build timestamp MUST be a valid integer that actually
-# propagated. build.rs version generation and every mtime-stamping step depend on it; if unset or
-# non-numeric, release builds refuse to proceed before any wall-clock value can enter an artifact
-# (R-B2). Assert its canonical non-negative decimal form and log the value so a malformed caller
-# override cannot pass unnoticed.
-assert_source_date_epoch() {
-    case "${SOURCE_DATE_EPOCH:-}" in
-        ''|*[!0-9]*|0[0-9]*) die "SOURCE_DATE_EPOCH is unset or not a canonical non-negative integer ('${SOURCE_DATE_EPOCH:-}') — refusing to build with a non-deterministic timestamp (R-B2). Release entry points supply the explicit SOURCE_DATE_EPOCH_PIN from scripts/pins.env." ;;
-    esac
-    log "SOURCE_DATE_EPOCH = $SOURCE_DATE_EPOCH (deterministic build timestamp, R-B2)"
-}
-
-# assert_offline: assert no network is reachable from the compile container, so a
-# build that "works" could not have silently fetched (paired with the R-B10
-# canary build.rs in CI). Best-effort; the authoritative isolation is
-# --network=none on the container itself.
-assert_offline() {
-    if command -v curl >/dev/null 2>&1; then
-        ! curl -sSf --max-time 2 https://example.com >/dev/null 2>&1 \
-            || die "network is reachable inside the build step — it MUST run with --network=none (R-B10)"
-    fi
-    log "offline guard OK"
 }
 
 # Windows callers prove verifier-VM admission before loading this helper. Check
@@ -357,16 +245,6 @@ assert_no_build_host_network_residual() {
     fi
 
     log "build-host network preflight OK (no virbr0, no libvirt default-network DNS/DHCP listener, no harness-attributable ip_forward)"
-}
-
-# ── Submodule / lockfile state (R-B9: assert before compiling) ────────────────
-# assert_repo_state: hbb_common is absorbed in-tree (not a submodule) and the
-# committed lockfile must be the one we build from (--locked).
-assert_repo_state() {
-    [ -f "$REPO_ROOT/libs/hbb_common/src/lib.rs" ] || die "libs/hbb_common is not populated in-tree (R-R1)"
-    [ ! -f "$REPO_ROOT/.gitmodules" ] || die ".gitmodules present — hbb_common must be absorbed in-tree, not a submodule (R-R1)"
-    [ -f "$REPO_ROOT/Cargo.lock" ] || die "Cargo.lock missing — the build is lockfile-pinned (R-R1, --locked)"
-    [ -f "$REPO_ROOT/rust-toolchain.toml" ] || die "rust-toolchain.toml missing — the toolchain pin upstream omits (R-R1)"
 }
 
 # assert_clean_worktree: a RELEASE build MUST compile committed HEAD, not a dirty / stale /

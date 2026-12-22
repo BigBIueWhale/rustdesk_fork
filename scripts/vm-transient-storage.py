@@ -166,7 +166,7 @@ def storage_limits(profile, memory_mib):
         # Authenticated sources alone occupy 8.64 GiB before image/build data.
         # Keep two GiB beside the overlay for the bounded input and seed media.
         return 16 * GIB, 14 * GIB
-    if profile in ('linux-flutter-replay', 'android-storage-key'):
+    if profile == 'linux-flutter-replay':
         require(memory_mib == 10240, f'{profile} requires its 10 GiB guest')
         return 7 * GIB, 6 * GIB
     if profile == 'linux-flutter-suspend':
@@ -1334,7 +1334,7 @@ def main():
                                  'linux-service-uid-tests', 'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                                  'linux-service-receiver', 'linux-flutter-build', 'linux-flutter-replay', 'installer-package',
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
-                                 'android-storage-key', 'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',
+                                 'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',
                                  'debian-package-tests', 'protobuf-parser', 'tcp-key-transition',
                                  'gradle-discovery', 'engine-sources'),
                         default='standard')

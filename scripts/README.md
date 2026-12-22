@@ -4,7 +4,7 @@ Everything runs on one Linux computer (x86-64) as an ordinary user, never as roo
 
 ```sh
 scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, iOS, Android, Dart
-scripts/fast test                                # all tests of the program, of its packages and of the windows
+scripts/fast test                                # all tests of the program, of its packages, of the windows and of the Android app
 scripts/fast rustdesk lib                        # only those of the program; add a word to choose some
 scripts/fast hbb_common lib                      # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows
@@ -18,9 +18,9 @@ gives a package only if both are equal; `--once` leaves out the second time. Bot
 modes and scripts are compared with a list ([verify-debian-package-authority.py](./verify-debian-package-authority.py)), because its service runs
 as root.
 
-The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
-file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be
-installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
+The app is signed after the comparison, with a test key, and the name of the file ends in `TEST-KEY.apk`. `--final-key` takes the
+[key for publishing](../docs/ANDROID-SIGNING-RECOVERY.md). A phone updates an app only to one with the same key, so the test version has to be
+removed before the final one can be installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
 
 Whatever opens a port, installs something or starts the program does not belong on your computer. It runs in a VM without a network:
 
@@ -41,6 +41,22 @@ bash scripts/smoke-verifier-vm-authority.sh --queue      # who is running, who i
 
 A build compares each input with its pin again and stops with its name if one is missing or different. After a change of the Flutter version,
 `online-fetch.sh --flutter-inputs` fetches only what that changes.
+
+### The images with the compilers
+
+Every build runs in an image with the system's compilers and libraries. `pins.env` names the SHA-256 of each archive, and everything refuses
+another one. The archives are not published yet, so a stranger has to make images of his own:
+
+```sh
+bash scripts/online-fetch.sh --build-deb-builder-image       # Debian package; also --build-android-builder-image, --build-win-helper-image
+bash scripts/online-fetch.sh --build-devcheck-image          # checks and tests; then --build-apple-check-image, which stands on it
+```
+
+Each lands in `online/candidates/images/` and prints its values. Move the archive to `online/inputs/build-images/`, or to `verifier-images/` for
+the last two, and put the values into `pins.env`, for `win-helper` also the version and SHA-256 of its kernel. `apple-check` needs the values of
+`devcheck` there first. Each takes a VM of 4 GiB and up to 17 GiB of disk. `devcheck` takes its packages from a dated archive of Debian, so its "config" should be
+`DEV_CHECK_IMAGE_CONFIG_ID`. The first three get the packages that Ubuntu has on that day. Whether such an image gives the same package has not been
+tried.
 
 ### Android's libraries
 
@@ -144,9 +160,9 @@ Launchers and acquisitions refuse when the SSD is not mounted, and before they w
 bulk data to any other disk.
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
-on the SSD; replay workloads read that cache and accept only artifacts of landed
+on the SSD; the tests of the Linux service read that cache and accept only artifacts of landed
 commits. Each kind keeps 16 builds. A new one takes the place of the oldest that no run holds
-([vm-artifact-cache.py](./vm-artifact-cache.py)). The Dart and Rust audits require pushed master. A lane
+([vm-artifact-cache.py](./vm-artifact-cache.py)). A lane
 never writes the shared boot cache.
 
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
@@ -173,6 +189,12 @@ bash scripts/smoke-verifier-vm-authority.sh --native-tests accounts sound     # 
 | `logind` | real sessions of systemd's logind |
 
 A new test needs only the mark, and its name in [native-tests.py](./native-tests.py) if its group does not run it already.
+
+### The package and a real systemd
+
+`bash scripts/smoke-verifier-vm-authority.sh --debian-systemd-lifecycle` installs the package of the present commit, which
+`scripts/build deb` has made, or the one that you name behind it, on Debian in a VM. It starts, restarts, kills, removes and purges the service, looks as whom each
+process runs, and a portable RustDesk beside it has to survive all that.
 
 ### Type check of the Windows code
 
@@ -245,13 +267,13 @@ every file that is in place against its pin.
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) and its [guest part](./smoke-verifier-vm-authority-guest.sh) | starts the test VMs and runs a mode in them |
 | [vm-transient-storage.py](./vm-transient-storage.py) | the place of all large files, the queue, memory and disk |
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
+| [licences.py](./licences.py) | collects the licences of all libraries for the package; `build.py` and `build` call it |
+| [windows-imports.py](./windows-imports.py) | refuses Windows programs that need more than Windows has; `build.py` calls it |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
-| [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
 | [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
-| [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh) | the scanners of before, whose databases have expired |
-| [package-identity.py](./package-identity.py), [fork-version.sh](./fork-version.sh) | [versions](../docs/VERSIONING.md) |
-| [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |
+| [release](./release) | makes the draft of a release from finished packages; [how](../docs/VERSIONING.md#preparing-a-release) |
+| [package-identity.py](./package-identity.py) | [versions](../docs/VERSIONING.md) |
 | [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | the sources of the patched Flutter engine for Linux |
 | [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py) | checks the origin of Microsoft's Build Tools; run it by hand when their list changes |

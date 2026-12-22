@@ -9,14 +9,15 @@
 
 use hbb_common::{libc, log};
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read as _, Write as _},
     os::{
         fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd},
-        unix::process::CommandExt as _,
+        unix::{fs::MetadataExt as _, process::CommandExt as _},
     },
     process::Command,
     sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
 };
 
 /// Tells the child the numbers of its two descriptors.
@@ -170,10 +171,30 @@ pub fn forget_restart() {
     }
 }
 
-/// In the service. The first way that works. Programs with unsaved documents do not stop it: nobody
-/// sits there to answer their questions.
+/// How long a restart waits for an update of the system.
+pub const LIMIT_OF_UPDATE: Duration = Duration::from_secs(600);
+
+/// Whether apt or dpkg is changing the programs of this computer. Everybody may look.
+pub fn is_updating() -> bool {
+    ["/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock"].iter().any(|path| is_locked(path))
+}
+
+fn is_locked(path: &str) -> bool {
+    let (Ok(file), Ok(locks)) = (fs::metadata(path), fs::read_to_string("/proc/locks")) else { return false };
+    let place = format!(":{} 0 EOF", file.ino());
+    locks.lines().any(|lock| lock.ends_with(&place))
+}
+
+/// In the service, in a thread of its own. The first way that works. Programs with unsaved documents do
+/// not stop it: nobody sits there to answer their questions. An update that is cut off can leave a
+/// computer that does not start, so that one gets some time.
 pub(super) fn restart() {
     log::info!("Restart by the peer");
+    let begin = Instant::now();
+    while is_updating() && begin.elapsed() < LIMIT_OF_UPDATE {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    log::info!("The restart has waited {} s for an update", begin.elapsed().as_secs());
     // The first one gives programs a moment to save. From systemd 257 on, logind refuses it even to root
     // while a program holds the shutdown up. The second one does not ask logind. The last one is for
     // computers without systemd.
@@ -197,6 +218,23 @@ pub(super) fn restart() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_of_dpkg_is_seen_while_it_is_held() {
+        let path = std::env::temp_dir().join(format!("rustdesk-lock-{}", std::process::id()));
+        let file = File::create(&path).unwrap();
+        let is_seen = || is_locked(path.to_str().unwrap());
+        assert!(!is_seen());
+        // As dpkg does it.
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as _;
+        assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) }, 0);
+        assert!(is_seen());
+        drop(file);
+        assert!(!is_seen());
+        fs::remove_file(&path).unwrap();
+        assert!(!is_seen());
+    }
 
     #[test]
     fn a_wish_counts_while_it_is_raised_and_a_restart_once() {

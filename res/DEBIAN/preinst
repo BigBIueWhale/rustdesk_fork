@@ -8,6 +8,26 @@ if [ "$1" = upgrade ] && dpkg --compare-versions "$2" gt "$3"; then
     exit 1
 fi
 
+from_old=
+if [ "$1" = upgrade ] && [ -e /usr/share/rustdesk/files/systemd/rustdesk.service ]; then
+    from_old=yes
+    # The prerm script of these versions, up to hardened.6, has just stopped the service, and deleted its unit and the
+    # command. With their own postinst script they serve again. So whatever goes wrong from here on, the computer can be
+    # reached. That script would delete a unit of the owner, who may have masked the service.
+    if [ ! -e /etc/systemd/system/rustdesk.service ]; then
+        "$(dpkg-query --control-path "$DPKG_MAINTSCRIPT_PACKAGE" postinst)" configure "$2" ||
+            echo 'rustdesk: the old version could not be started again' >&2
+    fi
+    # There, each account had a password of its own, which opened only its own desktop. They go on like that until a new
+    # one is set. Only a newer version makes the copy; then the service has a password of its own already.
+    settings=/root/.config/rustdesk
+    if [ ! -e "$settings/RustDesk_password.toml" ] &&
+        ! (umask 077 && mkdir -p "$settings" && : >"$settings/former_passwords" && sync "$settings/former_passwords"); then
+        echo 'rustdesk: not updated, because nothing can be stored. Is the disk full?' >&2
+        exit 1
+    fi
+fi
+
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/startwm.sh -- "$@"
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
 
@@ -19,6 +39,7 @@ dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
 finish_update='
 package=$1
 sysv=$2
+from_old=$3
 locks=/var/lib/dpkg
 at_work() {
     for lock in "$locks/lock-frontend" "$locks/lock"; do
@@ -60,7 +81,11 @@ case "$(state)" in
     *) exit 0 ;;
 esac
 if [ -z "$sysv" ]; then /bin/systemctl --system daemon-reload; fi
-if is_old; then manage restart; else manage start; fi
+if is_old; then
+    # A service up to hardened.6 counts on systemd to end whatever it has started, but that was in its own unit.
+    if [ -n "$from_old" ]; then /bin/systemctl --system kill --signal=KILL rustdesk.service; fi
+    manage restart
+else manage start; fi
 '
 
 # Every running supervisor holds a lock on this file. Only the one that systemd or the init script started can be
@@ -84,7 +109,7 @@ case "$1" in
                 refuse_other_manager
             fi
             systemd-run --system --quiet --collect --unit="rustdesk-update-$$" \
-                --description='End of the RustDesk update' /bin/sh -c "$finish_update" rustdesk-update "$DPKG_MAINTSCRIPT_PACKAGE" ''
+                --description='End of the RustDesk update' /bin/sh -c "$finish_update" rustdesk-update "$DPKG_MAINTSCRIPT_PACKAGE" '' "$from_old"
         elif [ -x /etc/init.d/rustdesk ]; then
             pid=$(cat /run/rustdesk.pid 2>/dev/null) || pid=
             if [ -z "$pid" ] || ! [ -e "/proc/$pid/exe" ]; then

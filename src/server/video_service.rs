@@ -29,6 +29,8 @@ use super::incoming_recording::{IncomingRecording, RecordingWorkers};
 #[cfg(test)]
 mod capture_stop_tests;
 #[cfg(all(test, target_os = "linux"))]
+mod unreadable_tests;
+#[cfg(all(test, target_os = "linux"))]
 mod incoming_recording_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod recording_only_tests;
@@ -36,6 +38,8 @@ mod recording_only_tests;
 use crate::common::SimpleCallOnReturn;
 #[cfg(target_os = "linux")]
 use crate::platform::linux::is_x11;
+#[cfg(target_os = "linux")]
+use std::collections::btree_map::{BTreeMap, Entry};
 use crate::privacy_mode::{get_privacy_mode_conn_id, INVALID_PRIVACY_MODE_CONN_ID};
 #[cfg(windows)]
 use crate::{
@@ -980,12 +984,19 @@ impl DerefMut for CapturerInfo {
 #[cfg(target_os = "linux")]
 fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
     const AGAIN: Duration = Duration::from_secs(60);
-    static TOLD: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    static TOLD: Mutex<BTreeMap<(String, i32), Instant>> = Mutex::new(BTreeMap::new());
+    // Who has had no picture yet is not among the receivers, and that is who needs this most.
+    sp.snapshot(|_| Ok(())).ok();
     let mut told = TOLD.lock().unwrap();
-    if matches!(&*told, Some((name, time)) if *name == sp.name() && time.elapsed() < AGAIN) {
-        return;
-    }
-    *told = Some((sp.name(), Instant::now()));
+    told.retain(|_, time| time.elapsed() < AGAIN);
+    let mut ids = sp.subscriber_ids();
+    ids.retain(|id| match told.entry((sp.name(), *id)) {
+        Entry::Vacant(entry) => {
+            entry.insert(Instant::now());
+            true
+        }
+        Entry::Occupied(_) => false,
+    });
     let mut msg_out = Message::new();
     msg_out.set_message_box(MessageBox {
         msgtype: "custom-nook-nocancel-hasclose".to_owned(),
@@ -993,7 +1004,7 @@ fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
         text: format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"),
         ..Default::default()
     });
-    sp.send(msg_out);
+    sp.send_to_ids(msg_out, &ids);
 }
 
 fn get_capturer_monitor(

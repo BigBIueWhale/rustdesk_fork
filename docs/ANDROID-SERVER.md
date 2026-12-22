@@ -1,7 +1,7 @@
 # Control a phone
 
-An Android phone (version 11 or later) can be controlled like a computer, within what Android allows. The app of the present source is
-not finished; see [the status](../HARDENING_STATUS.md#android).
+An Android phone (version 11 or later) can be controlled like a computer, within what Android allows. It has been tried in emulators, not on a
+real phone yet; see [the status](../HARDENING_STATUS.md#android).
 
 ## Set it up
 
@@ -20,11 +20,13 @@ home, a router can forward the port.
 
 - The service goes on when you swipe the app away. Stop on the page ends it. The page always shows whether the phone can be reached, and why
   not.
-- **After a restart, somebody has to be at the phone** to let Android record the screen again. The same holds after a crash, and from
-  Android 15 on each time the screen has been locked. Files and the address stay reachable after a restart.
+- **After a restart, a crash or an update** the phone can be reached again by itself, also before its PIN is entered. Until Android may record the
+  screen again, “RustDesk Input” shows it, slower and without sound, so you can unlock the phone and answer Android's question from afar. From
+  the second release of Android 16 on, only a person at the phone can answer it. After you have pressed Stop, only a person starts it again.
 - Protected windows, such as those of banking apps, stay black. Android does not let other apps see them.
 - Input goes through Android's accessibility service. It covers touch, the usual buttons and text, but not everything that a keyboard does.
-- A clip that is copied on the phone does not reach you yet. In the other direction it works.
+- Text that is copied on the phone reaches you while “RustDesk Input” is on and the phone is unlocked. Pictures stay on it. The
+  other direction works always.
 - Whoever has the password can see and do everything that these permissions allow.
 - Recordings and logs are in the folder of the app. “Save all to a folder” copies the recordings to where you want them. Removing the app
   deletes them and the password.

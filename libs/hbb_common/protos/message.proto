@@ -379,6 +379,17 @@ message ClipboardPart {
   bool file_list = 4;
 }
 
+// What two computers tell each other about a copy beside the copy itself.
+message ClipboardNews {
+  enum Kind {
+    Copied = 0;       // By the viewer: something was copied and is being read. A paste should wait for it.
+    Nothing = 1;      // By the viewer: what was copied has nothing to send.
+    PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
+    PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.
+  }
+  Kind kind = 1;
+}
+
 enum FileType {
   Dir = 0;
   DirLink = 2;
@@ -1040,5 +1051,6 @@ message Message {
     TerminalResponse terminal_response = 32;
     VideoFrameReceipt video_frame_receipt = 33;
     ClipboardPart clipboard_part = 34;
+    ClipboardNews clipboard_news = 35;
   }
 }

@@ -2,7 +2,6 @@
 set -euo pipefail
 umask 077
 
-FLUTTER_PEER_CANDIDATE=0
 FLUTTER_APP_BUILD_ONLY=0
 FLUTTER_APP_BUILD_CONTEXT=
 FLUTTER_APP_REPLAY=0
@@ -428,7 +427,6 @@ case "$#:${8:-}" in
             esac
         fi
         MODE=flutter-peer-presentation
-        FLUTTER_PEER_CANDIDATE=1
         FLUTTER_APP_REPLAY=1
         FLUTTER_APP_COMMIT=${13}
         FLUTTER_APP_TREE=${14}
@@ -443,7 +441,6 @@ case "$#:${8:-}" in
         ;;
     14:--linux-flutter-app-build)
         MODE=flutter-peer-presentation
-        FLUTTER_PEER_CANDIDATE=1
         FLUTTER_APP_BUILD_ONLY=1
         FLUTTER_APP_BUILD_CONTEXT=${13}
         FLUTTER_APP_ENGINE_CONTEXT=${14}
@@ -500,7 +497,7 @@ readonly EXPECTED_SIZE=$4
 readonly EXPECTED_SHA256=$5
 readonly EXPECTED_KERNEL_RELEASE=$6
 readonly EXPECTED_ROOT_UUID=$7
-readonly MODE FLUTTER_PEER_CANDIDATE FLUTTER_APP_BUILD_ONLY FLUTTER_APP_BUILD_CONTEXT
+readonly MODE FLUTTER_APP_BUILD_ONLY FLUTTER_APP_BUILD_CONTEXT
 readonly LINUX_RECEIVER_COMMIT=${9:-} LINUX_RECEIVER_TREE=${10:-} \
     LINUX_RECEIVER_MANIFEST_SHA256=${11:-} LINUX_RECEIVER_HARNESS_COMMIT=${12:-}
 readonly FLUTTER_TEST_PROFILE
@@ -619,8 +616,6 @@ ANDROID_PEER_ARTIFACT_INPUT_MOUNTED=0
 ANDROID_RUNTIME_FAILURE_MOUNTED=0
 FLUTTER_PEER_SOURCE_MOUNTED=0
 FLUTTER_PEER_ONLINE_MOUNTED=0
-FLUTTER_PEER_CANDIDATE_MOUNTED=0
-FLUTTER_PEER_PUB_MOUNTED=0
 FLUTTER_PEER_FAILURE_MOUNTED=0
 FLUTTER_APP_OUTPUT_MOUNTED=0
 FLUTTER_APP_INPUT_MOUNTED=0
@@ -1423,17 +1418,6 @@ if mount.exists() or mount.parent.exists():
     raise SystemExit('a refused operation created the storage path')
 print(f'VM_TRANSIENT_ABSENT_STORAGE=pass operations={len(operations)} mount=absent created=none')
 shell = Path(sys.argv[2])
-# Every profile that a launcher can select must get past the command line of the helper.
-profiles = set(re.findall(r'\bVM_STORAGE_PROFILE=([a-z][a-z0-9-]*)', shell.read_text()))
-if len(profiles) < 40:
-    raise SystemExit('VM storage profile inventory differs')
-for profile in sorted(profiles):
-    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'locate',
-                          '--memory-mib', '2048', '--storage-profile', profile],
-                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
-    if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
-        raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
-print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
 # A request names the run in the queue, and most requests begin with `--`. Each must get past the
 # command line of the helper, which then refuses because the SSD is absent.
 requests = ('--maintenance-stage-ledger-tokenizer', '--fixed-archives', '__full__', '')
@@ -1487,7 +1471,7 @@ cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
               ('host-network-tests', {'X11_KEY_INPUT_ONLY': '1'}, 'standard'),
               ('transaction', {'REQUEST': '--maintenance-stage-xrandr-runtime-candidate'}, 'xrandr-acquisition'),
               ('transaction', {'REQUEST': '--maintenance-discover-gradle-dependencies'}, 'gradle-discovery'),
-              ('transaction', {'REQUEST': '--maintenance-stage-next-engine-sources'}, 'engine-sources'),
+              ('transaction', {'REQUEST': '--maintenance-stage-flutter-engine-sources'}, 'engine-sources'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'hold-drag'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'combo-box'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'image-quality'}, 'flutter-credential-dialog'),
@@ -1556,6 +1540,16 @@ print('VM_TRANSIENT_WORKLOAD_OBSERVED=' + json.dumps({
     'modes': len(modes), 'controls': controls, 'refusals': refusals}, sort_keys=True), flush=True)
 if controls + refusals != len(cases):
     raise SystemExit('VM workload resource admission cases failed')
+# Every profile that a launcher can select must get past the command line of the helper.
+profiles = {expected for _, _, expected in cases if expected is not None}
+profiles.update(re.findall(r'\bVM_STORAGE_PROFILE=([a-z][a-z0-9-]*)', shell.read_text()))
+for profile in sorted(profiles):
+    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'locate',
+                          '--memory-mib', '2048', '--storage-profile', profile],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
+        raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
 print('VM_TRANSIENT_WORKLOAD_ADMISSION=pass allocation=not-entered')
 PY
     for operation in locate preflight reserve check watch run bound joined reconcile queue inputs; do
@@ -2091,7 +2085,7 @@ roles = (
 print(json.dumps({
     "source_commit": "0" * 40, "source_tree": "0" * 40,
     "builder_config": "sha256:" + "0" * 64, "build_recipe_sha256": "0" * 64,
-    "rust_toolchain": "1.75.0-x86_64-unknown-linux-gnu", "flutter_version": "3.47.5",
+    "rust_toolchain": "1.75.0-x86_64-unknown-linux-gnu", "flutter_version": "3.47.9",
     "source_date_epoch": "unset", "inputs": {role: "0" * 64 for role in roles},
     "engine": {
         "source_commit": "0" * 40, "source_tree": "0" * 40, "framework_revision": "0" * 40,
@@ -3451,9 +3445,9 @@ run_apple_conform() {
 
 generate_focused_rust_flutter_bridge() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
-    local inputs=$sealed_root/inputs
-    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
-    local pub_cache=$sealed_root/candidates/flutter-plugin-migration/pub-cache
+    local inputs=$sealed_root
+    local flutter_archive=$inputs/flutter-$FLUTTER_VERSION.tar.xz
+    local pub_cache=$inputs/pub-cache
     local codegen_source=$ROOT/focused-rust-codegen-source
     local codegen_work=$ROOT/focused-rust-codegen-work
     local bridge_root=$ROOT/focused-rust-bridge
@@ -3530,8 +3524,8 @@ generate_focused_rust_flutter_bridge() {
             --mount "type=bind,source=$inputs/llvm-15.0.6.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor-config.toml,target=/inputs/cargo-vendor-config.toml,readonly" \
             --mount "type=bind,source=$inputs/frb-tool/bin/flutter_rust_bridge_codegen,target=/inputs/flutter_rust_bridge_codegen,readonly" \
-            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
-            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
+            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
+            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
             --env "FRB_CODEGEN_SHA256=$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             --env "RUST_TEST_PROFILE=$RUST_TEST_PROFILE" \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
@@ -3696,13 +3690,13 @@ generate_focused_rust_flutter_bridge() {
     [ "$(stat -c '%s' -- "$output")" -le 4194304 ] \
         || fail 'focused Rust bridge output exceeds its bound'
     freshness_line="$(grep -Fx \
-        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_PRESENTATION_CANDIDATE_VERSION lock=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK implicit_pub=prevented" \
+        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_VERSION lock=$SHA256_FLUTTER_TOOLS_LOCK implicit_pub=prevented" \
         "$output")" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge Flutter-tools receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
         || fail 'focused Rust bridge Flutter-tools receipt is duplicated'
     grep -Fxq \
-        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         "$output" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_RUST_FRB=' "$output")" -eq 1 ] \
@@ -3754,39 +3748,35 @@ generate_focused_rust_flutter_bridge() {
     [ "$(grep -Fxc 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh' "$output")" -eq 1 ] \
         || fail 'direct-password generated API absence receipt differs'
     if [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
-        [ "$(grep -Fxc "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'local file-listing Dart compilation receipt or artifact differs'
         printf 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
-            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
+            "$FLUTTER_VERSION"
     elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
-        [ "$(grep -Fxc "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'option bridge Dart compilation receipt or artifact differs'
         printf 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
-            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
+            "$FLUTTER_VERSION"
     fi
     printf '%s\n' "$freshness_line"
     printf 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh\n'
     printf 'ANDROID_RUST_FRB=pass flutter=%s rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n' \
-        "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
+        "$FLUTTER_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
 }
 
 run_focused_rust_tests() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
     local inputs=$sealed_root
-    if [ "$MODE" = android-rust-lifecycle-tests ]; then
-        inputs=$sealed_root/inputs
-    fi
     local source_root=$ROOT/focused-rust-test-source
     local target_root=$ROOT/focused-rust-test-target
     local output=$ROOT/focused-rust-tests.out
     local rust_archive=$inputs/rust-1.75.tar.xz
-    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
+    local flutter_archive=$inputs/flutter-$FLUTTER_VERSION.tar.xz
     local llvm_archive=$inputs/llvm-15.0.6.tar.xz
     local frb_codegen=$inputs/frb-tool/bin/flutter_rust_bridge_codegen
-    local pub_root=$sealed_root/candidates/flutter-plugin-migration
-    local pub_cache=$pub_root/pub-cache
+    local pub_cache=$inputs/pub-cache
     local builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
     local vendor=$inputs/cargo-vendor
     local vendor_config=$inputs/cargo-vendor-config.toml
@@ -6365,7 +6355,7 @@ run_focused_rust_tests() {
             && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
             bridge_inputs=(
                 "$rust_archive:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-                "$flutter_archive:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
+                "$flutter_archive:$SIZE_FLUTTER_LINUX:$SHA256_FLUTTER_LINUX"
                 "$llvm_archive:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
                 "$builder_archive:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
             )
@@ -6396,9 +6386,9 @@ run_focused_rust_tests() {
                 setpriv --reuid=1000 --regid=1000 --clear-groups \
                     env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                     python3 -I -S "$pub_validator" \
-                        check-complete --online "$pub_root" --uid 1000 --gid 1000
+                        check-complete --online "$inputs" --uid 1000 --gid 1000
             )" || fail 'sealed Android Rust Pub-cache closure validation failed'
-            [ "$pub_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
+            [ "$pub_receipt" = "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
                 || fail "sealed Android Rust Pub-cache receipt differs: $pub_receipt"
         fi
         local file_bridge_sources_before=
@@ -8938,7 +8928,7 @@ PY
             setpriv --reuid=1000 --regid=1000 --clear-groups \
                 env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                 python3 -I -S "$pub_validator" \
-                    check-complete --online "$pub_root" --uid 1000 --gid 1000
+                    check-complete --online "$inputs" --uid 1000 --gid 1000
         )" || fail 'sealed Android Rust Pub-cache postcondition validation failed'
         [ "$post_pub_receipt" = "$pub_receipt" ] \
             || fail 'sealed Android Rust Pub-cache closure changed during execution'
@@ -9492,8 +9482,8 @@ PY
             grep -E '^test (flutter::compressed_ui_handoff_tests::|roundtrip_small_payload|within_cap_payload_survives|r_s7_rejects_a_decompression_bomb|garbage_input_is_an_explicit_error|caller_specific_limit_rejects_before_the_global_ceiling|valid_empty_frame_is_successful_even_at_zero_limit|truncated_frame_is_an_explicit_error)' "$output"
             printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=%s llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+                "$FLUTTER_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
+                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
                 "$DEB_BUILDER_CONFIG_ID" "$image_index" "$image_config"
         fi
     fi
@@ -9828,9 +9818,6 @@ run_android_owner_tests() {
         org.jetbrains.kotlin kotlin-daemon-embeddable "$ANDROID_KOTLIN_VERSION" \
         "$SIZE_ANDROID_KOTLIN_DAEMON_EMBEDDABLE" "$SHA256_ANDROID_KOTLIN_DAEMON_EMBEDDABLE"
     stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
-        org.jetbrains.intellij.deps trove4j "$ANDROID_KOTLIN_COMPILER_TROVE_VERSION" \
-        "$SIZE_ANDROID_KOTLIN_COMPILER_TROVE" "$SHA256_ANDROID_KOTLIN_COMPILER_TROVE"
-    stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
         org.jetbrains.kotlinx kotlinx-coroutines-core-jvm "$ANDROID_KOTLIN_COMPILER_COROUTINES_VERSION" \
         "$SIZE_ANDROID_KOTLIN_COMPILER_COROUTINES" "$SHA256_ANDROID_KOTLIN_COMPILER_COROUTINES"
     stage_android_owner_kotlin_jar "$gradle_home" "$staged_gradle_home" \
@@ -9912,7 +9899,7 @@ run_android_owner_tests() {
     [ "$(stat -c '%s' -- "$output")" -le 65536 ] \
         || fail 'focused Android owner-state output exceeds its bound'
     result_line="$(grep -Fx \
-        'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=19 assertions=411 kotlin=2.0.21' \
+        'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=19 assertions=411 kotlin=2.2.21' \
         "$output")" \
         || { tail -n 160 "$output" >&2; fail 'focused Android owner-state success receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_OWNER_STATE_SUITE=' "$output")" -eq 1 ] \
@@ -10766,7 +10753,7 @@ run_android_emulator_boot() {
         "$CLIENT" --host "unix://$SOCK" image rm "$ANDROID_BUILDER_CONFIG_ID" >/dev/null
         [ "$(stat -c '%u:%g:%a:%h' "$probe_root/storage-key-probe.apk")" = 1000:1000:400:1 ] || fail 'storage-key probe APK authority differs'
         probe_apk_sha256="$(sha256sum "$probe_root/storage-key-probe.apk" | cut -d ' ' -f 1)"
-        [ "$(grep -Ec "^ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=$probe_apk_sha256 kotlin_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} android_jar_sha256=[0-9a-f]{64} kotlin=2.0.21 target=api34 uid=1000 network=none$" "$build_output")" -eq 1 ] || fail 'storage-key build receipt differs'
+        [ "$(grep -Ec "^ANDROID_STORAGE_KEY_BUILD=pass apk_sha256=$probe_apk_sha256 kotlin_sha256=[0-9a-f]{64} fixture_sha256=[0-9a-f]{64} android_jar_sha256=[0-9a-f]{64} kotlin=2.2.21 target=api34 uid=1000 network=none$" "$build_output")" -eq 1 ] || fail 'storage-key build receipt differs'
         grep '^ANDROID_STORAGE_KEY_' "$build_output"
         storage_probe_args=(--mount "type=bind,source=$probe_root,target=/storage-probe,readonly,bind-recursive=disabled"
             --env ANDROID_STORAGE_KEY_PROBE=/storage-probe/storage-key-probe.apk)
@@ -12282,8 +12269,7 @@ run_android_emulator_runtime() {
 
 run_flutter_model_tests() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
-    local inputs=$sealed_root/inputs
-    local pub_root=$sealed_root/candidates/flutter-plugin-migration
+    local inputs=$sealed_root
     local source_root=$ROOT/flutter-model-source
     local work_root=$ROOT/flutter-model-work
     local output=$ROOT/flutter-model-tests.out
@@ -12292,12 +12278,12 @@ run_flutter_model_tests() {
     local pub_validator=$ROOT/flutter-pub-cache-validator.py
     local cargo_validator=$ROOT/flutter-cargo-vendor-validator.py
     local rust_archive=$inputs/rust-1.75.tar.xz
-    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
+    local flutter_archive=$inputs/flutter-$FLUTTER_VERSION.tar.xz
     local llvm_archive=$inputs/llvm-15.0.6.tar.xz
     local cargo_vendor=$inputs/cargo-vendor
     local cargo_config=$inputs/cargo-vendor-config.toml
     local frb_codegen=$inputs/frb-tool/bin/flutter_rust_bridge_codegen
-    local pub_cache=$pub_root/pub-cache
+    local pub_cache=$inputs/pub-cache
     local builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
     local load_output container_status=0 inspect namespace_inspect result_line
     local source_archive_sha input_mount_options cargo_receipt pub_receipt post_pub_receipt
@@ -12703,10 +12689,10 @@ run_flutter_model_tests() {
     case ",$input_mount_options," in *,noexec,*) ;; *) fail 'sealed focused-test inputs permit direct execution' ;; esac
 
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$flutter_archive")" = \
-      "1000:1000:400:1:$SIZE_FLUTTER_PRESENTATION_CANDIDATE" ] \
+      "1000:1000:400:1:$SIZE_FLUTTER_LINUX" ] \
         && [ "$(sha256sum "$flutter_archive" | awk '{ print $1 }')" = \
-             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" ] \
-        || fail 'sealed Flutter candidate archive differs'
+             "$SHA256_FLUTTER_LINUX" ] \
+        || fail 'sealed Flutter archive differs'
     if [ "$bridge_required" -eq 1 ]; then
         [ "$(stat -c '%u:%g:%a:%h:%s' -- "$rust_archive")" = \
           "1000:1000:400:1:$SIZE_RUST_1_75" ] \
@@ -12749,10 +12735,10 @@ run_flutter_model_tests() {
         setpriv --reuid=1000 --regid=1000 --clear-groups \
             env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
             python3 -I -S "$pub_validator" \
-                check-complete --online "$pub_root" --uid 1000 --gid 1000
+                check-complete --online "$inputs" --uid 1000 --gid 1000
     )" || fail 'sealed Pub-cache closure validation failed'
     [ "$pub_receipt" = \
-      "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
+      "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
         || fail "sealed Pub-cache closure receipt differs: $pub_receipt"
     [ "$(stat -c '%u:%g:%a:%h:%s' -- "$builder_archive")" = \
       "1000:1000:400:1:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
@@ -12814,8 +12800,8 @@ run_flutter_model_tests() {
             --mount "type=bind,source=$model_count_file,target=/authority/flutter-model-test-count.txt,readonly" \
             --env "FLUTTER_TEST_PROFILE=$FLUTTER_TEST_PROFILE" \
             --env "FLUTTER_BRIDGE_REQUIRED=$bridge_required" \
-            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
-            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
+            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
+            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
             --workdir /source/flutter \
             "$DEB_BUILDER_CONFIG_ID" /bin/bash --noprofile --norc -euo pipefail -c '
@@ -13935,7 +13921,7 @@ run_flutter_model_tests() {
         grep -E '^FLUTTER_DEVICE_ID_EXPORT=' "$output"
     fi
     tools_freshness_line="$(grep -Fx \
-        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_PRESENTATION_CANDIDATE_VERSION lock=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK implicit_pub=prevented" \
+        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_VERSION lock=$SHA256_FLUTTER_TOOLS_LOCK implicit_pub=prevented" \
         "$output")" \
         || { tail -n 240 "$output" >&2; fail 'Flutter-tools offline-freshness receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
@@ -13967,7 +13953,7 @@ run_flutter_model_tests() {
         setpriv --reuid=1000 --regid=1000 --clear-groups \
             env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
             python3 -I -S "$pub_validator" \
-                check-complete --online "$pub_root" --uid 1000 --gid 1000
+                check-complete --online "$inputs" --uid 1000 --gid 1000
     )" || fail 'sealed Pub-cache postcondition validation failed'
     [ "$post_pub_receipt" = "$pub_receipt" ] \
         || fail 'sealed Pub-cache closure changed during execution'
@@ -14013,7 +13999,7 @@ run_flutter_model_tests() {
             'LINUX_WINDOW_CHANNEL_BEFORE=observed cases=8 failed=8' \
             'LINUX_WINDOW_CHANNEL_CURRENT=pass cases=8' \
             'LINUX_WINDOW_VALUE_OWNERSHIP=pass observer=asan-free-stack paths=3 maps=135 values=405 before_retired=0 current_retired=405 controls=2' \
-            'LINUX_WINDOW_CHANNEL_SCOPE=component codec=flutter-3.24.5 messenger=controlled windows=unexecuted'; do
+            'LINUX_WINDOW_CHANNEL_SCOPE=component codec=flutter-3.47.9 messenger=controlled windows=unexecuted'; do
             [ "$(grep -Fxc "$native_receipt" "$output")" -eq 1 ] \
                 || fail 'native window-channel result differs'
             printf '%s\n' "$native_receipt"
@@ -14059,9 +14045,9 @@ run_flutter_model_tests() {
     if [ "$FLUTTER_TEST_PROFILE" = frame-queue ]; then
         queue_sha256="$(sha256sum "$source_root/flutter/lib/models/latest_frame_queue.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/latest_frame_queue_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_FRAME_QUEUE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=26 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' queue=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-queue-tests cleanup=joined\n' \
+        printf 'FLUTTER_FRAME_QUEUE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=26 flutter='"$FLUTTER_VERSION"' queue=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-queue-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$queue_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$queue_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = direct-address ]; then
         address_sha256="$(sha256sum "$source_root/flutter/lib/common/formatter/direct_address.dart" | awk '{print $1}')"
@@ -14069,109 +14055,109 @@ run_flutter_model_tests() {
         rdp_field_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/rdp_port_field.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/address_validator_test.dart" | awk '{print $1}')"
         vectors_sha256="$(sha256sum "$source_root/flutter/test/fixtures/direct_address.json" | awk '{print $1}')"
-        printf 'FLUTTER_DIRECT_ADDRESS_TESTS_VM=pass commit=%s tree=%s suites=2 tests=45 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' validator=%s port_formatter=%s rdp_field=%s tests_source=%s vectors=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-address-tests cleanup=joined\n' \
+        printf 'FLUTTER_DIRECT_ADDRESS_TESTS_VM=pass commit=%s tree=%s suites=2 tests=45 flutter='"$FLUTTER_VERSION"' validator=%s port_formatter=%s rdp_field=%s tests_source=%s vectors=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-address-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$address_sha256" "$port_formatter_sha256" "$rdp_field_sha256" "$tests_sha256" "$vectors_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$address_sha256" "$port_formatter_sha256" "$rdp_field_sha256" "$tests_sha256" "$vectors_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-metadata ]; then
-        printf 'FLUTTER_FILE_METADATA_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
+        printf 'FLUTTER_FILE_METADATA_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE"
     elif [ "$FLUTTER_TEST_PROFILE" = keyboard-layout ]; then
-        printf 'FLUTTER_KEYBOARD_LAYOUT_TESTS_VM=pass commit=%s tree=%s suites=1 tests=7 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
+        printf 'FLUTTER_KEYBOARD_LAYOUT_TESTS_VM=pass commit=%s tree=%s suites=1 tests=7 flutter='"$FLUTTER_VERSION"' bridge=absent source=readonly network=none cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE"
     elif [ "$FLUTTER_TEST_PROFILE" = help-button ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/button.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test_probes/fixed_width_button_layout_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_HELP_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-help-button-tests cleanup=joined\n' \
+        printf 'FLUTTER_HELP_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-help-button-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = menu-button ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/menu_button.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/menu_button_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_MENU_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=6 tests=61 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-menu-button-tests cleanup=joined\n' \
+        printf 'FLUTTER_MENU_BUTTON_TESTS_VM=pass commit=%s tree=%s suites=6 tests=61 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-menu-button-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = draggable-divider ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/dragable_divider.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/draggable_divider_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_DRAGGABLE_DIVIDER_TESTS_VM=pass commit=%s tree=%s suites=1 tests=22 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-draggable-divider-tests cleanup=joined\n' \
+        printf 'FLUTTER_DRAGGABLE_DIVIDER_TESTS_VM=pass commit=%s tree=%s suites=1 tests=22 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-draggable-divider-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = hold-drag ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/gestures.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/hold_tap_move_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_HOLD_DRAG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-hold-drag-tests cleanup=joined\n' \
+        printf 'FLUTTER_HOLD_DRAG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-hold-drag-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = locales ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/locales.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/locales_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_LOCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-locale-tests cleanup=joined\n' \
+        printf 'FLUTTER_LOCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-locale-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = path-labels ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/start_ellipsis_text.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/start_ellipsis_text_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_PATH_LABEL_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-path-label-tests cleanup=joined\n' \
+        printf 'FLUTTER_PATH_LABEL_TESTS_VM=pass commit=%s tree=%s suites=1 tests=16 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-path-label-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = setting-checkbox ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/setting_checkbox.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/setting_checkbox_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_SETTING_CHECKBOX_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-setting-checkbox-tests cleanup=joined\n' \
+        printf 'FLUTTER_SETTING_CHECKBOX_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-setting-checkbox-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = list-search ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/list_search_action_listener.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/list_search_action_listener_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_LIST_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=11 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-list-search-tests cleanup=joined\n' \
+        printf 'FLUTTER_LIST_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=11 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-list-search-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = credential-badge ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/peer_credential_badge.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/peer_credential_badge_accessibility_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_CREDENTIAL_BADGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-credential-badge-tests cleanup=joined\n' \
+        printf 'FLUTTER_CREDENTIAL_BADGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=14 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-credential-badge-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = peer-search ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/peer_tab_page.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test_probes/peer_search_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_PEER_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=36 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=peer-page-construction-and-rendered-search-tests cleanup=joined\n' \
+        printf 'FLUTTER_PEER_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=36 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=peer-page-construction-and-rendered-search-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = tab-selection ]; then
         local widget_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/widgets/tabbar_widget.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test_probes/tab_selection_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_TAB_SELECTION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=31 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-tab-selection-tests cleanup=joined\n' \
+        printf 'FLUTTER_TAB_SELECTION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=31 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-tab-selection-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$widget_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$widget_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = connection-page ]; then
         local widget_sha256 widget_tests_sha256
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/pages/connection_page.dart" | awk '{print $1}')"
         widget_tests_sha256="$(sha256sum "$source_root/flutter/test_probes/connection_page_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_CONNECTION_PAGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=18 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s source=readonly network=none cleanup=joined\n' \
+        printf 'FLUTTER_CONNECTION_PAGE_TESTS_VM=pass commit=%s tree=%s suites=2 tests=18 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s source=readonly network=none cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$widget_sha256" "$widget_tests_sha256"
     elif [ "$FLUTTER_TEST_PROFILE" = status-refresh ]; then
         local lifecycle_sha256 widget_sha256 widget_tests_sha256
@@ -14179,74 +14165,74 @@ run_flutter_model_tests() {
         tests_sha256="$(sha256sum "$source_root/flutter/test/server_status_refresh_loop_test.dart" | awk '{print $1}')"
         widget_sha256="$(sha256sum "$source_root/flutter/lib/desktop/pages/connection_page.dart" | awk '{print $1}')"
         widget_tests_sha256="$(sha256sum "$source_root/flutter/test_probes/listener_status_cases.dart.inc" | awk '{print $1}')"
-        printf 'FLUTTER_STATUS_REFRESH_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' lifecycle=%s tests_source=%s widget=%s widget_tests=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-status-refresh-tests cleanup=joined\n' \
+        printf 'FLUTTER_STATUS_REFRESH_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_VERSION"' lifecycle=%s tests_source=%s widget=%s widget_tests=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-status-refresh-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$lifecycle_sha256" "$tests_sha256" "$widget_sha256" "$widget_tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$lifecycle_sha256" "$tests_sha256" "$widget_sha256" "$widget_tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = share-rdp ]; then
         local lifecycle_sha256
         lifecycle_sha256="$(sha256sum "$source_root/flutter/lib/models/share_rdp_change_lifecycle.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/share_rdp_change_lifecycle_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_SHARE_RDP_TESTS_VM=pass commit=%s tree=%s suites=1 tests=4 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' lifecycle=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-rdp-sharing-lifecycle-tests cleanup=joined\n' \
+        printf 'FLUTTER_SHARE_RDP_TESTS_VM=pass commit=%s tree=%s suites=1 tests=4 flutter='"$FLUTTER_VERSION"' lifecycle=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-rdp-sharing-lifecycle-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$lifecycle_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$lifecycle_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = password-fields ]; then
         local password_sha256
         password_sha256="$(sha256sum "$source_root/flutter/lib/common/widgets/password_text_field.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/password_text_field_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_PASSWORD_FIELD_TESTS_VM=pass commit=%s tree=%s suites=3 tests=25 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-password-field-tests cleanup=joined\n' \
+        printf 'FLUTTER_PASSWORD_FIELD_TESTS_VM=pass commit=%s tree=%s suites=3 tests=25 flutter='"$FLUTTER_VERSION"' widget=%s tests_source=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-password-field-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$password_sha256" "$tests_sha256" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$password_sha256" "$tests_sha256" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = cm-duration ]; then
-        printf 'FLUTTER_CM_DURATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-cm-duration-native-doubles cleanup=joined\n' \
+        printf 'FLUTTER_CM_DURATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-cm-duration-native-doubles cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
-            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [[ "$FLUTTER_TEST_PROFILE" = settings-navigation || "$FLUTTER_TEST_PROFILE" = recording-directory || "$FLUTTER_TEST_PROFILE" = settings-sidebar || "$FLUTTER_TEST_PROFILE" = mobile-build-date || "$FLUTTER_TEST_PROFILE" = desktop-theme ]]; then
-        printf 'FLUTTER_SETTINGS_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-settings-native-doubles cleanup=joined\n' \
+        printf 'FLUTTER_SETTINGS_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=1 tests=%s flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=rendered-settings-native-doubles cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$FLUTTER_SETTINGS_TEST_COUNT" \
-            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = terminal-output ]; then
         local decoder_sha256
         decoder_sha256="$(sha256sum "$source_root/flutter/lib/models/terminal_output_decoder.dart" | awk '{print $1}')"
         tests_sha256="$(sha256sum "$source_root/flutter/test/terminal_output_decoder_test.dart" | awk '{print $1}')"
-        printf 'FLUTTER_TERMINAL_OUTPUT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=37 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' decoder=%s tests_source=%s frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-terminal-tests cleanup=joined\n' \
+        printf 'FLUTTER_TERMINAL_OUTPUT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=37 flutter='"$FLUTTER_VERSION"' decoder=%s tests_source=%s frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-terminal-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$decoder_sha256" "$tests_sha256" \
-            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = window-dispatch ]; then
-        printf 'FLUTTER_WINDOW_DISPATCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-and-linux-native-channel-tests cleanup=joined\n' \
-            "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+        printf 'FLUTTER_WINDOW_DISPATCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_VERSION"' pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-and-linux-native-channel-tests cleanup=joined\n' \
+            "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = modifier-release ]; then
-        printf 'FLUTTER_MODIFIER_RELEASE_TESTS_VM=pass commit=%s tree=%s suites=5 tests=126 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-modifier-release-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODIFIER_RELEASE_TESTS_VM=pass commit=%s tree=%s suites=5 tests=126 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-modifier-release-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = combo-box ]; then
-        printf 'FLUTTER_COMBO_BOX_TESTS_VM=pass commit=%s tree=%s suites=2 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-combo-box-tests cleanup=joined\n' \
+        printf 'FLUTTER_COMBO_BOX_TESTS_VM=pass commit=%s tree=%s suites=2 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-combo-box-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = image-quality ]; then
-        printf 'FLUTTER_IMAGE_QUALITY_TESTS_VM=pass commit=%s tree=%s suites=2 tests=33 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-image-quality-tests cleanup=joined\n' \
+        printf 'FLUTTER_IMAGE_QUALITY_TESTS_VM=pass commit=%s tree=%s suites=2 tests=33 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-image-quality-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = auto-disconnect ]; then
-        printf 'FLUTTER_AUTO_DISCONNECT_TESTS_VM=pass commit=%s tree=%s suites=13 tests=348 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-auto-disconnect-tests cleanup=joined\n' \
+        printf 'FLUTTER_AUTO_DISCONNECT_TESTS_VM=pass commit=%s tree=%s suites=13 tests=348 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-auto-disconnect-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = directory-ordering ]; then
-        printf 'FLUTTER_DIRECTORY_ORDERING_TESTS_VM=pass commit=%s tree=%s suites=1 tests=10 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-directory-ordering-tests cleanup=joined\n' \
+        printf 'FLUTTER_DIRECTORY_ORDERING_TESTS_VM=pass commit=%s tree=%s suites=1 tests=10 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-directory-ordering-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-navigation ]; then
         [ "$(grep -Ec '^FLUTTER_FILE_NAVIGATION_GENERATED=pass mode=filtered-freezed seconds=[0-9]+ rust_sha256=[0-9a-f]{64} io_sha256=[0-9a-f]{64} dart_sha256=[0-9a-f]{64} freezed_sha256=[0-9a-f]{64}$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'FLUTTER_FILE_NAVIGATION_GENERATED=' "$output")" -eq 1 ] \
@@ -14254,96 +14240,96 @@ run_flutter_model_tests() {
             && [ "$(grep -Fc 'FLUTTER_FILE_NAVIGATION_BRIDGE_USE=' "$output")" -eq 1 ] \
             || fail 'file-navigation generated API publication or use differs'
         grep -E '^FLUTTER_FILE_NAVIGATION_(GENERATED|BRIDGE_USE)=' "$output"
-        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=8 tests=132 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=8 tests=132 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = peer-data ]; then
-        printf 'FLUTTER_PEER_DATA_TESTS_VM=pass commit=%s tree=%s suites=7 tests=113 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-peer-decode-tests cleanup=joined\n' \
+        printf 'FLUTTER_PEER_DATA_TESTS_VM=pass commit=%s tree=%s suites=7 tests=113 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-peer-decode-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-columns ]; then
-        printf 'FLUTTER_FILE_COLUMNS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=13 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-columns-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_COLUMNS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=13 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-columns-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-search ]; then
-        printf 'FLUTTER_FILE_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-search-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_SEARCH_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-search-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = screenshot-save ]; then
-        printf 'FLUTTER_SCREENSHOT_SAVE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-screenshot-save-tests cleanup=joined\n' \
+        printf 'FLUTTER_SCREENSHOT_SAVE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-screenshot-save-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = clipboard-keystrokes ]; then
-        printf 'FLUTTER_CLIPBOARD_KEYSTROKES_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-clipboard-keystrokes-tests cleanup=joined\n' \
+        printf 'FLUTTER_CLIPBOARD_KEYSTROKES_TESTS_VM=pass commit=%s tree=%s suites=1 tests=12 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-clipboard-keystrokes-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = virtual-mouse-buttons ]; then
-        printf 'FLUTTER_VIRTUAL_MOUSE_BUTTONS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-mouse-buttons-tests cleanup=joined\n' \
+        printf 'FLUTTER_VIRTUAL_MOUSE_BUTTONS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=17 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-mouse-buttons-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = virtual-joystick ]; then
-        printf 'FLUTTER_VIRTUAL_JOYSTICK_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-joystick-tests cleanup=joined\n' \
+        printf 'FLUTTER_VIRTUAL_JOYSTICK_TESTS_VM=pass commit=%s tree=%s suites=1 tests=8 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-virtual-joystick-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = floating-position ]; then
-        printf 'FLUTTER_FLOATING_POSITION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-floating-position-tests cleanup=joined\n' \
+        printf 'FLUTTER_FLOATING_POSITION_TESTS_VM=pass commit=%s tree=%s suites=2 tests=23 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-floating-position-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = restart-dialog ]; then
-        printf 'FLUTTER_RESTART_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-restart-dialog-tests cleanup=joined\n' \
+        printf 'FLUTTER_RESTART_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=1 tests=9 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-restart-dialog-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = custom-scale ]; then
-        printf 'FLUTTER_CUSTOM_SCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=49 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-custom-scale-tests cleanup=joined\n' \
+        printf 'FLUTTER_CUSTOM_SCALE_TESTS_VM=pass commit=%s tree=%s suites=1 tests=49 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-custom-scale-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = trackpad-speed ]; then
-        printf 'FLUTTER_TRACKPAD_SPEED_TESTS_VM=pass commit=%s tree=%s suites=2 tests=16 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-trackpad-speed-tests cleanup=joined\n' \
+        printf 'FLUTTER_TRACKPAD_SPEED_TESTS_VM=pass commit=%s tree=%s suites=2 tests=16 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-trackpad-speed-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = audio-input ]; then
-        printf 'FLUTTER_AUDIO_INPUT_TESTS_VM=pass commit=%s tree=%s suites=4 tests=49 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-audio-input-tests cleanup=joined\n' \
+        printf 'FLUTTER_AUDIO_INPUT_TESTS_VM=pass commit=%s tree=%s suites=4 tests=49 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-audio-input-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = reconnect ]; then
-        printf 'FLUTTER_RECONNECT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=15 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-reconnect-tests cleanup=joined\n' \
+        printf 'FLUTTER_RECONNECT_TESTS_VM=pass commit=%s tree=%s suites=2 tests=15 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-reconnect-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = file-progress ]; then
-        printf 'FLUTTER_FILE_PROGRESS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=52 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-progress-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_PROGRESS_TESTS_VM=pass commit=%s tree=%s suites=1 tests=52 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-progress-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = connect-password ]; then
-        printf 'FLUTTER_CONNECT_PASSWORD_TESTS_VM=pass commit=%s tree=%s suites=1 tests=14 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-connect-password-tests cleanup=joined\n' \
+        printf 'FLUTTER_CONNECT_PASSWORD_TESTS_VM=pass commit=%s tree=%s suites=1 tests=14 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-connect-password-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_TEST_PROFILE" = credential-dialog ]; then
-        printf 'FLUTTER_CREDENTIAL_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=10 tests=120 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-credential-dialog-tests cleanup=joined\n' \
+        printf 'FLUTTER_CREDENTIAL_DIALOG_TESTS_VM=pass commit=%s tree=%s suites=10 tests=120 flutter='"$FLUTTER_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-credential-dialog-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
+            "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
-            "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
+            "$SHA256_PUB_CACHE_CLOSURE_V1" \
             "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     fi
 }
@@ -14363,9 +14349,6 @@ flutter_peer_provider_docker() {
 
 run_flutter_peer_presentation() {
     local sealed_root=/mnt/rustdesk-sealed-inputs
-    local candidate_root=/mnt/rustdesk-flutter-candidate-input
-    local candidate_pub_root=/mnt/rustdesk-flutter-pub-input
-    local candidate_pub_cache=$candidate_pub_root/pub-cache
     local failure_root=/mnt/rustdesk-flutter-peer-failure
     local app_output=/mnt/rustdesk-linux-flutter-app-output
     local app_input=/mnt/rustdesk-linux-flutter-app-input
@@ -14374,7 +14357,8 @@ run_flutter_peer_presentation() {
     local source_root=$ROOT/flutter-peer-source
     local peer_script=$source_root/scripts/smoke-flutter-peer-presentation.sh
     local provenance=$source_root/scripts/offline-image-provenance.py
-    local devcheck_archive= builder_archive= candidate_archive=
+    local devcheck_archive= builder_archive= flutter_archive=$sealed_root/flutter-$FLUTTER_VERSION.tar.xz
+    local pub_cache=$sealed_root/pub-cache
     local output=$ROOT/flutter-peer-presentation.out
     local source_archive_sha load_output mount_options peer_status=0 trace_abort
     local provider_build=$ROOT/flutter-peer-input-provider-build
@@ -14463,40 +14447,14 @@ run_flutter_peer_presentation() {
     peer_environment=("RUSTDESK_FAILURE_ARTIFACT_DIR=$failure_root")
     fi
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        mkdir "$candidate_root"
-        mount -t virtiofs -o ro,nodev,nosuid,noexec \
-            rustdesk-flutter-candidate-input "$candidate_root" \
-            || fail 'cannot mount the sealed Flutter candidate authority'
-        FLUTTER_PEER_CANDIDATE_MOUNTED=1
-        mount_options="$(findmnt -n -o OPTIONS --target "$candidate_root")" \
-            || fail 'sealed Flutter candidate mount is absent'
-        case ",$mount_options," in *,ro,*) ;; *) fail 'sealed Flutter candidate is writable' ;; esac
-        case ",$mount_options," in *,nodev,*) ;; *) fail 'sealed Flutter candidate permits devices' ;; esac
-        case ",$mount_options," in *,nosuid,*) ;; *) fail 'sealed Flutter candidate permits set-user-ID execution' ;; esac
-        case ",$mount_options," in *,noexec,*) ;; *) fail 'sealed Flutter candidate permits direct execution' ;; esac
-        [ "$(stat -c '%u:%g:%a' -- "$candidate_root")" = 1000:1000:700 ] \
-            || fail 'candidate Flutter SDK authority owner/mode differs'
-        candidate_archive="$candidate_root/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
-        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$candidate_archive")" = \
-          "1000:1000:400:1:$SIZE_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            && [ "$(sha256sum "$candidate_archive" | awk '{ print $1 }')" = \
-                 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            || fail 'candidate Flutter SDK archive differs'
-        mkdir "$candidate_pub_root"
-        mount -t virtiofs -o ro,nodev,nosuid,noexec \
-            rustdesk-flutter-pub-input "$candidate_pub_root" \
-            || fail 'cannot mount the sealed Flutter Pub authority'
-        FLUTTER_PEER_PUB_MOUNTED=1
-        mount_options="$(findmnt -n -o OPTIONS --target "$candidate_pub_root")"
-        for option in ro nodev nosuid noexec; do
-            case ",$mount_options," in *,$option,*) ;; *) fail "Flutter Pub input lacks $option" ;; esac
-        done
-        [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_root")" = 1000:1000:700 ] \
-            || fail 'candidate Flutter Pub authority owner/mode differs'
-        [ -d "$candidate_pub_cache" ] && [ ! -L "$candidate_pub_cache" ] \
-            && [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_cache")" = \
-                 1000:1000:500 ] \
-            || fail 'candidate Flutter Pub cache metadata differs'
+        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$flutter_archive")" = \
+          "1000:1000:400:1:$SIZE_FLUTTER_LINUX" ] \
+            && [ "$(sha256sum "$flutter_archive" | awk '{ print $1 }')" = \
+                 "$SHA256_FLUTTER_LINUX" ] \
+            || fail 'sealed Flutter SDK archive differs'
+        [ -d "$pub_cache" ] && [ ! -L "$pub_cache" ] \
+            && [ "$(stat -c '%u:%g:%a' -- "$pub_cache")" = 1000:1000:500 ] \
+            || fail 'sealed Pub-cache root metadata differs'
     fi
     devcheck_archive=$inputs/verifier-images/devcheck.docker.tar.gz
     builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
@@ -14740,9 +14698,6 @@ run_flutter_peer_presentation() {
         --tree "$FLUTTER_PEER_SOURCE_TREE"
         --archive-sha256 "$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256"
     )
-    if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        peer_args+=(--flutter-presentation-candidate "$candidate_archive")
-    fi
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         peer_args+=(--build-app "$FLUTTER_APP_BUILD_CONTEXT")
     else
@@ -15008,7 +14963,7 @@ run_flutter_peer_presentation() {
             || fail 'packet impairment supervisor did not join cleanly'
     fi
     [ "$(grep -Fxc \
-      "FLUTTER_PEER_PRESENTATION_SMOKE_OK commit=$FLUTTER_PEER_SOURCE_COMMIT tree=$FLUTTER_PEER_SOURCE_TREE archive_sha256=$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256 flutter=$FLUTTER_PEER_RUNTIME_VERSION tools=$FLUTTER_PEER_TOOLS_MODE scope=linux-x11-full-peer-$peer_scenario network=owned-none-namespace app_commit=$FLUTTER_APP_COMMIT app_tree=$FLUTTER_APP_TREE manifest_sha256=$FLUTTER_APP_MANIFEST_SHA256 build=absent" \
+      "FLUTTER_PEER_PRESENTATION_SMOKE_OK commit=$FLUTTER_PEER_SOURCE_COMMIT tree=$FLUTTER_PEER_SOURCE_TREE archive_sha256=$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256 flutter=$FLUTTER_VERSION tools=$FLUTTER_PEER_TOOLS_MODE scope=linux-x11-full-peer-$peer_scenario network=owned-none-namespace app_commit=$FLUTTER_APP_COMMIT app_tree=$FLUTTER_APP_TREE manifest_sha256=$FLUTTER_APP_MANIFEST_SHA256 build=absent" \
       "$output")" -eq 1 ] \
         || fail 'Flutter full-peer product verdict is absent or duplicated'
     local runtime_instrumentation=none
@@ -15035,15 +14990,13 @@ run_flutter_peer_presentation() {
       "$source_archive_sha" ] \
         || fail 'focused Flutter-peer source archive changed during execution'
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
-        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$candidate_archive")" = \
-          "1000:1000:400:1:$SIZE_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            && [ "$(sha256sum "$candidate_archive" | awk '{ print $1 }')" = \
-                 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE" ] \
-            || fail 'candidate Flutter SDK archive changed during execution'
-        [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_root")" = 1000:1000:700 ] \
-            && [ "$(stat -c '%u:%g:%a' -- "$candidate_pub_cache")" = \
-                 1000:1000:500 ] \
-            || fail 'candidate Flutter dependency closure changed during execution'
+        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$flutter_archive")" = \
+          "1000:1000:400:1:$SIZE_FLUTTER_LINUX" ] \
+            && [ "$(sha256sum "$flutter_archive" | awk '{ print $1 }')" = \
+                 "$SHA256_FLUTTER_LINUX" ] \
+            || fail 'sealed Flutter SDK archive changed during execution'
+        [ "$(stat -c '%u:%g:%a' -- "$pub_cache")" = 1000:1000:500 ] \
+            || fail 'sealed Pub cache changed during execution'
     fi
 
     stop_docker_authority
@@ -15052,14 +15005,6 @@ run_flutter_peer_presentation() {
     FLUTTER_PEER_ONLINE_MOUNTED=0
     umount "$source_root" || fail 'cannot retire the read-only Flutter-peer source mount'
     FLUTTER_PEER_SOURCE_MOUNTED=0
-    if [ "$FLUTTER_PEER_PUB_MOUNTED" -eq 1 ]; then
-        umount "$candidate_pub_root" || fail 'cannot retire the sealed Flutter Pub mount'
-        FLUTTER_PEER_PUB_MOUNTED=0
-    fi
-    if [ "$FLUTTER_PEER_CANDIDATE_MOUNTED" -eq 1 ]; then
-        umount "$candidate_root" || fail 'cannot retire the sealed Flutter candidate mount'
-        FLUTTER_PEER_CANDIDATE_MOUNTED=0
-    fi
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         umount "$engine_input" || fail 'cannot retire the selected inert engine mount'
         ENGINE_INPUT_MOUNTS=()
@@ -15076,7 +15021,7 @@ run_flutter_peer_presentation() {
     if [ "$FLUTTER_APP_BUILD_ONLY" -eq 1 ]; then
         printf 'LINUX_FLUTTER_APP_BUILD_VM=pass commit=%s tree=%s archive=%s flutter=%s epoch=%s builder=%s root=refused foreign=refused caller=refused network=none inputs=readonly-landlocked drivers=excluded cleanup=joined\n' \
             "$FLUTTER_PEER_SOURCE_COMMIT" "$FLUTTER_PEER_SOURCE_TREE" "$FLUTTER_PEER_SOURCE_ARCHIVE_SHA256" \
-            "$FLUTTER_PEER_RUNTIME_VERSION" "$SOURCE_DATE_EPOCH_PIN" "$DEB_BUILDER_CONFIG_ID"
+            "$FLUTTER_VERSION" "$SOURCE_DATE_EPOCH_PIN" "$DEB_BUILDER_CONFIG_ID"
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
         printf 'LINUX_INSTALLED_SETTINGS_VM=pass harness=%s manifest=%s network=none root=disposable-guest-only app_build=absent cleanup=joined\n' \
             "$FLUTTER_PEER_SOURCE_COMMIT" "$FLUTTER_APP_MANIFEST_SHA256"
@@ -15119,14 +15064,6 @@ cleanup() {
     if [ "$FLUTTER_PEER_SOURCE_MOUNTED" -eq 1 ]; then
         umount "$ROOT/flutter-peer-source" 2>/dev/null || status=1
         FLUTTER_PEER_SOURCE_MOUNTED=0
-    fi
-    if [ "$FLUTTER_PEER_PUB_MOUNTED" -eq 1 ]; then
-        umount /mnt/rustdesk-flutter-pub-input 2>/dev/null || status=1
-        FLUTTER_PEER_PUB_MOUNTED=0
-    fi
-    if [ "$FLUTTER_PEER_CANDIDATE_MOUNTED" -eq 1 ]; then
-        umount /mnt/rustdesk-flutter-candidate-input 2>/dev/null || status=1
-        FLUTTER_PEER_CANDIDATE_MOUNTED=0
     fi
     if [ "$FLUTTER_PEER_FAILURE_MOUNTED" -eq 1 ]; then
         umount /mnt/rustdesk-flutter-peer-failure 2>/dev/null || status=1
@@ -15298,12 +15235,7 @@ done
     || fail 'installed-systemd lifecycle script metadata differs'
 # shellcheck source=/dev/null
 source "$VERIFY_REPO/scripts/pins.env"
-FLUTTER_PEER_RUNTIME_VERSION=$FLUTTER_VERSION
-FLUTTER_PEER_TOOLS_MODE=offline-resolved
-if [ "$FLUTTER_PEER_CANDIDATE" -eq 1 ]; then
-    FLUTTER_PEER_RUNTIME_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION
-fi
-readonly FLUTTER_PEER_RUNTIME_VERSION FLUTTER_PEER_TOOLS_MODE
+readonly FLUTTER_PEER_TOOLS_MODE=offline-resolved
 provision_git_runtime
 readonly FLUTTER_PEER_SCRIPT="$VERIFY_REPO/scripts/smoke-flutter-peer-presentation.sh"
 [ "$ENTRY_PREFLIGHT" = "$VERIFY_REPO/scripts/verify-vm-entry-preflight.sh" ] \

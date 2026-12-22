@@ -2213,8 +2213,6 @@ pub struct PeerConfig {
     pub view_only: ViewOnly,
     #[serde(flatten)]
     pub show_my_cursor: ShowMyCursor,
-    #[serde(flatten)]
-    pub sync_init_clipboard: SyncInitClipboard,
     // Mouse wheel or touchpad scroll mode
     #[serde(
         default = "PeerConfig::default_reverse_mouse_wheel",
@@ -2328,7 +2326,6 @@ impl Default for PeerConfig {
             ui_flutter: Default::default(),
             info: Default::default(),
             transfer: Default::default(),
-            sync_init_clipboard: Default::default(),
         }
     }
 }
@@ -6271,13 +6268,6 @@ serde_field_bool!(
     "ShowMyCursor::default_show_my_cursor"
 );
 
-serde_field_bool!(
-    SyncInitClipboard,
-    "sync-init-clipboard",
-    default_sync_init_clipboard,
-    "SyncInitClipboard::default_sync_init_clipboard"
-);
-
 fn update_preferences<T, R>(
     file: PathBuf, cache: &mut T, read_error: &'static str, mutate: impl Fn(&mut T) -> R,
 ) -> crate::ResultType<R>
@@ -6733,7 +6723,6 @@ pub mod keys {
     pub const OPTION_CUSTOM_IMAGE_QUALITY: &str = "custom_image_quality";
     pub const OPTION_CUSTOM_FPS: &str = "custom-fps";
     pub const OPTION_CODEC_PREFERENCE: &str = "codec-preference";
-    pub const OPTION_SYNC_INIT_CLIPBOARD: &str = "sync-init-clipboard";
     pub const OPTION_THEME: &str = "theme";
     pub const OPTION_LANGUAGE: &str = "lang";
     pub const OPTION_REMOTE_MENUBAR_DRAG_LEFT: &str = "remote-menubar-drag-left";
@@ -6879,7 +6868,6 @@ pub mod keys {
         OPTION_CUSTOM_IMAGE_QUALITY,
         OPTION_CUSTOM_FPS,
         OPTION_CODEC_PREFERENCE,
-        OPTION_SYNC_INIT_CLIPBOARD,
         OPTION_TRACKPAD_SPEED,
     ];
     // DEFAULT_LOCAL_SETTINGS, OVERWRITE_LOCAL_SETTINGS

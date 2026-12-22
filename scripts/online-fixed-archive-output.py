@@ -206,7 +206,7 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
         if not (
             is_debian_systemd_image_name(names[0])
             or names[0] in (
-                "flutter-3.24.5.tar.xz",
+                "flutter-3.47.9.tar.xz",
                 "rust-1.75.tar.xz",
                 "rust-std-1.75-x86_64-linux-android.tar.xz",
                 "rust-std-1.75-x86_64-pc-windows-msvc.tar.xz",
@@ -226,16 +226,15 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
             "emulator-linux_x64-15917651.zip",
             "x86_64-34_r04.zip",
         )
-        next_flutter = ("flutter-3.47.9.tar.xz", "flutter-windows-3.47.9.zip")
-        if names not in (dart_audit, android_emulator, next_flutter):
+        if names not in (dart_audit, android_emulator):
             fail(
-                "the two-entry manifest is not the exact Dart-audit, Android-emulator "
-                "runtime or Flutter SDK source"
+                "the two-entry manifest is neither the exact Dart-audit source "
+                "nor the exact Android-emulator runtime source"
             )
         return
     if len(specs) == 3:
         if names != (
-            "flutter-3.24.5.tar.xz",
+            "flutter-3.47.9.tar.xz",
             "llvm-15.0.6.tar.xz",
             "rust-1.75.tar.xz",
         ):
@@ -248,27 +247,13 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
         if names != (
             "android-cmdline-tools.zip",
             "android-ndk-r28c.zip",
-            "flutter-3.24.5.tar.xz",
+            "flutter-3.47.9.tar.xz",
             "llvm-15.0.6.tar.xz",
             "rust-1.75.tar.xz",
             "rust-std-1.75-aarch64-linux-android.tar.xz",
             "vcpkg-120deac3062162151622ca4860575a33844ba10b.tar.gz",
         ):
             fail("the seven-entry manifest is not the exact Android toolchain source")
-        return
-    if len(specs) == 9:
-        if names != (
-            "build-tools_r35_linux.zip",
-            "flutter-3.47.5.tar.xz",
-            "flutter-maven/arm64_v8a_release-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.jar",
-            "flutter-maven/arm64_v8a_release-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.pom",
-            "flutter-maven/flutter_embedding_release-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.jar",
-            "flutter-maven/flutter_embedding_release-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.pom",
-            "flutter-maven/x86_64_release-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.jar",
-            "flutter-maven/x86_64_release-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.pom",
-            "gradle-8.14.7-bin.zip",
-        ):
-            fail("the nine-entry manifest is not the exact Flutter candidate SDK/Maven/Gradle/Build Tools source")
         return
     if len(specs) == 14:
         if any(
@@ -280,10 +265,10 @@ def validate_manifest_shape(specs: Sequence[ArchiveSpec]) -> None:
     if len(specs) == 6:
         expected_android_emulator = (
             "emulator-linux_x64-15917651.zip",
-            "flutter-maven/flutter_embedding_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.jar",
-            "flutter-maven/flutter_embedding_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.pom",
-            "flutter-maven/x86_64_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.jar",
-            "flutter-maven/x86_64_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.pom",
+            "flutter-maven/flutter_embedding_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.jar",
+            "flutter-maven/flutter_embedding_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.pom",
+            "flutter-maven/x86_64_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.jar",
+            "flutter-maven/x86_64_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.pom",
             "x86_64-34_r04.zip",
         )
         expected_wix = tuple(
@@ -1568,7 +1553,7 @@ def test_systemd_image_specs() -> tuple[ArchiveSpec, ...]:
 
 
 def test_flutter_archive_specs() -> tuple[ArchiveSpec, ...]:
-    name = "flutter-3.24.5.tar.xz"
+    name = "flutter-3.47.9.tar.xz"
     payload = b"flutter-toolchain-fixture"
     return parse_specs(
         [
@@ -1583,31 +1568,10 @@ def test_flutter_archive_specs() -> tuple[ArchiveSpec, ...]:
     )
 
 
-def test_flutter_candidate_archive_specs() -> tuple[ArchiveSpec, ...]:
-    records: list[list[str]] = []
-    names = ["build-tools_r35_linux.zip", "flutter-3.47.5.tar.xz"] + [
-        f"flutter-maven/{artifact}-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.{extension}"
-        for artifact in ("arm64_v8a_release", "flutter_embedding_release", "x86_64_release")
-        for extension in ("jar", "pom")
-    ] + ["gradle-8.14.7-bin.zip"]
-    for name in names:
-        payload = f"{name}-fixture".encode("ascii")
-        records.append(
-            [
-                name,
-                f"https://example.invalid/{name}",
-                str(len(payload)),
-                hashlib.sha256(payload).hexdigest(),
-                "example.invalid",
-            ]
-        )
-    return parse_specs(records)
-
-
 def test_flutter_model_archive_specs() -> tuple[ArchiveSpec, ...]:
     records: list[list[str]] = []
     for name in (
-        "flutter-3.24.5.tar.xz",
+        "flutter-3.47.9.tar.xz",
         "llvm-15.0.6.tar.xz",
         "rust-1.75.tar.xz",
     ):
@@ -1671,10 +1635,10 @@ def test_android_emulator_archive_specs() -> tuple[ArchiveSpec, ...]:
     records: list[list[str]] = []
     for name in (
         "emulator-linux_x64-15917651.zip",
-        "flutter-maven/flutter_embedding_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.jar",
-        "flutter-maven/flutter_embedding_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.pom",
-        "flutter-maven/x86_64_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.jar",
-        "flutter-maven/x86_64_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.pom",
+        "flutter-maven/flutter_embedding_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.jar",
+        "flutter-maven/flutter_embedding_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.pom",
+        "flutter-maven/x86_64_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.jar",
+        "flutter-maven/x86_64_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.pom",
         "x86_64-34_r04.zip",
     ):
         payload = f"{name}-fixture".encode("ascii")
@@ -1695,7 +1659,7 @@ def test_android_build_archive_specs() -> tuple[ArchiveSpec, ...]:
     for name in (
         "android-cmdline-tools.zip",
         "android-ndk-r28c.zip",
-        "flutter-3.24.5.tar.xz",
+        "flutter-3.47.9.tar.xz",
         "llvm-15.0.6.tar.xz",
         "rust-1.75.tar.xz",
         "rust-std-1.75-aarch64-linux-android.tar.xz",
@@ -1980,7 +1944,6 @@ def self_test() -> None:
 
         systemd_specs = test_systemd_image_specs()
         flutter_specs = test_flutter_archive_specs()
-        flutter_candidate_specs = test_flutter_candidate_archive_specs()
         flutter_model_specs = test_flutter_model_archive_specs()
         test_windows_archive_specs()
         rust_android_x86_specs = test_rust_android_x86_archive_specs()
@@ -1990,8 +1953,6 @@ def self_test() -> None:
             fail("systemd-image self-test lost its bounded large-image timeout")
         if download_timeout_seconds(flutter_specs[0]) != 120:
             fail("Flutter-archive self-test widened the ordinary download timeout")
-        if download_timeout_seconds(flutter_candidate_specs[0]) != 120:
-            fail("Flutter-candidate self-test widened the ordinary download timeout")
         if len(flutter_model_specs) != 3:
             fail("Flutter model-test self-test lost its exact toolchain manifest")
         if len(rust_android_x86_specs) != 1:
@@ -2000,40 +1961,6 @@ def self_test() -> None:
             fail("Android emulator self-test lost its exact runtime/Maven manifest")
         if len(android_build_specs) != 7:
             fail("Android build self-test lost its exact toolchain manifest")
-        if len(flutter_candidate_specs) != 9:
-            fail("Flutter candidate self-test lost its exact SDK/Maven/Gradle/Build Tools manifest")
-        substituted_candidate_specs = [
-            [
-                spec.name,
-                spec.url,
-                str(spec.size),
-                spec.sha256,
-                ",".join(spec.redirect_hosts),
-            ]
-            for spec in flutter_candidate_specs
-        ]
-        for replacement in (
-            "flutter-maven/x86_64_profile-1.0.0-af7e796e161ae0bb1ff0758c71a7105418bd9ded.jar",
-            "flutter-maven/x86_64_release-1.0.0-a18df97ca57a249df5d8d68cd0820600223ce262.jar",
-        ):
-            substituted_candidate_specs[6][0] = replacement
-            try:
-                parse_specs(substituted_candidate_specs)
-            except ContractError:
-                pass
-            else:
-                fail("Flutter candidate self-test accepted a substituted Maven artifact")
-        for length in (1, 7, 8):
-            incomplete_specs = [
-                [spec.name, spec.url, str(spec.size), spec.sha256, ",".join(spec.redirect_hosts)]
-                for spec in flutter_candidate_specs[:length]
-            ]
-            try:
-                parse_specs(incomplete_specs)
-            except ContractError:
-                pass
-            else:
-                fail("Flutter candidate self-test accepted an incomplete input manifest")
         substituted_emulator_specs = [
             [
                 spec.name,
@@ -2046,7 +1973,7 @@ def self_test() -> None:
         ]
         substituted_emulator_specs[3][0] = (
             "flutter-maven/x86_64_profile-1.0.0-"
-            "a18df97ca57a249df5d8d68cd0820600223ce262.jar"
+            "89c39edfdfae2949f6806e4a315c0c08522238b7.jar"
         )
         try:
             parse_specs(substituted_emulator_specs)
@@ -2073,7 +2000,7 @@ def self_test() -> None:
             fail("Android build self-test accepted a substituted toolchain archive")
         if download_timeout_seconds(specs[0]) != 120:
             fail("archive self-test widened the ordinary download timeout")
-        flutter_name = "flutter-3.24.6.tar.xz"
+        flutter_name = "flutter-3.47.10.tar.xz"
         flutter_payload = b"unpinned-flutter-toolchain-fixture"
         try:
             parse_specs(

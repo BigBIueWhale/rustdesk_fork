@@ -449,7 +449,7 @@ def compositor_test():
         require(unchanged(before, os.fstat(source.fileno())), "graph manifest changed")
     entries = [entry for entry in graph["git"] if entry["destination"] == "."]
     require(len(entries) == 1 and graph["framework_revision"] ==
-            pin("FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION"),
+            pin("FLUTTER_FRAMEWORK_REVISION"),
             "compositor source selection differs")
     entry = entries[0]
     require(len(parts(entry["file"])) == 1, "source archive filename differs")
@@ -531,7 +531,7 @@ def prepare(build_context=None):
         record = manifests[role]
         require(record["format"] == "rustdesk-flutter-linux-engine-" + role + "-v1"
                 and record["source_commit"] == pin("FLUTTER_ENGINE_" + key + "_SOURCE_COMMIT")
-                and record["framework_revision"] == pin("FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION")
+                and record["framework_revision"] == pin("FLUTTER_FRAMEWORK_REVISION")
                 and record["discovery_sha256"] == pin("SHA256_FLUTTER_ENGINE_BOOTSTRAP_DISCOVERY")
                 and record["tools_manifest_sha256"] == pin("SHA256_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST")
                 and record["complete_engine_closure"] is False and record["hooks_executed"] is False,
@@ -547,7 +547,7 @@ def prepare(build_context=None):
             and graph["gn_args"] == {"build_devtools_from_sources": False, "checkout_llvm": False},
             "selected engine graph shape differs")
     require(metadata["engine_content_hash"] == pin("FLUTTER_ENGINE_SOURCE_CONTENT_HASH")
-            and metadata["sdk_engine_version"] == pin("FLUTTER_PRESENTATION_CANDIDATE_ENGINE_REVISION"),
+            and metadata["sdk_engine_version"] == pin("FLUTTER_ENGINE_REVISION"),
             "source hash or shipped SDK selection differs")
     tree = Tree("/work")
     try:
@@ -829,6 +829,8 @@ raise SystemExit(subprocess.call([
                        "fl_view_accessible_test.cc", "fl_settings_portal.cc",
                        "fl_compositor_opengl.cc", "fl_compositor_opengl.h",
                        "fl_compositor_opengl_test.cc", "fl_view_renderer.cc",
+                       "fl_engine.cc", "fl_texture_registrar.cc", "fl_texture_registrar_private.h",
+                       "fl_texture_registrar_test.cc",
                        "testing/mock_epoxy.cc")]
     changed = command(git + ["diff", "--name-only", "--", "engine/src/flutter/shell/platform/linux"],
                       framework, env, deadline).decode().splitlines()
@@ -838,7 +840,7 @@ raise SystemExit(subprocess.call([
     require(sorted(changed) == sorted(expected_paths), "retirement patch source scope differs")
     command(git + ["diff", "--check"], framework, env, deadline)
     print("ENGINE_ACCESSIBLE_RETIREMENT_PATCH=applied sha256="
-          + hashlib.sha256(patch_bytes).hexdigest() + " files=21 sdk_archive=unchanged", flush=True)
+          + hashlib.sha256(patch_bytes).hexdigest() + " files=25 sdk_archive=unchanged", flush=True)
     settings_test(False)
     objects.append("obj/flutter/shell/platform/linux/flutter_linux_sources.fl_semantics_generation.o")
     upstream_tests = {
@@ -1207,7 +1209,7 @@ def build_engine(engine, framework, env, pin, patch_bytes, context, toolkit):
         "format": "rustdesk-flutter-linux-engine-artifact-v2",
         "profile": "linux-x64-release-toolkit",
         "source_commit": context[0], "source_tree": context[1],
-        "framework_revision": pin("FLUTTER_PRESENTATION_CANDIDATE_FRAMEWORK_REVISION"),
+        "framework_revision": pin("FLUTTER_FRAMEWORK_REVISION"),
         "original_source_content_hash": pin("FLUTTER_ENGINE_SOURCE_CONTENT_HASH"),
         "graph_manifest_sha256": pin("SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST"),
         "metadata_manifest_sha256": pin("SHA256_FLUTTER_ENGINE_GIT_METADATA_MANIFEST"),
@@ -1219,7 +1221,7 @@ def build_engine(engine, framework, env, pin, patch_bytes, context, toolkit):
         "gn_args_sha256": hashlib.sha256((output / "args.gn").read_bytes()).hexdigest(),
         "gn_args": (output / "args.gn").read_text(),
         "toolkit_graph_sha256": toolkit["graph_sha256"],
-        "bootstrap_sdk_archive_sha256": pin("SHA256_FLUTTER_PRESENTATION_CANDIDATE"),
+        "bootstrap_sdk_archive_sha256": pin("SHA256_FLUTTER_LINUX"),
         "dart_sdk_input": toolkit["dart_sdk_input"],
         "bootstrap_sdk_projection": "unexecuted",
         "targets": targets, "files": {}, "app_execution": "unexecuted",

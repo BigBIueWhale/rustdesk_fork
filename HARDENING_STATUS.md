@@ -3352,8 +3352,8 @@ and unplugging a display while a viewer switches to it. **Open defects of this a
 - On Windows two `Remote` sessions still share the process-wide stop flag. If files are copied on the host
   while one of them has the file clipboard off, the waiting paste of the other one is abandoned.
 
-**Microphone and system sound at the same time (R-S11bq, R-S11br) — works against PulseAudio in the VM; Android not
-compiled; no real call yet.**
+**Microphone and system sound at the same time (R-S11bq, R-S11br) — works against PulseAudio in the VM; the Kotlin
+part is not compiled; no real call yet.**
 
 During a call every other session keeps the sound of the computer. The caller gets the microphone instead of it, as in
 the original, because it would otherwise hear its own voice. The system sound, the microphone for accepted calls and
@@ -3370,9 +3370,10 @@ recorded anew for both, so nobody hears what was said before the own call; the f
   takes the microphone, ours delivers silence until that app stops.
 - *Tested.* 20 Linux unit tests: who gets a frame, who joins too late, the ends of a call, and Android's recording loop
   with a recorder of the test. A real PulseAudio with two tones: each stream had only its own, and one went on when
-  the other ended. The owner states of Kotlin. The JNI code was type-checked on Linux only.
+  the other ended. The owner states of Kotlin. The Rust code compiles for Linux, Windows and Android,
+  not yet for macOS.
 
-**Still required:** the Android compile, also with R8, because Rust finds the Kotlin methods by name. On an installed Linux
+**Still required:** the compile of the app with R8, because Rust finds the Kotlin methods by name. On an installed Linux
 system and in an emulator: a call next to a second session, a call made while others control the device, and a look at
 the active recorders after every end of a call (hang-up, lost connection, app swiped away, Stop, killed process).
 On Android also a screen capture that ends and returns during a call, and another app that takes the microphone.

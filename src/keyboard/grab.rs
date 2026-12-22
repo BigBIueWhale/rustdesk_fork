@@ -34,8 +34,8 @@ use x11rb_listener::{
     protocol::{
         xinput::{self, ConnectionExt as _, XIEventMask},
         xproto::{
-            ChangeWindowAttributesAux, ConnectionExt, EventMask, GrabMode, GrabStatus, InputFocus,
-            NotifyMode, Window,
+            Atom, AtomEnum, ChangeWindowAttributesAux, ConnectionExt, EventMask, GrabMode,
+            GrabStatus, InputFocus, NotifyMode, Window,
         },
         Event as X11Event,
     },
@@ -223,7 +223,10 @@ trait Keyboard {
     fn grab(&mut self) -> ResultType<bool>;
     /// Gives the keyboard back and forgets the keys that were typed before that.
     fn ungrab(&mut self) -> ResultType<()>;
-    /// Whether the window under the pointer has the focus.
+    /// The pointer has just come into another picture. The window there is the one that must have
+    /// the focus from now on.
+    fn begin_visit(&mut self);
+    /// Whether the window of this visit has the focus.
     fn has_focus(&mut self) -> ResultType<bool>;
     /// What came next, if there is something.
     fn next(&mut self) -> ResultType<Option<Input>>;
@@ -325,6 +328,7 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
             self.owner = session;
             self.generation = generation;
             self.focus = None;
+            self.keyboard.begin_visit();
             let now = self.keyboard.now();
             let is_recent = |press: &Press| now.duration_since(press.read_at) < PRESS_MEMORY;
             // Without a pointer event the window itself says that the pointer is in its picture.
@@ -387,9 +391,12 @@ impl<'a, K: Keyboard, S: Sessions> Grabber<'a, K, S> {
     /// Makes the grab match the owner. Returns when to look again without a new wish.
     fn follow_grab(&mut self) -> ResultType<Option<Duration>> {
         if self.owner.is_some() && self.focus == Some(false) {
-            self.release_held();
-            self.release_grab()?;
-            return Ok(None);
+            if self.grabbed_at.is_none() {
+                return Ok(None);
+            }
+            // This also forgets what was reported until now, perhaps that the focus is back.
+            self.focus_moved()?;
+            return Ok(Some(Duration::ZERO));
         }
         match (self.owner, self.grabbed_at) {
             (Some(owner), None) => {
@@ -511,6 +518,15 @@ struct X11Keyboard<'a, T> {
     press: Option<u32>,
     /// The focused window that reports when it loses the focus.
     focus: Window,
+    /// The child of the root window that this visit is about: the window or its frame.
+    visited: Option<Window>,
+    /// The focused window, if it is known to be in there.
+    confirmed: Option<Window>,
+    /// The number of the last request that asked for the focus.
+    asked: u16,
+    /// The same for the last one before the grab. What was reported earlier is no news.
+    asked_before_grab: Option<u16>,
+    pid_atom: Atom,
 }
 
 impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
@@ -531,6 +547,10 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
         }
         // The root window reports when the focus goes to no window at all, or comes from there.
         watch_focus(&connection, root)?;
+        let pid_atom = connection
+            .intern_atom(false, b"_NET_WM_PID")?
+            .reply()?
+            .atom;
         Ok(Self {
             route,
             connection,
@@ -538,13 +558,20 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
             translate,
             press: None,
             focus: root,
+            visited: None,
+            confirmed: None,
+            asked: 0,
+            asked_before_grab: None,
+            pid_atom,
         })
     }
 
     /// The focused window. From now on it reports when it loses the focus.
     fn focused_window(&mut self) -> ResultType<Window> {
         loop {
-            let focus = self.connection.get_input_focus()?.reply()?.focus;
+            let reply = self.connection.get_input_focus()?.reply()?;
+            self.asked = reply.sequence;
+            let focus = reply.focus;
             // The focus can move before the window is watched, so ask again afterwards.
             if focus == self.focus {
                 return Ok(focus);
@@ -556,20 +583,42 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
         }
     }
 
-    /// The child of the root window that contains a window: its frame, if it has one.
-    fn top_level(&self, mut window: Window) -> ResultType<Option<Window>> {
+    fn is_own(&self, window: Window) -> ResultType<bool> {
+        let property =
+            self.connection
+                .get_property(false, window, self.pid_atom, AtomEnum::CARDINAL, 0, 1)?;
+        let property = unless_gone(property.reply())?;
+        let pid = property.and_then(|property| property.value32()?.next());
+        Ok(pid == Some(std::process::id()))
+    }
+
+    /// The child of the root window at the pointer, if a window of this process is there.
+    fn own_window_at_pointer(&self) -> ResultType<Option<Window>> {
+        let mut top_level = None;
+        let mut window = self.root;
         loop {
-            let parent = match self.connection.query_tree(window)?.reply() {
-                Ok(tree) => tree.parent,
-                // The window has just gone.
-                Err(ReplyError::X11Error(_)) => return Ok(None),
-                Err(error) => return Err(error.into()),
+            let pointer = self.connection.query_pointer(window)?.reply();
+            window = match unless_gone(pointer)? {
+                Some(pointer) if pointer.child != NONE => pointer.child,
+                _ => return Ok(None),
             };
-            if parent == self.root || parent == NONE {
-                return Ok((parent == self.root).then_some(window));
+            let top_level = *top_level.get_or_insert(window);
+            if self.is_own(window)? {
+                return Ok(Some(top_level));
             }
-            window = parent;
         }
+    }
+
+    /// Whether a child of the root window contains a window, or is it.
+    fn contains(&self, top_level: Window, mut window: Window) -> ResultType<bool> {
+        while window != top_level {
+            let tree = self.connection.query_tree(window)?.reply();
+            window = match unless_gone(tree)? {
+                Some(tree) if tree.parent != NONE && tree.parent != self.root => tree.parent,
+                _ => return Ok(false),
+            };
+        }
+        Ok(true)
     }
 
     fn read(&mut self) -> ResultType<Option<Input>> {
@@ -592,7 +641,13 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
                 X11Event::FocusIn(event) | X11Event::FocusOut(event)
                     if ![NotifyMode::GRAB, NotifyMode::UNGRAB].contains(&event.mode) =>
                 {
-                    return Ok(Some(Input::Focus))
+                    // An event carries the number of the last request before it.
+                    let is_old = self
+                        .asked_before_grab
+                        .is_some_and(|asked| (event.sequence.wrapping_sub(asked) as i16) < 0);
+                    if !is_old {
+                        return Ok(Some(Input::Focus));
+                    }
                 }
                 X11Event::Error(error) => log::error!("X11 refused a keyboard request: {error:?}"),
                 _ => {}
@@ -621,13 +676,20 @@ fn watch_presses(connection: &RustConnection, root: Window) -> ResultType<()> {
     Ok(())
 }
 
+/// The answer about a window, or `None` if the window has gone in the meantime.
+fn unless_gone<T>(answer: Result<T, ReplyError>) -> ResultType<Option<T>> {
+    match answer {
+        Ok(answer) => Ok(Some(answer)),
+        Err(ReplyError::X11Error(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Asks for each change of the focus of a window. It may be gone already.
 fn watch_focus(connection: &RustConnection, window: Window) -> ResultType<()> {
     let events = ChangeWindowAttributesAux::new().event_mask(EventMask::FOCUS_CHANGE);
-    match connection.change_window_attributes(window, &events)?.check() {
-        Ok(()) | Err(ReplyError::X11Error(_)) => Ok(()),
-        Err(error) => Err(error.into()),
-    }
+    unless_gone(connection.change_window_attributes(window, &events)?.check())?;
+    Ok(())
 }
 
 impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
@@ -643,10 +705,13 @@ impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
                 GrabMode::ASYNC,
             )?
             .reply()?;
-        Ok(reply.status == GrabStatus::SUCCESS)
+        let is_taken = reply.status == GrabStatus::SUCCESS;
+        self.asked_before_grab = is_taken.then_some(self.asked);
+        Ok(is_taken)
     }
 
     fn ungrab(&mut self) -> ResultType<()> {
+        self.asked_before_grab = None;
         self.connection.ungrab_keyboard(CURRENT_TIME)?;
         // Everything from before the release has arrived when the answer to a later request has.
         self.connection.get_input_focus()?.reply()?;
@@ -658,17 +723,34 @@ impl<T: FnMut(u8, bool) -> Event> Keyboard for X11Keyboard<'_, T> {
         Ok(())
     }
 
+    fn begin_visit(&mut self) {
+        self.visited = None;
+        self.confirmed = None;
+    }
+
     fn has_focus(&mut self) -> ResultType<bool> {
         let focus = self.focused_window()?;
-        // Without a window manager the focus can simply follow the pointer.
-        if focus == u32::from(InputFocus::POINTER_ROOT) {
+        if self.confirmed == Some(focus) {
             return Ok(true);
         }
-        if focus == NONE || focus == self.root {
+        self.confirmed = None;
+        // The window stays the same during the visit. The one under the pointer can become another
+        // one without a leave, for example when the user goes to another desktop.
+        if self.visited.is_none() {
+            self.visited = self.own_window_at_pointer()?;
+        }
+        let Some(visited) = self.visited else {
+            return Ok(false);
+        };
+        // Without a window manager the focus can simply follow the pointer.
+        if focus == u32::from(InputFocus::POINTER_ROOT) {
+            return Ok(self.own_window_at_pointer()? == Some(visited));
+        }
+        if focus == NONE || focus == self.root || !self.contains(visited, focus)? {
             return Ok(false);
         }
-        let pointer = self.connection.query_pointer(self.root)?.reply()?;
-        Ok(pointer.child != NONE && self.top_level(focus)? == Some(pointer.child))
+        self.confirmed = Some(focus);
+        Ok(true)
     }
 
     fn next(&mut self) -> ResultType<Option<Input>> {

@@ -691,6 +691,7 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
+                    is_announced: false,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -857,6 +858,8 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
+    /// The peers were told of a copy, and not yet what came of it.
+    is_announced: bool,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -893,14 +896,19 @@ impl ClientClipboardHandler {
     }
 
     /// Something was copied. The peers hear of that at once, because it can take seconds to read it, and the
-    /// user may press the keys for pasting before.
+    /// user may press the keys for pasting before. What a peer has copied and we have put here is no news.
     fn check_clipboard(&mut self) {
         let changes = clipboard_listener::changes();
-        self.tell_all(clipboard_news::Kind::Copied, true);
+        if !crate::clipboard::is_set_by_us(&mut self.ctx) {
+            self.tell_all(clipboard_news::Kind::Copied, true);
+            self.is_announced = true;
+        }
         let announced_files = self.send_clipboard();
-        // If it has changed again, a paste goes on waiting for what comes now.
-        if clipboard_listener::changes() == changes {
+        // If it has changed again, a paste goes on waiting for what comes now. That can also be a clip that
+        // we have put here ourselves, and then the announcement before it still needs an answer.
+        if self.is_announced && clipboard_listener::changes() == changes {
             self.tell_all(clipboard_news::Kind::Nothing, !announced_files);
+            self.is_announced = false;
         }
     }
 

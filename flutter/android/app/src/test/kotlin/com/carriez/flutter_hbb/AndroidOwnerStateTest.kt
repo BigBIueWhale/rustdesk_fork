@@ -548,5 +548,5 @@ fun main() {
     aCopyOfARecordingIsWholeOrGone()
     allRecordingsAreSavedIndependently()
     check(ownerAssertions == 312) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=12 assertions=$ownerAssertions kotlin=2.0.21")
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=12 assertions=$ownerAssertions kotlin=2.2.21")
 }

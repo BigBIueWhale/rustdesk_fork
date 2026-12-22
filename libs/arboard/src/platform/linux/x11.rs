@@ -969,6 +969,11 @@ impl Clipboard {
 		Ok(Self { inner: ctx })
 	}
 
+	/// Whether the X server names us as the owner. If it does not answer, nobody can say.
+	pub(crate) fn is_set_by_us(&self) -> bool {
+		self.inner.is_owner(LinuxClipboardKind::Clipboard).unwrap_or(false)
+	}
+
 	pub(crate) fn get_text(&self, source: Source<'_>, room: Room) -> Result<String> {
 		let formats = [
 			self.inner.atoms.UTF8_STRING,

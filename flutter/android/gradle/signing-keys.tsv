@@ -1,8 +1,9 @@
 # Signing keys that authenticate-gradle-dependencies.py accepts, and the groups that they may sign.
 # The group - marks a key that a service uses for everybody: it identifies nobody and never counts.
 8756C4F765C9AC3CB6B85D62379CE192D401AB61	-
-EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796	androidx.activity androidx.annotation androidx.browser androidx.core androidx.databinding androidx.fragment androidx.lifecycle androidx.tracing androidx.window com.android com.android.application com.android.databinding com.android.tools com.android.tools.analytics-library com.android.tools.build com.android.tools.ddms com.android.tools.external.com-intellij com.android.tools.external.org-jetbrains com.android.tools.layoutlib com.android.tools.lint com.android.tools.utp
+EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796	androidx.activity androidx.annotation androidx.browser androidx.core androidx.databinding androidx.exifinterface androidx.fragment androidx.lifecycle androidx.tracing androidx.window com.android com.android.application com.android.databinding com.android.tools com.android.tools.analytics-library com.android.tools.build com.android.tools.ddms com.android.tools.external.com-intellij com.android.tools.external.org-jetbrains com.android.tools.layoutlib com.android.tools.lint com.android.tools.utp
 6214760097DC5CFAD0175AC2C9FBAA83A8753994	com.fasterxml com.fasterxml.jackson com.fasterxml.jackson.core com.fasterxml.jackson.dataformat com.fasterxml.jackson.module com.fasterxml.woodstox org.codehaus.woodstox
+51BF0A126F41293F40F50A0B8CD7D660AE857DAD	com.getkeepsafe.relinker
 55E770230E69CC6DE143FB5B62C82E50836EB3EE	com.github.gundy
 0F07D1201BDDAB67CFB84EB479752DB6C966F0B8	com.google.android
 11B581967F079A30A3E93140D57506CD188FD842	com.google.api.grpc
@@ -20,10 +21,11 @@ E77417AC194160A3FABD04969A259C7EE636C5ED	com.google.errorprone
 EE0CA873074092F806F59B65D364ABAA39A47320	com.google.errorprone
 BCC135FC7ED8214F823D73E97FE9900F412D622E	com.google.flatbuffers
 1DBB44E80F61493D6369B5FB95C15058A5EDA4F1	com.google.gradle
-BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE	com.google.guava
+BDB5FA4FE719D787FB3D3197F6D4A1D411E9D1AE	com.google.guava com.google.j2objc
 56ED3B4843DAACC79DE555557457CA33C3CE9E15	com.google.guava com.google.jimfs
 B801E2F8EF035068EC1139CC29579F18FA8FD93B	com.google.j2objc
 EB1B3DE71713C9EC2E87CC26EE92349AD86DE446	com.google.j2objc
+1A55F091AD28C07F831FA44D7905DE25C78AD456	com.google.protobuf
 3D11126EA77E4E07FBABB38614A84C976D265B25	com.google.protobuf
 696B6199A2A9D8C29CE78CC0D041CAD2E452550F	com.google.protobuf
 DF93A4EDFE686D687CC4B9FCB55F59562D5321EF	com.google.protobuf
@@ -63,6 +65,7 @@ D6F1BC78607808EC8E9F69437A8860944FAD5F62	org.apache.commons
 7B121B76A7ED6CE6E60AD51784E913A8E3A748C0	org.bouncycastle
 19BEAB2D799C020F17C69126B16698A4ADF4D638	org.checkerframework
 34441E504A937F43EB0DAEF96A65176A0FB1CD0B	org.codehaus.groovy
+32118CF76C9EC5D918E54967CA80D1F0EB6CA4BA	org.codehaus.mojo
 720746177725A89207A7075BFD5DEA07FCB690A8	org.codehaus.mojo
 D433F9C895710DB8AB087FA6B7C3B43D18EAA8B7	org.codehaus.mojo
 C3F530A8FDE7926E0F6C71475796E91EE6619C69	org.eclipse.ee4j
@@ -75,9 +78,11 @@ C536A28BC89FB250272C9F7F56028DF552BA32E2	org.jetbrains.dokka
 BC900CD2FC9A9D906ECBA48BE3822B59020A349D	org.jetbrains.kotlinx
 5FA41C402006EAC55D72AAFD99CE9D9F22DC5C99	org.json
 F3184BCD55F4D016E30D4C9BF42E87F9665015C9	org.jsoup
+41CD49B4EF5876F9E9F691DABAC30622339994C4	org.jspecify
 FF6E2C001948C5F2F38B0CC385911F425EC61B51	org.junit
 A5BD02B93E7A40482EB1D66A5F69AD087600B22C	org.ow2.asm
 475F3B8E59E6E63AA78067482C7B12F2A511E325	org.slf4j
 44FBDBBC1A00FE414F1C1873586654072EAD6677	org.sonatype.oss
+7440F1F7D27BAC115F953D55EB095DA7D2F6AC0E	org.tensorflow
 DB0597E3144342256BC81E3EC727D053C4481CF5	org.tensorflow
 51B52DC5DD452F92BE342CC2858FC4C4F43856A3	xerces

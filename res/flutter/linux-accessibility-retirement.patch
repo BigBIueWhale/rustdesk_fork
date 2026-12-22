@@ -3336,3 +3336,70 @@ index a1c476a9..3fb376e6 100644
 +  epoxy_glTexSubImage2D = _glTexSubImage2D;
    epoxy_glGetError = _glGetError;
  }
+diff --git a/engine/src/flutter/shell/platform/linux/fl_engine.cc b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+index f88d08c..2d14ea6 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+@@ -442,7 +442,7 @@ static bool fl_engine_gl_external_texture_frame_callback(
+     return false;
+   }
+ 
+-  FlTexture* texture =
++  g_autoptr(FlTexture) texture =
+       fl_texture_registrar_lookup_texture(self->texture_registrar, texture_id);
+   if (texture == nullptr) {
+     g_warning("Unable to find texture %" G_GINT64_FORMAT, texture_id);
+@@ -468,6 +468,11 @@ static bool fl_engine_gl_external_texture_frame_callback(
+     return false;
+   }
+ 
++  // The image that the raster thread draws uses this texture. Keep it until
++  // that image is released, even if it is unregistered before.
++  opengl_texture->user_data = g_steal_pointer(&texture);
++  opengl_texture->destruction_callback = g_object_unref;
++
+   return true;
+ }
+ 
+diff --git a/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc b/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc
+index 602b5de..a86e513 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_texture_registrar.cc
+@@ -110,6 +110,10 @@ static FlTexture* lookup_texture(FlTextureRegistrar* registrar,
+   g_mutex_lock(&self->textures_mutex);
+   FlTexture* texture = reinterpret_cast<FlTexture*>(
+       g_hash_table_lookup(self->textures, GINT_TO_POINTER(texture_id)));
++  // Another thread may unregister the texture as soon as the lock is released.
++  if (texture != nullptr) {
++    g_object_ref(texture);
++  }
+   g_mutex_unlock(&self->textures_mutex);
+   return texture;
+ }
+diff --git a/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h b/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h
+index 0ebbf48..a4cbe28 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h
++++ b/engine/src/flutter/shell/platform/linux/fl_texture_registrar_private.h
+@@ -28,7 +28,7 @@ FlTextureRegistrar* fl_texture_registrar_new(FlEngine* engine);
+  *
+  * Looks for the texture with the given ID.
+  *
+- * Returns: an #FlTexture or %NULL if no texture with this ID.
++ * Returns: (transfer full): an #FlTexture or %NULL if no texture with this ID.
+  */
+ FlTexture* fl_texture_registrar_lookup_texture(FlTextureRegistrar* registrar,
+                                                int64_t texture_id);
+diff --git a/engine/src/flutter/shell/platform/linux/fl_texture_registrar_test.cc b/engine/src/flutter/shell/platform/linux/fl_texture_registrar_test.cc
+index 64ff422..c7d0886 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_texture_registrar_test.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_texture_registrar_test.cc
+@@ -204,6 +204,8 @@ TEST_F(FlTextureRegistrarTest, RegistrarRegisterTextureInMultipleThreads) {
+   }
+   // Check all the textures were created.
+   for (uint64_t t = 0; t < kThreadCount; t++) {
+-    EXPECT_TRUE(fl_texture_registrar_lookup_texture(registrar, ids[t]) != NULL);
++    g_autoptr(FlTexture) texture =
++        fl_texture_registrar_lookup_texture(registrar, ids[t]);
++    EXPECT_NE(texture, nullptr);
+   }
+ }

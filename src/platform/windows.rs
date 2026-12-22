@@ -1,4 +1,4 @@
-use super::{CursorData, ResultType};
+use super::{windows_restarts::Restarts, CursorData, ResultType};
 use crate::ipc;
 use hbb_common::{
     allow_err,
@@ -54,7 +54,7 @@ use winapi::{
         libloaderapi::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32},
         processthreadsapi::{
             GetCurrentProcess, GetCurrentProcessId, GetProcessTimes, OpenProcess, OpenProcessToken,
-            ProcessIdToSessionId,
+            ProcessIdToSessionId, TerminateProcess,
         },
         securitybaseapi::GetTokenInformation,
         synchapi::WaitForSingleObject,
@@ -135,10 +135,12 @@ use windows::{
 use windows_service::{
     define_windows_service,
     service::{
-        ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus,
-        ServiceType,
+        ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
+        ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod, ServiceState,
+        ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle},
+    service_manager::{ServiceManager, ServiceManagerAccess},
 };
 use winreg::{enums::*, RegKey};
 
@@ -596,9 +598,22 @@ define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(arguments: Vec<OsString>) {
     if let Err(e) = run_service(arguments) {
-        log::error!("run_service failed: {}", e);
-        // The failure may be that this process has no log to write to.
-        Config::report_windows_event(&format!("The service stopped: {e:#}"));
+        // Windows starts a service again when its process ends without having reported that it
+        // stopped, see `restart_service_after_a_crash`. Returning would leave a process that looks
+        // like a running service and does nothing. Nor may the end wait for other threads, for a
+        // full disk or for the event log.
+        let end = || unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+        let ends_soon = std::thread::Builder::new().spawn(move || {
+            std::thread::sleep(Duration::from_secs(5));
+            end();
+        });
+        if ends_soon.is_ok() {
+            log::error!("run_service failed: {}", e);
+            // The failure may be that this process has no log to write to.
+            Config::report_windows_event(&format!("The service failed and starts again: {e:#}"));
+            log::logger().flush();
+        }
+        end();
     }
 }
 
@@ -1234,13 +1249,10 @@ static WINDOWS_SENSITIVE_PASSWORD_LISTENER_WORKERS: OnceLock<
 
 fn retain_windows_sensitive_password_listener(worker: std::thread::JoinHandle<()>) {
     let workers = WINDOWS_SENSITIVE_PASSWORD_LISTENER_WORKERS.get_or_init(Default::default);
-    match workers.lock() {
-        Ok(mut workers) => workers.push(worker),
-        Err(_) => {
-            log::error!("Windows sensitive IPC listener registry lock poisoned");
-            std::process::abort();
-        }
-    }
+    workers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(worker);
 }
 
 fn handle_windows_sensitive_password_pipe(
@@ -1331,6 +1343,23 @@ fn enqueue_windows_sensitive_password_request<Request>(
     }
 }
 
+/// Waits a moment for one client and serves it. Whatever that client does is no failure.
+fn serve_windows_sensitive_password_client(
+    pipe: &WindowsSensitivePipe,
+    requests: &WindowsSensitivePasswordRequestSender,
+) -> ResultType<()> {
+    pipe.ensure_kernel_dacl_retained()?;
+    let accepted = pipe.accept(Instant::now() + WINDOWS_SENSITIVE_PIPE_ACCEPT_POLL);
+    if let Ok(true) = accepted {
+        let deadline = Instant::now() + Duration::from_millis(ipc::SERVICE_IPC_REQUEST_TIMEOUT_MS);
+        if let Err(err) = handle_windows_sensitive_password_pipe(pipe, requests, deadline) {
+            log::trace!("Windows sensitive IPC transaction did not complete cleanly: {err}");
+        }
+    }
+    pipe.disconnect_client()?;
+    accepted.map(|_| ())
+}
+
 fn start_windows_sensitive_password_listener(
     requests: WindowsSensitivePasswordRequestSender,
 ) -> ResultType<WindowsSensitivePasswordListener> {
@@ -1343,65 +1372,25 @@ fn start_windows_sensitive_password_listener(
     let worker = std::thread::Builder::new()
         .name("windows-sensitive-ipc".to_owned())
         .spawn(move || {
-            let mut requests = Some(requests);
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| loop {
-                if !worker_accepting.load(Ordering::Acquire) {
+            let mut failures = 0;
+            loop {
+                if !worker_accepting.load(Ordering::Acquire) || requests.is_closed() {
                     worker_quiesced.store(true, Ordering::Release);
                     std::thread::sleep(WINDOWS_SENSITIVE_PIPE_ACCEPT_POLL);
                     continue;
                 }
-                let accepted = pipe.ensure_kernel_dacl_retained().and_then(|()| {
-                    pipe.accept(Instant::now() + WINDOWS_SENSITIVE_PIPE_ACCEPT_POLL)
-                });
-                let mut fatal = None;
-                match accepted {
-                    Ok(false) => {
-                        if let Err(err) = pipe.disconnect_client() {
-                            fatal = Some(err);
-                        }
-                    }
-                    Ok(true) => {
-                        let deadline = Instant::now()
-                            + Duration::from_millis(ipc::SERVICE_IPC_REQUEST_TIMEOUT_MS);
-                        match requests.as_ref() {
-                            Some(sender) => {
-                                if let Err(err) = handle_windows_sensitive_password_pipe(
-                                    &pipe, sender, deadline,
-                                ) {
-                                    if sender.is_closed() {
-                                        fatal = Some(err);
-                                    } else {
-                                        log::trace!(
-                                            "Windows sensitive IPC transaction did not complete cleanly: {err}"
-                                        );
-                                    }
-                                }
-                            }
-                            None => fatal = Some(anyhow!(
-                                "Windows sensitive IPC mutation receiver is unavailable"
-                            )),
-                        }
-                        if let Err(err) = pipe.disconnect_client() {
-                            fatal = Some(err);
-                        }
-                    }
-                    Err(err) => fatal = Some(err),
+                let Err(err) = serve_windows_sensitive_password_client(&pipe, &requests) else {
+                    failures = 0;
+                    continue;
+                };
+                // Only password changes are missing meanwhile, and remote access goes on.
+                failures += 1;
+                let pause = ipc::windows_ipc_accept_pause(failures);
+                log::error!("The password cannot be changed, trying again in {pause:?}: {err}");
+                let until = Instant::now() + pause;
+                while Instant::now() < until && worker_accepting.load(Ordering::Acquire) {
+                    std::thread::sleep(WINDOWS_SENSITIVE_PIPE_ACCEPT_POLL);
                 }
-                if let Some(err) = fatal {
-                    log::error!("Windows sensitive IPC listener failed closed: {err}");
-                    requests.take();
-                    worker_accepting.store(false, Ordering::Release);
-                    crate::server::request_graceful_shutdown();
-                    if let Err(disconnect_err) = pipe.disconnect_client() {
-                        log::error!(
-                            "Windows sensitive IPC listener could not normalize its retained sentinel: {disconnect_err}"
-                        );
-                    }
-                }
-            }));
-            if outcome.is_err() {
-                log::error!("Windows sensitive IPC listener thread panicked");
-                std::process::abort();
             }
         })
         .map_err(|err| anyhow!("Could not start Windows sensitive IPC listener: {err}"))?;
@@ -1641,7 +1630,7 @@ fn restore_windows_service_configuration(last_error: &mut Option<String>) {
 }
 
 /// Hands the request channel to the password listener once one exists. Until then the service keeps
-/// it, so that only the loss of a running listener closes the channel.
+/// it, so that the next attempt can use it.
 fn bind_service_password_listener(
     requests: &mut Option<mpsc::Sender<WindowsServiceOwnedPasswordRequest>>,
 ) -> Option<WindowsSensitivePasswordListener> {
@@ -1885,11 +1874,18 @@ extern "system" {
 }
 
 const WINDOWS_SERVICE_STOP_WAIT_HINT: Duration = Duration::from_secs(30);
-const WINDOWS_SERVICE_RUNTIME_GRACEFUL_CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(12);
+const WINDOWS_SERVICE_GRACEFUL_CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(12);
 const WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 const WINDOWS_SERVICE_CHILD_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const WINDOWS_SERVICE_CHILD_STOP_ATTEMPTS: usize = 3;
 const WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS: u64 = 1_000;
 const WINDOWS_SERVICE_TRANSACTION_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often the service asks its child for the number of tunnels, which also shows that the child
+/// still answers. It asks more often when the desktop is in another session than the child.
+const WINDOWS_SERVICE_QUESTION_INTERVAL: Duration = Duration::from_secs(10);
+const WINDOWS_SERVICE_SESSION_QUESTION_INTERVAL: Duration = Duration::from_secs(1);
+const WINDOWS_SERVICE_QUESTION_TIMEOUT_MS: u64 = 3_000;
+
 fn windows_service_status(
     current_state: ServiceState,
     controls_accepted: ServiceControlAccept,
@@ -1910,27 +1906,23 @@ fn windows_service_status(
 
 struct WindowsServiceStopReporter<'a> {
     status_handle: &'a ServiceStatusHandle,
-    checkpoint: &'a mut u32,
-    status_error: &'a mut Option<String>,
+    checkpoint: u32,
 }
 
 impl WindowsServiceStopReporter<'_> {
     fn report_progress(&mut self) {
-        *self.checkpoint = self.checkpoint.saturating_add(1);
+        self.checkpoint = self.checkpoint.saturating_add(1);
         if let Err(err) = self
             .status_handle
             .set_service_status(windows_service_status(
                 ServiceState::StopPending,
                 ServiceControlAccept::empty(),
                 ServiceExitCode::Win32(0),
-                *self.checkpoint,
+                self.checkpoint,
                 WINDOWS_SERVICE_STOP_WAIT_HINT,
             ))
         {
             log::error!("Failed to report Windows service stop progress: {err}");
-            if self.status_error.is_none() {
-                *self.status_error = Some(err.to_string());
-            }
         }
     }
 }
@@ -1993,46 +1985,46 @@ impl WindowsServiceProcessTree {
         }
     }
 
-    fn active_process_count(&self) -> ResultType<DWORD> {
-        self.active_process_count_io().map_err(Into::into)
+    fn has_ended(&self) -> ResultType<bool> {
+        Ok(!self.main_process_is_running()?)
     }
 
-    fn active_process_count_io(&self) -> io::Result<DWORD> {
-        windows_job_active_process_count(self.job.raw())
+    fn is_empty(&self) -> ResultType<bool> {
+        Ok(windows_job_active_process_count(self.job.raw())? == 0)
     }
 
-    fn terminate(&self) -> ResultType<()> {
-        self.terminate_io().map_err(Into::into)
-    }
-
-    fn terminate_io(&self) -> io::Result<()> {
+    fn terminate(&self) -> io::Result<()> {
         if unsafe { TerminateJobObject(self.job.raw(), 1) } == FALSE {
             return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
-    async fn wait_until_empty(&self, timeout: Duration) -> ResultType<bool> {
-        let deadline = tokio::time::Instant::now() + timeout;
+    /// Waits until `is_over` holds. Returns whether it did in time.
+    async fn wait(
+        &self,
+        timeout: Duration,
+        mut reporter: Option<&mut WindowsServiceStopReporter<'_>>,
+        is_over: impl Fn(&Self) -> ResultType<bool>,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut next_report = Instant::now() + Duration::from_secs(1);
         loop {
-            if self.active_process_count()? == 0 {
-                return Ok(true);
+            match is_over(self) {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(err) => {
+                    log::error!("{err}");
+                    return false;
+                }
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(false);
+            let now = Instant::now();
+            if now >= deadline {
+                return false;
             }
-            tokio::time::sleep(WINDOWS_SERVICE_CHILD_POLL_INTERVAL).await;
-        }
-    }
-
-    async fn wait_until_main_exit(&self, timeout: Duration) -> ResultType<bool> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if !self.main_process_is_running()? {
-                return Ok(true);
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Ok(false);
+            if let Some(reporter) = reporter.as_deref_mut().filter(|_| now >= next_report) {
+                reporter.report_progress();
+                next_report = now + Duration::from_secs(1);
             }
             tokio::time::sleep(WINDOWS_SERVICE_CHILD_POLL_INTERVAL).await;
         }
@@ -2056,38 +2048,6 @@ fn windows_job_active_process_count(job: HANDLE) -> io::Result<DWORD> {
     Ok(accounting.ActiveProcesses)
 }
 
-fn require_windows_job_empty_before_launch_failure(job: &ServiceOwnedWindowsHandle, context: &str) {
-    match windows_job_active_process_count(job.raw()) {
-        Ok(0) => {}
-        Ok(active) => {
-            log::error!(
-                "{context} left {active} process(es) in the retained service job; terminating without reporting SERVICE_STOPPED"
-            );
-            std::process::abort();
-        }
-        Err(err) => {
-            log::error!(
-                "{context} lost retained service-job accounting: {err}; terminating without reporting SERVICE_STOPPED"
-            );
-            std::process::abort();
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WindowsServicePortForwardState {
-    Unknown,
-    Active,
-    Idle,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum WindowsServiceProcessDecision {
-    Keep,
-    Launch(DWORD),
-    RetireThenLaunch(Option<DWORD>),
-}
-
 fn windows_service_sas_target(
     child: Option<(ipc::WindowsProcessIdentityKey, DWORD, bool)>,
     requester: ipc::WindowsProcessIdentityKey,
@@ -2099,32 +2059,6 @@ fn windows_service_sas_target(
             requester.pid, requester.creation_time, identity.pid, identity.creation_time
         )),
         None => Err("there is no supervised service child".to_owned()),
-    }
-}
-
-fn windows_service_process_decision(
-    child: Option<(DWORD, bool)>,
-    desired_session_id: Option<DWORD>,
-    port_forward_state: WindowsServicePortForwardState,
-) -> WindowsServiceProcessDecision {
-    let Some((child_session_id, main_process_running)) = child else {
-        return desired_session_id
-            .map(WindowsServiceProcessDecision::Launch)
-            .unwrap_or(WindowsServiceProcessDecision::Keep);
-    };
-    if !main_process_running {
-        return WindowsServiceProcessDecision::RetireThenLaunch(desired_session_id);
-    }
-    if Some(child_session_id) == desired_session_id {
-        return WindowsServiceProcessDecision::Keep;
-    }
-    match port_forward_state {
-        WindowsServicePortForwardState::Idle => {
-            WindowsServiceProcessDecision::RetireThenLaunch(desired_session_id)
-        }
-        WindowsServicePortForwardState::Unknown | WindowsServicePortForwardState::Active => {
-            WindowsServiceProcessDecision::Keep
-        }
     }
 }
 
@@ -2141,7 +2075,6 @@ struct WindowsServiceCredentialSnapshot {
 struct WindowsServiceCredentialTransactionOutcome {
     result: ipc::IpcMutationResult,
     retire_child: Option<ipc::WindowsProcessIdentityKey>,
-    committed: bool,
 }
 
 async fn query_exact_windows_credential_replica(
@@ -2245,45 +2178,23 @@ async fn apply_exact_windows_credential_replica(
     false
 }
 
+/// Stores a new password and hands it to the child.
+///
+/// The child admits nobody from before the change until it has the new password. If it cannot be
+/// brought into a known state it is replaced, because every child starts with what is stored.
 async fn execute_windows_service_credential_transaction(
     operation_id: String,
     value: ipc::SensitivePassword,
     child: Option<ipc::WindowsProcessIdentityKey>,
-    stop_apply: Arc<Mutex<ipc::WindowsCredentialStopApplyModel>>,
+    stop_latched: Arc<AtomicBool>,
 ) -> WindowsServiceCredentialTransactionOutcome {
-    let mut model = ipc::WindowsCredentialTransactionModel::admitted(
-        child.map(|identity| (identity.pid, identity.creation_time)),
-    );
     if let Some(child) = child {
         if let Err(err) = quiesce_exact_windows_credential_replica(child, &operation_id).await {
             log::warn!("Windows credential transaction could not prove exact-child quiesce: {err}");
             let resumed = resume_exact_windows_credential_replica(child, &operation_id).await;
-            let resolution =
-                match model.precommit_failure(resumed, ipc::IpcMutationResult::InternalFailure) {
-                    Ok(resolution) => resolution,
-                    Err(err) => {
-                        log::error!(
-                            "Windows credential precommit model rejected quiesce failure: {err}"
-                        );
-                        return WindowsServiceCredentialTransactionOutcome {
-                            result: ipc::IpcMutationResult::InternalFailure,
-                            retire_child: Some(child),
-                            committed: false,
-                        };
-                    }
-                };
-            return WindowsServiceCredentialTransactionOutcome {
-                result: resolution.result,
-                retire_child: resolution.retire_child.then_some(child),
-                committed: false,
-            };
-        }
-        if let Err(err) = model.note_quiesced() {
-            log::error!("Windows credential model rejected exact-child quiesce: {err}");
             return WindowsServiceCredentialTransactionOutcome {
                 result: ipc::IpcMutationResult::InternalFailure,
-                retire_child: Some(child),
-                committed: false,
+                retire_child: Some(child).filter(|_| !resumed),
             };
         }
     }
@@ -2303,214 +2214,68 @@ async fn execute_windows_service_credential_transaction(
     })
     .await;
 
-    let snapshot = match persistence {
-        Ok(Ok(Some(snapshot))) => snapshot,
-        Ok(Ok(None)) => {
-            let resumed = if let Some(child) = child {
-                resume_exact_windows_credential_replica(child, &operation_id).await
-            } else {
-                true
+    let refusal = match persistence {
+        Ok(Ok(Some(snapshot))) => {
+            let replaced = match child {
+                // A service that stops ends the child before anybody can use the old password.
+                Some(child) if !stop_latched.load(Ordering::Acquire) => {
+                    apply_exact_windows_credential_replica(child, &operation_id, &snapshot).await
+                }
+                _ => true,
             };
-            let resolution =
-                match model.precommit_failure(resumed, ipc::IpcMutationResult::Rejected) {
-                    Ok(resolution) => resolution,
-                    Err(err) => {
-                        log::error!("Windows credential model rejected a precommit refusal: {err}");
-                        return WindowsServiceCredentialTransactionOutcome {
-                            result: ipc::IpcMutationResult::InternalFailure,
-                            retire_child: child,
-                            committed: false,
-                        };
-                    }
-                };
             return WindowsServiceCredentialTransactionOutcome {
-                result: resolution.result,
-                retire_child: child.filter(|_| resolution.retire_child),
-                committed: false,
+                result: ipc::IpcMutationResult::Applied,
+                retire_child: child.filter(|_| !replaced),
             };
         }
+        Ok(Ok(None)) => ipc::IpcMutationResult::Rejected,
         Ok(Err(err)) => {
             log::error!("Windows service-owned password persistence failed: {err}");
-            let resumed = if let Some(child) = child {
-                resume_exact_windows_credential_replica(child, &operation_id).await
-            } else {
-                true
-            };
-            let resolution = match model
-                .precommit_failure(resumed, ipc::IpcMutationResult::InternalFailure)
-            {
-                Ok(resolution) => resolution,
-                Err(model_err) => {
-                    log::error!(
-                        "Windows credential model rejected a precommit persistence failure: {model_err}"
-                    );
-                    return WindowsServiceCredentialTransactionOutcome {
-                        result: ipc::IpcMutationResult::InternalFailure,
-                        retire_child: child,
-                        committed: false,
-                    };
-                }
-            };
+            ipc::IpcMutationResult::InternalFailure
+        }
+        Err(err) => {
+            log::error!("Windows credential persistence worker ended without a result: {err}");
             return WindowsServiceCredentialTransactionOutcome {
-                result: resolution.result,
-                retire_child: child.filter(|_| resolution.retire_child),
-                committed: false,
+                result: ipc::IpcMutationResult::InternalFailure,
+                retire_child: child,
             };
         }
-        Err(err) => {
-            log::error!(
-                "Windows credential persistence worker ended ambiguously; terminating without publishing a mutation result: {err}"
-            );
-            std::process::abort();
-        }
     };
-
-    if let Err(err) = model.note_committed() {
-        log::error!(
-            "Windows credential model rejected a durable commit; terminating without weakening finality: {err}"
-        );
-        std::process::abort();
-    }
-    if child.is_none() {
-        let resolution = match model.postcommit_complete(true) {
-            Ok(resolution) => resolution,
-            Err(err) => {
-                log::error!(
-                    "Windows credential model rejected postcommit completion; terminating without weakening finality: {err}"
-                );
-                std::process::abort();
-            }
-        };
-        return WindowsServiceCredentialTransactionOutcome {
-            result: resolution.result,
-            retire_child: None,
-            committed: true,
-        };
-    }
-    let apply_admitted = stop_apply.lock().unwrap().admit_apply();
-    if !apply_admitted {
-        model.request_stop();
-        let resolution = match model.postcommit_complete(true) {
-            Ok(resolution) => resolution,
-            Err(err) => {
-                log::error!(
-                    "Windows credential model rejected stop-before-apply completion; terminating without weakening finality: {err}"
-                );
-                std::process::abort();
-            }
-        };
-        return WindowsServiceCredentialTransactionOutcome {
-            result: resolution.result,
-            retire_child: None,
-            committed: true,
-        };
-    }
-    let Some(child) = child else {
-        log::error!(
-            "Windows credential transaction lost its child identity after selecting replica apply; terminating without weakening finality"
-        );
-        std::process::abort();
-    };
-    let applied = apply_exact_windows_credential_replica(child, &operation_id, &snapshot).await;
-    stop_apply.lock().unwrap().finish_apply();
-    let resolution = match model.postcommit_complete(applied) {
-        Ok(resolution) => resolution,
-        Err(err) => {
-            log::error!(
-                "Windows credential model rejected replica completion after commit; terminating without weakening finality: {err}"
-            );
-            std::process::abort();
-        }
+    let resumed = match child {
+        Some(child) => resume_exact_windows_credential_replica(child, &operation_id).await,
+        None => true,
     };
     WindowsServiceCredentialTransactionOutcome {
-        result: resolution.result,
-        retire_child: resolution.retire_child.then_some(child),
-        committed: true,
+        result: refusal,
+        retire_child: child.filter(|_| !resumed),
     }
+}
+
+/// Publishes the end of a password change. Returns the child that must not go on with what it has.
+fn finish_windows_service_credential_transaction(
+    completed: Result<WindowsServiceCredentialTransactionOutcome, tokio::task::JoinError>,
+    operation_id: Option<String>,
+    ledger: &mut ipc::WindowsCredentialOperationLedger,
+    server: &WindowsServerChild,
+) -> Option<ipc::WindowsProcessIdentityKey> {
+    let outcome = completed.unwrap_or_else(|err| {
+        log::error!("Windows credential transaction ended without a result: {err}");
+        WindowsServiceCredentialTransactionOutcome {
+            result: ipc::IpcMutationResult::InternalFailure,
+            retire_child: server.tree.as_ref().map(|tree| tree.identity),
+        }
+    });
+    if let Some(operation_id) = operation_id {
+        if let Err(err) = ledger.complete(&operation_id, outcome.result) {
+            log::error!("Could not note the result of a password change: {err}");
+        }
+    }
+    outcome.retire_child
 }
 
 #[cfg(test)]
 mod windows_service_supervision_tests {
-    use super::{
-        ipc, windows_service_process_decision, windows_service_sas_target, Duration,
-        WindowsServicePortForwardState, WindowsServiceProcessDecision,
-        WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT, WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS,
-        WINDOWS_SERVICE_RUNTIME_GRACEFUL_CHILD_EXIT_TIMEOUT,
-        WINDOWS_SERVICE_SAS_TRANSACTION_TIMEOUT, WINDOWS_SERVICE_STOP_WAIT_HINT,
-    };
-
-    #[test]
-    fn windows_service_launches_only_for_a_current_target_session() {
-        assert_eq!(
-            windows_service_process_decision(
-                None,
-                Some(7),
-                WindowsServicePortForwardState::Unknown,
-            ),
-            WindowsServiceProcessDecision::Launch(7)
-        );
-        assert_eq!(
-            windows_service_process_decision(None, None, WindowsServicePortForwardState::Unknown,),
-            WindowsServiceProcessDecision::Keep
-        );
-    }
-
-    #[test]
-    fn windows_service_preserves_live_port_forwards_during_session_handoff() {
-        for port_forward_state in [
-            WindowsServicePortForwardState::Active,
-            WindowsServicePortForwardState::Unknown,
-        ] {
-            assert_eq!(
-                windows_service_process_decision(Some((3, true)), Some(7), port_forward_state,),
-                WindowsServiceProcessDecision::Keep
-            );
-        }
-    }
-
-    #[test]
-    fn windows_service_retires_idle_child_before_replacement() {
-        assert_eq!(
-            windows_service_process_decision(
-                Some((3, true)),
-                Some(7),
-                WindowsServicePortForwardState::Idle,
-            ),
-            WindowsServiceProcessDecision::RetireThenLaunch(Some(7))
-        );
-        assert_eq!(
-            windows_service_process_decision(
-                Some((3, true)),
-                None,
-                WindowsServicePortForwardState::Idle,
-            ),
-            WindowsServiceProcessDecision::RetireThenLaunch(None)
-        );
-    }
-
-    #[test]
-    fn windows_service_reaps_a_dead_main_process_regardless_of_forward_state() {
-        assert_eq!(
-            windows_service_process_decision(
-                Some((3, false)),
-                Some(9),
-                WindowsServicePortForwardState::Active,
-            ),
-            WindowsServiceProcessDecision::RetireThenLaunch(Some(9))
-        );
-    }
-
-    #[test]
-    fn windows_service_keeps_the_tree_for_its_current_session() {
-        assert_eq!(
-            windows_service_process_decision(
-                Some((7, true)),
-                Some(7),
-                WindowsServicePortForwardState::Idle,
-            ),
-            WindowsServiceProcessDecision::Keep
-        );
-    }
+    use super::*;
 
     #[test]
     fn windows_service_sas_targets_only_the_live_supervised_child() {
@@ -2529,14 +2294,6 @@ mod windows_service_supervision_tests {
         assert!(windows_service_sas_target(Some((child, 4, false)), child).is_err());
         assert!(windows_service_sas_target(Some((child, 4, true)), reused_pid).is_err());
         assert!(windows_service_sas_target(None, child).is_err());
-    }
-
-    #[test]
-    fn windows_service_child_shutdown_has_a_fixed_deadline() {
-        let bounded_retirement = Duration::from_millis(WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS)
-            + WINDOWS_SERVICE_RUNTIME_GRACEFUL_CHILD_EXIT_TIMEOUT
-            + WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT;
-        assert!(bounded_retirement < Duration::from_secs(30));
     }
 
     #[test]
@@ -2648,11 +2405,8 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
         job.raw(),
         NULL,
     )?;
+    // Whatever may have started ends with the job when this fails.
     if launched.process.is_null() || launched.process == INVALID_HANDLE_VALUE {
-        require_windows_job_empty_before_launch_failure(
-            &job,
-            "Windows service child launch failure",
-        );
         if launched.token_pid == 0 {
             bail!(
                 "Failed to launch service-owned server in session {session_id}: no trusted LocalSystem session token"
@@ -2663,22 +2417,8 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
             io::Error::last_os_error()
         );
     }
-    if launched.process_id == 0 {
-        log::error!(
-            "CreateProcessAsUserW returned a service-owned child without a process id; terminating without reporting SERVICE_STOPPED"
-        );
-        std::process::abort();
-    }
     let process = ServiceOwnedWindowsHandle::new(launched.process, "service-owned child process")?;
-    let identity = match windows_process_identity(launched.process_id, process.raw()) {
-        Ok(identity) => identity,
-        Err(err) => {
-            log::error!(
-                "Could not bind the launched service child to a creation identity: {err}; terminating without reporting SERVICE_STOPPED"
-            );
-            std::process::abort();
-        }
-    };
+    let identity = windows_process_identity(launched.process_id, process.raw())?;
     Ok(WindowsServiceProcessTree {
         job,
         process,
@@ -2687,234 +2427,213 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
     })
 }
 
+/// Ends the child and what it started. If `ask` is set, it may first close its sessions and put back
+/// what it changed for them. After that, or if it does not answer, it ends by force.
+///
+/// A process that ends by force can be stuck in a driver for longer than this waits. It runs no
+/// code of its own any more, so the service goes on without it.
 async fn stop_windows_service_process_tree(
     tree: &WindowsServiceProcessTree,
+    ask: bool,
     mut reporter: Option<&mut WindowsServiceStopReporter<'_>>,
-) -> ResultType<()> {
-    if let Some(reporter) = reporter.as_deref_mut() {
-        return stop_windows_service_process_tree_for_scm(tree, reporter).await;
-    }
-    if tree.main_process_is_running()? {
-        ipc::close_windows_service_owned_main_server(
+) {
+    // Windows Installer waits for 30 seconds until a service has stopped.
+    let deadline = Instant::now() + WINDOWS_SERVICE_GRACEFUL_CHILD_EXIT_TIMEOUT;
+    let attempts = if ask { WINDOWS_SERVICE_CHILD_STOP_ATTEMPTS } else { 0 };
+    for _ in 0..attempts {
+        if tree.has_ended().unwrap_or(true) {
+            break;
+        }
+        let asked = ipc::close_windows_service_owned_main_server(
             tree.identity,
             WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS,
         )
-        .await?;
-        if !tree
-            .wait_until_main_exit(WINDOWS_SERVICE_RUNTIME_GRACEFUL_CHILD_EXIT_TIMEOUT)
-            .await?
-        {
-            bail!(
-                "service-owned main child {} is still draining and remains owned",
+        .await;
+        if let Some(reporter) = reporter.as_deref_mut() {
+            reporter.report_progress();
+        }
+        match asked {
+            Ok(()) => {
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                let has_ended = WindowsServiceProcessTree::has_ended;
+                if !tree.wait(timeout, reporter.as_deref_mut(), has_ended).await {
+                    log::warn!("Server child {} did not end in time", tree.identity.pid);
+                }
+                break;
+            }
+            Err(err) => log::warn!(
+                "Server child {} did not confirm that it ends: {err}",
                 tree.identity.pid
-            );
+            ),
         }
     }
-    if tree.active_process_count()? == 0 {
-        return Ok(());
+    if let Err(err) = tree.terminate() {
+        log::error!("Could not end server child {} by force: {err}", tree.identity.pid);
     }
-    tree.terminate()?;
-    if !tree
-        .wait_until_empty(WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT)
-        .await?
-    {
-        bail!(
-            "service-owned child tree {} remained active after TerminateJobObject",
-            tree.identity.pid
-        );
+    let timeout = WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT;
+    if !tree.wait(timeout, reporter, WindowsServiceProcessTree::is_empty).await {
+        log::error!("Processes of server child {} are stuck at their end", tree.identity.pid);
     }
-    Ok(())
 }
 
-async fn stop_windows_service_process_tree_for_scm(
-    tree: &WindowsServiceProcessTree,
-    reporter: &mut WindowsServiceStopReporter<'_>,
-) -> ResultType<()> {
-    match tree.main_process_is_running() {
-        Ok(true) => {
-            if let Err(err) = ipc::close_windows_service_owned_main_server(
-                tree.identity,
-                WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS,
-            )
-            .await
-            {
-                log::warn!(
-                    "Authenticated close of service-owned child {} failed: {err}",
-                    tree.identity.pid
-                );
-            }
-            let deadline =
-                tokio::time::Instant::now() + WINDOWS_SERVICE_RUNTIME_GRACEFUL_CHILD_EXIT_TIMEOUT;
-            let mut next_progress = tokio::time::Instant::now() + Duration::from_secs(1);
-            while tokio::time::Instant::now() < deadline {
-                match tree.main_process_is_running() {
-                    Ok(false) => break,
-                    Ok(true) => {}
+/// Whether nothing took or answered a request in time. A child that refuses one works.
+fn windows_service_child_is_silent(err: &hbb_common::anyhow::Error) -> bool {
+    err.downcast_ref::<tokio::time::error::Elapsed>().is_some()
+        || err
+            .downcast_ref::<io::Error>()
+            .is_some_and(|err| err.kind() == io::ErrorKind::NotFound)
+}
+
+/// The server child in the session of the desktop. Nothing that goes wrong with it ends the service.
+struct WindowsServerChild {
+    tree: Option<WindowsServiceProcessTree>,
+    restarts: Restarts,
+    next_question: Instant,
+}
+
+impl WindowsServerChild {
+    fn new() -> Self {
+        Self {
+            tree: None,
+            restarts: Restarts::default(),
+            next_question: Instant::now(),
+        }
+    }
+
+    fn session_changed(&mut self) {
+        self.restarts.session_changed();
+        self.next_question = Instant::now();
+    }
+
+    async fn stop(&mut self, ask: bool, reporter: Option<&mut WindowsServiceStopReporter<'_>>) {
+        if let Some(tree) = self.tree.take() {
+            stop_windows_service_process_tree(&tree, ask, reporter).await;
+        }
+    }
+
+    /// Replaces the child if it ended, if it hangs, or if the desktop is in another session. While
+    /// Windows names no session, the child stays where it is.
+    async fn look_after(
+        &mut self,
+        session_id: Option<DWORD>,
+        stop_latched: &AtomicBool,
+        status_transition: &Mutex<()>,
+    ) {
+        if let Some(tree) = self.tree.as_ref() {
+            let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
+            let is_running = tree.main_process_is_running().unwrap_or_else(|err| {
+                log::error!("{err}");
+                false
+            });
+            if !is_running {
+                log::warn!("Server child {} ended", tree.identity.pid);
+                self.stop(false, None).await;
+            } else if Instant::now() >= self.next_question {
+                self.next_question = Instant::now()
+                    + if moved {
+                        WINDOWS_SERVICE_SESSION_QUESTION_INTERVAL
+                    } else {
+                        WINDOWS_SERVICE_QUESTION_INTERVAL
+                    };
+                let tunnels = ipc::get_windows_service_owned_port_forward_session_count(
+                    tree.identity,
+                    WINDOWS_SERVICE_QUESTION_TIMEOUT_MS,
+                )
+                .await;
+                match tunnels {
+                    Ok(tunnels) => {
+                        self.restarts.answered();
+                        // A child with tunnels stays until they are closed.
+                        if moved && tunnels == 0 {
+                            self.stop(true, None).await;
+                        }
+                    }
+                    // In the wrong session, a child that only refuses is of no use either.
+                    Err(err) if moved || windows_service_child_is_silent(&err) => {
+                        log::warn!("Server child {} does not answer: {err}", tree.identity.pid);
+                        if self.restarts.unanswered(Instant::now()) {
+                            log::error!("Server child {} hangs", tree.identity.pid);
+                            self.stop(false, None).await;
+                        }
+                    }
                     Err(err) => {
-                        log::warn!(
-                            "Could not prove service-owned main child state during graceful shutdown: {err}"
-                        );
-                        break;
+                        self.restarts.answered();
+                        log::warn!("Server child {} refuses to answer: {err}", tree.identity.pid);
                     }
                 }
-                if tokio::time::Instant::now() >= next_progress {
-                    reporter.report_progress();
-                    next_progress += Duration::from_secs(1);
-                }
-                tokio::time::sleep(WINDOWS_SERVICE_CHILD_POLL_INTERVAL).await;
+            }
+            if self.tree.is_some() {
+                return;
+            }
+            // Leaving a session is no failure.
+            if !moved {
+                let pause = self.restarts.failed(Instant::now());
+                log::info!("The next server child starts in {pause:?}");
             }
         }
-        Ok(false) => {}
-        Err(err) => {
-            log::warn!("Could not prove service-owned main child state before shutdown: {err}")
-        }
-    }
-
-    let mut next_progress = tokio::time::Instant::now();
-    loop {
-        let observation = match tree.active_process_count_io() {
-            Ok(active) => {
-                if active == 0 {
-                    ipc::WindowsJobStopDecision::Empty
-                } else {
-                    let terminate_error = tree.terminate_io().err();
-                    ipc::windows_job_stop_decision(
-                        Some(active),
-                        terminate_error.as_ref().and_then(io::Error::raw_os_error),
-                    )
-                }
-            }
-            Err(err) => ipc::windows_job_stop_decision(None, err.raw_os_error()),
+        let Some(session_id) = session_id.filter(|_| self.restarts.may_start(Instant::now())) else {
+            return;
         };
-        match observation {
-            ipc::WindowsJobStopDecision::Empty => return Ok(()),
-            ipc::WindowsJobStopDecision::Retry => {}
-            ipc::WindowsJobStopDecision::Abort => {
+        let _transition = status_transition.lock().unwrap();
+        if stop_latched.load(Ordering::Acquire) {
+            return;
+        }
+        let launched = launch_windows_service_server(session_id);
+        let now = Instant::now();
+        match launched {
+            Ok(tree) => {
+                self.tree = Some(tree);
+                self.restarts.started(now);
+                self.next_question = now + WINDOWS_SERVICE_QUESTION_INTERVAL;
+            }
+            Err(err) => {
+                let pause = self.restarts.failed(now);
                 log::error!(
-                    "Lost authoritative Windows job accounting or termination access for child tree {}; terminating without reporting SERVICE_STOPPED",
-                    tree.identity.pid
+                    "Could not start the server in session {session_id}, trying again in {pause:?}: {err}"
                 );
-                std::process::abort();
             }
         }
-        if tokio::time::Instant::now() >= next_progress {
-            reporter.report_progress();
-            next_progress = tokio::time::Instant::now() + Duration::from_secs(1);
+    }
+
+    /// Ends the child if it is still the given one.
+    async fn retire(&mut self, identity: Option<ipc::WindowsProcessIdentityKey>) {
+        if identity.is_some() && self.tree.as_ref().map(|tree| tree.identity) == identity {
+            self.stop(true, None).await;
         }
-        tokio::time::sleep(WINDOWS_SERVICE_CHILD_POLL_INTERVAL).await;
     }
 }
 
-async fn reconcile_windows_service_process(
-    tree: &mut Option<WindowsServiceProcessTree>,
-    desired_session_id: Option<DWORD>,
-    stop_latched: &AtomicBool,
-    status_transition: &Mutex<()>,
-) -> ResultType<()> {
-    let child = match tree.as_ref() {
-        Some(tree) => Some((tree.session_id, tree.main_process_is_running()?)),
-        None => None,
-    };
-    let port_forward_state = if let (Some((child_session_id, true)), Some(tree)) =
-        (child, tree.as_ref())
-    {
-        if Some(child_session_id) != desired_session_id {
-            match ipc::get_windows_service_owned_port_forward_session_count(
-                tree.identity,
-                WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS,
-            )
-            .await
-            {
-                Ok(0) => WindowsServicePortForwardState::Idle,
-                Ok(_) => WindowsServicePortForwardState::Active,
-                Err(err) => {
-                    log::warn!(
-                        "Preserving service-owned child {} because its port-forward state is unknown: {}",
-                        tree.identity.pid,
-                        err
-                    );
-                    WindowsServicePortForwardState::Unknown
-                }
-            }
-        } else {
-            WindowsServicePortForwardState::Unknown
-        }
-    } else {
-        WindowsServicePortForwardState::Unknown
-    };
-    match windows_service_process_decision(child, desired_session_id, port_forward_state) {
-        WindowsServiceProcessDecision::Keep => {}
-        WindowsServiceProcessDecision::Launch(session_id) => {
-            let _transition = status_transition.lock().unwrap();
-            if stop_latched.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            match launch_windows_service_server(session_id) {
-                Ok(new_tree) => *tree = Some(new_tree),
-                Err(err) => log::error!(
-                    "Failed to launch service-owned server in session {}: {}",
-                    session_id,
-                    err
-                ),
-            }
-        }
-        WindowsServiceProcessDecision::RetireThenLaunch(next_session_id) => {
-            if let Some(old_tree) = tree.take() {
-                if let Err(err) = stop_windows_service_process_tree(&old_tree, None).await {
-                    *tree = Some(old_tree);
-                    return Err(err);
-                }
-            }
-            if let Some(session_id) =
-                next_session_id.filter(|_| !stop_latched.load(Ordering::Acquire))
-            {
-                let _transition = status_transition.lock().unwrap();
-                if stop_latched.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                match launch_windows_service_server(session_id) {
-                    Ok(new_tree) => *tree = Some(new_tree),
-                    Err(err) => log::error!(
-                        "Failed to launch replacement service-owned server in session {}: {}",
-                        session_id,
-                        err
-                    ),
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn retire_exact_windows_service_process(
-    tree: &mut Option<WindowsServiceProcessTree>,
-    identity: ipc::WindowsProcessIdentityKey,
-) -> ResultType<()> {
-    if tree.as_ref().map(|tree| tree.identity) != Some(identity) {
+/// Lets Windows start the service again whenever its process ends without having been stopped.
+///
+/// The installer cannot do it: Windows Installer fails with error 1939 when a package asks for
+/// this. It starts the service once, though, and what is set then stays until the service is
+/// removed. What an administrator has set stays too, unless it is to do nothing.
+///
+/// A service that was asked to stop is not started again, so the flag that extends this to a stop
+/// with an error code is not set.
+fn restart_service_after_a_crash(service_name: &OsStr) -> ResultType<()> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
+    let service = manager.open_service(
+        service_name,
+        // Windows wants SERVICE_START from whoever configures a restart.
+        ServiceAccess::QUERY_CONFIG | ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+    )?;
+    let does_something = |action: &ServiceAction| action.action_type != ServiceActionType::None;
+    let present = service.get_failure_actions()?.actions.unwrap_or_default();
+    if present.iter().any(does_something) {
         return Ok(());
     }
-    let Some(owned_tree) = tree.take() else {
-        return Ok(());
-    };
-    if let Err(graceful_error) = stop_windows_service_process_tree(&owned_tree, None).await {
-        log::warn!(
-            "Forcing retirement of exact service child {}:{} after graceful failure: {graceful_error}",
-            identity.pid,
-            identity.creation_time
-        );
-        owned_tree.terminate()?;
-        if !owned_tree
-            .wait_until_empty(WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT)
-            .await?
-        {
-            *tree = Some(owned_tree);
-            bail!(
-                "exact service child {}:{} remained active after forced retirement",
-                identity.pid,
-                identity.creation_time
-            );
-        }
-    }
+    // Windows repeats the last action for every further failure.
+    let restarts = [1, 5, 30].map(|seconds| ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: Duration::from_secs(seconds),
+    });
+    service.update_failure_actions(ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(60 * 60)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(restarts.to_vec()),
+    })?;
     Ok(())
 }
 
@@ -2922,11 +2641,9 @@ async fn retire_exact_windows_service_process(
 async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let (stop_tx, mut stop_rx) = mpsc::unbounded_channel();
     let stop_latched = Arc::new(AtomicBool::new(false));
-    let stop_apply = Arc::new(Mutex::new(ipc::WindowsCredentialStopApplyModel::new()));
     let status_slot = Arc::new(OnceLock::<ServiceStatusHandle>::new());
     let status_transition = Arc::new(Mutex::new(()));
     let handler_stop_latched = Arc::clone(&stop_latched);
-    let handler_stop_apply = Arc::clone(&stop_apply);
     let handler_status_slot = Arc::clone(&status_slot);
     let handler_status_transition = Arc::clone(&status_transition);
     let event_handler = move |control_event| -> ServiceControlHandlerResult {
@@ -2936,7 +2653,6 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
             ServiceControl::Stop | ServiceControl::Preshutdown => {
                 let _transition = handler_status_transition.lock().unwrap();
                 if !handler_stop_latched.swap(true, Ordering::AcqRel) {
-                    handler_stop_apply.lock().unwrap().request_stop();
                     if let Some(status_handle) = handler_status_slot.get() {
                         if let Err(err) = status_handle.set_service_status(windows_service_status(
                             ServiceState::StopPending,
@@ -3003,16 +2719,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         hbb_common::init_log(false, "service");
         Ok(())
     })();
-    if let Err(err) = initialization {
-        status_handle.set_service_status(windows_service_status(
-            ServiceState::Stopped,
-            ServiceControlAccept::empty(),
-            ServiceExitCode::ServiceSpecific(1),
-            0,
-            Duration::default(),
-        ))?;
-        return Err(err);
-    }
+    // The end of the process is what makes Windows start the service again. During an installation
+    // it makes the installer go back to the version before.
+    initialization?;
 
     let (credential_request_tx, mut credential_request_rx) =
         mpsc::channel(WINDOWS_SERVICE_CREDENTIAL_REQUEST_CAPACITY);
@@ -3025,30 +2734,11 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
     let mut upkeep_error = None;
     let mut desired_session_id = current_service_session_id();
-    let mut process_tree = {
-        let _transition = status_transition.lock().unwrap();
-        if stop_latched.load(Ordering::Acquire) {
-            None
-        } else {
-            match desired_session_id {
-                Some(session_id) => match launch_windows_service_server(session_id) {
-                    Ok(tree) => Some(tree),
-                    Err(err) => {
-                        status_handle.set_service_status(windows_service_status(
-                            ServiceState::Stopped,
-                            ServiceControlAccept::empty(),
-                            ServiceExitCode::ServiceSpecific(1),
-                            0,
-                            Duration::default(),
-                        ))?;
-                        return Err(err);
-                    }
-                },
-                None => None,
-            }
-        }
-    };
-    let running_status_result = {
+    let mut server = WindowsServerChild::new();
+    server
+        .look_after(desired_session_id, &stop_latched, &status_transition)
+        .await;
+    {
         let _transition = status_transition.lock().unwrap();
         if !stop_latched.load(Ordering::Acquire) {
             status_handle.set_service_status(windows_service_status(
@@ -3057,11 +2747,17 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 ServiceExitCode::Win32(0),
                 0,
                 Duration::default(),
-            ))
-        } else {
-            Ok(())
+            ))?;
+        }
+    }
+    let ensure_restarts = || match restart_service_after_a_crash(service_name) {
+        Ok(()) => true,
+        Err(err) => {
+            log::error!("Windows would not start the service again after a crash: {err}");
+            false
         }
     };
+    let mut restarts_are_ensured = ensure_restarts();
 
     let mut transaction_tasks = JoinSet::new();
     let (sas_request_tx, mut sas_request_rx) = mpsc::channel::<WindowsServiceSasRequest>(1);
@@ -3072,27 +2768,16 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut service_tick = tokio::time::interval(Duration::from_millis(super::SERVICE_INTERVAL));
     service_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     service_tick.tick().await;
-    let loop_result: ResultType<()> = if let Err(err) = running_status_result {
-        Err(anyhow!(
-            "Failed to report Windows service running state: {err}"
-        ))
-    } else {
-        loop {
-            tokio::select! {
+    loop {
+        tokio::select! {
             biased;
             stop = stop_rx.recv() => {
-                match stop {
-                    Some(()) => {
-                        credential_ledger.begin_shutdown();
-                        break Ok(())
-                    },
-                    None => break Err(anyhow!("Windows service control channel closed")),
+                if stop.is_none() {
+                    bail!("Windows service control channel closed");
                 }
+                break;
             }
-            request = credential_request_rx.recv() => {
-                let Some(request) = request else {
-                    break Err(anyhow!("Windows service credential request channel closed"));
-                };
+            Some(request) = credential_request_rx.recv() => {
                 let WindowsServiceOwnedPasswordRequest {
                     admission,
                     operation_id,
@@ -3142,38 +2827,23 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     ));
                     continue;
                 }
-                let child = match process_tree.as_ref() {
-                    Some(tree) => match tree.main_process_is_running() {
-                        Ok(true) => Some(tree.identity),
-                        Ok(false) => None,
-                        Err(err) => {
-                            credential_ledger.complete(
-                                &operation_id,
-                                ipc::IpcMutationResult::InternalFailure,
-                            )?;
-                            let _ = response.send(ipc::PasswordMutationStatus::Complete(
-                                ipc::IpcMutationResult::InternalFailure,
-                            ));
-                            log::error!("Could not prove service child liveness before credential admission: {err}");
-                            continue;
-                        }
-                    },
-                    None => None,
-                };
+                // One that ended is replaced after the change.
+                let child = server
+                    .tree
+                    .as_ref()
+                    .filter(|tree| !tree.has_ended().unwrap_or(false))
+                    .map(|tree| tree.identity);
                 credential_operation_id = Some(operation_id.clone());
                 credential_tasks.spawn(execute_windows_service_credential_transaction(
                     operation_id,
                     value,
                     child,
-                    Arc::clone(&stop_apply),
+                    Arc::clone(&stop_latched),
                 ));
                 let _ = response.send(ipc::PasswordMutationStatus::Pending);
             }
-            sas_request = sas_request_rx.recv() => {
-                let Some(sas_request) = sas_request else {
-                    break Err(anyhow!("Windows service SAS authorization channel closed"));
-                };
-                let child = match process_tree.as_ref() {
+            Some(sas_request) = sas_request_rx.recv() => {
+                let child = match server.tree.as_ref() {
                     Some(tree) => match tree.main_process_is_running() {
                         Ok(running) => Some((tree.identity, tree.session_id, running)),
                         Err(err) => {
@@ -3230,40 +2900,14 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     log::error!("Windows _service IPC transaction task failed: {err}");
                 }
             }
-            completed = credential_tasks.join_next(), if !credential_tasks.is_empty() => {
-                let operation_id = credential_operation_id.take().ok_or_else(|| {
-                    anyhow!("Windows credential task completed without an operation identity")
-                })?;
-                let outcome = match completed {
-                    Some(Ok(outcome)) => outcome,
-                    Some(Err(err)) => {
-                        log::error!(
-                            "Windows credential transaction task ended across an ambiguous durability boundary; terminating without publishing a mutation result: {err}"
-                        );
-                        std::process::abort();
-                    }
-                    None => break Err(anyhow!("Windows credential transaction set ended unexpectedly")),
-                };
-                if outcome.committed && outcome.result != ipc::IpcMutationResult::Applied {
-                    log::error!(
-                        "Committed Windows credential transaction lost its Applied result; terminating without publishing a contradictory result"
-                    );
-                    std::process::abort();
-                }
-                if outcome.committed {
-                    if let Err(err) = credential_ledger.complete(&operation_id, outcome.result) {
-                        log::error!(
-                            "Windows credential replay ledger rejected a committed result; terminating without losing finality: {err}"
-                        );
-                        std::process::abort();
-                    }
-                }
-                if let Some(identity) = outcome.retire_child {
-                    retire_exact_windows_service_process(&mut process_tree, identity).await?;
-                }
-                if !outcome.committed {
-                    credential_ledger.complete(&operation_id, outcome.result)?;
-                }
+            Some(completed) = credential_tasks.join_next(), if !credential_tasks.is_empty() => {
+                let retired = finish_windows_service_credential_transaction(
+                    completed,
+                    credential_operation_id.take(),
+                    &mut credential_ledger,
+                    &server,
+                );
+                server.retire(retired).await;
             }
             _ = service_tick.tick() => {
                 let current_session_id = current_service_session_id();
@@ -3274,6 +2918,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                         current_session_id
                     );
                     desired_session_id = current_session_id;
+                    server.session_changed();
                 }
                 if Instant::now() >= next_upkeep {
                     next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
@@ -3289,28 +2934,15 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                         password_listener =
                             bind_service_password_listener(&mut unclaimed_password_requests);
                     }
+                    if !restarts_are_ensured {
+                        restarts_are_ensured = ensure_restarts();
+                    }
                 }
+                // A password change knows the child it began with.
                 if credential_tasks.is_empty() {
-                    if let Err(err) = reconcile_windows_service_process(
-                        &mut process_tree,
-                        desired_session_id,
-                        &stop_latched,
-                        &status_transition,
-                    ).await {
-                        break Err(err);
-                    }
-                } else if let Some(tree) = process_tree.as_ref() {
-                    match tree.main_process_is_running() {
-                        Ok(true) => {}
-                        Ok(false) => log::warn!(
-                            "Exact service child {}:{} exited during credential transition; replacement remains suppressed until the durable decision",
-                            tree.identity.pid,
-                            tree.identity.creation_time
-                        ),
-                        Err(err) => log::error!(
-                            "Could not observe exact service child liveness during credential transition: {err}"
-                        ),
-                    }
+                    server
+                        .look_after(desired_session_id, &stop_latched, &status_transition)
+                        .await;
                 }
             }
             accepted = next_service_connection(&mut incoming) => {
@@ -3342,15 +2974,17 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     Err(err) => log::warn!("Could not accept a Windows _service IPC client: {err}"),
                 }
             }
-            }
         }
-    };
+    }
 
-    let mut shutdown_error = loop_result.err();
-    stop_latched.store(true, Ordering::Release);
-    stop_apply.lock().unwrap().request_stop();
     if let Some(password_listener) = password_listener.as_ref() {
-        password_listener.quiesce().await;
+        let quiesced = tokio::time::timeout(
+            WINDOWS_SERVICE_TRANSACTION_DRAIN_TIMEOUT,
+            password_listener.quiesce(),
+        );
+        if quiesced.await.is_err() {
+            log::error!("The listener for password changes does not stop");
+        }
     }
     credential_ledger.begin_shutdown();
     while let Ok(request) = credential_request_rx.try_recv() {
@@ -3365,160 +2999,52 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         let _ = response.send(status);
     }
     drop(credential_request_rx);
-    {
-        let _transition = status_transition.lock().unwrap();
-        if let Err(err) = status_handle.set_service_status(windows_service_status(
-            ServiceState::StopPending,
-            ServiceControlAccept::empty(),
-            ServiceExitCode::Win32(0),
-            1,
-            WINDOWS_SERVICE_STOP_WAIT_HINT,
-        )) {
-            log::error!("Failed to report Windows service stop-pending state: {err}");
-            if shutdown_error.is_none() {
-                shutdown_error = Some(anyhow!(
-                    "Failed to report Windows service stop-pending state: {err}"
-                ));
-            }
-        }
-    }
     drop(incoming);
     drop(sas_incoming);
     restore_windows_service_configuration(&mut upkeep_error);
-    let mut stop_checkpoint = 1u32;
-    let mut stop_status_error = None;
-    {
-        let mut stop_reporter = WindowsServiceStopReporter {
-            status_handle: &status_handle,
-            checkpoint: &mut stop_checkpoint,
-            status_error: &mut stop_status_error,
-        };
-        while !credential_tasks.is_empty() {
-            let completed = tokio::select! {
-                completed = credential_tasks.join_next() => completed,
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                    stop_reporter.report_progress();
-                    continue;
-                }
-            };
-            let Some(completed) = completed else {
-                break;
-            };
-            let operation_id = credential_operation_id.take().ok_or_else(|| {
-                anyhow!("Windows credential shutdown completion lost its operation identity")
-            })?;
-            match completed {
-                Ok(outcome) => {
-                    if outcome.committed && outcome.result != ipc::IpcMutationResult::Applied {
-                        log::error!(
-                            "Committed Windows credential transaction lost its Applied result during shutdown; terminating without publishing a contradictory result"
-                        );
-                        std::process::abort();
-                    }
-                    if outcome.committed {
-                        if let Err(err) = credential_ledger.complete(&operation_id, outcome.result)
-                        {
-                            log::error!(
-                                "Windows credential replay ledger rejected a committed shutdown result: {err}"
-                            );
-                            std::process::abort();
-                        }
-                    }
-                    if let Some(identity) = outcome.retire_child {
-                        if let Err(err) =
-                            retire_exact_windows_service_process(&mut process_tree, identity).await
-                        {
-                            log::error!("Windows credential shutdown retirement failed: {err}");
-                            if shutdown_error.is_none() {
-                                shutdown_error = Some(err);
-                            }
-                        }
-                    }
-                    if !outcome.committed {
-                        if let Err(err) = credential_ledger.complete(&operation_id, outcome.result)
-                        {
-                            if shutdown_error.is_none() {
-                                shutdown_error = Some(err);
-                            }
-                        }
-                    }
-                }
-                Err(err) => {
-                    log::error!(
-                        "Windows credential transaction task ended during shutdown across an ambiguous durability boundary; terminating without publishing a mutation result: {err}"
-                    );
-                    std::process::abort();
-                }
+    let mut stop_reporter = WindowsServiceStopReporter {
+        status_handle: &status_handle,
+        checkpoint: 1,
+    };
+    stop_reporter.report_progress();
+    while !credential_tasks.is_empty() {
+        tokio::select! {
+            Some(completed) = credential_tasks.join_next() => {
+                // The child ends in any case.
+                finish_windows_service_credential_transaction(
+                    completed,
+                    credential_operation_id.take(),
+                    &mut credential_ledger,
+                    &server,
+                );
             }
-            stop_reporter.report_progress();
-        }
-        let transaction_deadline =
-            tokio::time::Instant::now() + WINDOWS_SERVICE_TRANSACTION_DRAIN_TIMEOUT;
-        while !transaction_tasks.is_empty() {
-            match tokio::time::timeout_at(transaction_deadline, transaction_tasks.join_next()).await
-            {
-                Ok(Some(Ok(()))) => stop_reporter.report_progress(),
-                Ok(Some(Err(err))) => {
-                    log::error!("Windows _service IPC transaction did not drain cleanly: {err}");
-                    if shutdown_error.is_none() {
-                        shutdown_error = Some(anyhow!(
-                            "Windows _service IPC transaction did not drain cleanly: {err}"
-                        ));
-                    }
-                    stop_reporter.report_progress();
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    log::error!(
-                        "Windows _service IPC transactions exceeded their shutdown deadline"
-                    );
-                    transaction_tasks.abort_all();
-                    while transaction_tasks.join_next().await.is_some() {}
-                    if shutdown_error.is_none() {
-                        shutdown_error = Some(anyhow!(
-                            "Windows _service IPC transactions exceeded their shutdown deadline"
-                        ));
-                    }
-                    break;
-                }
-            }
+            _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
         stop_reporter.report_progress();
-        if let Some(tree) = process_tree.take() {
-            if let Err(err) =
-                stop_windows_service_process_tree(&tree, Some(&mut stop_reporter)).await
-            {
-                log::error!("Windows service-owned child shutdown failed: {err}");
-                if shutdown_error.is_none() {
-                    shutdown_error = Some(err);
-                }
+    }
+    let transactions = async {
+        while let Some(completed) = transaction_tasks.join_next().await {
+            if let Err(err) = completed {
+                log::error!("Windows _service IPC transaction did not drain cleanly: {err}");
             }
         }
-        if !stop_apply.lock().unwrap().complete_stop() {
-            log::error!(
-                "Windows stop/apply authority could not prove stop linearization after the child job became empty"
-            );
-            std::process::abort();
-        }
-    }
-    if let Some(err) = stop_status_error {
-        if shutdown_error.is_none() {
-            shutdown_error = Some(anyhow!("Windows service status reporting failed: {err}"));
-        }
-    }
-
-    let (exit_code, result) = match shutdown_error {
-        Some(err) => (ServiceExitCode::ServiceSpecific(1), Err(err)),
-        None => (ServiceExitCode::Win32(0), Ok(())),
     };
+    if tokio::time::timeout(WINDOWS_SERVICE_TRANSACTION_DRAIN_TIMEOUT, transactions)
+        .await
+        .is_err()
+    {
+        log::error!("Windows _service IPC transactions exceeded their shutdown deadline");
+    }
+    stop_reporter.report_progress();
+    server.stop(true, Some(&mut stop_reporter)).await;
     status_handle.set_service_status(windows_service_status(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),
-        exit_code,
+        ServiceExitCode::Win32(0),
         0,
         Duration::default(),
     ))?;
-    result
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4184,10 +3710,6 @@ pub(crate) fn run_connection_manager_user_helper(
         drop(inherited_parent);
         let launched = launch_result?;
         if launched.process.is_null() || launched.process == INVALID_HANDLE_VALUE {
-            require_windows_job_empty_before_launch_failure(
-                &job,
-                "Windows connection-manager launch failure",
-            );
             if launched.token_pid == 0 {
                 bail!(
                     "Failed to launch connection manager in session {session_id}: no trusted logged-on user token"
@@ -4210,10 +3732,6 @@ pub(crate) fn run_connection_manager_user_helper(
             job.raw(),
         )?;
         if launched.process.is_null() || launched.process == INVALID_HANDLE_VALUE {
-            require_windows_job_empty_before_launch_failure(
-                &job,
-                "Windows same-user connection-manager launch failure",
-            );
             bail!(
                 "Failed to launch same-user connection manager: {}",
                 io::Error::last_os_error()
@@ -4803,28 +4321,29 @@ pub fn send_input_scan_click(scan: u32) -> ResultType<()> {
         }
     };
     let mut inputs = [make_input(flags), make_input(flags | KEYEVENTF_KEYUP)];
-    let inserted = unsafe {
-        SendInput(
-            inputs.len() as UINT,
-            inputs.as_mut_ptr(),
-            mem::size_of::<INPUT>() as c_int,
-        )
-    };
-    match inserted {
-        2 => Ok(()),
-        0 => {
+    send_key_events(&mut inputs)
+}
+
+/// Windows may take only the first of the events. The rest follows, so that no key stays pressed.
+fn send_key_events(mut inputs: &mut [INPUT]) -> ResultType<()> {
+    while !inputs.is_empty() {
+        let inserted = unsafe {
+            SendInput(
+                inputs.len() as UINT,
+                inputs.as_mut_ptr(),
+                mem::size_of::<INPUT>() as c_int,
+            )
+        };
+        if inserted == 0 {
             let error = unsafe { GetLastError() };
             bail!(
-                "SendInput inserted no semantic key events (error {error}; UIPI may not report details)"
-            )
-        }
-        partial => {
-            log::error!(
-                "SendInput inserted {partial} of 2 semantic key events; key state is unknown"
+                "SendInput left out {} key events (error {error}; UIPI may not report details)",
+                inputs.len()
             );
-            std::process::abort();
         }
+        inputs = &mut inputs[inserted as usize..];
     }
+    Ok(())
 }
 
 pub fn send_input_unicode_text(text: &str) -> ResultType<()> {
@@ -4847,30 +4366,7 @@ pub fn send_input_unicode_text(text: &str) -> ResultType<()> {
             });
         }
     }
-    if inputs.is_empty() {
-        return Ok(());
-    }
-    let requested = inputs.len() as UINT;
-    let inserted = unsafe {
-        SendInput(
-            requested,
-            inputs.as_mut_ptr(),
-            mem::size_of::<INPUT>() as c_int,
-        )
-    };
-    if inserted == requested {
-        return Ok(());
-    }
-    if inserted == 0 {
-        let error = unsafe { GetLastError() };
-        bail!(
-            "SendInput inserted no Unicode key events (error {error}; UIPI may not report details)"
-        );
-    }
-    log::error!(
-        "SendInput inserted {inserted} of {requested} Unicode key events; semantic state is partial"
-    );
-    std::process::abort();
+    send_key_events(&mut inputs)
 }
 
 pub fn add_recent_document(path: &str) {

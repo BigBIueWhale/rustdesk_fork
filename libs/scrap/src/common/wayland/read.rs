@@ -1,8 +1,7 @@
 //! From the buffers on display to one picture.
 
-use super::gpu::Gpu;
 use hbb_common::libc;
-use rustdesk_screen::{Picture, Plane};
+use rustdesk_screen::{convert::Converter, Picture, Plane};
 use std::{
     io,
     os::fd::{AsRawFd as _, OwnedFd},
@@ -95,7 +94,7 @@ impl Drop for Mapped<'_> {
     }
 }
 
-pub(super) fn unsupported(what: &str) -> io::Error {
+fn unsupported(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, what)
 }
 
@@ -205,45 +204,34 @@ fn virtio_uses_host_card(card: u32) -> bool {
 }
 
 pub struct Reader {
-    card: u32,
     plain: bool,
-    gpu: Option<io::Result<Gpu>>,
+    converter: Converter,
+}
+
+/// The program lies beside this one.
+fn converter_program() -> std::path::PathBuf {
+    let own = std::env::current_exe().unwrap_or_default();
+    own.with_file_name("rustdesk-screen")
 }
 
 impl Reader {
     /// `display` is a number of `rustdesk-screen`.
     pub fn new(display: u32, driver: &str) -> Self {
         let card = display >> 24;
-        Self {
-            card,
-            plain: has_plain_buffers(card, driver),
-            gpu: None,
-        }
+        Self { plain: has_plain_buffers(card, driver), converter: Converter::new(converter_program(), card) }
     }
 
     /// Blue, green, red, and an unused byte for each pixel. The graphics card does it best: for the
     /// processor, its memory is slow or in another order.
-    pub fn picture(
-        &mut self,
-        picture: &Picture,
-        buffers: &[OwnedFd],
-        target: &mut [u8],
-    ) -> io::Result<()> {
+    pub fn picture(&mut self, picture: &Picture, buffers: &[OwnedFd], target: &mut [u8]) -> io::Result<()> {
         if self.plain && plain_picture(picture, buffers, target).is_ok() {
             return Ok(());
         }
-        let card = self.card;
-        let err = match self.gpu.get_or_insert_with(|| Gpu::open(card)) {
-            Ok(gpu) => match gpu.picture(picture, buffers, target) {
-                Ok(()) => return Ok(()),
-                Err(err) => err,
-            },
-            Err(err) => io::Error::new(err.kind(), err.to_string()),
+        let Err(err) = self.converter.convert(picture, buffers, target) else {
+            return Ok(());
         };
         let planes = &picture.planes[..picture.count as usize];
-        if planes
-            .iter()
-            .all(|plane| plane.has_modifier != 0 && plane.modifier == LINEAR)
+        if planes.iter().all(|plane| plane.has_modifier != 0 && plane.modifier == LINEAR)
             && plain_picture(picture, buffers, target).is_ok()
         {
             return Ok(());

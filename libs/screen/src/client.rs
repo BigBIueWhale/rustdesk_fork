@@ -2,12 +2,13 @@
 
 pub use crate::layout::Area;
 use crate::{
-    ask, layout::pointer_position, Answer, Displays, Done, Message, Picture, Request,
-    MAX_DESCRIPTORS, MAX_DISPLAYS, MAX_PARTS, MAX_PLANES, NOT_SHOWN, OK, REFUSED,
+    ask, layout::pointer_position, wire, Answer, Displays, Done, Picture, Request, MAX_DISPLAYS,
+    NOT_SHOWN, OK, REFUSED,
 };
 use std::{
-    io,
-    os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
+    fs::File,
+    io::{self, Write as _},
+    os::fd::{AsFd as _, OwnedFd},
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -26,6 +27,14 @@ struct Typing {
     controls: usize,
     /// The keys that are down, by their code.
     down: [u64; 4],
+    /// The service learns here whether somebody controls this desktop: 1 or 0.
+    watched: File,
+}
+
+impl Typing {
+    fn tell(&mut self, watched: bool) -> io::Result<()> {
+        self.watched.write_all(&[watched.into()])
+    }
 }
 
 static PICTURES: Mutex<Option<Link>> = Mutex::new(None);
@@ -37,13 +46,14 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The service has handed these sockets over. At their other ends are the two processes of
-/// `rustdesk-screen`.
-pub fn connect(picture: OwnedFd, input: OwnedFd) -> io::Result<()> {
+/// The service has handed these over. At the other ends of the first two are the two processes of
+/// `rustdesk-screen`, at that of the last one is the service.
+pub fn connect([picture, input, watched]: [OwnedFd; 3]) -> io::Result<()> {
     let typing = Typing {
         link: Link::new(input)?,
         controls: 0,
         down: [0; 4],
+        watched: watched.into(),
     };
     *locked(&TYPING) = Some(typing);
     *locked(&PICTURES) = Some(Link::new(picture)?);
@@ -57,96 +67,21 @@ pub fn is_connected() -> bool {
 
 impl Link {
     fn new(socket: OwnedFd) -> io::Result<Self> {
-        let limit = libc::timeval {
-            tv_sec: LIMIT.as_secs() as _,
-            tv_usec: 0,
-        };
-        for option in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-            let size = std::mem::size_of_val(&limit) as libc::socklen_t;
-            let address = (&limit as *const libc::timeval).cast();
-            if unsafe {
-                libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, address, size)
-            } != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        wire::limit(socket.as_fd(), LIMIT)?;
         Ok(Self { socket, serial: 0 })
     }
 
     fn exchange<T: Answer>(&mut self, mut request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
         self.serial = self.serial.wrapping_add(1);
         request.serial = self.serial;
-        let bytes = request.bytes();
-        let sent = unsafe {
-            libc::send(
-                self.socket.as_raw_fd(),
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                libc::MSG_NOSIGNAL,
-            )
-        };
-        if sent < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        wire::send(self.socket.as_fd(), &request, &[], 0)?;
         loop {
-            let (answer, descriptors) = self.receive::<T>()?;
-            // One that came too late for an earlier request.
-            if answer.serial() == request.serial {
-                return Ok((answer, descriptors));
-            }
-        }
-    }
-
-    fn receive<T: Answer>(&mut self) -> io::Result<(T, Vec<OwnedFd>)> {
-        let mut answer = T::default();
-        let bytes = answer.bytes_mut();
-        let mut part = libc::iovec {
-            iov_base: bytes.as_mut_ptr().cast(),
-            iov_len: bytes.len(),
-        };
-        // Aligned for `cmsghdr`, with room for its head.
-        let mut control = [0u64; (MAX_DESCRIPTORS * 4 + 32) / 8];
-        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-        (message.msg_iov, message.msg_iovlen) = (&mut part, 1);
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = std::mem::size_of_val(&control) as _;
-        let length = unsafe {
-            libc::recvmsg(
-                self.socket.as_raw_fd(),
-                &mut message,
-                libc::MSG_CMSG_CLOEXEC,
-            )
-        };
-        let result = if length < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(length as usize)
-        };
-        let mut descriptors = Vec::new();
-        // SAFETY: the kernel has written the heads, and the macros stay inside of `control`.
-        unsafe {
-            let mut head = if result.is_ok() {
-                libc::CMSG_FIRSTHDR(&message)
-            } else {
-                std::ptr::null_mut()
-            };
-            while let Some(cmsg) = head.as_ref() {
-                if (cmsg.cmsg_level, cmsg.cmsg_type) == (libc::SOL_SOCKET, libc::SCM_RIGHTS) {
-                    let data = libc::CMSG_DATA(cmsg).cast::<libc::c_int>();
-                    let bytes = cmsg.cmsg_len as usize - libc::CMSG_LEN(0) as usize;
-                    for index in 0..bytes / std::mem::size_of::<libc::c_int>() {
-                        descriptors.push(OwnedFd::from_raw_fd(data.add(index).read_unaligned()));
-                    }
+            // Another size or serial: an answer that came too late for an earlier request.
+            if let (Some(answer), descriptors) = wire::receive::<T>(self.socket.as_fd())? {
+                if answer.serial() == request.serial {
+                    return Ok((answer, descriptors));
                 }
-                head = libc::CMSG_NXTHDR(&message, head);
             }
-        }
-        match result? {
-            0 => Err(io::ErrorKind::UnexpectedEof.into()),
-            length if length == std::mem::size_of::<T>() => Ok((answer, descriptors)),
-            // The rest of a longer answer to an earlier request is gone with this call.
-            _ => Ok((T::default(), Vec::new())),
         }
     }
 }
@@ -171,18 +106,23 @@ impl Typing {
             self.down = [0; 4];
             answer = self.link.exchange(request)?.0;
         }
+        if answer.status == NOT_SHOWN {
+            // A text console or another session is on the screen. Nothing of ours is down there, and
+            // the session goes on: the desktop comes back.
+            self.down = [0; 4];
+            return Ok(0);
+        }
         check(answer.status)?;
         Ok(answer.lamps)
     }
 }
 
 fn check(status: i32) -> io::Result<()> {
-    Err(match status {
-        NOT_SHOWN => io::Error::new(io::ErrorKind::Other, "another session is on the screen"),
-        REFUSED => io::ErrorKind::InvalidInput.into(),
-        status if status > 0 => io::Error::from_raw_os_error(status),
-        _ => return Ok(()),
-    })
+    match status {
+        REFUSED => Err(io::ErrorKind::InvalidInput.into()),
+        status if status > 0 => Err(io::Error::from_raw_os_error(status)),
+        _ => Ok(()),
+    }
 }
 
 fn read<T: Answer>(request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
@@ -200,17 +140,19 @@ fn typing<T>(action: impl FnOnce(&mut Typing) -> io::Result<T>) -> io::Result<T>
     )
 }
 
-pub fn displays() -> io::Result<Vec<crate::Display>> {
+/// `None`: another session is on the screen.
+pub fn displays() -> io::Result<Option<Vec<crate::Display>>> {
     let answer: Displays = read(Request {
         code: ask::DISPLAYS,
         ..Default::default()
     })?
     .0;
     check(answer.status)?;
-    Ok(answer.list[..(answer.count as usize).min(MAX_DISPLAYS)].to_vec())
+    let count = (answer.count as usize).min(MAX_DISPLAYS);
+    Ok((answer.status == OK).then(|| answer.list[..count].to_vec()))
 }
 
-/// Its status can be `SAME` or `DARK`. Every descriptor that a plane names is there.
+/// Its status can be `SAME`, `DARK` or `NOT_SHOWN`. Every descriptor that a plane names is there.
 pub fn picture(display: u32, mark: u64) -> io::Result<(Picture, Vec<OwnedFd>)> {
     planes(Request {
         code: ask::PICTURE,
@@ -220,7 +162,7 @@ pub fn picture(display: u32, mark: u64) -> io::Result<(Picture, Vec<OwnedFd>)> {
     })
 }
 
-/// The pointer as the only plane. The status is `DARK` if there is none.
+/// The pointer as the only plane, if the status is `OK`.
 pub fn pointer() -> io::Result<(Picture, Vec<OwnedFd>)> {
     planes(Request {
         code: ask::POINTER,
@@ -231,16 +173,7 @@ pub fn pointer() -> io::Result<(Picture, Vec<OwnedFd>)> {
 fn planes(request: Request) -> io::Result<(Picture, Vec<OwnedFd>)> {
     let (picture, descriptors) = read::<Picture>(request)?;
     check(picture.status)?;
-    let complete = picture.count as usize <= MAX_PLANES
-        && picture.planes[..picture.count as usize]
-            .iter()
-            .all(|plane| {
-                (1..=MAX_PARTS).contains(&(plane.parts as usize))
-                    && plane.descriptor[..plane.parts as usize]
-                        .iter()
-                        .all(|&index| (index as usize) < descriptors.len())
-            });
-    if picture.status == OK && !complete {
+    if picture.status == OK && !picture.is_complete(descriptors.len()) {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok((picture, descriptors))
@@ -256,6 +189,7 @@ impl Input {
         typing(|link| {
             if link.controls == 0 {
                 link.down = [0; 4];
+                link.tell(true)?;
                 link.input(ask::INPUT, 1, 0)?;
             }
             link.controls += 1;
@@ -270,6 +204,7 @@ impl Drop for Input {
         let _ = typing(|link| {
             link.controls -= 1;
             if link.controls == 0 {
+                link.tell(false)?;
                 link.input(ask::INPUT, 0, 0)?;
             }
             Ok(())

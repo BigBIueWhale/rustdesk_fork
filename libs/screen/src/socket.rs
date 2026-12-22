@@ -1,9 +1,9 @@
 //! Requests come in and answers go out through the standard input.
 
-use rustdesk_screen::{Answer, Message as _, Request, MAX_DESCRIPTORS};
+use rustdesk_screen::{wire, Answer, Message as _, Request};
 use std::{
     io,
-    os::fd::{AsRawFd as _, OwnedFd},
+    os::fd::{AsFd as _, OwnedFd},
     time::Instant,
 };
 
@@ -76,37 +76,7 @@ pub fn receive(until: Option<Instant>) -> io::Result<Received> {
 
 /// A partner that does not read its answers must not hold this program up: then it is an error.
 pub fn send(request: &Request, mut answer: impl Answer, buffers: &[OwnedFd]) -> io::Result<()> {
-    const SPACE: usize = MAX_DESCRIPTORS * std::mem::size_of::<libc::c_int>();
     answer.set_serial(request.serial);
-    let bytes = answer.bytes();
-    let mut part = libc::iovec {
-        iov_base: bytes.as_ptr() as *mut _,
-        iov_len: bytes.len(),
-    };
-    // Aligned for `cmsghdr`.
-    let mut control = [0u64; (SPACE + 32) / 8];
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    (message.msg_iov, message.msg_iovlen) = (&mut part, 1);
-    if !buffers.is_empty() {
-        let size = std::mem::size_of_val(buffers);
-        if size > SPACE {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = unsafe { libc::CMSG_SPACE(size as u32) } as _;
-        // SAFETY: `control` has room for the head and `size` bytes, and the length above says so.
-        unsafe {
-            let head = &mut *libc::CMSG_FIRSTHDR(&message);
-            (head.cmsg_level, head.cmsg_type) = (libc::SOL_SOCKET, libc::SCM_RIGHTS);
-            head.cmsg_len = libc::CMSG_LEN(size as u32) as _;
-            let target = libc::CMSG_DATA(head).cast::<libc::c_int>();
-            for (index, buffer) in buffers.iter().enumerate() {
-                target.add(index).write_unaligned(buffer.as_raw_fd());
-            }
-        }
-    }
-    if unsafe { libc::sendmsg(SOCKET, &message, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
+    let buffers: Vec<_> = buffers.iter().map(|buffer| buffer.as_fd()).collect();
+    wire::send(io::stdin().as_fd(), &answer, &buffers, libc::MSG_DONTWAIT)
 }

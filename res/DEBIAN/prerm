@@ -37,6 +37,19 @@ case "$1" in
             invoke-rc.d "$service" stop >/dev/null
         fi
         require_supervisor_stopped
+        # A service that was killed could not end the monitor that it had invented (see monitor.rs).
+        file=/sys/module/drm/parameters/edid_firmware ours=:edid/rustdesk-monitor.bin
+        if entries=$(grep -sF "$ours" "$file"); then
+            # The kernel takes no empty text, but a zero.
+            others=$(printf '%s' "$entries" | tr ',' '\n' | grep -vF "$ours" | paste -sd, -)
+            printf '%s\0' "$others" >"$file" || true
+            for status in /sys/class/drm/card*-*/status; do
+                name=${status%/status}
+                case ",$entries" in
+                    *",${name#*/card*-}$ours"*) echo detect >"$status" || true ;;
+                esac
+            done
+        fi
         if [ -d /run/systemd/system ]; then
             deb-systemd-helper disable "$unit" >/dev/null
         fi

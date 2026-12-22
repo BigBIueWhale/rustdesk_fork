@@ -1,11 +1,10 @@
 //! Buffers in the layout of a graphics card, turned into a plain picture by that card.
 //!
-//! The libraries of the system for this (EGL and OpenGL ES) are loaded when they are needed first. They
-//! work with the rights of the user, as in every program with a window.
+//! The libraries of the system for this are EGL and OpenGL ES. See `convert.rs` of the library for the
+//! process in which they work.
 
-use super::read::unsupported;
-use hbb_common::libc::{c_char, c_int, c_void, dlopen, dlsym, RTLD_LOCAL, RTLD_NOW};
-use rustdesk_screen::{Picture, Plane};
+use libc::{c_char, c_int, c_void, dlopen, dlsym, RTLD_LOCAL, RTLD_NOW};
+use rustdesk_screen::{wire::Shared, Picture, Plane};
 use std::{
     ffi::CStr,
     io,
@@ -14,6 +13,10 @@ use std::{
 };
 
 type Handle = *mut c_void;
+
+fn unsupported(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, what)
+}
 
 macro_rules! functions {
     ($($name:ident: fn($($kind:ty),*) $(-> $result:ty)?;)*) => {
@@ -55,10 +58,8 @@ functions! {
     eglQueryDeviceStringEXT: fn(Handle, c_int) -> *const c_char;
     eglGetPlatformDisplayEXT: fn(u32, Handle, *const c_int) -> Handle;
     eglInitialize: fn(Handle, *mut c_int, *mut c_int) -> u32;
-    eglTerminate: fn(Handle) -> u32;
     eglBindAPI: fn(u32) -> u32;
     eglCreateContext: fn(Handle, Handle, Handle, *const c_int) -> Handle;
-    eglDestroyContext: fn(Handle, Handle) -> u32;
     eglMakeCurrent: fn(Handle, Handle, Handle, Handle) -> u32;
     eglCreateImageKHR: fn(Handle, Handle, u32, Handle, *const c_int) -> Handle;
     eglDestroyImageKHR: fn(Handle, Handle) -> u32;
@@ -155,22 +156,10 @@ pub struct Gpu {
     alpha: c_int,
 }
 
-impl Drop for Gpu {
-    fn drop(&mut self) {
-        // SAFETY: both were made by `open` and are not used any more.
-        unsafe {
-            (self.functions.eglMakeCurrent)(self.display, null_mut(), null_mut(), null_mut());
-            if !self.context.is_null() {
-                (self.functions.eglDestroyContext)(self.display, self.context);
-            }
-            (self.functions.eglTerminate)(self.display);
-        }
-    }
-}
-
 impl Gpu {
     /// The card that shows the picture, or else another one that may understand its buffers.
-    pub fn open(card: u32) -> io::Result<Self> {
+    /// `any`: also one that computes on the processor, for tests in a virtual machine.
+    pub fn open(card: u32, any: bool) -> io::Result<Self> {
         let functions = Functions::load()?;
         let mut devices = [null_mut(); 16];
         let mut count = 0;
@@ -193,12 +182,12 @@ impl Gpu {
         };
         let mut devices: Vec<Handle> = devices[..count.clamp(0, 16) as usize].to_vec();
         // One without a file computes on the processor.
-        devices.retain(|device| file(device).is_some());
+        devices.retain(|device| any || file(device).is_some());
         devices.sort_by_key(|device| file(device).as_ref() != Some(&path));
         drop(functions);
         let mut result = Err(unsupported("no graphics driver for this card"));
         for device in devices {
-            result = Self::open_device(device);
+            result = Self::open_device(device, any);
             if result.is_ok() {
                 break;
             }
@@ -206,7 +195,7 @@ impl Gpu {
         result
     }
 
-    fn open_device(device: Handle) -> io::Result<Self> {
+    fn open_device(device: Handle, any: bool) -> io::Result<Self> {
         let functions = Functions::load()?;
         // SAFETY: as the specifications ask for. Each step uses only what the one before has returned.
         unsafe {
@@ -230,10 +219,8 @@ impl Gpu {
             let renderer = (gpu.functions.glGetString)(GL_RENDERER);
             if !renderer.is_null() {
                 let renderer = CStr::from_ptr(renderer).to_string_lossy().to_lowercase();
-                if ["llvmpipe", "softpipe", "swrast"]
-                    .iter()
-                    .any(|name| renderer.contains(name))
-                {
+                let software = ["llvmpipe", "softpipe", "swrast"];
+                if !any && software.iter().any(|name| renderer.contains(name)) {
                     return Err(unsupported("the graphics driver computes on the processor"));
                 }
             }
@@ -330,7 +317,7 @@ impl Gpu {
         &mut self,
         picture: &Picture,
         buffers: &[OwnedFd],
-        target: &mut [u8],
+        target: &Shared,
     ) -> io::Result<()> {
         let size = (picture.width, picture.height);
         if target.len() as u64 != u64::from(size.0) * u64::from(size.1) * 4 {
@@ -356,7 +343,7 @@ impl Gpu {
                 height,
                 GL_RGBA,
                 GL_UNSIGNED_BYTE,
-                target.as_mut_ptr().cast(),
+                target.address().cast(),
             );
             match (self.functions.glGetError)() {
                 0 => Ok(()),

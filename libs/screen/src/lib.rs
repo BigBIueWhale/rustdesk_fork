@@ -5,7 +5,11 @@
 
 #[cfg(target_os = "linux")]
 pub mod client;
+#[cfg(target_os = "linux")]
+pub mod convert;
 pub mod layout;
+#[cfg(target_os = "linux")]
+pub mod wire;
 
 pub const MAX_DISPLAYS: usize = 16;
 pub const MAX_PLANES: usize = 8;
@@ -135,10 +139,35 @@ pub struct Picture {
     pub descriptors: u32,
     /// Changes with the picture, never 0.
     pub mark: u64,
-    pub zero: u32,
+    /// To the converter: the last descriptor is the memory for this picture and those that follow.
+    pub new_memory: u32,
     /// From the lowest layer to the highest.
     pub count: u32,
     pub planes: [Plane; MAX_PLANES],
+}
+
+/// The answer of the converter to a `Picture`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Converted {
+    pub status: i32,
+    pub serial: u32,
+    /// Why it failed.
+    pub length: u32,
+    pub zero: u32,
+    pub text: [u8; 224],
+}
+
+impl Default for Converted {
+    fn default() -> Self {
+        Self {
+            status: OK,
+            serial: 0,
+            length: 0,
+            zero: 0,
+            text: [0; 224],
+        }
+    }
 }
 
 /// # Safety
@@ -182,14 +211,32 @@ macro_rules! answers {
 }
 
 unsafe impl Message for Request {}
+unsafe impl Message for Converted {}
 answers!(Done, Displays, Picture);
 
 // A gap between fields would send bytes of the program's memory along.
 const _: () = {
     assert!(std::mem::size_of::<Request>() == 24);
+    assert!(std::mem::size_of::<Converted>() == 240);
     assert!(std::mem::size_of::<Done>() == 16);
     assert!(std::mem::size_of::<Display>() == 40);
     assert!(std::mem::size_of::<Displays>() == 16 + 40 * MAX_DISPLAYS);
     assert!(std::mem::size_of::<Plane>() == 18 * 4 + 8 + 12 * 4);
     assert!(std::mem::size_of::<Picture>() == 40 + 128 * MAX_PLANES);
 };
+
+impl Picture {
+    /// Every descriptor that a plane names is there.
+    pub fn is_complete(&self, descriptors: usize) -> bool {
+        let known = |plane: &Plane| {
+            let parts = plane.parts as usize;
+            (1..=MAX_PARTS).contains(&parts)
+                && plane.descriptor[..parts]
+                    .iter()
+                    .all(|&index| (index as usize) < descriptors)
+        };
+        self.planes
+            .get(..self.count as usize)
+            .map_or(false, |planes| planes.iter().all(known))
+    }
+}

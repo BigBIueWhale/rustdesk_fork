@@ -2,7 +2,6 @@
 //! and here, with the rights of the user, they become a picture.
 
 mod desktop;
-mod gpu;
 mod read;
 mod text;
 
@@ -11,7 +10,7 @@ pub use text::type_text;
 use super::{x11::PixelBuffer, Frame, Pixfmt, TraitCapturer};
 use rustdesk_screen::{
     client::{self, Area},
-    DARK, SAME,
+    DARK, NOT_SHOWN, OK, SAME,
 };
 use std::{
     collections::HashMap,
@@ -33,6 +32,7 @@ pub struct Display {
 
 /// What a monitor showed last. A dark one has no mode.
 static SIZES: Mutex<Option<HashMap<u32, (u32, u32)>>> = Mutex::new(None);
+static LAST: Mutex<Vec<Display>> = Mutex::new(Vec::new());
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -55,13 +55,16 @@ impl Display {
     }
 
     pub fn all() -> io::Result<Vec<Display>> {
-        let mut found = client::displays().map_err(|err| match err.kind() {
+        let found = client::displays().map_err(|err| match err.kind() {
             io::ErrorKind::NotFound => io::Error::new(
                 err.kind(),
                 "the kernel shows no picture of this desktop. With an NVIDIA card, nvidia_drm.modeset=1 is needed",
             ),
             _ => err,
         })?;
+        let Some(mut found) = found else {
+            return Ok(Self::while_not_shown());
+        };
         found.sort_by_key(|display| display.id);
         let mut sizes = locked(&SIZES);
         let sizes = sizes.get_or_insert_with(HashMap::new);
@@ -76,7 +79,21 @@ impl Display {
         found.retain(|display| display.width != 0);
         let displays = arrange(&found, &desktop::known());
         client::set_layout(displays.iter().map(|display| display.area).collect());
+        *locked(&LAST) = displays.clone();
         Ok(displays)
+    }
+
+    /// A text console or another session is on the screen. A viewer sees black displays, and with a
+    /// key it can bring this desktop back from a console.
+    fn while_not_shown() -> Vec<Display> {
+        let last = locked(&LAST).clone();
+        if !last.is_empty() {
+            return last;
+        }
+        let (width, height) = (1280, 720);
+        let logical = [0.0, 0.0, width.into(), height.into()];
+        let area = Area { id: 0, origin: (0, 0), width, height, logical };
+        vec![Display { name: "Console".to_owned(), driver: String::new(), area, primary: true }]
     }
 
     pub fn width(&self) -> usize {
@@ -141,23 +158,27 @@ fn arrange(found: &[rustdesk_screen::Display], outputs: &[desktop::Output]) -> V
 }
 
 /// Light the monitors if all are dark, as those of an unattended computer usually are, and wait for
-/// a picture. A real monitor needs some time.
+/// a picture. A real monitor needs some time. Without one, the service invents one now.
 pub fn wake() -> io::Result<()> {
     const LIMIT: Duration = Duration::from_secs(5);
-    let is_dark = || Ok::<_, io::Error>(client::displays()?.iter().all(|display| display.width == 0));
-    if !is_dark()? {
-        return Ok(());
-    }
-    let _input = client::Input::new()?;
-    let end = Instant::now() + LIMIT;
+    const LIMIT_WITHOUT_MONITOR: Duration = Duration::from_secs(12);
+    let begin = Instant::now();
+    let mut input = None;
     let mut step = 1;
-    while is_dark()? && Instant::now() < end {
+    loop {
+        let Some(displays) = client::displays()? else { return Ok(()) };
+        let limit = if displays.is_empty() { LIMIT_WITHOUT_MONITOR } else { LIMIT };
+        if displays.iter().any(|display| display.width != 0) || begin.elapsed() > limit {
+            return Ok(());
+        }
+        if input.is_none() {
+            input = Some(client::Input::new()?);
+        }
         // Again and again: the compositor may not have noticed the new pointer yet.
         client::move_by(step, 0)?;
         step = -step;
         std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(())
 }
 
 pub struct Pointer {
@@ -175,7 +196,7 @@ pub struct Pointer {
 pub fn pointer() -> io::Result<Option<Pointer>> {
     let (picture, buffers) = client::pointer()?;
     let plane = &picture.planes[0];
-    if picture.status == DARK || picture.count == 0 {
+    if picture.status != OK || picture.count == 0 {
         return Ok(None);
     }
     let (width, height) = (plane.width as usize, plane.height as usize);
@@ -239,8 +260,8 @@ impl Capturer {
                 return Ok(attempt > 1);
             }
             self.mark = picture.mark;
-            if picture.status == DARK {
-                // Not the last picture: the desktop has gone dark, perhaps because it was locked.
+            if matches!(picture.status, DARK | NOT_SHOWN) {
+                // Not the last picture: the desktop has gone dark, or something else is on the screen.
                 self.next.fill(0);
                 self.compared = Instant::now();
                 return Ok(true);

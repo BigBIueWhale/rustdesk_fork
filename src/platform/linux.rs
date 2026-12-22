@@ -1106,7 +1106,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut user_server: Option<Arc<ServiceChild>> = None;
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
-    let mut monitor = monitor::Monitor::default();
+    let mut monitor = monitor::Monitor::new();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
             notification.ready()
@@ -1160,9 +1160,7 @@ pub fn start_os_service() -> ResultType<()> {
             }
 
             screen::keep();
-            if desktop.is_wayland() {
-                monitor.keep_one();
-            }
+            monitor.keep_one(desktop.is_wayland() && screen::is_watched());
 
             let keeps_headless = sid.is_empty() && desktop.is_headless();
             let keeps_session = sid == desktop.sid;
@@ -1179,6 +1177,7 @@ pub fn start_os_service() -> ResultType<()> {
         Ok(())
     })();
 
+    monitor.end();
     crate::server::request_graceful_shutdown();
     merge_linux_service_result(
         &mut result,

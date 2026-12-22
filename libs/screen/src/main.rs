@@ -1,4 +1,4 @@
-//! `rustdesk-screen picture|input SESSION VT SERVICE`
+//! `rustdesk-screen picture|input SESSION VT SERVICE`, `rustdesk-screen convert CARD`
 //!
 //! The service starts it twice beside the server process of a Wayland desktop. The kernel shows
 //! displayed buffers and takes typing only from root, and GNOME refuses its own interfaces to everybody
@@ -6,9 +6,12 @@
 //! session and only while that session is displayed. They are two so that a graphics driver that hangs
 //! cannot hold up the release of a key. Each has its own socket to the server process as standard input,
 //! and ends with it or with the service.
+//!
+//! The third one is started by the server process itself, with its rights: see `convert.rs`.
 #![cfg(target_os = "linux")]
 
 mod card;
+mod gpu;
 mod input;
 mod kernel;
 mod rights;
@@ -16,14 +19,22 @@ mod session;
 mod socket;
 
 use card::Card;
+use gpu::Gpu;
 use input::Input;
-use rustdesk_screen::{ask, Displays, Done, Picture, Request, DARK, NOT_SHOWN, OK, REFUSED, SAME};
+use rustdesk_screen::{
+    ask,
+    wire::{self, Shared},
+    Converted, Displays, Done, Picture, Request, DARK, NOT_SHOWN, OK, REFUSED, SAME,
+};
 use session::Session;
 use socket::{receive, send, Received};
 use std::{
     fs::File,
     io,
-    os::{fd::OwnedFd, unix::fs::MetadataExt as _},
+    os::{
+        fd::{AsFd as _, OwnedFd},
+        unix::fs::MetadataExt as _,
+    },
     time::{Duration, Instant},
 };
 
@@ -235,7 +246,9 @@ impl Typing {
 impl Work for Typing {
     fn answer(&mut self, request: &Request) -> io::Result<()> {
         let mut answer = Done::default();
-        if !self.is_shown()? {
+        // Not for a movement of the pointer or the end of a session: somebody may be typing there.
+        let is_pressed = request.code == ask::KEY && request.b == 1;
+        if !self.is_shown()? && is_pressed {
             if let Some(consoles) = &self.consoles {
                 self.session.bring_back(consoles)?;
             }
@@ -257,9 +270,52 @@ impl Work for Typing {
     }
 }
 
+/// Pictures come in, and go out through the memory that the partner has sent.
+fn convert(card: u32, any: bool) -> io::Result<()> {
+    socket::check()?;
+    // Other programs of the user must not look into this one.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let socket = io::stdin();
+    let (mut gpu, mut memory) = (None, None);
+    loop {
+        let (picture, mut buffers) = match wire::receive::<Picture>(socket.as_fd()) {
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            received => received?,
+        };
+        let picture = picture.ok_or(io::ErrorKind::InvalidData)?;
+        if picture.new_memory != 0 {
+            memory = Some(Shared::open(
+                buffers.pop().ok_or(io::ErrorKind::InvalidData)?,
+            )?);
+        }
+        let memory = memory.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+        if !picture.is_complete(buffers.len()) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let result = match gpu.get_or_insert_with(|| Gpu::open(card, any)) {
+            Ok(gpu) => gpu.picture(&picture, &buffers, memory),
+            Err(err) => Err(io::Error::new(err.kind(), err.to_string())),
+        };
+        wire::send(
+            socket.as_fd(),
+            &Converted::new(picture.serial, &result),
+            &[],
+            0,
+        )?;
+    }
+}
+
 fn run() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    if let ["convert", card, rest @ ..] = &arguments[..] {
+        return convert(
+            card.parse().map_err(|_| io::ErrorKind::InvalidInput)?,
+            *rest == ["any"],
+        );
+    }
     let [part, id, vt, service] = arguments[..] else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

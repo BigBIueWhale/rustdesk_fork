@@ -6,7 +6,8 @@
 
 use hbb_common::{anyhow::anyhow, libc, log, ResultType};
 use std::{
-    io,
+    fs::File,
+    io::{self, Read as _},
     os::{
         fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
         unix::process::CommandExt as _,
@@ -18,7 +19,7 @@ use std::{
 
 /// Beside the program of the service, where only root can change it.
 const PROGRAM: &str = "rustdesk-screen";
-/// Tells the child the numbers of its two sockets.
+/// Tells the child the numbers of its three descriptors.
 const LINKS: &str = "RUSTDESK_SERVICE_SCREEN";
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
@@ -37,6 +38,9 @@ struct Screen {
     session: String,
     terminal: u32,
     parts: [Part; 2],
+    /// The child writes 1 when the first viewer begins to control the desktop, and 0 when none does.
+    watched: File,
+    is_watched: bool,
 }
 
 static SCREEN: Mutex<Option<Screen>> = Mutex::new(None);
@@ -47,19 +51,20 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn socket_pair() -> io::Result<[OwnedFd; 2]> {
+/// To read without waiting, and to write.
+fn pipe() -> io::Result<(File, OwnedFd)> {
     let mut pair = [0; 2];
-    // This kind keeps the borders of messages, and tells when the partner has gone.
-    let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
-    if unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, pair.as_mut_ptr()) } != 0 {
+    if unsafe { libc::pipe2(pair.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
+    // SAFETY: both are new, and nobody else knows their numbers.
+    let [read, write] = pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    Ok((read.into(), write))
 }
 
 impl Part {
     fn new(name: &'static str) -> io::Result<(Self, OwnedFd)> {
-        let [socket, of_the_child] = socket_pair()?;
+        let [socket, of_the_child] = rustdesk_screen::wire::socket_pair()?;
         let part = Self { name, socket, process: None, started: Instant::now(), pause: FIRST_PAUSE };
         Ok((part, of_the_child))
     }
@@ -131,7 +136,7 @@ impl Part {
 }
 
 /// The ends of the server child, for the time until it has been started.
-pub(super) struct Links([OwnedFd; 2]);
+pub(super) struct Links([OwnedFd; 3]);
 
 /// Before the start of a server child for this session.
 pub(super) fn begin(session: &str) -> ResultType<Links> {
@@ -139,7 +144,9 @@ pub(super) fn begin(session: &str) -> ResultType<Links> {
     let terminal = hbb_common::platform::linux::terminal_of_session(session)?;
     let (picture, picture_link) = Part::new("picture")?;
     let (input, input_link) = Part::new("input")?;
-    let mut screen = Screen { session: session.to_owned(), terminal, parts: [picture, input] };
+    let (watched, watched_link) = pipe()?;
+    let mut screen =
+        Screen { session: session.to_owned(), terminal, parts: [picture, input], watched, is_watched: false };
     for part in &mut screen.parts {
         if let Err(err) = part.start(session, terminal) {
             // The child runs without it, so that files and the terminal can be reached. `keep` goes on.
@@ -147,16 +154,16 @@ pub(super) fn begin(session: &str) -> ResultType<Links> {
         }
     }
     *locked(&SCREEN) = Some(screen);
-    Ok(Links([picture_link, input_link]))
+    Ok(Links([picture_link, input_link, watched_link]))
 }
 
 impl Links {
     /// Call this after everything else that is done before the start of the program: it takes these
-    /// two out of what is closed there.
+    /// out of what is closed there.
     pub(super) fn pass(&self, command: &mut Command) {
-        let numbers = [self.0[0].as_raw_fd(), self.0[1].as_raw_fd()];
-        command.env(LINKS, format!("{} {}", numbers[0], numbers[1]));
-        // SAFETY: two system calls, and no memory of this process.
+        let numbers = [0, 1, 2].map(|index| self.0[index].as_raw_fd());
+        command.env(LINKS, numbers.map(|number| number.to_string()).join(" "));
+        // SAFETY: a few system calls, and no memory of this process.
         unsafe {
             command.pre_exec(move || {
                 for number in numbers {
@@ -180,6 +187,18 @@ pub(super) fn keep() {
     locked(&HANGING).retain_mut(|process| !matches!(process.try_wait(), Ok(Some(_))));
 }
 
+/// Whether a viewer controls the Wayland desktop.
+pub(super) fn is_watched() -> bool {
+    let mut screen = locked(&SCREEN);
+    let Some(screen) = screen.as_mut() else { return false };
+    let mut news = [0u8; 64];
+    // It does not wait. The last word counts.
+    while let Ok(length @ 1..) = screen.watched.read(&mut news) {
+        screen.is_watched = news[length - 1] == 1;
+    }
+    screen.is_watched
+}
+
 /// As soon as the server child has ended. Whoever had taken it over could have passed its sockets on.
 pub(super) fn end() {
     if let Some(mut screen) = locked(&SCREEN).take() {
@@ -198,16 +217,15 @@ pub fn inherited_screen_links() -> Vec<libc::c_int> {
 pub fn take_screen_links() -> ResultType<()> {
     let numbers = inherited_screen_links();
     std::env::remove_var(LINKS);
-    let [picture, input] = numbers[..] else {
+    let Ok(numbers) = <[libc::c_int; 3]>::try_from(numbers) else {
         return Ok(());
     };
-    for number in [picture, input] {
+    for number in numbers {
         if unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
             return Err(io::Error::last_os_error().into());
         }
     }
-    // SAFETY: both are open, and their numbers are known only here.
-    let [picture, input] = [picture, input].map(|number| unsafe { OwnedFd::from_raw_fd(number) });
-    rustdesk_screen::client::connect(picture, input)?;
+    // SAFETY: they are open, and their numbers are known only here.
+    rustdesk_screen::client::connect(numbers.map(|number| unsafe { OwnedFd::from_raw_fd(number) }))?;
     Ok(())
 }

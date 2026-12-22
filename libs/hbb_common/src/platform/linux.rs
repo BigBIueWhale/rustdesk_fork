@@ -705,7 +705,9 @@ pub fn get_values_of_seat0(indices: &[usize]) -> Vec<String> {
 
 /// The number of the virtual terminal of a session, or 0 on a seat without them.
 pub fn terminal_of_session(sid: &str) -> io::Result<u32> {
-    let values = loginctl_session_properties(sid, &[LoginctlProperty::Terminal])?;
+    // The service asks this: see `controlled_session`.
+    let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
+    let values = LoginctlLookup::new(deadline, &|| false).properties(sid, &[LoginctlProperty::Terminal])?;
     let number = values.first().and_then(|value| value.parse().ok());
     number.ok_or_else(|| invalid_loginctl_output("loginctl session terminal is not a number"))
 }

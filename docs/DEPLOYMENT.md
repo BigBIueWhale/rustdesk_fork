@@ -16,7 +16,8 @@ The first command installs the program and starts its service, now and at every 
 password that opens this computer. **Until a password is set, nothing listens.** From a script, use `sudo rustdesk --password-stdin` and
 send the password to its standard input, never as an argument.
 
-Give each computer its own long password. Whoever knows it has the whole computer.
+Give each computer its own long password. Whoever knows it has the whole computer. A password that is easy to guess is refused, with the
+reason and an example of a good one; one that is in use already keeps working.
 
 **The desktop must run on Xorg.** Wayland desktops cannot be controlled yet. Where the login screen offers it, choose the session “on
 Xorg”. With GDM you can switch Wayland off for good: `WaylandEnable=false` below `[daemon]` in `/etc/gdm3/custom.conf` (Ubuntu) or

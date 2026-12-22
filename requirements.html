@@ -232,6 +232,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <li>The last password that was set also lies in a second file. If the settings are damaged, it takes over. A password from before the last change never comes back.</li>
 <li>A change takes effect everywhere before it is reported as done, and within <strong>5 seconds</strong>. It ends all sessions that used the former password and tells them why. Their terminals end after <strong>10 minutes</strong> unless somebody with the new password has taken them up.</li>
 <li>It is set with <code>rustdesk --password</code>, by a script through standard input, or in the window. It never appears in arguments, environment variables or logs.</li>
+<li>Whoever sets one that strangers try early must be refused, with the reason in one sentence and the offer of a random one. That is a password of common words with a year or a few digits, of rows of keys or repeated characters, or with the name of the computer or its user, if it needs fewer than 2<sup>36</sup> tries of that kind. A login, the store and the service must not apply this rule, so an update locks nobody out. If the password in use is a common one, the window recommends another.</li>
 </ul>
 </section>
 <section class="req" id="R-S10">

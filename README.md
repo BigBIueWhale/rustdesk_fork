@@ -28,8 +28,8 @@ needs servers in between, and this fork has none. The original RustDesk does tha
 
 **There is no release of the present state yet.** The Linux package builds and works between two computers. The Windows installer and the
 Android app of the present source are not finished, and macOS and iOS exist as source only. Linux desktops can be controlled on Xorg, not
-yet on Wayland. Older packages, up to 1.4.7-hardened.6, have faults that are corrected in the source: strangers could keep the owner
-out, among others.
+yet on Wayland. Older packages lack all of this work;
+replace them as soon as there is a new release.
 
 No independent expert has reviewed the cryptography.
 

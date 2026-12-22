@@ -5,7 +5,7 @@ For people who use the program. How to read the numbers is in [docs/VERSIONING.m
 
 ### In the source, not released yet
 
-**Getting in.** Strangers can no longer keep you out by flooding the port. A viewer that has connected before is served first and is not
+**Getting in.** The host stays reachable for you while strangers flood its port. A viewer that has connected before is served first and is not
 stopped by the wrong passwords of others. The viewer says why a connection failed and how long to wait. A changed password ends all
 sessions of the old one. A damaged settings file does not lose the password.
 

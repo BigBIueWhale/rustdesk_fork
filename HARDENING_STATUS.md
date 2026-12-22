@@ -78,6 +78,10 @@ directions.
   more than twenty it grows, up to ten minutes, with the number of guessers. That is some 2,900 guesses a day from one
   address and 720,000 from 5,000 addresses. A viewer that has proved the password once has a ticket: it comes first in
   line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+- A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
+  year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
+  dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
+  recommends another one if it is among some 6,800 common ones. (tested)
 - A settings file that is empty, cut off, damaged or gone, or a new ID of the computer, does not lose the password. The last
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
@@ -95,6 +99,16 @@ directions.
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
+- No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
+  listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
+  `resource_limits.rs`) and `net.core.somaxconn`, which cuts the queue of 4,096.
+- On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
+  another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
+  port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
+  and the socket pair over which it reports to the service (`ServiceChildBootstrap` in `src/platform/linux.rs`); that pair can
+  carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
+  password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
+  again.
 - `check_if_retry` in `src/client.rs` decides by the text of an error, and never retries one that contains "handshake". It
   should look at the kind of the error.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.

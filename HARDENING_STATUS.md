@@ -386,6 +386,8 @@ sessions take no keys.
   their list. (tested with an emulated X server, not with the file managers themselves)
 - On Wayland, no program can end ours or hold up the clipboard: not by adding a type to its copy while that is read, not by asking for ours without
   reading it, and not by copying without end. A desktop that has stopped is given up after five seconds. (tested with a small compositor of our own)
+  A program outside a sandbox that hands over a file of a file system it serves itself can still hold the thread of that one copy; the next copy
+  is served again. (read)
 
 **Open.**
 

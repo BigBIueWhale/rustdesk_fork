@@ -2,9 +2,9 @@
 //! CPU. Both must give the same bytes, or stored credentials and sessions with older versions would break.
 //! This file holds a single test, because only the first library calls of a process still use the defaults.
 //!
-//! The derived keys come from libargon2 (libs/hbb_common/tests/prs_derivation.rs describes that run), with the
-//! salt and cost of the production password derivation. The sealed message comes from a separate implementation
-//! of XSalsa20-Poly1305, checked with libsodium's published vector. It is long enough for the widest code paths.
+//! The derived keys come from libargon2, with the salt and cost of the production password derivation. The sealed
+//! message comes from a separate implementation of XSalsa20-Poly1305, checked with libsodium's published vector. It
+//! is long enough for the widest code paths.
 
 use libc::{c_char, c_int, c_uchar, c_ulonglong};
 use libsodium_sys as guarded;

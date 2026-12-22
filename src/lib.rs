@@ -13,6 +13,13 @@ mod server;
 pub use self::server::*;
 mod client;
 mod peer_text;
+
+/// Tests that press keys, play sounds or change the clipboard must never meet the desktop of a developer.
+/// `scripts/native-tests.py` gives them an X server and a sound server of their own, in a VM.
+#[cfg(test)]
+pub(crate) fn require_native_test_vm() {
+    assert_eq!(std::env::var("RUSTDESK_NATIVE_TESTS").as_deref(), Ok("1"), "runs only in the VM: --native-tests");
+}
 mod incoming_recording_status;
 // R-X5 / R-SV1 / R-D7a: LAN discovery is fully removed (the `mod lan` no-op stubs — discover()
 // and send_wol() — are gone, along with the sciter Discovered-tab UI, ui_interface get_lan_peers/

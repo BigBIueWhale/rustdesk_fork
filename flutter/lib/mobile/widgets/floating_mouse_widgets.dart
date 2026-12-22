@@ -382,9 +382,38 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   final Duration _pressTimeout = const Duration(milliseconds: 200);
   bool _isDragging = false;
 
+  // The button that is held down. It ends with whether the remote computer was told to press it.
+  Future<bool>? _hold;
+
   bool get _isLeft => widget.isLeft;
+  MouseButtons get _button => _isLeft ? MouseButtons.left : MouseButtons.right;
   InputModel get _inputModel => widget.inputModel;
   CursorModel get _cursorModel => widget.cursorModel;
+
+  void _startHold() {
+    isSpecialHoldDragActive = true;
+    late final Future<bool> hold;
+    hold = Future.microtask(() async {
+      await _cursorModel.syncCursorPosition();
+      // The finger may have left meanwhile.
+      if (!identical(_hold, hold)) return false;
+      await _inputModel.tapDown(_button);
+      return true;
+    });
+    _hold = hold;
+  }
+
+  /// Releases the button after it was pressed, never before, or it would stay pressed.
+  void _endHold() {
+    final hold = _hold;
+    if (hold == null) return;
+    _hold = null;
+    isSpecialHoldDragActive = false;
+    final input = _inputModel, button = _button;
+    hold.then((pressed) {
+      if (pressed) input.tapUp(button);
+    });
+  }
 
   @override
   void initState() {
@@ -402,6 +431,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
       _cursorModel.removeBlockedRect(_lastBlockedRect!);
     }
     _tapDownTimer?.cancel();
+    _endHold();
     _trySavePosition();
     super.dispose();
   }
@@ -579,17 +609,13 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
           // Start a timer. If it fires, it's a hold.
           _tapDownTimer?.cancel();
           _tapDownTimer = Timer(_pressTimeout, () {
-            isSpecialHoldDragActive = true;
-            () async {
-              await _cursorModel.syncCursorPosition();
-              await _inputModel
-                  .tapDown(_isLeft ? MouseButtons.left : MouseButtons.right);
-            }();
+            _startHold();
             _tapDownTimer = null;
           });
         },
         onPointerUp: (event) {
           _cursorModel.blockEvents = false;
+          if (!mounted) return;
           setState(() {
             _isDown = false;
           });
@@ -598,38 +624,27 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
             _tapDownTimer!.cancel();
             _tapDownTimer = null;
             // Fire tap down and up quickly.
-            _inputModel
-                .tapDown(_isLeft ? MouseButtons.left : MouseButtons.right)
-                .then(
-                    (_) => Future.delayed(const Duration(milliseconds: 50), () {
-                          _inputModel.tapUp(
-                              _isLeft ? MouseButtons.left : MouseButtons.right);
-                        }));
-          } else {
-            // If it's not a quick tap, it could be a hold or drag.
-            // If it was a hold, isSpecialHoldDragActive is true.
-            if (isSpecialHoldDragActive) {
-              _inputModel
-                  .tapUp(_isLeft ? MouseButtons.left : MouseButtons.right);
-            }
+            final input = _inputModel, button = _button;
+            input.tapDown(button).then(
+                (_) => Future.delayed(const Duration(milliseconds: 50), () {
+                      input.tapUp(button);
+                    }));
           }
+          _endHold();
 
           if (_isDragging) {
             _trySavePosition();
           }
-          isSpecialHoldDragActive = false;
         },
         onPointerCancel: (event) {
           _cursorModel.blockEvents = false;
+          if (!mounted) return;
           setState(() {
             _isDown = false;
           });
           _tapDownTimer?.cancel();
           _tapDownTimer = null;
-          if (isSpecialHoldDragActive) {
-            _inputModel.tapUp(_isLeft ? MouseButtons.left : MouseButtons.right);
-          }
-          isSpecialHoldDragActive = false;
+          _endHold();
           if (_isDragging) {
             _trySavePosition();
           }

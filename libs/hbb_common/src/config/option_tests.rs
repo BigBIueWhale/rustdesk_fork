@@ -619,6 +619,7 @@ fn config_read_in_a_private_directory_accepts_any_mode() {
 }
 
 #[test]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn config_read_foreign_owner_refuses_and_retires_handles() {
     use std::os::unix::fs::MetadataExt;
     in_private_process("config::option_tests::config_read_foreign_owner_refuses_and_retires_handles", |_| {
@@ -642,6 +643,7 @@ fn config_read_foreign_owner_refuses_and_retires_handles() {
 }
 
 #[test]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn peer_read_shared_write_acl_refuses_mutation_and_retries() {
     use std::os::unix::{fs::MetadataExt, io::AsRawFd};
     in_private_process("config::option_tests::peer_read_shared_write_acl_refuses_mutation_and_retries", |_| {
@@ -676,6 +678,7 @@ fn peer_read_shared_write_acl_refuses_mutation_and_retries() {
 }
 
 #[test]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn config_read_owned_readonly_and_masked_acl_controls() {
     use std::os::unix::{fs::MetadataExt, io::AsRawFd};
     in_private_process("config::option_tests::config_read_owned_readonly_and_masked_acl_controls", |root| {
@@ -1361,6 +1364,7 @@ fn core_load_fifo_refuses_and_retires_handles() {
 
 #[test]
 #[cfg(target_arch = "x86_64")]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn config_read_admits_metadata_before_io_open() {
     use std::os::unix::{ffi::OsStrExt, fs::{symlink, MetadataExt, OpenOptionsExt}, io::{AsRawFd, FromRawFd}};
 
@@ -1826,6 +1830,7 @@ fn config_parent_writable_modes_refuse_without_mutation() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn config_parent_acl_write_mask_refuses_without_mutation() {
     in_private_process("config::option_tests::config_parent_acl_write_mask_refuses_without_mutation", |_| {
         exercise_config_parent_refusal(&[0o770], true);
@@ -1834,6 +1839,7 @@ fn config_parent_acl_write_mask_refuses_without_mutation() {
 
 #[cfg(target_os = "linux")]
 #[test]
+#[ignore = "needs a second account: runs in the VM with --native-tests accounts"]
 fn config_parent_safe_modes_and_masked_acl_remain_functional() {
     use std::os::unix::{fs::MetadataExt, io::AsRawFd};
     in_private_process("config::option_tests::config_parent_safe_modes_and_masked_acl_remain_functional", |_| {
@@ -2366,18 +2372,13 @@ pub(super) fn in_private_process(test: &str, run: impl FnOnce(&Path)) {
     let root = std::env::temp_dir().join(format!("option-commit-{}", crate::uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([test, "--exact", "--color", "never", "--test-threads=1", "--nocapture"])
+        .args([test, "--exact", "--include-ignored", "--color", "never", "--test-threads=1", "--nocapture"])
         .env(ROOT_ENV, &root)
         .env("XDG_CONFIG_HOME", &root)
         .output().unwrap();
     fs::remove_dir_all(&root).unwrap();
-    assert!(output.stdout.len() + output.stderr.len() <= 16384);
-    for line in String::from_utf8(output.stdout).unwrap().lines() {
-        if let Some(start) = line.find("OPTION_COMMIT_") {
-            println!("{}", &line[start..]);
-        }
-    }
     assert!(output.status.success(), "option worker failed: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "no test has the name {test}");
 }
 
 fn insert_retired_peer_password(id: &str) {

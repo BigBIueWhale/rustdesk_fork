@@ -125,7 +125,7 @@ Future<void> initEnv(String appType) async {
   // focus on multi-ffi on desktop first
   await initGlobalFFI();
   // await Firebase.initializeApp();
-  _registerEventHandler();
+  registerEventHandler();
   // Update the system theme.
   await updateSystemWindowTheme();
 }
@@ -554,7 +554,8 @@ Widget _keepScaleBuilder(BuildContext context, Widget? child) {
   );
 }
 
-_registerEventHandler() {
+@visibleForTesting
+void registerEventHandler() {
   if (isDesktop && desktopType != DesktopType.main) {
     platformFFI.registerEventHandler('theme', 'theme', (_) async {
       await MyTheme.changeDarkMode(MyTheme.getThemeModePreference());

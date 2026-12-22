@@ -58,6 +58,9 @@ use std::{
 };
 #[cfg(test)]
 use std::process::Child;
+#[cfg(test)]
+#[path = "linux_launcher_tests.rs"]
+mod launcher_tests;
 
 pub const PA_SAMPLE_RATE: u32 = 48000;
 static mut UNMODIFIED: bool = true;

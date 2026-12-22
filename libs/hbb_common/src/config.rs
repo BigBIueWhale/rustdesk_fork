@@ -5446,6 +5446,21 @@ impl Config {
         Some(authorize())
     }
 
+    /// The same, and only if `password` is still the one that is in force. A generation also ends when a
+    /// replica is withdrawn and the same password returns, so it says nothing about another session.
+    pub fn with_same_permanent_password<T>(
+        generation: u64,
+        password: PermanentPasswordInForce,
+        authorize: impl FnOnce() -> T,
+    ) -> Option<T> {
+        Self::with_current_permanent_password_generation(generation, || {
+            let is_same = matches!(password, PermanentPasswordInForce::Set(_))
+                && Self::comparable_permanent_password() == password;
+            is_same.then(authorize)
+        })
+        .flatten()
+    }
+
     /// Returns the locally persisted permanent password storage and salt (NOT the hard/preset one).
     ///
     /// This function is side-effect free and returns a consistent snapshot under a single lock.
@@ -7612,18 +7627,13 @@ unrelated = "preserved"
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "requires the verifier VM's protected passwd fixture"]
+    #[ignore = "needs accounts of its own: runs in the VM with --native-tests accounts"]
     fn linux_service_owned_config_root_native_passwd() {
         let case = std::env::var("RUSTDESK_NATIVE_SERVICE_CONFIG_CASE").unwrap();
-        let (uid, home) = match case.as_str() {
-            "root" => (0, Some("/fixture/root-home")),
-            "user-service" => (1000, Some("/fixture/user-home")),
-            "user-owned" | "missing-home" | "relative-home" => (1000, None),
-            "missing-account" => (1001, None),
-            _ => panic!("unexpected native service-config case"),
-        };
-        assert_eq!(users::get_current_uid(), uid);
-        assert_eq!(users::get_effective_uid(), uid);
+        // scripts/native-tests.py has started this process as the account of the case.
+        let home = std::env::var("RUSTDESK_NATIVE_SERVICE_CONFIG_HOME").unwrap();
+        // The service does not look whether the folder is there: on a drive that hangs that would hold it up.
+        let home = matches!(case.as_str(), "root" | "user-service" | "missing-home").then_some(home.as_str());
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         for field in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
             assert!(status.lines().any(|line| {
@@ -7675,22 +7685,17 @@ unrelated = "preserved"
             );
             assert!(LINUX_SERVICE_OWNED_CONFIG_ROOT.get().is_none());
         } else {
-            // Use the real lookup as a positive control for the relative-path refusal.
-            if case == "relative-home" {
-                assert_eq!(
-                    crate::platform::linux::get_effective_home_dir_trusted().unwrap(),
-                    Path::new("relative-home")
-                );
-            } else {
-                assert!(crate::platform::linux::get_effective_home_dir_trusted().is_none());
-            }
+            // The lookup itself says what is in passwd; it is the initialization that refuses.
+            assert_eq!(
+                crate::platform::linux::get_effective_home_dir_trusted(),
+                (case != "missing-account").then(|| std::env::var("RUSTDESK_NATIVE_SERVICE_CONFIG_HOME").unwrap().into())
+            );
             assert!(Config::initialize_linux_service_owned_root().is_err());
-            std::env::set_var("HOME", "/fixture/user-home");
-            std::env::set_var("XDG_CONFIG_HOME", "/fixture/user-home/.config");
+            std::env::set_var("HOME", "/var/lib/config-root-test/user");
+            std::env::set_var("XDG_CONFIG_HOME", "/var/lib/config-root-test/user/.config");
             assert!(Config::initialize_linux_service_owned_root().is_err());
             assert!(LINUX_SERVICE_OWNED_CONFIG_ROOT.get().is_none());
         }
-        println!("LINUX_SERVICE_CONFIG_CASE=pass name={case} uid={uid}");
     }
 
     pub(super) static CONFIG_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());

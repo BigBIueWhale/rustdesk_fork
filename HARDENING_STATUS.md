@@ -5185,8 +5185,8 @@ exist; it does not upgrade those checks into target-native, package, latency, so
 - **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
-  Code for older versions remains in `InputService.kt` (the `SDK_INT` branches and `endGestureBelowO`); the lane that
-  owns that file deletes it. The other Kotlin files have none left.
+  Code for older versions remains in `InputService.kt`: the checks for Android 7 and 8 and `endGestureBelowO`. The lane
+  that owns that file deletes it; the checks for Android 13 stay. The other Kotlin files have none left.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;
   unsolicited privacy-mode status cannot persist policy; and peer platform/version metadata affects only
   runtime keyboard compatibility, never the operator-owned saved keyboard mode.

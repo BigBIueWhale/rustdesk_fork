@@ -155008,8 +155008,8 @@ passes. `MainApplication.onCreate` checks them when the main process starts, but
 process ID, and the record must also carry the name of the main process. A record of `:launch` can therefore not
 silence the notice, and if ours was pushed out, the mark alone decides for the notice.
 
-**Updates.** Only Android 14 records an update as such; before, it can look as if a person had ended the process. The
-mark therefore also holds the package's `lastUpdateTime`, and a change counts as unexpected.
+**Updates.** Android records an update as such only since version 14; before, it can look as if a person had ended the
+process. The mark therefore also holds the package's `lastUpdateTime`, and a change counts as unexpected.
 
 **Failure.** The check runs while the process starts and catches every runtime exception. The mark is removed
 before the notice is posted, so one end causes one notice. A crash within the few milliseconds before the mark

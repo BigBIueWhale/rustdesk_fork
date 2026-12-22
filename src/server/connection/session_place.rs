@@ -33,15 +33,19 @@ struct Place {
     id: i32,
     /// What the connection has a place for, or `None` as long as it waits for one.
     held_for: Option<AuthConnType>,
+    /// What its login asks for.
+    wants: Option<AuthConnType>,
     /// The connection that gets this place next, and how it learns of that.
     heir: Option<(i32, oneshot::Sender<()>)>,
 }
 
 static PLACES: StdMutex<Vec<Place>> = StdMutex::new(Vec::new());
 
-fn is_free(places: &[Place], conn_type: AuthConnType) -> bool {
+/// Whether there is a place, if the connection `without` has none.
+fn is_free(places: &[Place], conn_type: AuthConnType, without: Option<i32>) -> bool {
     let (mut tunnels, mut remotes, mut others) = (0, 0, 0);
-    for held_for in places.iter().filter_map(|place| place.held_for) {
+    let counted = places.iter().filter(|place| Some(place.id) != without);
+    for held_for in counted.filter_map(|place| place.held_for) {
         match held_for {
             AuthConnType::PortForward => tunnels += 1,
             AuthConnType::Remote => remotes += 1,
@@ -94,6 +98,7 @@ impl SessionPlace {
         places.push(Place {
             id,
             held_for: None,
+            wants: None,
             heir: None,
         });
         Some(Self(id))
@@ -113,30 +118,45 @@ impl SessionPlace {
     /// No peer can end the session of another one this way. The viewer draws the session ID at
     /// random and sends it only over its own keyed connections, so nobody else can name the session.
     /// And only this host finds that a session is silent, from what it receives on that connection.
+    ///
+    /// If all places are taken, the session that has been silent for the longest time gives way. Its
+    /// viewer may still come back, but nobody knows that, and this one is here.
     pub(super) async fn admits(&self, conn_type: AuthConnType, viewer: &SessionKey) -> bool {
         let inherited = {
             let sessions = AUTHED_CONNS.lock().unwrap();
             let mut places = PLACES.lock().unwrap();
-            let replaced = places.iter_mut().find_map(|place| {
-                let session = sessions.iter().find(|session| {
-                    session.conn_id == place.id
-                        && session.silent
-                        && session.belongs_to(conn_type, viewer)
-                })?;
-                place.heir.is_none().then_some((place, session))
+            if let Some(own) = places.iter_mut().find(|place| place.id == self.0) {
+                own.wants = Some(conn_type);
+            }
+            let mut silent: Vec<_> = sessions
+                .iter()
+                .filter(|session| session.is_live() && session.silent.is_some())
+                .filter(|session| {
+                    let has_no_heir = |place: &Place| place.id == session.conn_id && place.heir.is_none();
+                    places.iter().any(has_no_heir)
+                })
+                .collect();
+            silent.sort_by_key(|session| session.silent);
+            let own = silent.iter().find(|session| session.belongs_to(conn_type, viewer));
+            let replaced = own.map(|session| (session, HostEnd::TakenOver)).or_else(|| {
+                let helps = |session: &&&AuthedConn| is_free(&places, conn_type, Some(session.conn_id));
+                let is_full = !is_free(&places, conn_type, None);
+                let oldest = silent.iter().filter(|_| is_full).find(helps);
+                oldest.map(|session| (session, HostEnd::GaveWay))
             });
-            replaced.map(|(place, session)| {
+            replaced.and_then(|(session, end)| {
+                let place = places.iter_mut().find(|place| place.id == session.conn_id)?;
                 let (heir, inherited) = oneshot::channel();
                 place.heir = Some((self.0, heir));
-                session.host_end.send_replace(Some(HostEnd::TakenOver));
-                inherited
+                session.host_end.send_replace(Some(end));
+                Some(inherited)
             })
         };
         if let Some(inherited) = inherited {
             let _ = time::timeout(TAKE_OVER_TIMEOUT, inherited).await;
         }
         let mut places = PLACES.lock().unwrap();
-        let free = is_free(&places, conn_type);
+        let free = is_free(&places, conn_type, None);
         let Some(own) = places.iter_mut().find(|place| place.id == self.0) else {
             return false;
         };
@@ -156,8 +176,9 @@ impl Drop for SessionPlace {
         let ended = places.swap_remove(index);
         if let Some((id, heir)) = ended.heir {
             // An heir that has given up is gone, or refuses its login.
+            // It takes its own kind of place when it goes on, unless the ended one was of that kind.
             if let Some(place) = places.iter_mut().find(|place| place.id == id) {
-                if heir.send(()).is_ok() {
+                if heir.send(()).is_ok() && place.wants == ended.held_for {
                     place.held_for = ended.held_for;
                 }
             }

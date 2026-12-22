@@ -2272,7 +2272,8 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn job_note(&self, id: i32, note: &str) {
-        self.push_event("job_note", &[("id", &id.to_string()), ("note", note)], &[]);
+        let (id, note) = (id.to_string(), note.to_owned());
+        self.push_event("job_note", &[("id", &id), ("note", &note)], &[]);
     }
 
     fn job_done(&self, id: i32, file_num: i32) {

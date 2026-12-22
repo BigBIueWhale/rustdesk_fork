@@ -541,8 +541,8 @@ impl Client {
         };
         if derived_prs == refused_prs {
             // Another window may have saved the right one since.
-            let saved = PeerConfig::load(&id).password_prs;
-            derived_prs = String::from_utf8(saved).unwrap_or_default();
+            let saved = PeerConfig::load(&id).map(|config| config.password_prs);
+            derived_prs = String::from_utf8(saved.unwrap_or_default()).unwrap_or_default();
             if derived_prs.is_empty() || derived_prs == refused_prs {
                 return Err(WRONG.into());
             }

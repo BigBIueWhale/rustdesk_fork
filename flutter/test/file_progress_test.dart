@@ -1081,7 +1081,7 @@ void main() {
       } else {
         h.controller.jobError({...event, 'err': outcome}, h.session);
       }
-      expect(h.job.getStatus(), endsWith('. 1 name changed'));
+      expect(h.job.note, '1 name changed');
       final before = [h.job.state, h.job.err, h.job.fileNum, h.job.finishedSize];
       h.replies.single.completeError(StateError('late bridge failure'));
       await failed;
@@ -1127,6 +1127,10 @@ void main() {
     expect(job.getStatus(), 'Rendered status: resume request refused, 0/2 files');
     job.err = '';
     expect(job.getStatus(), 'Rendered status, 0/2 files');
+    job.note = '1 name changed: a:b → a_b';
+    expect(job.getStatus(),
+        'Rendered status, 0/2 files. 1 name changed: a:b → a_b');
+    job.note = '';
     job.state = JobState.inProgress;
     job.err = 'old failure';
     expect(job.getStatus(), '0/2 files');

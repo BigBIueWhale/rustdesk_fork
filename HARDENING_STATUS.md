@@ -3368,10 +3368,9 @@ recorded anew for both, so nobody hears what was said before the own call; the f
   used to keep the microphone on while its page stayed open. By the source of Android 11 to 16, recording the system
   sound is never silenced for another recorder, and two recorders of one app do not silence each other. If another app
   takes the microphone, ours delivers silence until that app stops.
-- *Tested.* At `dcca806b` 20 Linux unit tests: who gets a frame, who joins too late, the ends of a call, and Android's
-  recording loop with a recorder of the test. At `a0963d35` a real PulseAudio with two tones: each stream had only its
-  own, and one went on when the other ended. At `864049ea` the Kotlin owner states. The JNI code was type-checked on
-  Linux only. Logs: `evidence/audio-two-sources/` on the SSD.
+- *Tested.* 20 Linux unit tests: who gets a frame, who joins too late, the ends of a call, and Android's recording loop
+  with a recorder of the test. A real PulseAudio with two tones: each stream had only its own, and one went on when
+  the other ended. The owner states of Kotlin. The JNI code was type-checked on Linux only.
 
 **Still required:** the Android compile, also with R8, because Rust finds the Kotlin methods by name. On an installed Linux
 system and in an emulator: a call next to a second session, a call made while others control the device, and a look at

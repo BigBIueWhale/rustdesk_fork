@@ -775,6 +775,7 @@ pub(crate) async fn run_forward(
     cancellation: &CancellationToken,
 ) -> ResultType<()> {
     log::info!("new port forwarding connection started");
+    let program = hbb_common::tcp::ProgramEnd::of(forward.get_ref())?;
     let (writer, mut reader) = forward.split();
     let mut local_writer = Some(writer);
     let mut local_read_closed = false;
@@ -792,6 +793,7 @@ pub(crate) async fn run_forward(
             if is_ending {
                 stream.tcp().say_end();
                 if signals.is_delivered() && !stream.is_lost() {
+                    program.is_whole();
                     return stream.flush_writer().await;
                 }
             }
@@ -842,7 +844,10 @@ pub(crate) async fn run_forward(
                             }));
                         }
                         Some(Err(err)) => return Err(anyhow!("remote tunnel read failed: {err}")),
-                        None => return Ok(()),
+                        None => {
+                            program.is_whole();
+                            return Ok(());
+                        }
                     }
                 }
             }

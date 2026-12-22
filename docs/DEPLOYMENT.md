@@ -18,7 +18,8 @@ The first command installs the program and starts its service, now and at every 
 password that opens this computer. **Until a password is set, nothing listens.** From a script, use `sudo rustdesk --password-stdin` and
 send the password to its standard input, never as an argument.
 
-Give each computer its own long password. Whoever knows it has the whole computer. A password that is easy to guess is refused, with the
+Give each computer its own long password. Whoever knows it has the whole computer. If two have the same, somebody on the line can lead you to
+the one when you want the other, and neither of you notices. A password that is easy to guess is refused, with the
 reason and an example of a good one; one that is in use already keeps working.
 
 **The desktop can run on Xorg or on Wayland.** On Wayland, picture and keys go through the kernel, so the login screen and the lock screen
@@ -57,10 +58,12 @@ It is made to stand in the open internet. A firewall that lets in only addresses
    ```
 
    It takes effect at once, and open sessions go on. If another program has the port, nothing changes.
-3. Connect from another computer, now with the port in the address, as in `203.0.113.7:4443`.
+3. Connect from outside of your network, over a mobile phone for example, now with the port in the address, as in `203.0.113.7:4443`.
 
 Until somebody has logged in that way, the former port stays open too. So you can change the port from afar, and a firewall that you forgot
-does not lock you out. After that login, the former port closes. `rustdesk --port` alone shows how it stands.
+does not lock you out. A login from the same network, a VPN or a container does not count, because it does not pass the router. Routers treat IPv4 and
+IPv6 apart, so a host that has both waits for a login over each of them. If one of them never comes, enter the command once more, and the
+former port closes at once. `rustdesk --port` alone shows how it stands and what is still missing.
 
 ## Connect
 

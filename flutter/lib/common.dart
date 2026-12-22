@@ -812,6 +812,9 @@ class OverlayDialogManager {
 
   bool get hasOpenDialog => _dialogs.isNotEmpty;
 
+  /// False until the first page is there. [show] fails then.
+  bool get canShow => _overlayKeyState.state != null;
+
   void dismissAll() {
     final dialogs = _dialogs.values.toList();
     _dialogs.clear();

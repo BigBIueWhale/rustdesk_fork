@@ -23,7 +23,7 @@ use super::frame_raw_generation::{
     read_video_frame, GenerationOwnedScreenSize, GenerationOwnedVideoFrame,
 };
 use super::main_service_generation::MainServiceGenerationState;
-use super::pointer_input::PeerPointer;
+use super::pointer_input::{kind_and_mask, PeerPointer};
 
 lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
@@ -809,6 +809,7 @@ pub fn call_main_service_pointer_input_for_generation(
     }
     let is_touch = kind == "touch";
     let screen = screen_size_for_generation(generation).map(|(width, height, _)| (width, height));
+    let (kind, admitted_mask) = kind_and_mask(is_touch, mask, (x, y));
     let (x, y) = pointer.admit(is_touch, mask, (x, y), screen);
     let mut env = jvm.attach_current_thread_as_daemon()?;
     call_java(&mut env, "rustPointerInput", |env| -> JniResult<bool> {
@@ -818,8 +819,8 @@ pub fn call_main_service_pointer_input_for_generation(
             "(IIIII)Z",
             &[
                 JValue::Int(connection_id),
-                JValue::Int(if is_touch { 0 } else { 1 }),
-                JValue::Int(mask),
+                JValue::Int(kind),
+                JValue::Int(admitted_mask),
                 JValue::Int(x),
                 JValue::Int(y),
             ],

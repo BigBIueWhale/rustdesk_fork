@@ -28,9 +28,6 @@ import android.hardware.display.VirtualDisplay
 import android.media.*
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkRequest
 import android.os.*
 import android.util.Log
 import android.view.Surface
@@ -105,6 +102,10 @@ class MainService : Service() {
                 }
                 1 -> { // mouse
                     inputService.onMouseInput(owner, mask, x, y)
+                }
+                2 -> { // wheel; mask holds the steps
+                    inputService.onWheelInput(owner, x, y, mask shr 16, mask.toShort().toInt())
+                    true
                 }
                 else -> false
             }
@@ -221,7 +222,9 @@ class MainService : Service() {
             }
         }
         try {
-            reconcileControlledCaptureDemand()
+            reconcileControlledCaptureDemand(
+                viewerCame = request.authorized && request.connectionType.requiresDesktopCapture,
+            )
         } catch (e: RuntimeException) {
             Log.e(logTag, "Failed to reconcile admitted controlled capture demand", e)
         }
@@ -402,21 +405,6 @@ class MainService : Service() {
             setReferenceCounted(false)
         }
     }
-    private val connectivityManager: ConnectivityManager by lazy {
-        applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    }
-    @Volatile
-    private var networkCallbackRegistered = false
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            requestDirectListenerRebuild("available:$network")
-        }
-
-        override fun onLost(network: Network) {
-            requestDirectListenerRebuild("lost:$network")
-        }
-    }
-
     companion object {
         private val statusOwner = MainServiceStatusOwner()
 
@@ -519,50 +507,6 @@ class MainService : Service() {
     private lateinit var notificationManager: NotificationManager
     private lateinit var notificationChannel: String
     private lateinit var notificationBuilder: NotificationCompat.Builder
-
-    private fun requestDirectListenerRebuild(reason: String) {
-        val generation = nativeServerGeneration
-        if (generation <= 0L || !FFI.rebuildDirectServerListener(generation)) {
-            Log.d(
-                logTag,
-                "R-T13: ignored network change from stale MainService generation $generation ($reason)",
-            )
-            return
-        }
-        Log.i(
-            logTag,
-            "R-T13: Android network change admitted for MainService generation $generation ($reason)",
-        )
-    }
-
-    @Synchronized
-    private fun registerNetworkCallback() {
-        if (networkCallbackRegistered) {
-            return
-        }
-        try {
-            val request = NetworkRequest.Builder().build()
-            connectivityManager.registerNetworkCallback(request, networkCallback)
-            networkCallbackRegistered = true
-            Log.i(logTag, "R-T13: registered ConnectivityManager.NetworkCallback")
-        } catch (e: Exception) {
-            Log.w(logTag, "R-T13: failed to register network callback", e)
-        }
-    }
-
-    @Synchronized
-    private fun unregisterNetworkCallback() {
-        if (!networkCallbackRegistered) {
-            return
-        }
-        try {
-            connectivityManager.unregisterNetworkCallback(networkCallback)
-        } catch (e: Exception) {
-            Log.w(logTag, "R-T13: failed to unregister network callback", e)
-        } finally {
-            networkCallbackRegistered = false
-        }
-    }
 
     @SuppressLint("WakelockTimeout")
     private fun acquireNetworkKeepaliveWakeLock() {
@@ -955,7 +899,6 @@ class MainService : Service() {
         val generationRetired = generation <= 0L ||
             retireControlledServiceGeneration(generation, "MainService destruction")
         checkMediaPermission()
-        unregisterNetworkCallback()
         releaseNetworkKeepaliveWakeLock()
         if (nativeCallbackContextReady && generationRetired && FFI.releaseService(this)) {
             nativeCallbackContextReady = false
@@ -1063,6 +1006,7 @@ class MainService : Service() {
         lastStartId = startId
         if (intent?.action == ACT_KEEP_SERVICE && inForeground) {
             // It runs. Publishing the notification again would ring where somebody has removed it.
+            BeforeUnlock.serviceStillRuns(applicationContext)
             return START_STICKY
         }
         // A foreground-service start must publish its notification promptly.
@@ -1097,7 +1041,6 @@ class MainService : Service() {
         }
         mainHandler.removeCallbacks(nextAttempt)
         acquireNetworkKeepaliveWakeLock()
-        registerNetworkCallback()
         if (intent?.action == ACT_ENSURE_CONTROLLED_SERVICE) {
             Log.d(logTag, "controlled service health check: $startId")
             checkMediaPermission()
@@ -1150,20 +1093,26 @@ class MainService : Service() {
      * The owner at the other end sees the question and can answer it. Where Android ignores the answer
      * of an accessibility service, the question would only cover the screen. A notice offers it to a
      * person at the phone instead. Behind a locked screen both wait for [onUnlocked].
+     *
+     * Without Input Control nobody can answer from afar, and Android ignores the question of an app that is
+     * not in front. So the notice comes in any case.
      */
     private fun askForCapture() {
         if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             return
         }
-        if (!ignoresTapsFromAfar() || !InputService.isOpen) {
+        val isSeen = InputService.isOpen
+        val canBeAnswered = isSeen && !ignoresTapsFromAfar()
+        if (canBeAnswered || !isSeen) {
             startActivity(captureQuestion())
-        } else {
-            showNotice(
-                this,
-                CAPTURE_NOTIFY_ID,
-                translate("A connected device sees this screen slowly and without sound. Tap to share it fully."),
-                captureQuestion(),
-            )
+        }
+        if (!canBeAnswered) {
+            val text = if (isSeen) {
+                "A connected device sees this screen slowly and without sound. Tap to share it fully."
+            } else {
+                "A connected device sees nothing of this screen. Tap to share it."
+            }
+            showNotice(this, CAPTURE_NOTIFY_ID, translate(text), captureQuestion())
         }
     }
 
@@ -1190,7 +1139,10 @@ class MainService : Service() {
     private fun captureQuestion() =
         Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            // Android takes its question away when somebody opens another app, but the Activity that
+            // asked stays. Without MULTIPLE_TASK the next question would only wake that one, and it
+            // would end with the old answer and show nothing.
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             putExtra(EXT_FOR_RUNNING_SERVICE, true)
         }
 
@@ -1320,8 +1272,12 @@ class MainService : Service() {
         return true
     }
 
+    /**
+     * Each viewer that comes is asked, not only the first: the session of one that was cut off goes
+     * on for a while, and the question may have gone unanswered before.
+     */
     @Synchronized
-    private fun reconcileControlledCaptureDemand() {
+    private fun reconcileControlledCaptureDemand(viewerCame: Boolean = false) {
         val firstViewer = !captureRequested
         captureRequested = controlledCaptureOwners.requiresDesktopCapture
         if (captureRequested) {
@@ -1330,7 +1286,7 @@ class MainService : Service() {
             }
             val hadConsent = mediaProjection != null
             startCapture()
-            if (firstViewer && !hadConsent) {
+            if (viewerCame && !hadConsent) {
                 askForCapture()
             }
         } else {

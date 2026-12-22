@@ -78,30 +78,55 @@ private val cases = mapOf<String, (Context) -> Unit>(
         Phone.keys[ALIAS] = real
         check(phone.key().contentEquals(key))
     },
+    "the key store fails for a moment" to { phone ->
+        Phone.failures = 2
+        val key = phone.key()!!
+        val stored = phone.preferences.stored
+        for (failures in 1..KeyStorePatience.pauses.size) {
+            Phone.failures = failures
+            check(phone.key().contentEquals(key) && phone.preferences.stored == stored) { "after $failures failures" }
+        }
+        Phone.failures = Int.MAX_VALUE
+        phone.refuses("the key store does not answer at all")
+        check(MobileAtRestStorageKey.exists(phone)) { "the app has to start anew" }
+        Phone.failures = 0
+        check(phone.key().contentEquals(key))
+    },
+    "a new phone has no key yet" to { phone ->
+        check(!MobileAtRestStorageKey.exists(phone))
+        phone.key()
+        check(MobileAtRestStorageKey.exists(phone))
+    },
     "the separate security chip is used where there is one" to { phone ->
         check(phone.key() != null && Phone.lastWasStrongBox)
     },
-    "a phone without that chip" to { phone ->
-        Phone.strongBoxError = StrongBoxUnavailableException()
-        check(phone.key() != null && !Phone.lastWasStrongBox)
-    },
-    "the chip fails" to { phone ->
-        Phone.strongBoxError = ProviderException("busy")
-        phone.refuses("a weaker key was made without need")
-        Phone.strongBoxError = null
-        check(phone.key() != null)
+    "a phone without that chip, or with one that fails" to { _ ->
+        for (error in listOf(StrongBoxUnavailableException(), ProviderException("busy"))) {
+            Phone.keys.clear()
+            Phone.strongBoxError = error
+            val phone = Context()
+            val key = phone.key()!!
+            check(!Phone.lastWasStrongBox)
+            Phone.strongBoxError = null
+            check(phone.key().contentEquals(key)) { "$error" }
+        }
     },
     "the record cannot be saved" to { phone ->
         phone.preferences.full = true
         check(phone.key() == null) { "this key would be lost at the next start" }
+        check(!MobileAtRestStorageKey.exists(phone))
+        phone.preferences.full = false
+        check(phone.key() != null)
     },
 )
 
 fun main() {
     Security.addProvider(Phone())
+    KeyStorePatience.pauses = KeyStorePatience.pauses.map { 0L }
     for ((name, case) in cases) {
         Phone.keys.clear()
         Phone.strongBoxError = null
+        Phone.failures = 0
         Log.lines.clear()
         try {
             case(Context())

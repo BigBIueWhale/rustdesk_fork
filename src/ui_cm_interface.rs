@@ -1783,7 +1783,10 @@ where
                                     log::debug!(
                                         "Process clipboard message from client peer, stop: {}, is_stopping_allowed: {}, is_clipboard_enabled: {}, file_transfer_enabled: {}",
                                         stop, is_stopping_allowed, is_clipboard_enabled, file_transfer_enabled);
-                                    if stop {
+                                    if let Some(refusal) = _clip.refusal().filter(|_| stop) {
+                                        // The viewer pastes, and without an answer it waits for one.
+                                        allow_err!(clipboard::send_data(self.conn_id, refusal));
+                                    } else if stop {
                                         ContextSend::set_is_stopped();
                                     } else {
                                         let conn_id = self.conn_id;

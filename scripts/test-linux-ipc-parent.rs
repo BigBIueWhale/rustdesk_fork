@@ -67,10 +67,12 @@ fn main() {
         "account-child" => return account_child(),
         _ => {}
     }
-    if args[1] == "path" {
+    if args[1].starts_with("path") {
         let uid = args[2].parse::<u32>().unwrap();
         let path = config::Config::ipc_path_for_uid(uid, &args[3]);
-        assert_eq!(config::Config::ipc_path(&args[3]), path);
+        if args[1] == "path" {
+            assert_eq!(config::Config::ipc_path(&args[3]), path);
+        }
         println!("{path}");
         return;
     }

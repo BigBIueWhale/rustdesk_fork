@@ -7,6 +7,7 @@ import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.ProviderException
 import java.security.SecureRandom
+import java.security.UnrecoverableKeyException
 import java.security.cert.Certificate
 import java.security.spec.AlgorithmParameterSpec
 import java.util.Collections
@@ -57,6 +58,22 @@ class Phone : Provider("AndroidKeyStore", 1.0, "the key store of a phone") {
     companion object {
         val keys = mutableMapOf<String, Key>()
 
+        /** These cannot be used any more, although the key store works. */
+        val broken = mutableSetOf<Key>()
+
+        /** Like Android 11, the key store says that there is no key when it ends during a question. So often. */
+        var falselyMissing = 0
+
+        /** So many of the next calls fail, whatever they ask for. */
+        var failures = 0
+
+        fun mayFail() {
+            if (failures > 0) {
+                failures -= 1
+                throw ProviderException("the key store does not answer")
+            }
+        }
+
         /** Why the separate security chip makes no key, if it makes none. */
         var strongBoxError: ProviderException? = null
         var lastWasStrongBox = false
@@ -72,6 +89,7 @@ class Phone : Provider("AndroidKeyStore", 1.0, "the key store of a phone") {
         }
 
         override fun engineGenerateKey(): SecretKey {
+            mayFail()
             strongBoxError?.let { if (spec.strongBox) throw it }
             lastWasStrongBox = spec.strongBox
             val key = SecretKeySpec(ByteArray(spec.bits / 8).also { SecureRandom().nextBytes(it) }, "AES")
@@ -82,12 +100,32 @@ class Phone : Provider("AndroidKeyStore", 1.0, "the key store of a phone") {
 
     class Store : KeyStoreSpi() {
         override fun engineLoad(stream: InputStream?, password: CharArray?) = check(stream == null && password == null)
-        override fun engineGetKey(alias: String, password: CharArray?) = keys[alias]
-        override fun engineContainsAlias(alias: String) = alias in keys
+        override fun engineGetKey(alias: String, password: CharArray?): Key? {
+            mayFail()
+            if (falselyMissing > 0) {
+                falselyMissing -= 1
+                return null
+            }
+            return keys[alias].also { if (it in broken) throw UnrecoverableKeyException("the key is broken") }
+        }
+
+        /** Like Android, this hides that the key store fails. */
+        override fun engineContainsAlias(alias: String) =
+            try {
+                mayFail()
+                alias in keys
+            } catch (e: ProviderException) {
+                false
+            }
+
         override fun engineIsKeyEntry(alias: String) = alias in keys
         override fun engineSize() = keys.size
         override fun engineAliases() = Collections.enumeration(keys.keys)
-        override fun engineDeleteEntry(alias: String) = error("the app deletes no key")
+        override fun engineDeleteEntry(alias: String) {
+            mayFail()
+            keys.remove(alias)
+        }
+
         override fun engineGetCertificateChain(alias: String): Array<Certificate>? = null
         override fun engineGetCertificate(alias: String): Certificate? = null
         override fun engineGetCertificateAlias(certificate: Certificate?): String? = null

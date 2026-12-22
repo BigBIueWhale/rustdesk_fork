@@ -17126,8 +17126,9 @@ sandbox implementation and checker-repair history remain in Git.
     name and a variable for the role), in both directions: it reads what we own, and it owns what we read. The owner has
     to live until the reader is done. Xvfb with `-maxbigreqsize 1` makes parts necessary above 1 MB instead of 16.
     Worth a case: a clip of several parts, a reader that stops half way, two readers at once, a second copy during a
-    transfer, and a real `xclip` with 2 MB. These tests run only in the VM; `run-clipboard-write-native-tests.py` and
-    the guest script name each of them and expect seven. `screenshot_copy_wins_over_an_older_clip` replaced an older one
+    transfer, and a real `xclip` with 2 MB. These tests run only in the VM (`smoke-verifier-vm-authority.sh
+    --android-rust-lifecycle-tests --clipboard`); `run-clipboard-write-native-tests.py` and the guest script name each
+    of them and expect seven. `screenshot_copy_wins_over_an_older_clip` replaced an older one
     there and has not run yet.
 
   Support: unit tests in the sandbox of `scripts/fast`, with the real X11 client library against a small server that

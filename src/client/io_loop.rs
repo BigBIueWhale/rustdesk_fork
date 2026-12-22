@@ -36,7 +36,7 @@ use hbb_common::{
     allow_err,
     config::{self, Config, LocalConfig, TransferSerde},
     fs::{
-        self, can_enable_overwrite_detection, get_job, get_string, new_send_confirm,
+        self, can_enable_overwrite_detection, get_string, new_send_confirm,
         DigestCheckResult, RemoveJobMeta,
     },
     get_time, log,
@@ -2742,17 +2742,15 @@ impl<T: InvokeUiSession> Remote<T> {
             return true;
         };
         let id = transfer.id();
-        let (request, started) = match transfer {
+        // The job is there before the request leaves, so it is saved if the connection breaks.
+        let request = match transfer {
             QueuedTransfer::New(transfer) => {
                 let is_download = transfer.is_download;
-                let request = self.new_transfer_job(transfer).and_then(|job| {
+                self.new_transfer_job(transfer).and_then(|job| {
                     let request = self.transfer_request(&job, is_download)?;
-                    Ok((request, job))
-                });
-                match request {
-                    Ok((request, job)) => (Ok(request), Some((job, is_download))),
-                    Err(err) => (Err(err), None),
-                }
+                    self.add_transfer_job(job, is_download);
+                    Ok(request)
+                })
             }
             QueuedTransfer::Resume { id, is_download } => {
                 let jobs = if is_download {
@@ -2760,36 +2758,29 @@ impl<T: InvokeUiSession> Remote<T> {
                 } else {
                     &mut self.read_jobs
                 };
-                if !get_job(id, jobs).map_or(false, |job| job.resume()) {
+                let resumed = jobs
+                    .iter_mut()
+                    .position(|job| job.id() == id && job.resume());
+                let Some(index) = resumed else {
                     self.transfers.ended(id);
                     return true;
-                }
+                };
                 let jobs = if is_download {
                     &self.write_jobs
                 } else {
                     &self.read_jobs
                 };
-                let Some(job) = jobs.iter().find(|job| job.id() == id) else {
-                    return true;
-                };
-                (self.transfer_request(job, is_download), None)
+                self.transfer_request(&jobs[index], is_download)
             }
         };
         match request {
-            Ok(request) => {
-                if !self.send_tracked_file_action(peer, &request).await {
-                    return false;
-                }
-                if let Some((job, is_download)) = started {
-                    self.add_transfer_job(job, is_download);
-                }
-            }
+            Ok(request) => self.send_tracked_file_action(peer, &request).await,
             Err(err) => {
                 self.transfers.ended(id);
                 self.handle_job_status(id, -1, Some(err.to_string()));
+                true
             }
         }
-        true
     }
 
     /// Asks the host to send or to take the files of `job`.

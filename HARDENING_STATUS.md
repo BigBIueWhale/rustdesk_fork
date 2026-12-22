@@ -1451,7 +1451,7 @@ RAM workspaces retire and all listener deltas are zero. Diagnostics are preserve
 | Mobile action-sheet rebuilding (`08af6b01`) | `BottomSheetBody` constructs a fresh child list inside its builder, preserving supplied action widgets and callbacks and adding one Cancel button without mutating caller-owned lists. Unchanged-product `57d19547` reproduces duplicate Cancel buttons on parent rebuild and an exception for immutable actions; 23 existing cases pass. Corrected Linux Flutter execution passes all 26 cases plus three result-parser controls with fresh bindings. The child-only rebuild case passes only after its fixture is scoped to the nested sheet, so its earlier ambiguous selection is not baseline product evidence. This verifies the real widget, supplied-button identity, callbacks, disabled controls and repeat rebuilds. Full mobile pages/devices, native actions and installed/R-S0/R-F5 acceptance remain OPEN. | `action-sheet-f87a6877.json` |
 | CM read-block payload ownership (`fecb67ed`) | The admitted `Bytes` moves into the outgoing protobuf without a forwarding allocation/copy; earlier fallible admission still releases unrelated backing. Session/job/generation, size and wire checks stay intact. The 38-case Linux component covers six storage forms under selective allocation refusal, exact bytes/pointers and backing lifetime. Complete authenticated handlers, CM IPC, filesystem/peer effects and root execution remain OPEN. | `cm-read-block-move-a6599f3a.json` |
 | File timestamp representation (`534488f3`) | Desktop/mobile rows share bounded seconds-to-date formatting; unsupported dates show `—`, and sorting uses original seconds. Sixteen Dart cases cover range/overflow, pre-epoch/2038, drive rows and metadata retention; mobile delegation is source-reviewed. Success retains a strict result summary, not per-case JSON or a compiled image. Rendered rows, native filesystem/mobile behavior and directory-ordering/Home work remain OPEN. | `file-timestamps-fe769b80.json` |
-| File-list numeric sorting — OPEN (`05f0b473`) | Preparation only; product unchanged. Run `G1V3ouRCT7` completed with 105 passing and five failing cases: four direction/work failures and one invalid drive-selection fixture. Numeric comparisons rescan metadata; type/size drive retention remains source-observed only because the fixture stopped early. Fix the fixture before claiming drive/selection evidence.  Exact QEMU joined, RAM workspace gone, all listener snapshots unchanged; bounded failed diagnostics retained. | `dart-catalogue-removal-05f0b473.json` |
+| File-list sorting — corrected | One comparison per pair instead of a search through the list for each, so large folders no longer freeze the window; ascending is ascending by date and size too; drives stay when a listing is sorted by type or size. Checked by `flutter/test/file_navigation_sort_test.dart`. | |
 | Focused viewer suspension — capture pacing corrected; R-F5 OPEN | `5d8cf83a` replaces capture's fixed sleep with a wait that follows the current shared rate and original frame deadline. The instrumented baseline reaches 10 FPS but sleeps another 703 ms, then fails the 12-second pause with two of four required fresh frames. After correction, all 28 controller cases pass, including recovery, lower-rate, last-peer and notification-only waits. Exact Linux X11 app replay `WNthvLmv9r` passes the unchanged 2/6/12-second pauses in 2,069/1,854/1,666 ms, with healthy maximum displayed ages 341/321/369 ms. The same window/TCP connection survives; resources remain bounded and all owned processes join. This is one native suspension sequence, not phase-exhaustive, realistic network impairment, input-visible latency, multi-hour or other-platform acceptance; those remain OPEN.  | `viewer-pacing-5d8cf83a.json`; earlier `viewer-current-build-6b9e5acc.json` and `viewer-capture-cadence-108f40d2.json` |
 | Frame observer progress and full-window coverage | The observer counts advancing identities, excludes deadline-late samples and includes both preceding gaps and the unobserved tail, capped at the window end. Twenty-nine synthetic C cases distinguish healthy 80/1,000-ms tails from a 1,040-ms refusal; real-X11 oracle/geometry/identity controls and controller compilation pass. No RustDesk app/device runs. Diagnostic/clock/history/sleep/identity/cancellation faults, current-app latency and the retained-app recovery failure remain OPEN; thresholds and resource policy are unchanged. | `observer-window-overrun-19daee8b.json`, `observer-window-tail-dd55ee9d.json`, `observer-window-deadline-d1f2f826.json`, `observer-fresh-gap-25c024aa.json`, `frame-progress-7f5e0497.json` |
 | VM workload admission (`744cd77f`) | Only explicitly configured workloads may select `standard`; missing/unconfigured classes refuse before allocation. Native Bash A/B retains legitimate profiles and rejects the four former fallthroughs, with profile, filesystem, supervisor/startup, root-entry and child-wait controls. Specialized limits and cleanup are unchanged. Full Windows/media RAM admission and product/installed acceptance remain OPEN. | `closed-vm-workloads-6ad50b54.json` |
@@ -17857,10 +17857,16 @@ or release closure follows.
 FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
 Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
 chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
-the source, checks it against the rules of the system that will create it, and joins it. Nested
-empty directories and every component of a recursive listing pass the same check. Ordinary Unix
-names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix. Windows refuses them, and one such
-name (`aux.c`) stops a whole folder; the job now shows which file it was. See the next item.
+the source, adapts it to the system that will create it, and joins it. Uploads, nested empty
+directories, recursive listings and pastes on Windows use the same rule: characters that Windows
+cannot store become `_`, a device name gets one (`aux_.c`), a name that is too long is shortened
+before its extension, and files that would share a name are numbered. Only an empty name, `.` and
+`..` still end the item, because no honest host lists one.
+
+Transfers: at most 32 run at a time in each direction, which is what a host accepts. The others wait
+in the viewer (`src/client/io_loop/transfer_queue.rs`) and are saved for a reconnect. From `377d73774`
+until this correction every finished upload, remote delete, rename and new folder was reported as an
+error.
 
 Clipboard: only a Remote session with the live view-only, option and host-permission state open
 exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
@@ -17868,9 +17874,11 @@ route owns its exchange (`libs/clipboard/src/exchange.rs`): the list announced t
 the list it was last sent, and the requests this computer still has outstanding. The process-wide
 Unix file list and the shared Windows list are gone. A withdrawn list is released in the C code too,
 and Windows serves no other clipboard format. Every content request has its own id, so a late answer
-cannot fill a later one. File list answers have no id: a late one is refused by order, and a request
-that is never answered costs one later paste, plus one more each time the option is switched off and
-on while that paste is failing. The controlled side runs the same exchange. On macOS a paste target
+cannot fill a later one. File list answers have no id. Two requests for the same announcement can
+take each other's answer; after a newer announcement a late answer is refused by order, so a request
+that is never answered costs at most the first paste of the next files within 30 seconds. Files that
+were copied while the login was not finished or the option was off are announced as soon as the host
+may know them. The controlled side runs the same exchange. On macOS a paste target
 is used once, by the connection the paste belongs to. On Windows a pasted file list whose names leave
 the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
 object.
@@ -17881,55 +17889,31 @@ tests of the main library with `unix-file-copy-paste`: the shared dispatcher aga
 messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
 `flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
 
-Open: the tests in `src/client/io_loop/hostile_host_tests.rs` need `flutter` and
-`unix-file-copy-paste` together, which only `scripts/dart-verify.sh` builds, so no test has yet driven
-the viewer loop with a hostile host or switched the option during a paste. Also open: the FUSE read, control-egress, CLIPRDR read, Dart
-file-navigation and `path_style` runs; a compile and focused tests on Windows (C and Rust) and macOS;
-installed file copy in both directions with a hostile peer on each; the `src/server` follow-ups named
-in the audit entry.
+Open: a compile and focused tests on Windows (C and Rust) and macOS; the Linux FUSE and CLIPRDR
+processes after the last corrections; installed file copy in both directions with a hostile peer on
+each platform; the `src/server` follow-ups named in the audit entry. The control-egress harness no
+longer compiles since `f4f544cf` and `51d63ac1` (its scaffold lacks two new fields of the product).
 Following the host's current display and the terminal-tab limit are separate work.
 
 ### R-S15/R-S16 — a viewer's log and saved hosts at rest
 
-**FIRST PART CORRECTED IN SOURCE; NOT COMPILED OR RUN; REVIEW AND ALL EVIDENCE OPEN. DO NOT RELEASE FOR
-WINDOWS BEFORE THE ACL REPAIR BELOW.**
+**FIRST PART CORRECTED; REVIEW OPEN. DO NOT RELEASE FOR WINDOWS BEFORE THE ACL REPAIR BELOW.**
 
 - *Log.* A keyed peer could fill the disk, on both sides: `{:?}` of a protobuf message prints unknown
   fields byte by byte, up to 160 MiB for one frame, and a line break forged records. Records now name
   the fields of a peer's message, and one value the peer chose takes at most 256 escaped bytes
   (`libs/hbb_common/src/log_text.rs`). The file logger writes every record as one escaped line of at
-  most 16 KiB, so the rotation keeps a log directory below about 130 MiB. A peer can still make the
-  log turn over and so push out older records.
-- *Saved hosts.* If the settings of a host or the user's defaults cannot be read, the connection is
-  refused with an error that names the file, and no writer replaces the file. Before, view-only and
-  clipboard-off were lost without a word. A toggle changes only its own field.
-- *Saved credential.* One that this computer cannot decrypt counts as missing, and the prompt says why.
-  It stays in the file until it is replaced or forgotten. The menu still offers to forget it.
+  most 16 KiB, so the rotation keeps a log directory below about 130 MiB.
+- *Saved hosts.* If the settings of a host cannot be read, the session starts view-only and without
+  the clipboard, says so with the name of the file, and lets the user change both at once. The file
+  stays as it is. Before, a saved view-only was lost without a word. Damaged defaults matter only to
+  a host whose own file does not state these choices.
+- *Saved credential.* One that this computer cannot decrypt counts as missing, and the prompt says
+  why. It stays in the file until it is replaced or forgotten.
 
-Open, in this order: the repair of older or copied profile files on Windows, which today lack the
-exact ACL and are therefore refused, now with an error for each such host; private modes for logs and
-level `info` in releases; the repair of a credential file with too wide a mode; evidence on every
-platform.
-
-### R-S11c-4 — transfer the rest of a folder when the destination refuses some names
-
-**OPEN; NOT STARTED; FOLLOWS THE RECEIVE-LAYOUT LANE.**
-Copying a folder to Windows stops completely when one name in it cannot exist there (`aux.c`,
-`a:b`, a trailing dot). The user should get every other file and one report that lists the refused
-names. This holds for uploads and downloads. A name that would leave the chosen folder must still end
-the job, because no honest host lists one.
-
-- Upload: the file list sent to the host must have the same indexes as `job.files()`, so the refused
-  entries have to leave the job before that list is sent (`src/client/io_loop.rs`).
-- Download: the receiver answers `Skip` for each refused file. `inspect_receive_digest` in
-  `libs/hbb_common/src/fs.rs` also commits the previous file and advances `file_num`, and `confirm`
-  rejects a skip for any other file number. A refused entry must therefore still go through it, and
-  only the inspection of its path is left out. The job keeps the set of refused indexes: `set_files`
-  accepts those entries without treating them as paths, `write` refuses blocks for them, and the
-  totals leave them out.
-
-Done when both directions deliver the rest, name every refused file, and never report the whole
-folder as complete.
+Open, in this order: the repair of older or copied profile files on Windows, which lack the exact ACL
+and so count as unreadable; private modes for logs; the repair of a credential file with too wide a
+mode; evidence on every platform.
 
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 
@@ -21513,36 +21497,8 @@ enumeration tests and historical observations below remain, with their stated li
 `file-budget-wording-aea763d9.json` retains the classification, unchanged-source
 bindings and fresh isolated ledger count.
 
-**Viewer transfer-job admission — corrected; Linux native-handler acceptance, broader integration OPEN.**
-`2138695c` adds one connection-owner admission check to `SendFiles` and `AddJob`
-before enumeration, job construction or peer dispatch. Upload and download each
-retain at most 32 jobs, counting active, paused and pending-confirmation jobs.
-Cancelled confirmations remain charged until exact completion is collected;
-successful confirmation exchanges owners without freeing capacity. Excess work
-reports a job error and leaves existing jobs and the connection usable for retry.
-The correction adds no protocol or privilege change.
-
-`src/client/io_loop/file_resume_tests.rs::viewer_job_limit_precedes_scan_dispatch_and_recovers`
-retains the eight cases that failed in TUF `AV1yU9t6vu` and `xh5jx41g7Y`: both
-directions, active/paused jobs and both creation commands. It observes refusal
-before a directory open or ordered CPace-keyed TCP action, unchanged existing jobs,
-UI error delivery, independent opposite-direction capacity, cancellation and retry.
-Eight additional cases cover successful/cancelled confirmation ownership through
-collection and recovery. The required named test passes at `d46c2a2f`, TUF
-`1raNdo6Tua`, with all 24 selected tests, full Flutter-enabled application libtest
-compilation and the CLI binary check. The latter also fixes the CLI's obsolete
-`PeerConfig.password` access to use the remembered `password_prs` already consumed
-by connection setup. Native execution takes 142 seconds; libtest build 117 seconds.
-Artifact SHA-256: `cd024eed3501dfe450101de8cb4f8caa0cf29875858d0e98778d09720987936e`.
-
-The profile uses a no-NIC Linux VM, an unprivileged network-none guest container,
-actual filesystem/TCP/production handlers and a test UI. Per-scenario stdout is
-not exported; exact test names, group totals and artifact/CLI receipts are retained.
-All four host endpoint deltas are zero; exact QEMU, private state and bounded RAM
-retire. Capsule: `viewer-job-admission-d46c2a2f.json`. The audit retains the initial
-CLI-check failure and corrected stage assessment. Complete UI/CM workflows,
-installed behavior, non-Linux platforms and broader release acceptance remain OPEN;
-the reproduced admission defect was not a demonstration of privilege escalation.
+**Viewer transfer-job admission — replaced.** `2138695c` refused every job after the 32nd. They wait now;
+see "R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine".
 
 **Named A/B evidence.** Each accepted correction ran
 `/bin/bash scripts/smoke-verifier-vm-authority.sh --hbb-common-fs`; its filesystem count below

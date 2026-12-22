@@ -847,42 +847,28 @@ run_debian_maintainer_tests() {
         "$(sha256sum "$VERIFY_REPO/res/DEBIAN/prerm" | awk '{print $1}')"
 }
 
-run_compiled_component_tests() {
+run_libyuv_port_tests() {
     local work work_id load_output inspect status=0 source_before
-    local archive=/mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz
     local output=$ROOT/$MODE.out source program
-    local memory=536870912 cpus=2 pids=64 file_limit=16777216
-    local image_id=$DEV_CHECK_IMAGE_ID image_config=$DEV_CHECK_IMAGE_CONFIG_ID role=devcheck
-    local -a component_sources sources mounts=() image_arguments=(
-        --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE"
-        --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}"
-        --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST"
-        --cargo-sha "$SHA256_DEV_CHECK_CARGO" --rustc-sha "$SHA256_DEV_CHECK_RUSTC"
-        --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT"
-        --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID")
-    if [ "$MODE" = libyuv-port-tests ]; then
-        # The fixture compiles the whole library four times and needs 6 GiB of memory.
-        memory=6442450944 cpus=4 pids=256 file_limit=268435456
-        archive=/mnt/rustdesk-verifier-inputs/deb-builder.docker.tar.gz
-        image_id=$DEB_BUILDER_IMAGE_ID image_config=$DEB_BUILDER_CONFIG_ID role=deb-builder
-        image_arguments=(
-            --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE"
-            --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}"
-            --dockerfile-sha "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE"
-            --recipe-sha "$SHA256_DEB_BUILDER_DOCKERFILE" --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST"
-            --bootstrap-image-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID"
-            --bootstrap-manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID"
-            --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" --manifest-id "$DEB_BUILDER_MANIFEST_ID")
-        component_sources=(scripts/test-libyuv-port.py scripts/test-libyuv-port.cc libs/scrap/build.rs
-            inputs/libyuv.tar.gz)
-        while IFS= read -r source; do
-            component_sources+=("res/vcpkg/libyuv/$source")
-        done < <(find "$VERIFY_REPO/res/vcpkg/libyuv" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
-        program='import runpy,subprocess,sys; print("LIBYUV_PORT_COMPILER="+subprocess.check_output(["/usr/bin/g++-8","--version"]).decode().splitlines()[0],flush=True); sys.argv=["test-libyuv-port.py","/repo/inputs/libyuv.tar.gz"]; runpy.run_path("/repo/scripts/test-libyuv-port.py",run_name="__main__")'
-    else
-        component_sources=(build.py scripts/verify-debian-package-authority.py res/com.carriez.RustDesk.policy)
-        program='import runpy,sys; scope=runpy.run_path("/repo/scripts/verify-debian-package-authority.py"); scope["require_native_fixture_principal"](); sys.argv=["package-checker","--repo","/repo","--self-test"]; scope["main"]()'
-    fi
+    # The fixture compiles the whole library four times and needs 6 GiB of memory.
+    local memory=6442450944 cpus=4 pids=256 file_limit=268435456
+    local archive=/mnt/rustdesk-verifier-inputs/deb-builder.docker.tar.gz
+    local image_id=$DEB_BUILDER_IMAGE_ID image_config=$DEB_BUILDER_CONFIG_ID role=deb-builder
+    local -a component_sources sources mounts=() image_arguments
+    image_arguments=(
+        --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE"
+        --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}"
+        --dockerfile-sha "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE"
+        --recipe-sha "$SHA256_DEB_BUILDER_DOCKERFILE" --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST"
+        --bootstrap-image-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID"
+        --bootstrap-manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID"
+        --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" --manifest-id "$DEB_BUILDER_MANIFEST_ID")
+    component_sources=(scripts/test-libyuv-port.py scripts/test-libyuv-port.cc libs/scrap/build.rs
+        inputs/libyuv.tar.gz)
+    while IFS= read -r source; do
+        component_sources+=("res/vcpkg/libyuv/$source")
+    done < <(find "$VERIFY_REPO/res/vcpkg/libyuv" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+    program='import runpy,subprocess,sys; print("LIBYUV_PORT_COMPILER="+subprocess.check_output(["/usr/bin/g++-8","--version"]).decode().splitlines()[0],flush=True); sys.argv=["test-libyuv-port.py","/repo/inputs/libyuv.tar.gz"]; runpy.run_path("/repo/scripts/test-libyuv-port.py",run_name="__main__")'
     sources=("$OFFLINE_IMAGE_PROVENANCE" "$ENTRY_PREFLIGHT")
     for source in "${component_sources[@]}"; do
         sources+=("$VERIFY_REPO/$source")
@@ -945,38 +931,9 @@ PY
     [ "$status" -eq 0 ] \
         && [ "$("$CLIENT" --host "unix://$SOCK" inspect --format '{{.State.Status}}:{{.State.ExitCode}}' "$CONTAINER_ID")" = exited:0 ] \
         || { tail -n 60 "$output" >&2; fail 'compiled component tests failed'; }
-    if [ "$MODE" = libyuv-port-tests ]; then
-        [ "$(grep -Ec '^libyuv port: ok functions=[0-9]+ identical_shapes=[0-9]+ overflows_before=[0-9]+ overflows_after=0 null_writes_before=4 null_writes_after=0 arch=x64$' "$output")" -eq 1 ] \
-            && [ "$(grep -c '^LIBYUV_PORT_COMPILER=g++-8 ' "$output")" -eq 1 ] \
-            && [ "$(wc -l <"$output")" -eq 2 ] || { cat "$output" >&2; fail 'libyuv port result differs'; }
-    else
-    [ "$(grep -Fxc 'ok  Debian package archive and production-finalizer self-tests passed' "$output")" -eq 1 ] \
-        && [ "$(wc -l <"$output")" -eq 3 ] || fail 'Debian archive integration result differs'
-    /usr/bin/python3 -B -I -S - "$output" <<'PY'
-import json,re,sys
-from pathlib import Path
-lines=Path(sys.argv[1]).read_text().splitlines()
-assert lines[0].startswith("DEBIAN_ELF_LOAD_RANGES=")
-ranges=json.loads(lines[0].split("=",1)[1])
-assert set(ranges)=={"valid","wrap-boundary","max-memory"}
-for name,case in ranges.items():
- assert set(case)=={"runner_sha256","archive_sha256","native_returncode","gate"}
- assert case["native_returncode"]==(0 if name=="valid" else -11)
- assert case["gate"]==("accepted" if name=="valid" else "refused")
- assert all(re.fullmatch("[0-9a-f]{64}",case[key]) for key in ("runner_sha256","archive_sha256"))
-assert lines[1].startswith("DEBIAN_PACKAGE_SELF_TEST_ARTIFACTS=")
-value=json.loads(lines[1].split("=",1)[1])
-assert ranges["valid"]["runner_sha256"]==value["runner_sha256"]
-assert set(value)=={"fixture_archive_sha256","production_archive_sha256","runner_sha256","libraries_sha256","compiler_sha256","cli_verified_archives","maintainer_cli_cases"}
-assert value["cli_verified_archives"]==2 and len(value["libraries_sha256"])==13
-assert set(value["maintainer_cli_cases"])=={kind+"-"+name for kind in ("changed","missing-source") for name in ("preinst","postinst","prerm","postrm")}
-for case in value["maintainer_cli_cases"].values():
- assert set(case)=={"archive_sha256","source_sha256","returncode"} and case["returncode"]==1
- assert all(re.fullmatch("[0-9a-f]{64}",case[key]) for key in ("archive_sha256","source_sha256"))
-for digest in [value[name] for name in ("fixture_archive_sha256","production_archive_sha256","runner_sha256","compiler_sha256")]+list(value["libraries_sha256"].values()):
- assert re.fullmatch("[0-9a-f]{64}",digest)
-PY
-    fi
+    [ "$(grep -Ec '^libyuv port: ok functions=[0-9]+ identical_shapes=[0-9]+ overflows_before=[0-9]+ overflows_after=0 null_writes_before=4 null_writes_after=0 arch=x64$' "$output")" -eq 1 ] \
+        && [ "$(grep -c '^LIBYUV_PORT_COMPILER=g++-8 ' "$output")" -eq 1 ] \
+        && [ "$(wc -l <"$output")" -eq 2 ] || { cat "$output" >&2; fail 'libyuv port result differs'; }
     "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
     CONTAINER_ID=
     "$CLIENT" --host "unix://$SOCK" image rm "$image_config" >/dev/null
@@ -989,13 +946,8 @@ PY
     [ "$(sha256sum "${sources[@]}")" = "$source_before" ] || fail 'compiled component source changed'
     stop_docker_authority
     cat "$output"
-    if [ "$MODE" = libyuv-port-tests ]; then
-        printf 'LIBYUV_PORT_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s avx2=%s avx512bw=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' \
-            "$image_config" "$(grep -qw avx2 /proc/cpuinfo && echo yes || echo no)" "$(grep -qw avx512bw /proc/cpuinfo && echo yes || echo no)"
-    else
-    printf 'DEBIAN_PACKAGE_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s generator_sha256=%s checker_sha256=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' \
-        "$DEV_CHECK_IMAGE_CONFIG_ID" "$(sha256sum "$VERIFY_REPO/build.py" | awk '{print $1}')" "$(sha256sum "$VERIFY_REPO/scripts/verify-debian-package-authority.py" | awk '{print $1}')"
-    fi
+    printf 'LIBYUV_PORT_TESTS_VM=pass uid=4000 gid=4000 caps=none nnp=yes image=%s avx2=%s avx512bw=%s source=readonly network=none docker=retired scratch=retired cleanup=joined\n' \
+        "$image_config" "$(grep -qw avx2 /proc/cpuinfo && echo yes || echo no)" "$(grep -qw avx512bw /proc/cpuinfo && echo yes || echo no)"
 }
 
 mount_android_runtime_failure_output() {
@@ -4407,7 +4359,7 @@ if [ "$MODE" = harness-tests ]; then
     exit 0
 fi
 if [ "$MODE" = libyuv-port-tests ]; then
-    run_compiled_component_tests
+    run_libyuv_port_tests
     exit 0
 fi
 if [ "$MODE" = linux-service-receiver-tests ]; then

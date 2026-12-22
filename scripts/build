@@ -112,7 +112,7 @@ BUILD_DEB = BRIDGE + r"""if [ "${2:-}" = test ]; then
     rm -rf /native/tests
     step the tests of libvpx
 fi
-python3 build.py --flutter --unix-file-copy-paste
+python3 build.py PROGRAM
 # The root service loads these libraries. A search path into a build directory, which does not exist on the owner's
 # computer, would let any account there create it and put a library of its own into the service.
 dpkg-deb -x rustdesk-*.deb /tmp/package
@@ -123,6 +123,7 @@ find /tmp/package -type f | while IFS= read -r file; do
 done
 step package
 """
+BUILD_DEB = BUILD_DEB.replace("PROGRAM", " ".join(f"--{feature}" for feature in fast.PROGRAM.split(",")))
 # Gradle asks three servers and Flutter's. Here every one of them is the directory of what we downloaded from them, and
 # Gradle compares each file with flutter/android/gradle/verification-metadata.xml before it uses it.
 BUILD_APK = BRIDGE + r"""target=$3 tools=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64
@@ -315,7 +316,12 @@ def check_library(library):
             sys.exit("build: the package does not contain the patched libvpx")
 
 
-def check_deb(package, version):
+def check_deb(package, version, source):
+    authority = load("verify-debian-package-authority.py")
+    try:
+        authority.check(package, source)
+    except authority.ValidationError as error:
+        sys.exit(f"build: the package is refused: {error}")
     def output(*words):
         return subprocess.run(words, check=True, stdout=subprocess.PIPE).stdout
     if output("dpkg-deb", "-f", package, "Version").decode().strip() != version:
@@ -406,7 +412,7 @@ def main():
     for name in ("first", "second")[:1 if "--once" in sys.argv else 2]:
         package = build_once(kind, commit, image, inputs, work / name, *([] if packages else ["test"]))
         if kind == "deb":
-            check_deb(package, version)
+            check_deb(package, version, work / name / "src")
         packages.append(package)
         digests.append(hashlib.sha256(package.read_bytes()).hexdigest())
         print(f"build: {name} package {digests[-1]}, {package.stat().st_size} bytes", flush=True)

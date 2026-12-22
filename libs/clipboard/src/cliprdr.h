@@ -16,6 +16,9 @@ extern "C"
     typedef int BOOL;
     typedef unsigned char BYTE;
 
+    /* Copies an answer to a request for a piece of a file, unless its length does not fit (pasted_range.rs). */
+    extern int cliprdr_take_range(const void *answer, UINT32 length, void *room, UINT32 space, unsigned long long rest_of_file);
+
 /* Clipboard Messages */
 #define DEFINE_CLIPRDR_HEADER_COMMON() \
     UINT32 connID;                     \

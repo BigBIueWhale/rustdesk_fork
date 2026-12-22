@@ -3326,11 +3326,14 @@ Linux unit tests pass; other compiles and native acceptance OPEN (R-F5, R-T1(a),
   cap up to four connections may wait with their login. The others get a reason after which the viewer tries
   again, and so does a login that finds an earlier session still attached to its terminal, or still in privacy
   mode.
-- *Capture.* When the Android owner ends the screen sharing, the video run ends and no frame from before is
-  sent. The run used to repeat its last picture. The next run waits for the capture before it creates an
-  encoder.
-- *Displays.* A request for a display that was announced to the viewer and is gone is ignored, also while the
-  displays cannot be listed. A display that was never announced still ends the session.
+- *Capture.* When the Android owner ends the screen sharing, the video run ends. The run used to repeat its last
+  picture. Each start of the capture has a number, and neither the run nor the queue of a session hands out a
+  frame of an earlier one. The next run waits for the capture before it creates an encoder.
+- *Displays.* A refresh, switch or capture request for a display that was announced to the viewer takes effect
+  without a new listing, so it is neither lost nor fatal if the display has just vanished or the displays cannot
+  be listed. A display that was never announced still ends the session.
+- *Retry.* The viewer's delay between two attempts starts again at one second only after a login, and no longer
+  after the keying that comes before a refusal.
 - *Windows clipboard.* Only `Remote` sessions get a file-clipboard route in the connection manager.
 
 At `8194ea8e` the library compiled for Linux with the file clipboard and without Flutter, and 153 tests of this
@@ -3341,7 +3344,8 @@ test loses a real network, unplugs a display or logs in through the connection m
 compiled.
 
 **Still required:** Windows, macOS, Android and Flutter compiles; a viewer that loses its network at the session
-cap, in privacy mode and in a persistent terminal; ending the screen sharing on a phone while a viewer watches;
+cap, in privacy mode and in a persistent terminal; ending the screen sharing on a phone while a viewer watches,
+also over a stalled network;
 and unplugging a display while a viewer switches to it. **Open defects of this area:**
 
 - A dead tunnel cannot be found silent, because it carries only the bytes of its target. It keeps its place

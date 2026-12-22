@@ -155597,16 +155597,24 @@ control is unchanged for a viewer that is slow and still answers. While nobody a
 **3. The last picture was sent again after the Android owner had ended the screen sharing (LOW for privacy,
 confirmed).** The frame slot reports a stopped capture as `WouldBlock`, like an unchanged screen. The run then
 encoded its retained picture again, up to ten times, or without an end if the encoder had returned nothing
-(`video_service.rs:1476-1503`). The capture state is now read at the top of the loop, while the loop waits for its
-viewers, and once more between the encoder and the sessions. A stop and a new start within one of these intervals
-is not noticed. It happens when only the density of the screen changes, and the picture is of the same screen
-then. A frame that a session already has in its queue can still leave.
+(`video_service.rs:1476-1503`). The slot now counts the starts of the capture. A run belongs to one of them and
+compares it at the top of its loop, while it waits for its viewers, and between the encoder and the sessions. A
+frame can wait in the queue of a session for as long as the network stalls. The independent review found that it
+could still leave after the stop. The queue therefore stores the number with the frame and compares it when it
+hands the frame out. The next frame of that display must be a key frame then. A frame that the transport has
+already accepted was sent before the stop and can arrive after it, and so can a screenshot that was taken before.
 
 **4. A request for a vanished display ended the session (LOW, confirmed).** The viewer learns of a removed display
-later than the host. The session now remembers the largest number of displays that it has announced. An index
-below that number which has no display is ignored, and a capture list keeps the displays that are left. If all of
-them are gone, the running captures stay as they are. The check of negative, duplicate and too many entries is
-unchanged.
+later than the host. The session now remembers the largest number of displays that it has announced, and admits every
+index below that number without a new listing. The first version ignored a request whose display was missing, and
+took a failed listing for "no displays". On X11 each listing opens a connection of its own and can fail while the
+capture runs. The independent review found the consequence: a viewer that has lost its key frame asks once and
+then discards every frame until one comes (`client.rs`, `VideoMailboxState::refresh_requested`), so a lost refresh
+froze a living session for good. The requests now have the effect that they would have had just before the display
+vanished: the service of the display tries to capture it until the viewer selects another one. A switch or a
+capture list is also sent once and had the same defect. A change of the resolution and the choice of the codec do
+not depend on this check. An index that was not announced is compared with a new listing, or with the last list if
+that fails. The check of negative, duplicate and too many entries is unchanged.
 
 **5. The Windows connection manager gave every session a file-clipboard route (LOW, confirmed).** Files that were
 copied on the host were offered to all of them, and a session without the file clipboard set the process-wide
@@ -155625,8 +155633,9 @@ end of a service; a program that has detached itself survives.
 **Tests.** New tests cover a peer with only a different session ID, a different type, a session ID of zero and a
 session that answers again; two session loops over loopback sockets, one of which answers, while a third connection
 logs in at the cap; the promotion of a waiting login and the bound on them; the rate with silent and answering
-viewers; an encoder whose capture stops; each display request with an announced, an unannounced and a negative
-index; the ten minutes of a terminal; and, on Windows only, the clipboard route of each session type. None of them
+viewers; an encoder whose capture stops; queued frames whose capture has ended or was started again; each display
+request with an announced, an unannounced and a negative index while no display can be listed, among them the
+refresh of a watched one; the ten minutes of a terminal; and, on Windows only, the clipboard route of each session type. None of them
 loses a real network, unplugs a display, runs on Android or logs in through the connection manager.
 
 In the verifier VM, `--named-tests` compiled the library at `8194ea8e` with Rust 1.75 and the features

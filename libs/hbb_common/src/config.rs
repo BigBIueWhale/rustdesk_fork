@@ -3283,12 +3283,14 @@ mod windows_config_acl {
     /// other name, and owned by this user or the system. Otherwise the user's unelevated programs
     /// could have a protected file's ACL rewritten for them.
     fn open_config_object(path: &Path, directory: bool, access: DWORD) -> Result<File> {
-        open_object(path, directory, access, is_split_elevated())
+        open_object(path, directory, access, false)
     }
 
-    fn open_object(path: &Path, directory: bool, access: DWORD, exact: bool) -> Result<File> {
+    /// `owned` requires a trusted owner for an ordinary process too.
+    fn open_object(path: &Path, directory: bool, access: DWORD, owned: bool) -> Result<File> {
+        let elevated = is_split_elevated();
         let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
-        if exact {
+        if elevated {
             flags |= FILE_FLAG_OPEN_REPARSE_POINT;
         }
         let object = fs::OpenOptions::new()
@@ -3312,12 +3314,13 @@ mod windows_config_acl {
                 path.display()
             ));
         }
-        if exact {
-            if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-                || (!directory && information.nNumberOfLinks != 1)
-            {
-                return Err(anyhow!("Config path '{}' is a link", path.display()));
-            }
+        if elevated
+            && (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+                || (!directory && information.nNumberOfLinks != 1))
+        {
+            return Err(anyhow!("Config path '{}' is a link", path.display()));
+        }
+        if elevated || owned {
             let owner = object_owner(handle)?;
             let user = current_user_sid_string()?;
             let trusted = [user.as_str(), "S-1-5-18", "S-1-5-32-544"];
@@ -3379,7 +3382,8 @@ mod windows_config_acl {
     ///
     /// Releases before this ACL, other programs and a restored backup leave the ACL that the
     /// directory passes on. Refusing such a file would cost the user every setting in it, and would
-    /// not undo what another account may have written to it before.
+    /// not undo what another account may have written to it before. A user may also have moved the
+    /// directory elsewhere and left a junction.
     fn open_adopted(path: &Path, directory: bool, access: DWORD) -> Result<File> {
         let unverified = match open_verified(path, directory, access) {
             Ok(object) => return Ok(object),

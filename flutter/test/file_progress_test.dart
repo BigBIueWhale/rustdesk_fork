@@ -1074,12 +1074,14 @@ void main() {
     for (final outcome in ['done', 'error', 'skipped']) {
       final h = _ResumeHarness();
       final failed = expectLater(h.resume(), completion(isFalse));
+      h.controller.jobNote({'id': '7', 'note': '1 name changed'}, h.session);
       final event = {'id': '7', 'file_num': '0'};
       if (outcome == 'done') {
         expect(await h.controller.jobDone(event, h.session), isTrue);
       } else {
         h.controller.jobError({...event, 'err': outcome}, h.session);
       }
+      expect(h.job.getStatus(), endsWith('. 1 name changed'));
       final before = [h.job.state, h.job.err, h.job.fileNum, h.job.finishedSize];
       h.replies.single.completeError(StateError('late bridge failure'));
       await failed;

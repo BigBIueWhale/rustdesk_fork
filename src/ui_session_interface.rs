@@ -18,7 +18,7 @@ use hbb_common::{
     config::{Config, LocalConfig, PeerConfig},
     get_version_number, log,
     message_proto::*,
-    path_style::{self, PathStyle},
+    path_style::{self, ChangedNames, PathStyle},
     rendezvous_proto::ConnType,
     tokio::{
         self,
@@ -999,12 +999,27 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
+    /// What `transfer_destination` changed in the name of the item.
+    pub fn changed_destination(
+        &self,
+        source: &str,
+        destination: &str,
+        is_remote: bool,
+    ) -> Option<ChangedNames> {
+        path_style::changed_destination(
+            source,
+            self.path_style(is_remote),
+            destination,
+            self.path_style(!is_remote),
+        )
+    }
+
     /// Adapts the names of a transferred item's files to the system that will create them.
     pub fn adapt_transferred_files(
         &self,
         files: &mut [FileEntry],
         is_remote: bool,
-    ) -> ResultType<()> {
+    ) -> ResultType<Option<ChangedNames>> {
         Ok(path_style::adapt_listed_files(
             files,
             self.path_style(is_remote),
@@ -2151,6 +2166,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_connection_type(&self, stream_type: &str);
     fn job_error(&self, id: i32, err: String, file_num: i32);
     fn job_done(&self, id: i32, file_num: i32);
+    /// Something the user should know about a job that ends now.
+    fn job_note(&self, _id: i32, _note: &str) {}
     fn clear_all_jobs(&self);
     fn new_message(&self, msg: String);
     fn update_transfer_list(&self);

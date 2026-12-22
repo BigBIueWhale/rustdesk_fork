@@ -1699,6 +1699,18 @@ class JobController {
     return true;
   }
 
+  /// Comes just before the end of a job.
+  void jobNote(Map<String, dynamic> evt, SessionID expectedSessionId) {
+    if (!isCurrentSession(expectedSessionId)) return;
+    final id = _eventInt(evt['id'], minimum: 1);
+    final note = evt['note'];
+    if (id == null || note is! String) return;
+    final jobIndex = getJob(id);
+    if (jobIndex == -1) return;
+    jobTable[jobIndex].note = note;
+    jobTable.refresh();
+  }
+
   void jobError(Map<String, dynamic> evt, SessionID expectedSessionId) {
     if (!isCurrentSession(expectedSessionId)) return;
     final id = _eventInt(evt['id'], minimum: 1);
@@ -2724,6 +2736,8 @@ class JobProgress {
   var to = "";
   var showHidden = false;
   var err = "";
+  // What the user should know about the result, such as names that had to be changed.
+  var note = "";
   int lastTransferredSize = 0;
 
   double get percent =>
@@ -2746,6 +2760,7 @@ class JobProgress {
     remote = "";
     to = "";
     err = "";
+    note = "";
   }
 
   String display() {
@@ -2823,6 +2838,9 @@ class JobProgress {
           res += ", ";
         }
         res += sizePercentStr;
+      }
+      if (note.isNotEmpty) {
+        res += ". $note";
       }
       return res;
     }
@@ -2948,7 +2966,8 @@ class SelectedItems {
 }
 
 /// Folders and drives come first and have no size or type to sort by. Only dates sort them together
-/// with the files.
+/// with the files. "Ascending" is what the first click asks for: from A to Z, but the newest and the
+/// largest first.
 List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
   int byName(Entry a, Entry b) =>
       a.name.toLowerCase().compareTo(b.name.toLowerCase());
@@ -2958,11 +2977,11 @@ List<Entry> _sortList(List<Entry> list, SortBy sortType, bool ascending) {
       case SortBy.name:
         return byName(a, b);
       case SortBy.modified:
-        return a.modifiedTime.compareTo(b.modifiedTime);
+        return b.modifiedTime.compareTo(a.modifiedTime);
       case SortBy.type:
         return extension(a).compareTo(extension(b));
       case SortBy.size:
-        return a.size.compareTo(b.size);
+        return b.size.compareTo(a.size);
     }
   }
 

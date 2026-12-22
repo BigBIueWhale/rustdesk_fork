@@ -36,6 +36,7 @@ use hbb_common::{
         self, can_enable_overwrite_detection, get_string, new_send_confirm,
         DigestCheckResult, RemoveJobMeta,
     },
+    path_style::ChangedNames,
     get_time, log,
     message_proto::{option_message::BoolOption, permission_info::Permission, *},
     protobuf::Message as _,
@@ -724,6 +725,8 @@ pub struct Remote<T: InvokeUiSession> {
     write_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     remove_jobs: HashMap<i32, RemoveJob>,
     transfers: TransferQueue,
+    /// What the user is told about the names of a transfer when it ends.
+    changed_names: HashMap<i32, ChangedNames>,
     /// The files copied here last, while the host may not be told about them.
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     unannounced_files: Option<clipboard::ClipboardFile>,
@@ -1208,6 +1211,7 @@ impl<T: InvokeUiSession> Remote<T> {
             write_confirmation_checkpoint: Vec::new(),
             remove_jobs: Default::default(),
             transfers: Default::default(),
+            changed_names: HashMap::new(),
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             unannounced_files: None,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2056,6 +2060,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
         }
+        if let Some(changed) = self.changed_names.remove(&id) {
+            self.handler.job_note(id, &changed.to_string());
+        }
         if let Some(err) = err {
             self.handler.job_error(id, err, file_num);
         } else {
@@ -2819,6 +2826,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) -> bool {
         self.transfers.cancelled(id);
+        self.changed_names.remove(&id);
         self.read_confirmations.cancel(id);
         self.write_confirmations.cancel(id);
         let mut msg_out = Message::new();
@@ -2919,7 +2927,21 @@ impl<T: InvokeUiSession> Remote<T> {
         )
     }
 
-    fn new_transfer_job(&self, transfer: NewTransfer) -> hbb_common::ResultType<fs::TransferJob> {
+    fn note_changed_names(&mut self, id: i32, changed: Option<ChangedNames>) {
+        if let Some(changed) = changed {
+            let earlier = self.changed_names.remove(&id);
+            let all = match earlier {
+                Some(earlier) => earlier.and(Some(changed)),
+                None => changed,
+            };
+            self.changed_names.insert(id, all);
+        }
+    }
+
+    fn new_transfer_job(
+        &mut self,
+        transfer: NewTransfer,
+    ) -> hbb_common::ResultType<fs::TransferJob> {
         let NewTransfer {
             id,
             r#type,
@@ -2929,6 +2951,8 @@ impl<T: InvokeUiSession> Remote<T> {
             include_hidden,
             is_download,
         } = transfer;
+        let changed = self.handler.changed_destination(&path, &to, is_download);
+        self.note_changed_names(id, changed);
         let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
         if is_download {
             return Ok(fs::TransferJob::new_write(
@@ -3005,7 +3029,10 @@ impl<T: InvokeUiSession> Remote<T> {
             }
         };
         match request {
-            Ok(request) => self.send_tracked_file_action(peer, &request).await,
+            Ok((request, changed)) => {
+                self.note_changed_names(id, changed);
+                self.send_tracked_file_action(peer, &request).await
+            }
             Err(err) => {
                 self.transfers.ended(id);
                 self.handle_job_status(id, -1, Some(fs::explain(&err, fs::Task::Read)));
@@ -3014,35 +3041,37 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    /// Asks the host to send or to take the files of `job`.
+    /// Asks the host to send or to take the files of `job`, and tells which names that changes.
     fn transfer_request(
         &self,
         job: &fs::TransferJob,
         is_download: bool,
-    ) -> hbb_common::ResultType<Message> {
+    ) -> hbb_common::ResultType<(Message, Option<ChangedNames>)> {
         if is_download {
-            return Ok(fs::new_send(
+            let request = fs::new_send(
                 job.id(),
                 job.r#type,
                 job.remote.clone(),
                 job.file_num,
                 job.show_hidden,
-            ));
+            );
+            return Ok((request, None));
         }
         let mut files = job.files().clone();
-        self.handler.adapt_transferred_files(&mut files, false)?;
+        let changed = self.handler.adapt_transferred_files(&mut files, false)?;
         #[cfg(windows)]
         if self.handler.peer_platform() != "Windows" {
             // peer is not windows, need transform \ to /
             fs::transform_windows_path(&mut files);
         }
-        Ok(fs::new_receive(
+        let request = fs::new_receive(
             job.id(),
             job.remote.clone(),
             job.file_num,
             files,
             job.total_size(),
-        ))
+        );
+        Ok((request, changed))
     }
 
     fn prepare_file_confirmation(
@@ -3698,12 +3727,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             // a mutable borrow from fs::get_job(&mut self.write_jobs), so defer
                             // the error handling until after the borrow scope ends.
                             let mut set_files_err = None;
+                            let mut changed_names = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
                                 log::info!("job {} lists {} files", fd.id, entries.len());
                                 if let Err(err) = self
                                     .handler
                                     .adapt_transferred_files(&mut entries, true)
-                                    .and_then(|()| job.set_files(entries))
+                                    .and_then(|changed| {
+                                        changed_names = changed;
+                                        job.set_files(entries)
+                                    })
                                 {
                                     set_files_err = Some(err.to_string());
                                 } else {
@@ -3734,6 +3767,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handler
                                     .update_folder_files(fd.id, &entries, fd.path, false, false);
                             }
+                            self.note_changed_names(fd.id, changed_names);
                             if let Some(err) = set_files_err {
                                 log::warn!(
                                     "Rejected unsafe file list from remote peer for job {}: {}",
@@ -3946,6 +3980,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                         failure.id, failure.file_num, failure.error, peer).await;
                                 }
                             }
+                        }
+                        Some(file_response::Union::Done(d))
+                            if self.read_confirmations.contains(d.id)
+                                || self.read_jobs.iter().any(|job| job.id() == d.id) =>
+                        {
+                            // Only this computer knows when it has sent everything.
+                            log::warn!("the host ended upload {} too early", d.id);
                         }
                         Some(file_response::Union::Done(d)) => {
                             self.transfers.ended(d.id);

@@ -37,7 +37,7 @@ pub(crate) fn adapt_descriptor_names(format_data: &mut [u8]) -> Result<(), Strin
     .map_err(|error| error.to_string())?;
     for (descriptor, name) in descriptors
         .chunks_exact_mut(DESCRIPTOR_BYTES)
-        .zip(adapted.into_iter().flatten())
+        .zip(adapted.into_iter().flat_map(|(names, _)| names))
     {
         let slot = &mut descriptor[DESCRIPTOR_NAME_OFFSET..];
         let name: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();

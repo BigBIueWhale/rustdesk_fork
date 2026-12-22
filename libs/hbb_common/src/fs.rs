@@ -495,9 +495,6 @@ pub struct TransferJob {
     receive_failed: bool,
     #[serde(skip_serializing)]
     not_transferred: NotTransferred,
-    // Files whose names this system does not allow, and why.
-    #[serde(skip_serializing)]
-    refused_names: std::collections::HashMap<usize, String>,
     #[serde(skip_serializing)]
     receive_file_offset: u64,
     #[serde(skip_serializing)]
@@ -2516,25 +2513,6 @@ impl TransferJob {
         Ok(())
     }
 
-    /// Leaves files out because the receiving system does not allow their names. A send job must not have
-    /// told the receiver about them yet.
-    pub fn refuse_names(&mut self, refused: Vec<(usize, String)>) -> ResultType<()> {
-        if self.role == TransferRole::Receive {
-            self.refused_names = refused.into_iter().collect();
-            return Ok(());
-        }
-        let refused: std::collections::HashMap<_, _> = refused.into_iter().collect();
-        for (index, file) in std::mem::take(&mut self.files).into_iter().enumerate() {
-            match refused.get(&index) {
-                Some(reason) => self.not_transferred.add(&file.name, reason),
-                None => self.files.push(file),
-            }
-        }
-        self.total_size = checked_file_total_size(&self.files)?;
-        self.file_num = self.file_num.min(self.files.len() as i32);
-        Ok(())
-    }
-
     /// Compares the next file, which the sender has just announced, with what is here. This completes the
     /// file before it.
     pub async fn inspect_receive_digest(
@@ -2634,7 +2612,6 @@ impl TransferJob {
         let entry = usize::try_from(self.file_num).ok().and_then(|index| self.files.get(index))
             .ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
         validate_file_name_no_traversal(&entry.name)?;
-        if let Some(reason) = self.refused_names.get(&(self.file_num as usize)) { bail!("{reason}"); }
         Ok(Target { base: self.path.clone(), name: entry.name.clone() })
     }
 
@@ -6191,24 +6168,21 @@ mod tests {
 
         let tmp = TestTempDir::new("rustdesk_partial_folder");
         std::fs::create_dir_all(tmp.join("from/sub")).unwrap();
-        for name in ["1 good", "2 unreadable", "3 shorter", "4 longer", "5 gone", "6 directory", "7 name", "sub/8 good", "9 last"] {
+        for name in ["1 good", "2 unreadable", "3 shorter", "4 longer", "5 gone", "6 directory", "sub/8 good", "9 last"] {
             std::fs::write(tmp.join("from").join(name), b"abcdef").unwrap();
         }
         let _socket = std::os::unix::net::UnixDatagram::bind(tmp.join("from/socket")).unwrap();
         std::fs::set_permissions(tmp.join("from/2 unreadable"), PermissionsExt::from_mode(0o000)).unwrap();
         std::fs::create_dir_all(tmp.join("to/6 directory")).unwrap();
         let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), tmp.join("from"), 0, false, false, true).unwrap();
-        // The order in which a directory is read is not fixed.
-        let index = |job: &TransferJob, name: &str| job.files().iter().position(|file| file.name == name).unwrap();
         std::fs::write(tmp.join("from/3 shorter"), b"abc").unwrap();
         std::fs::write(tmp.join("from/4 longer"), b"abcdefghi").unwrap();
         std::fs::remove_file(tmp.join("from/5 gone")).unwrap();
         let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, false, false, true)
             .with_files(sender.files().clone()).unwrap();
-        receiver.refuse_names(vec![(index(&receiver, "7 name"), "it is not allowed here".to_owned())]).unwrap();
         let result = transfer(&mut sender, &mut receiver).await.unwrap_err().to_string();
         for part in ["socket: it is a device", "2 unreadable: no permission to read this", "3 shorter: it became shorter",
-            "5 gone: it no longer exists", "6 directory: a directory has the name", "7 name: it is not allowed here"] {
+            "5 gone: it no longer exists", "6 directory: a directory has the name"] {
             assert!(result.contains(part), "{result}");
         }
         for name in ["1 good", "4 longer", "sub/8 good", "9 last"] {

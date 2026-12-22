@@ -5,7 +5,10 @@
 //! an absolute component discards everything before it.
 
 use crate::message_proto::FileEntry;
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
 use thiserror::Error;
 
 const MAX_WINDOWS_NAME_UTF16: usize = 255;
@@ -20,6 +23,8 @@ const MAX_UNIX_NAME_BYTES: usize = if cfg!(any(target_os = "linux", target_os = 
 const MAX_REPORTED_CHARS: usize = 200;
 /// A longer end of a name is not treated as its extension when the name has to be shortened.
 const MAX_EXTENSION_BYTES: usize = 16;
+/// Room for the number of a copy, such as " (12)".
+const NUMBER_LENGTH: usize = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PathStyle {
@@ -99,19 +104,37 @@ impl PathStyle {
             Self::Unix => true,
             Self::Windows => c >= ' ' && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'),
         };
-        let mut stored: String = name
+        let replaced: String = name
             .chars()
             .map(|c| if is_storable(c) { c } else { '_' })
             .collect();
+        let stored = self.fitted(&replaced, "", self.max_length());
+        // Shortening can turn a name into that of a device.
         if self == Self::Windows && is_device_name(&stored) {
+            let mut stored = self.fitted(&replaced, "", self.max_length() - 1);
             stored.insert(stored.find('.').unwrap_or(stored.len()), '_');
+            return Ok(stored);
         }
-        Ok(self.shortened(&stored, self.max_length()))
+        Ok(stored)
     }
 
-    /// `name` with at most `max` bytes on Unix or UTF-16 units on Windows. Its extension stays.
-    pub fn shortened(self, name: &str, max: usize) -> String {
-        self.fitted(name, "", max)
+    /// The same for two paths that name one file.
+    fn folded(self, path: &str) -> String {
+        match self {
+            Self::Unix => path.to_owned(),
+            Self::Windows => path.to_lowercase(),
+        }
+    }
+
+    /// Where each name in `path` begins and ends.
+    fn names(self, path: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut next = Some(0);
+        std::iter::from_fn(move || {
+            let start = next?;
+            let end = path[start..].find(self.separators()).map(|at| start + at);
+            next = end.map(|end| end + 1);
+            Some((start, end.unwrap_or(path.len())))
+        })
     }
 
     /// `name` with `mark` before its extension, shortened to `max` in the units of this system.
@@ -212,58 +235,136 @@ pub fn nested_destination(
     to.join(&item, inner)
 }
 
-/// The paths, relative to one directory of `to`, under which files listed at `paths` are stored, or
-/// `None` if they can stay as they are. Their separators stay.
+/// How many names a transfer had to change, with the first of them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangedNames {
+    count: usize,
+    name: String,
+    stored: String,
+}
+
+impl ChangedNames {
+    fn new(name: &str, stored: &str) -> Self {
+        Self {
+            count: 1,
+            name: reported(name),
+            stored: reported(stored),
+        }
+    }
+
+    pub fn and(mut self, other: Option<Self>) -> Self {
+        self.count += other.map_or(0, |other| other.count);
+        self
+    }
+}
+
+impl std::fmt::Display for ChangedNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.count {
+            1 => write!(f, "1 name changed: ")?,
+            count => write!(f, "{} names changed, e.g. ", count)?,
+        }
+        write!(f, "{} \u{2192} {}", self.name, self.stored)
+    }
+}
+
+/// What `item_destination` changed in the name of the item.
+pub fn changed_destination(
+    source: &str,
+    from: PathStyle,
+    destination: &str,
+    to: PathStyle,
+) -> Option<ChangedNames> {
+    let name = from.components(source).last()?;
+    let stored = to.components(destination).last()?;
+    (name != stored).then(|| ChangedNames::new(name, stored))
+}
+
+/// The paths, relative to one directory of `to`, under which what is listed at `paths` is stored, or
+/// `None` if all of them can stay as they are. Their separators stay.
 pub fn storable_paths<'a>(
     paths: impl Iterator<Item = &'a str> + Clone,
     from: PathStyle,
     to: PathStyle,
-) -> Result<Option<Vec<String>>, PathError> {
-    let mut is_changed = false;
-    let mut stored = Vec::new();
-    for path in paths.clone() {
-        let mut adapted = String::with_capacity(path.len());
-        for part in path.split_inclusive(from.separators()) {
-            let name = part.trim_end_matches(from.separators());
-            adapted.push_str(&to.storable_name(name)?);
-            adapted.push_str(&part[name.len()..]);
-        }
-        if path.is_empty() || path.ends_with(from.separators()) {
-            return Err(PathError::Name(reported(path)));
-        }
-        is_changed |= adapted != path;
-        stored.push(adapted);
-    }
-    if !is_changed {
+) -> Result<Option<(Vec<String>, ChangedNames)>, PathError> {
+    let is_storable = |name: &str| {
+        to.storable_name(name)
+            .map_or(false, |stored| stored == name)
+    };
+    // Two different names never meet on Unix.
+    if to == PathStyle::Unix
+        && paths.clone().all(|path| {
+            from.names(path)
+                .all(|(start, end)| is_storable(&path[start..end]))
+        })
+    {
         return Ok(None);
     }
 
-    // Two names may have become the same one. A name that did not change is never given away.
-    let mut taken: HashSet<String> = paths
-        .clone()
-        .zip(&stored)
-        .filter(|(path, stored)| path == stored)
-        .map(|(path, _)| path.to_owned())
-        .collect();
-    let mut copies: HashMap<String, usize> = HashMap::new();
-    for (path, stored) in paths.zip(&mut stored) {
-        if path == stored || taken.insert(stored.clone()) {
-            continue;
-        }
-        let name_at = stored.rfind(from.separators()).map_or(0, |at| at + 1);
-        let (directory, name) = stored.split_at(name_at);
-        let copy = copies.entry(stored.clone()).or_insert(1);
-        let numbered = loop {
-            *copy += 1;
-            let name = to.fitted(name, &format!(" ({})", copy), to.max_length());
-            let numbered = format!("{}{}", directory, name);
-            if taken.insert(numbered.clone()) {
-                break numbered;
+    // Where each file and directory goes. First come those that keep their names, because another
+    // one must not get such a name.
+    let mut stored: HashMap<&'a str, Cow<'a, str>> = HashMap::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut is_complete = true;
+    for path in paths.clone() {
+        for (start, end) in from.names(path) {
+            let whole = &path[..end];
+            if stored.contains_key(whole) {
+                continue;
             }
-        };
-        *stored = numbered;
+            if !is_storable(&path[start..end]) || !taken.insert(to.folded(whole)) {
+                is_complete = false;
+                break;
+            }
+            stored.insert(whole, Cow::Borrowed(whole));
+        }
     }
-    Ok(Some(stored))
+    if is_complete {
+        return Ok(None);
+    }
+
+    let mut changed: Option<ChangedNames> = None;
+    let mut copies: HashMap<String, usize> = HashMap::new();
+    let mut result = Vec::new();
+    for path in paths {
+        for (start, end) in from.names(path) {
+            let whole = &path[..end];
+            if stored.contains_key(whole) {
+                continue;
+            }
+            let directory = match start {
+                0 => String::new(),
+                _ => format!("{}{}", stored[&path[..start - 1]], &path[start - 1..start]),
+            };
+            let mut name = to
+                .storable_name(&path[start..end])
+                .map_err(|_| PathError::Name(reported(path)))?;
+            if !taken.insert(to.folded(&(directory.clone() + &name))) {
+                // Names that differ only in what the number replaces share one counter.
+                let common = to.fitted(&name, "", to.max_length() - NUMBER_LENGTH);
+                let copy = copies
+                    .entry(to.folded(&(directory.clone() + &common)))
+                    .or_insert(1);
+                name = loop {
+                    *copy += 1;
+                    let numbered = to.fitted(&name, &format!(" ({})", copy), to.max_length());
+                    if taken.insert(to.folded(&(directory.clone() + &numbered))) {
+                        break numbered;
+                    }
+                };
+            }
+            if name != path[start..end] {
+                let change = ChangedNames::new(&path[start..end], &name);
+                changed = Some(match changed {
+                    Some(changed) => changed.and(Some(change)),
+                    None => change,
+                });
+            }
+            stored.insert(whole, Cow::Owned(directory + &name));
+        }
+        result.push(stored[path].to_string());
+    }
+    Ok(changed.map(|changed| (result, changed)))
 }
 
 /// Gives the files listed for a transferred item the names under which `to` can store them.
@@ -271,16 +372,18 @@ pub fn adapt_listed_files(
     files: &mut [FileEntry],
     from: PathStyle,
     to: PathStyle,
-) -> Result<(), PathError> {
+) -> Result<Option<ChangedNames>, PathError> {
     // A transferred file is listed once, with no name relative to itself.
     if matches!(files, [file] if file.name.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
     let adapted = storable_paths(files.iter().map(|file| file.name.as_str()), from, to)?;
-    for (file, name) in files.iter_mut().zip(adapted.into_iter().flatten()) {
-        file.name = name;
-    }
-    Ok(())
+    Ok(adapted.map(|(names, changed)| {
+        for (file, name) in files.iter_mut().zip(names) {
+            file.name = name;
+        }
+        changed
+    }))
 }
 
 #[cfg(test)]
@@ -367,6 +470,11 @@ mod tests {
             let stored = "名".repeat(83) + ".txt";
             assert_eq!(Unix.storable_name(&long), Ok(stored));
         }
+        // Without its end this one would be a device.
+        let stored = Windows
+            .storable_name(&format!("NUL{}x.txt", " ".repeat(260)))
+            .unwrap();
+        assert_eq!(stored, format!("NUL{}_.txt", " ".repeat(247)));
         // A character that takes two UTF-16 units is not cut in half.
         let stored = Windows
             .storable_name(&("\u{1f4c4}".repeat(200) + ".a"))
@@ -524,6 +632,70 @@ mod tests {
         let long: Vec<String> = [":", "?"].iter().map(|end| "x".repeat(254) + end).collect();
         let stored = adapted(&[&long[0], &long[1]], Unix, Windows).unwrap();
         assert_eq!(stored[1], "x".repeat(251) + " (2)");
+
+        // Windows does not tell these apart. What is in a folder goes with it.
+        assert_eq!(
+            adapted(
+                &["A:1", "a_1", "README", "readme", "Docs/x", "docs/x", "docs/y"],
+                Unix,
+                Windows
+            )
+            .unwrap(),
+            [
+                "A_1 (2)",
+                "a_1",
+                "README",
+                "readme (2)",
+                "Docs/x",
+                "docs (2)/x",
+                "docs (2)/y"
+            ]
+        );
+        assert_eq!(adapted(&["A", "a"], Unix, Unix).unwrap(), ["A", "a"]);
+        assert_eq!(
+            adapted(&["a:b", "a:b/x", "a?b", "a?b/x"], Unix, Windows).unwrap(),
+            ["a_b", "a_b/x", "a_b (2)", "a_b (2)/x"]
+        );
+    }
+
+    /// Each of these is cut to the same name, and each number replaces what tells them apart.
+    #[test]
+    fn many_names_that_meet_are_numbered_quickly() {
+        const FILES: usize = 50_000;
+        let names: Vec<String> = (0..FILES)
+            .map(|index| format!("{}{:06}:.txt", "x".repeat(245), index))
+            .collect();
+        let started = std::time::Instant::now();
+        let (stored, changed) = storable_paths(names.iter().map(String::as_str), Unix, Windows)
+            .unwrap()
+            .unwrap();
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+        assert_eq!(changed.count, FILES);
+        assert_eq!(stored.iter().collect::<HashSet<_>>().len(), FILES);
+        assert!(stored
+            .iter()
+            .all(|name| Windows.storable_name(name).as_ref() == Ok(name)));
+    }
+
+    #[test]
+    fn the_user_is_told_what_was_changed() {
+        let changed = |names: &[&str]| {
+            let mut files: Vec<_> = names.iter().map(|name| entry(name)).collect();
+            adapt_listed_files(&mut files, Unix, Windows).unwrap()
+        };
+        assert_eq!(changed(&["a", "b/c"]), None);
+        let one = changed(&["l:g/a", "l:g/b", "c"]).unwrap();
+        assert_eq!(one.to_string(), "1 name changed: l:g \u{2192} l_g");
+        let item =
+            changed_destination("/srv/12:30.log", Unix, "D:\\in\\12_30.log", Windows).unwrap();
+        assert_eq!(
+            item.and(changed(&["l:g/aux", "l:g/b"])).to_string(),
+            "3 names changed, e.g. 12:30.log \u{2192} 12_30.log"
+        );
+        assert_eq!(
+            changed_destination("/srv/a", Unix, "D:\\in\\a", Windows),
+            None
+        );
     }
 
     #[test]

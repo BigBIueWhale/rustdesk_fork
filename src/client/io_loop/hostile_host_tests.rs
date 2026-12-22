@@ -662,4 +662,8 @@ async fn an_upload_uses_names_that_the_host_can_store() {
         names(remote.read_jobs[0].files()),
         ["12:30.log", "aux.c", "plain.txt"]
     );
+    let note = remote.changed_names[&1].to_string();
+    assert!(note.starts_with("2 names changed, e.g. "), "{note}");
+    remote.handle_job_status(1, 0, None);
+    assert!(remote.changed_names.is_empty(), "the user is told once");
 }

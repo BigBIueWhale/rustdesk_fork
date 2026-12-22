@@ -649,6 +649,13 @@ async fn viewer_job_limit_precedes_scan_dispatch_and_recovers() {
             assert_eq!(remote.handler.take_errors(), ["unexpected file job completion 1/1"]);
         }
         assert_eq!(run_commands(&mut remote, &mut viewer, &mut peer).await, [34]);
+        if !is_download {
+            // Only this computer knows when it has sent everything.
+            from_host(&mut remote, &mut viewer, &mut peer, ended(2, 0, None)).await;
+            assert!(remote.handler.take_errors().is_empty());
+            assert!(remote.read_jobs.iter().any(|job| job.id() == 2));
+            assert!(run_commands(&mut remote, &mut viewer, &mut peer).await.is_empty());
+        }
         assert_eq!(saved_transfers(&remote, is_download), saved[1..]);
 
         // Deleting, renaming and creating on the host end in the same way as an upload.

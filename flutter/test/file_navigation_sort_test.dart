@@ -281,7 +281,8 @@ void main() {
             final order = sort == SortBy.size
                 ? previous.size.compareTo(current.size)
                 : previous.modifiedTime.compareTo(current.modifiedTime);
-            ordered = ordered && (ascending ? order <= 0 : order >= 0);
+            // The first click shows the newest or largest first.
+            ordered = ordered && (ascending ? order >= 0 : order <= 0);
           }
           if (!ordered) failures.add('order:$count:$ascending');
           debugPrint('FILE_NUMERIC_SORT sort=${sort.name} count=$count '
@@ -339,8 +340,8 @@ void main() {
   final descending = {
     SortBy.name: ['gamma.m', 'beta.a', 'alpha.z'],
     SortBy.type: ['alpha.z', 'gamma.m', 'beta.a'],
-    SortBy.modified: ['beta.a', 'gamma.m', 'alpha.z'],
-    SortBy.size: ['alpha.z', 'gamma.m', 'beta.a'],
+    SortBy.modified: ['alpha.z', 'gamma.m', 'beta.a'],
+    SortBy.size: ['beta.a', 'gamma.m', 'alpha.z'],
   };
 
   for (final sort in descending.keys) {

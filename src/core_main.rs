@@ -43,10 +43,11 @@ fn no_answer(err: &hbb_common::anyhow::Error) -> String {
     use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied};
     match err.downcast_ref::<std::io::Error>().map(|err| err.kind()) {
         Some(PermissionDenied) if cfg!(unix) => {
-            "only the user of the desktop and root can ask for it. Use sudo.".to_owned()
+            "Only the user of the desktop and root can do this. Use sudo.".to_owned()
         }
         Some(NotFound | ConnectionRefused) if cfg!(target_os = "linux") => {
-            "neither the service runs, nor a `rustdesk --server` of this account.".to_owned()
+            "RustDesk does not run here, neither its service nor a `rustdesk --server` of this account."
+                .to_owned()
         }
         _ => err.to_string(),
     }
@@ -678,7 +679,7 @@ pub fn core_main() -> Option<Vec<String>> {
                 }
             };
             if let Err(err) = set_cli_permanent_password(password) {
-                eprintln!("Not changed: {}", no_answer(&err));
+                eprintln!("{}", no_answer(&err));
                 std::process::exit(1);
             }
             println!("Done!");

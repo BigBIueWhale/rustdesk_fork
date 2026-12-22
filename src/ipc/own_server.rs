@@ -62,15 +62,15 @@ pub(crate) fn continue_as_its_account() -> ResultType<()> {
         "RustDesk runs here without its service, under the account {}.",
         name.to_string_lossy()
     );
-    // This also takes the groups of root away.
+    // The account gets neither the groups nor the environment of root.
+    let kept = ["PATH", "TERM", "LANG"].map(|name| (name, std::env::var_os(name)));
     Err(Command::new(std::env::current_exe()?)
         .args(std::env::args_os().skip(1))
+        .env_clear()
+        .envs(kept.into_iter().filter_map(|(name, value)| Some((name, value?))))
         .env("HOME", account.home_dir())
         .env("USER", name)
         .env("LOGNAME", name)
-        .env_remove("SUDO_USER")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_RUNTIME_DIR")
         .current_dir("/")
         .gid(account.primary_group_id())
         .uid(account.uid())

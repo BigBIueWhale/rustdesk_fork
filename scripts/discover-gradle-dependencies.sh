@@ -31,7 +31,22 @@ tar -C "$TOOLCHAIN" --exclude=flutter/.pub-preload-cache --exclude=flutter/bin/c
 tar -C "$TOOLCHAIN" -xf /inputs/llvm.tar.xz "$llvm/lib/libclang.so" "$llvm/lib/libclang.so.15" \
     "$llvm/lib/libclang.so.$LLVM_VERSION" "$llvm/lib/clang/$LLVM_VERSION/include"
 
-/bin/bash /source/scripts/link-android-sdk.sh /sdk /online/android-ndk "$SDK"
+# The SDK, put together like in scripts/build, out of the archives that scripts/fetch-android-inputs has stored. Flutter downloads an
+# NDK unless it lies in the SDK.
+mkdir -p "$SDK/build-tools" "$SDK/platforms" "$SDK/ndk"
+python3 -I -c '
+import runpy
+for name, (pin, place) in runpy.run_path("/source/scripts/fetch-android-inputs")["SDK"].items():
+    print(name, pin, place)
+' >"$WORK/packages"
+while read -r name pin place; do
+    echo "${!pin}  /android/$name" | sha256sum --check --quiet
+    mkdir "$WORK/one"
+    unzip -q "/android/$name" -d "$WORK/one"
+    mv -T "$WORK/one"/* "$SDK/$place"
+    rmdir "$WORK/one"
+done <"$WORK/packages"
+ln -s /online/android-ndk "$SDK/ndk/$ANDROID_NDK_REVISION"
 export ANDROID_HOME=$SDK ANDROID_SDK_ROOT=$SDK
 # Keep long build output out of the run's bounded result, but show the end of it on failure.
 logged() { # NAME COMMAND...

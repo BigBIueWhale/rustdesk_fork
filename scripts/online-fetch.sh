@@ -259,12 +259,6 @@ readonly ONLINE_FETCH_GID="$(/usr/bin/id -g)"
 
 readonly -a FIXED_ARCHIVE_ARGS=(
     --entry
-    "android-cmdline-tools.zip"
-    "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_BUILD}_latest.zip"
-    "$SIZE_ANDROID_CMDLINE_TOOLS"
-    "$SHA256_ANDROID_CMDLINE_TOOLS"
-    "dl.google.com"
-    --entry
     "android-ndk-${ANDROID_NDK_VERSION}.zip"
     "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
     "$SIZE_ANDROID_NDK_R28C"
@@ -425,12 +419,6 @@ readonly -a RUST_ANDROID_X86_FIXED_ARCHIVE_ARGS=(
     "static.rust-lang.org"
 )
 readonly -a ANDROID_BUILD_FIXED_ARCHIVE_ARGS=(
-    --entry
-    "android-cmdline-tools.zip"
-    "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_TOOLS_BUILD}_latest.zip"
-    "$SIZE_ANDROID_CMDLINE_TOOLS"
-    "$SHA256_ANDROID_CMDLINE_TOOLS"
-    "dl.google.com"
     --entry
     "android-ndk-${ANDROID_NDK_VERSION}.zip"
     "https://dl.google.com/android/repository/android-ndk-${ANDROID_NDK_VERSION}-linux.zip"
@@ -1597,8 +1585,6 @@ stage_flutter_inputs() {
     load_image deb-builder
     load_image android-builder
     load_image win-helper
-    # This one refuses a stale tree, so it comes before the long downloads.
-    stage_android_sdk
     stage_fixed_archives
     stage_pub_cache
     stage_windows_engine
@@ -1683,7 +1669,6 @@ stage_android_build_inputs() {
     stage_vcpkg_distfiles
     stage_android_ndk
     stage_cargo_ndk
-    stage_android_sdk
     log "canonical Android producer outputs are acquired and individually checked; no-NIC workload transport remains separate"
 }
 
@@ -1729,7 +1714,8 @@ maintenance_discover_gradle_dependencies() {
     local sdk="$ONLINE_DIR/flutter-$FLUTTER_VERSION.tar.xz"
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
     local output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
-    local -a sdk_args=() pub_cache_mounts=()
+    local -a pub_cache_mounts=()
+    [ -d "$ONLINE_CANDIDATE_ROOT/android-build" ] || die "the Android SDK is not there; run scripts/fetch-android-inputs first"
     load_image android-builder
     runtime="$(online_fetch_builder_runtime_ref "$builder")"
     prepare_gradle_source
@@ -1740,8 +1726,6 @@ maintenance_discover_gradle_dependencies() {
         || die "the Pub cache for Gradle discovery differs from its pin: $ONLINE_DIR/pub-cache"
     mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache \
         "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
-    mapfile -d '' sdk_args < <(android_sdk_output_args "$builder")
-    prepare_gradle_jvm_input_projections "${sdk_args[@]}"
     /usr/bin/install -d -m 0700 "$work" "$checks"
     online_docker run --rm --pull=never --network=bridge --read-only \
         --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
@@ -1750,7 +1734,7 @@ maintenance_discover_gradle_dependencies() {
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         "${pub_cache_mounts[@]}" \
-        --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/sdk,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$ONLINE_CANDIDATE_ROOT/android-build,target=/android,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$sdk,target=/inputs/flutter.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/rust-$RUST_VERSION.tar.xz,target=/inputs/rust.tar.xz,readonly" \
         --mount "type=bind,source=$ONLINE_DIR/llvm-$LLVM_VERSION.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
@@ -1775,9 +1759,6 @@ maintenance_discover_gradle_dependencies() {
         || die "a Gradle dependency could not be authenticated"
     verify_gradle_source_unchanged
     retire_gradle_source_build
-    verify_gradle_jvm_input_projections "${sdk_args[@]}" \
-        || die "Gradle discovery inputs changed"
-    retire_gradle_jvm_input_projections
     /usr/bin/install -d -m 0700 "$output"
     # A person checks both lists, and above all each "NEW KEY" that the tool printed, before a commit.
     for name in signing-keys.tsv verification-metadata.xml; do
@@ -2234,309 +2215,32 @@ stage_vcpkg_distfiles() {
     acquire_file "libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV" make_libyuv_archive
 }
 
-# ── The Android NDK r28c, extracted for the cargo-ndk JNI cross-compile ─────────
-# The archive is one immutable read-only input. Its checked extractor receives one
-# fresh private output root and no online namespace or final-name authority.
-android_ndk_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-android-ndk-output.py" "$@"
-}
-
-android_ndk_output_args() {
-    local builder="$1"
-    printf '%s\0' \
-        --archive "$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip" \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --version "$ANDROID_NDK_VERSION" \
-        --sha256 "$SHA256_ANDROID_NDK_R28C" \
-        --builder "$builder"
-}
-
-retire_android_ndk_output_staging() {
-    local staging="$1" staging_id="$2" builder="$3" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(android_ndk_output_args "$builder")
-    disposition="$(
-        android_ndk_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Android NDK staging"
-    log "Android NDK staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Android NDK staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Android NDK staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Android NDK staging survived retirement"
-}
-
-recover_android_ndk_output_staging() {
-    local builder="$1"
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-android-ndk.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Android NDK staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_android_ndk_output_staging \
-            "$staging" "$staging_id" "$builder"
-    done
-}
-
+# The NDK, unpacked for scripts/fast check android and for the list of Gradle's files. scripts/build unpacks the archive itself.
 stage_android_ndk() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 output_status=0 publication_status=0
-    local lock_fd staging staging_id
-    local output_args=()
-    local archive="$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip"
-    load_image android-builder
-    verify_sha256 "$archive" "$SHA256_ANDROID_NDK_R28C"
-    mapfile -d '' output_args < <(android_ndk_output_args "$builder")
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Android NDK serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Android NDK output transaction already owns the online root"
-    recover_android_ndk_output_staging "$builder"
-    if [ -e "$ONLINE_DIR/android-ndk" ] || [ -L "$ONLINE_DIR/android-ndk" ]; then
-        android_ndk_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Android NDK output is incomplete, stale, or unsafe"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Android NDK output transaction lock"
-        exec {lock_fd}<&-
-        log "Android NDK already staged and exactly archive-verified"
-        return 0
+    local folder="$ONLINE_DIR/android-ndk" new="$ONLINE_DIR/.rustdesk-android-ndk"
+    if [ ! -e "$folder" ]; then
+        load_image android-builder
+        verify_sha256 "$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip" "$SHA256_ANDROID_NDK_R28C"
+        if [ -e "$new" ]; then
+            # From a run that was interrupted.
+            /usr/bin/chmod -R u+rwX -- "$new"
+            /usr/bin/rm -rf -- "$new"
+        fi
+        /usr/bin/install -d -m 0700 -- "$new"
+        online_docker_run_offline \
+            --mount "type=bind,source=$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip,target=/ndk.zip,readonly" \
+            --mount "type=bind,source=$new,target=/output" \
+            "$ANDROID_BUILDER_IMAGE_ID" /usr/bin/unzip -q /ndk.zip -d /output
+        /usr/bin/chmod -R a-w -- "$new/android-ndk-${ANDROID_NDK_VERSION}"
+        /usr/bin/chmod u+w -- "$new/android-ndk-${ANDROID_NDK_VERSION}"
+        /usr/bin/sync -f "$new"
+        /usr/bin/mv -T -- "$new/android-ndk-${ANDROID_NDK_VERSION}" "$folder"
+        /usr/bin/rmdir -- "$new"
+        /usr/bin/chmod a-w -- "$folder"
     fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-android-ndk.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Android NDK staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! android_ndk_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Android NDK preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Android NDK preparation left non-retirable private staging"
-        die "cannot prepare private Android NDK staging"
-    fi
-    log "extracting exact Android NDK ${ANDROID_NDK_VERSION} into private checked output"
-    online_docker_run_offline \
-        --mount "type=bind,source=$archive,target=/inputs/android-ndk.zip,readonly" \
-        --mount "type=bind,source=$SCRIPT_DIR/online-android-ndk-output.py,target=/authority/online-android-ndk-output.py,readonly" \
-        --mount "type=bind,source=$staging/output,target=/outputs/android-ndk" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S \
-        /authority/online-android-ndk-output.py extract \
-        --archive /inputs/android-ndk.zip \
-        --output /outputs/android-ndk \
-        --version "$ANDROID_NDK_VERSION" \
-        --sha256 "$SHA256_ANDROID_NDK_R28C" \
-        || status=$?
-    if [ ! -f "$archive" ] || [ -L "$archive" ] || \
-       [ "$(/usr/bin/sha256sum -- "$archive" | /usr/bin/awk '{print $1}')" != \
-         "$SHA256_ANDROID_NDK_R28C" ]
-    then
-        echo "[FATAL] Android NDK archive changed during extraction" >&2
-        output_status=1
-    fi
-    android_ndk_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        android_ndk_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_android_ndk_output_staging \
-        "$staging" "$staging_id" "$builder"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Android NDK output transaction lock"
-    exec {lock_fd}<&-
-    [ "$output_status" -eq 0 ] || die "Android NDK output postcondition failed"
-    [ "$status" -eq 0 ] || die "Android NDK extractor failed"
-    [ "$publication_status" -eq 0 ] || die "Android NDK publication failed"
-    log "Android NDK checked and published without broad online write authority"
-}
-
-# ── The exact Android SDK archive closure ──────────────────────────────────────
-# SDK package aliases are repository-resolution inputs, not content pins. Fetch seven
-# exact Google archive names under independently recorded hashes, combine them with
-# the already pinned command-line-tools archive, validate every ZIP member and output
-# byte, then publish one sealed tree. The producer receives only two read-only files
-# and two fresh private writable directories; it never sees online, the repository,
-# Docker, a final name, or any host namespace/device/port.
-android_sdk_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-android-sdk-output.py" "$@"
-}
-
-android_sdk_output_args() {
-    local builder="$1"
-    printf '%s\0' \
-        --cmdline-archive "$ONLINE_DIR/android-cmdline-tools.zip" \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --builder "$builder" \
-        --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
-        --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
-        --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-        --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
-        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
-}
-
-retire_android_sdk_output_staging() {
-    local staging="$1" staging_id="$2" builder="$3" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(android_sdk_output_args "$builder")
-    disposition="$(
-        android_sdk_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Android SDK staging"
-    log "Android SDK staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Android SDK staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Android SDK staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Android SDK staging survived retirement"
-}
-
-recover_android_sdk_output_staging() {
-    local builder="$1"
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-android-sdk.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Android SDK staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_android_sdk_output_staging \
-            "$staging" "$staging_id" "$builder"
-    done
-}
-
-stage_android_sdk() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 output_status=0 publication_status=0
-    local lock_fd staging staging_id
-    local output_args=() container_pins=()
-    local cmdline_archive="$ONLINE_DIR/android-cmdline-tools.zip"
-    load_image android-builder
-    [ -f "$cmdline_archive" ] && [ ! -L "$cmdline_archive" ] \
-        || die "Android command-line-tools archive is absent or unsafe"
-    verify_sha256 "$cmdline_archive" "$SHA256_ANDROID_CMDLINE_TOOLS"
-    mapfile -d '' output_args < <(android_sdk_output_args "$builder")
-    container_pins=(
-        --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS"
-        --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1"
-        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0"
-        --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31"
-        --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33"
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
-        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
-    )
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Android SDK serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Android SDK transaction already owns the online root"
-    recover_android_sdk_output_staging "$builder"
-    if [ -e "$ONLINE_DIR/android-sdk" ] || [ -L "$ONLINE_DIR/android-sdk" ]; then
-        android_sdk_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Android SDK is incomplete, stale, or structurally unsafe; retire it explicitly before reacquisition"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Android SDK transaction lock"
-        exec {lock_fd}<&-
-        log "Android SDK already staged and exact-closure verified"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-android-sdk.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Android SDK staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! android_sdk_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Android SDK preparation left non-restorable staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Android SDK preparation left non-retirable staging"
-        die "cannot prepare private Android SDK staging"
-    fi
-    log "acquiring and composing the exact Android SDK archive closure"
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$cmdline_archive,target=/inputs/android-cmdline-tools.zip,readonly" \
-        --mount "type=bind,source=$SCRIPT_DIR/online-android-sdk-output.py,target=/authority/online-android-sdk-output.py,readonly" \
-        --mount "type=bind,source=$staging/downloads,target=/outputs/downloads" \
-        --mount "type=bind,source=$staging/output,target=/outputs/sdk" \
-        "$(online_fetch_builder_runtime_ref "$builder")" \
-        /usr/bin/python3 -I -S \
-        /authority/online-android-sdk-output.py acquire \
-        --cmdline-archive /inputs/android-cmdline-tools.zip \
-        --downloads /outputs/downloads \
-        --output /outputs/sdk \
-        "${container_pins[@]}" \
-        || status=$?
-    if [ ! -f "$cmdline_archive" ] || [ -L "$cmdline_archive" ] || \
-       [ "$(/usr/bin/sha256sum -- "$cmdline_archive" | /usr/bin/awk '{print $1}')" != \
-         "$SHA256_ANDROID_CMDLINE_TOOLS" ]
-    then
-        echo "[FATAL] Android command-line-tools archive changed during acquisition" >&2
-        output_status=1
-    fi
-    android_sdk_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        android_sdk_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_android_sdk_output_staging \
-        "$staging" "$staging_id" "$builder"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Android SDK transaction lock"
-    exec {lock_fd}<&-
-    [ "$output_status" -eq 0 ] || die "Android SDK output postcondition failed"
-    [ "$status" -eq 0 ] || die "Android SDK acquisition failed"
-    [ "$publication_status" -eq 0 ] || die "Android SDK publication failed"
-    log "Android SDK checked, sealed, and published without broad online authority"
+    /usr/bin/grep -Fxq "Pkg.Revision = $ANDROID_NDK_REVISION" "$folder/source.properties" \
+        || die "$folder is another version of the NDK; move it out of ./online/inputs"
+    log "the Android NDK is unpacked"
 }
 
 # ── The exact source for a run of Gradle ──
@@ -2718,91 +2422,6 @@ retire_gradle_source_build() {
     [ ! -e "$GRADLE_SOURCE_BUILD" ] && [ ! -L "$GRADLE_SOURCE_BUILD" ] \
         || die "private Gradle writable source survived retirement"
     GRADLE_SOURCE_BUILD=""
-}
-
-rewrite_android_sdk_cmdline_archive_arg() {
-    local output_name="$1" replacement="$2"
-    shift 2
-    local -n output_arguments="$output_name"
-    local index found=0
-    output_arguments=("$@")
-    for ((index = 0; index < ${#output_arguments[@]}; index++)); do
-        if [ "${output_arguments[$index]}" = --cmdline-archive ]; then
-            [ "$found" -eq 0 ] \
-                || die "Android SDK arguments contain duplicate command-line archive options"
-            [ "$((index + 1))" -lt "${#output_arguments[@]}" ] \
-                || die "Android SDK command-line archive option has no value"
-            output_arguments[$((index + 1))]="$replacement"
-            found=1
-            index=$((index + 1))
-        fi
-    done
-    [ "$found" -eq 1 ] \
-        || die "Android SDK arguments omit the command-line archive option"
-}
-
-prepare_gradle_jvm_input_projections() {
-    local sdk_args=("$@")
-    local projected_sdk_args=()
-    local online_device
-    online_device="$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" \
-        || die "cannot identify the canonical online-input filesystem"
-    GRADLE_SDK_PROJECTION_ROOT="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-sdk-projection.XXXXXXXXXX"
-    )" || die "cannot create guest-local Android SDK projection root"
-    GRADLE_SDK_PROJECTION="$GRADLE_SDK_PROJECTION_ROOT/android-sdk"
-    GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE="$GRADLE_SDK_PROJECTION_ROOT/android-cmdline-tools.zip"
-    /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
-        --no-preserve=ownership,xattr \
-        -- "$ONLINE_DIR/android-sdk" "$GRADLE_SDK_PROJECTION" \
-        || die "cannot project the exact Android SDK onto guest-local storage"
-    /usr/bin/cp --no-dereference --preserve=mode,timestamps \
-        --no-preserve=ownership,xattr \
-        -- "$ONLINE_DIR/android-cmdline-tools.zip" "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" \
-        || die "cannot project the Android command-line-tools archive onto guest-local storage"
-    GRADLE_SDK_PROJECTION_ROOT_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")"
-    GRADLE_SDK_PROJECTION_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION")"
-    [ "${GRADLE_SDK_PROJECTION_ID%%:*}" != "$online_device" ] \
-        || die "Gradle JVM input projection is not guest-local storage"
-    readonly GRADLE_SDK_PROJECTION_ROOT GRADLE_SDK_PROJECTION \
-        GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE \
-        GRADLE_SDK_PROJECTION_ROOT_ID GRADLE_SDK_PROJECTION_ID
-    rewrite_android_sdk_cmdline_archive_arg \
-        projected_sdk_args "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" "${sdk_args[@]}"
-    android_sdk_output_tool check-complete \
-        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}" \
-        || die "guest-local Android SDK projection differs from its canonical closure"
-}
-
-verify_gradle_jvm_input_projections() {
-    local sdk_args=("$@")
-    local projected_sdk_args=()
-    rewrite_android_sdk_cmdline_archive_arg \
-        projected_sdk_args "$GRADLE_SDK_PROJECTED_CMDLINE_ARCHIVE" "${sdk_args[@]}"
-    android_sdk_output_tool check-complete \
-        --online "$ONLINE_DIR" "${sdk_args[@]}" \
-        || return 1
-    android_sdk_output_tool check-complete \
-        --online "$GRADLE_SDK_PROJECTION_ROOT" "${projected_sdk_args[@]}"
-}
-
-retire_gradle_jvm_input_projections() {
-    [ -d "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_SDK_PROJECTION_ROOT")" = "$GRADLE_SDK_PROJECTION_ROOT_ID" ] \
-        || die "Android SDK projection root identity changed before retirement"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$GRADLE_SDK_PROJECTION_ROOT" --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore Android SDK projection traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$GRADLE_SDK_PROJECTION_ROOT" \
-        --expected-identity "$GRADLE_SDK_PROJECTION_ROOT_ID" \
-        || die "cannot retire guest-local Android SDK projection"
-    [ ! -e "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
-        || die "guest-local Android SDK projection survived retirement"
 }
 
 # The Windows part of the Flutter engine, which the pinned Linux SDK downloads: 73 files. The Windows VM has no network for it.
@@ -3101,7 +2720,6 @@ main() {
     stage_vcpkg_distfiles
     stage_android_ndk
     stage_cargo_ndk
-    stage_android_sdk
     stage_windows_check_inputs
     stage_windows_golden_inputs
     stage_windows_engine

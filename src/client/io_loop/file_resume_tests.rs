@@ -374,10 +374,6 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
 struct DirectoryOpenWatch(std::fs::File);
 
 impl DirectoryOpenWatch {
-    fn new(path: &std::path::Path) -> Self {
-        Self::with_mask(path, libc::IN_OPEN)
-    }
-
     fn with_mask(path: &std::path::Path, mask: u32) -> Self {
         use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();

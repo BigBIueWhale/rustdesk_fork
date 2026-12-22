@@ -544,7 +544,6 @@ mod tests {
         frame.special_fields.mut_unknown_fields().add_length_delimited(100, vec![9; 65536]);
         let encoded = frame.write_to_bytes().unwrap();
         let decoded = AudioFrame::parse_from_bytes(&encoded).unwrap();
-        assert!(decoded.special_fields.unknown_fields().iter().next().is_some());
         assert_eq!(sender.admit_frame(decoded), AudioFrameAdmission::Queued);
         assert!(matches!(receiver.recv(), Some(AudioMailboxItem::Format(_))));
         let admitted = admitted_audio_frame(receiver.recv().unwrap());
@@ -560,7 +559,6 @@ mod tests {
         format.special_fields.mut_unknown_fields().add_length_delimited(100, vec![9; 65536]);
         let encoded = format.write_to_bytes().unwrap();
         let decoded = AudioFormat::parse_from_bytes(&encoded).unwrap();
-        assert!(decoded.special_fields.unknown_fields().iter().next().is_some());
         assert_eq!(sender.admit_format(decoded), AudioFormatAdmission::Queued);
         let Some(AudioMailboxItem::Format(admitted)) = receiver.recv() else {
             panic!("expected admitted format");

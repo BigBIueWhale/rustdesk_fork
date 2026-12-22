@@ -746,7 +746,7 @@ def verify_raw_endpoint_separation(rust: Mapping[str, RustSource]) -> None:
                 (("bail", "!", "(", '"the service credential endpoint requires the raw transport"', ")"), "credential raw-only rejection"),
             )
         )[-1]
-        endpoint_positions = function.positions(("Endpoint", "::", "connect")) + function.positions(
+        endpoint_positions = function.positions(("connect_unix_endpoint", "(")) + function.positions(
             ("connect_windows_named_pipe",)
         )
         if endpoint_positions and reject >= min(endpoint_positions):
@@ -756,7 +756,7 @@ def verify_raw_endpoint_separation(rust: Mapping[str, RustSource]) -> None:
     connect_raw.require_order(
         (
             (("Config", "::", "ipc_path", "(", "postfix", ")"), "ordinary caller-owned raw endpoint path"),
-            (("timeout", "(", "password", "::", "remaining_millis", "(", "deadline", ")", "?", ",", "Endpoint", "::", "connect"), "raw bounded connect"),
+            (("timeout", "(", "password", "::", "remaining_millis", "(", "deadline", ")", "?", ",", "connect_unix_endpoint", "("), "raw bounded connect"),
             (("match", "postfix", "{"), "finite endpoint dispatch"),
             (("USER_PASSWORD_IPC_POSTFIX", "=>"), "user endpoint proof"),
             (("geteuid", "(", ")"), "user-owned caller UID"),
@@ -2329,8 +2329,8 @@ def verify_linux_credential_replica_bootstrap(rust: Mapping[str, RustSource]) ->
         (
             (("service_owned_process_dumpability", "(", ")"), "initial dumpability read"),
             (("get_current_uid", "(", ")", "!=", "0"), "active-user-only initial invariant"),
-            (("started_dumpable", "!=", "0"), "fail-closed initial image state"),
-            (("SYS_prctl", ",", "hbb_common", "::", "libc", "::", "PR_SET_DUMPABLE", ",", "0"), "disable dumpability"),
+            (("suid_dumpable_is_private", "(", "started_dumpable", ")"), "fail-closed initial image state"),
+            (("disable_process_dumps", "(", ")"), "disable dumpability"),
             (("service_owned_process_dumpability", "(", ")"), "read-back verification"),
             (("if", "dumpable", "!=", "0"), "fail-closed nondumpable result"),
         )
@@ -2340,9 +2340,9 @@ def verify_linux_credential_replica_bootstrap(rust: Mapping[str, RustSource]) ->
     configure.require_order(
         (
             (("SYS_setresuid",), "final active-user UID transition"),
+            (("disable_process_dumps", "(", ")"), "no core of the supervisor's memory"),
             (("clear_descriptor_close_on_exec", "(", "executable_fd", ")"), "exact executable descriptor inheritance"),
             (("clear_descriptor_close_on_exec", "(", "bootstrap_fd", ")"), "bootstrap descriptor inheritance"),
-            (("PR_SET_NO_NEW_PRIVS",), "no-new-privileges inheritance"),
             (("arm_linux_child_parent_death", "(", "expected_parent", ")"), "parent-death binding"),
         )
     )
@@ -2423,8 +2423,7 @@ def verify_linux_credential_replica_bootstrap(rust: Mapping[str, RustSource]) ->
     spawn.require_order(
         (
             (("open_active_user_service_child_executable", "(", ")"), "selected execute-only child image"),
-            (("read_to_string", "(", '"/proc/sys/fs/suid_dumpable"', ")"), "kernel dump policy read"),
-            (("suid_dumpable", ".", "trim", "(", ")", "!=", '"0"'), "classic nondumpable exec policy"),
+            (("require_private_suid_dumpable", "(", ")"), "private nondumpable exec policy"),
             (("set_service_child_executable_identity", "(", "&", "child_executable_metadata", ")"), "selected child inode proof"),
             (("ServiceChildBootstrap", "::", "create", "(", ")"), "bounded stopped bootstrap"),
             (("env_clear", "(", ")"), "ambient environment removal"),

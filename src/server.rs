@@ -1287,6 +1287,8 @@ pub async fn start_server() {
         }
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
+        #[cfg(windows)]
+        crate::platform::WallPaperRemover::recover();
     });
     // The password of a service belongs to the service, which looks after it.
     if !crate::common::is_service_owned_server_process() {

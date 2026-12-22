@@ -1236,6 +1236,11 @@ fn token_information_buffer(
 }
 
 #[cfg(windows)]
+pub(crate) fn session_user_sid(session_id: u32) -> ResultType<String> {
+    token_user_sid_string(active_session_user_token(session_id)?.0)
+}
+
+#[cfg(windows)]
 fn token_user_sid_string(token: HANDLE) -> ResultType<String> {
     let buffer = token_information_buffer(token, TokenUser)?;
     if buffer.len() < std::mem::size_of::<TOKEN_USER>() {

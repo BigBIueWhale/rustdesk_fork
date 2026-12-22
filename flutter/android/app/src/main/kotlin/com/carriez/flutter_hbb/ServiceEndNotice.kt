@@ -22,12 +22,14 @@ internal object ServiceEndNotice {
     private const val PREFERENCES = "service_end_notice"
     private const val KEY_PID = "pid"
     private const val KEY_BOOT_COUNT = "boot_count"
+    private const val KEY_UPDATE_TIME = "update_time"
     private const val NOTIFY_ID = 2
 
     fun serviceRuns(context: Context) {
         preferences(context).edit()
             .putInt(KEY_PID, Process.myPid())
             .putInt(KEY_BOOT_COUNT, bootCount(context))
+            .putLong(KEY_UPDATE_TIME, updateTime(context))
             .apply()
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFY_ID)
     }
@@ -44,12 +46,14 @@ internal object ServiceEndNotice {
                 return
             }
             val phoneRestarted = preferences.getInt(KEY_BOOT_COUNT, 0) != bootCount(context)
+            // Before Android 14 the record of an update looks as if a person had ended the process.
+            val appUpdated = preferences.getLong(KEY_UPDATE_TIME, 0L) != updateTime(context)
             preferences.edit().clear().apply()
             // BootReceiver starts the service again, but only with the battery exemption.
             val startsByItself = phoneRestarted && isPermissionGranted(
                 context, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
             )
-            if (!startsByItself && !endedByPerson(context, pid)) {
+            if (!startsByItself && (appUpdated || !endedByPerson(context, pid))) {
                 show(context)
             }
         } catch (e: RuntimeException) {
@@ -97,4 +101,7 @@ internal object ServiceEndNotice {
 
     private fun bootCount(context: Context): Int =
         Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+
+    private fun updateTime(context: Context): Long =
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
 }

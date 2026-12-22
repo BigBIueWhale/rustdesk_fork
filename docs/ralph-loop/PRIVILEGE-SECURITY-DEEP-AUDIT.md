@@ -154942,9 +154942,15 @@ for views marked as sensitive, which this dialog's code does not do.
 | State | Input of a peer |
 | --- | --- |
 | no P | dropped |
-| P, S, no K | dropped, and the screen is closed |
+| P, S, no K; a press, touch start, wheel turn or key | dropped, and the screen is closed |
+| P, S, no K; movement, or the rest of an earlier touch | dropped |
 | P, S, K | delivered; the lock screen covers S |
 | P, no S | delivered |
+
+The first version closed the screen on every event. A desktop viewer reports each movement of its pointer, so a
+person could not grant anything while one was connected. Movement presses nothing on Android, and dropping it is
+enough. A peer that keeps clicking or typing can still close every such screen. That denies a grant through the app
+but gives the peer nothing; the person can use Android's own settings or press Stop.
 
 **Why it holds.**
 
@@ -154974,7 +154980,9 @@ could not enter by hand.
 **Stop and a waiting start.** The start waits for permissions, dialogs and a password, and it owned the only command
 latch. A Stop in that time was dropped silently. Stop now cancels the start, which checks this after every wait,
 and closes its dialog and an open capture prompt. An answer that Android still delivers to a closed prompt is
-ignored, because it would start the service again.
+ignored, because it would start the service again. A prompt that the service or the page requested just before Stop
+can appear after it, when `dismissAll` has already run. It carries the generation of the service that it belongs to
+and closes itself if that one is no longer current. A prompt without a generation starts a service that did not run.
 
 **Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
 reasoning over the code and AOSP. Nothing was compiled for or run on a device.
@@ -154988,7 +154996,8 @@ passes. `MainApplication.onCreate` checks them when the main process starts, but
 | Mark | How the process ended | Notice |
 | --- | --- | --- |
 | absent | Stop | no |
-| this boot | crash, ANR, low memory, update (Android 14) or any other cause | yes |
+| this boot, app updated since | the update, whatever the record says | yes |
+| this boot | crash, ANR, low memory or any other cause | yes |
 | this boot | Force Stop, or Stop in Android's list of active apps | no |
 | earlier boot, battery exemption granted | restart of the phone | no; `BootReceiver` starts the service |
 | earlier boot, no exemption | restart of the phone | yes; nothing else would say so |
@@ -154997,6 +155006,9 @@ passes. `MainApplication.onCreate` checks them when the main process starts, but
 (`config_app_exit_info_history_list_size`), and any app can add records by crashing `:launch`. The query names the
 process ID, and the record must also carry the name of the main process. A record of `:launch` can therefore not
 silence the notice, and if ours was pushed out, the mark alone decides for the notice.
+
+**Updates.** Only Android 14 records an update as such; before, it can look as if a person had ended the process. The
+mark therefore also holds the package's `lastUpdateTime`, and a change counts as unexpected.
 
 **Failure.** The check runs while the process starts and catches every runtime exception. The mark is removed
 before the notice is posted, so one end causes one notice. A crash within the few milliseconds before the mark

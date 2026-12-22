@@ -242,22 +242,37 @@ private fun injectedInputNeverReachesConsent() {
     val unlocked = { false }
     val locked = { true }
     val unasked = { error("the lock screen was asked about without need") }
+    val press = true
+    val movement = false
 
     // Without capture consent nothing is delivered, whatever else is open.
-    expectOwner(guard.decide(false, unasked) == drop, "input was delivered without capture consent")
+    expectOwner(guard.decide(false, press, unasked) == drop, "input was delivered without capture consent")
     guard.permissionScreenOpened()
-    expectOwner(guard.decide(false, unasked) == drop, "input without capture consent closed a screen")
+    expectOwner(guard.decide(false, press, unasked) == drop, "input without capture consent closed a screen")
     guard.permissionScreenClosed()
-    expectOwner(guard.decide(true, unasked) == deliver, "input with capture consent was dropped")
+    expectOwner(guard.decide(true, press, unasked) == deliver, "input with capture consent was dropped")
 
     // A permission screen is closed instead of tapped, but the lock screen covers it.
     guard.permissionScreenOpened()
-    expectOwner(guard.decide(true, unlocked) == close, "input reached an open permission screen")
-    expectOwner(guard.decide(true, unlocked) == close, "a permission screen was forgotten before it closed")
-    expectOwner(guard.decide(true, locked) == deliver, "an open permission screen blocked the lock screen")
-    expectOwner(guard.decide(true, unlocked) == close, "unlocking made a permission screen reachable")
+    expectOwner(guard.decide(true, press, unlocked) == close, "input reached an open permission screen")
+    expectOwner(guard.decide(true, press, unlocked) == close, "a permission screen was forgotten before it closed")
+    expectOwner(guard.decide(true, press, locked) == deliver, "an open permission screen blocked the lock screen")
+    expectOwner(guard.decide(true, press, unlocked) == close, "unlocking made a permission screen reachable")
+
+    // A person can use the screen while the pointer of the viewer moves.
+    expectOwner(guard.decide(true, movement, unlocked) == drop, "movement closed or reached a permission screen")
+    expectOwner(guard.decide(true, movement, locked) == deliver, "movement did not reach the lock screen")
+    expectOwner(guard.continuesTouch(owner, starts = true, ends = false), "a touch did not start before movement")
+    expectOwner(guard.decide(true, movement, unlocked) == drop, "the rest of a touch closed or reached a permission screen")
+    expectOwner(!guard.continuesTouch(owner, starts = false, ends = false), "a touch survived a dropped movement")
+    for (mask in listOf(9, 17, 33, 65, 963, 523331)) {
+        expectOwner(startsMouseAction(mask), "a press or wheel event counted as movement: $mask")
+    }
+    for (mask in listOf(0, 8, 10, 18, 34, 66, 5)) {
+        expectOwner(!startsMouseAction(mask), "movement or a release counted as an action: $mask")
+    }
     guard.permissionScreenClosed()
-    expectOwner(guard.decide(true, unasked) == deliver, "input stayed blocked after the screen closed")
+    expectOwner(guard.decide(true, press, unasked) == deliver, "input stayed blocked after the screen closed")
 
     // A touch continues only if its start was delivered.
     expectOwner(!guard.continuesTouch(owner, starts = false, ends = false), "a touch without a start continued")
@@ -270,7 +285,7 @@ private fun injectedInputNeverReachesConsent() {
 
     // Every interruption ends the touches in progress.
     val interruptions = listOf<Pair<String, () -> Unit>>(
-        "withdrawn consent" to { guard.decide(false, unasked); Unit },
+        "withdrawn consent" to { guard.decide(false, press, unasked); Unit },
         "an opened permission screen" to { guard.permissionScreenOpened(); guard.permissionScreenClosed() },
         "an explicit interruption" to { guard.interrupt() },
         "the end of the connection" to { guard.retire(owner) },
@@ -295,6 +310,6 @@ fun main() {
     serviceGenerationCommitsOnlyCompleteStartup()
     serviceGenerationRetirementPlansAreStableAndExact()
     injectedInputNeverReachesConsent()
-    check(ownerAssertions == 231) { "owner-state assertion inventory changed: $ownerAssertions" }
+    check(ownerAssertions == 249) { "owner-state assertion inventory changed: $ownerAssertions" }
     println("ANDROID_OWNER_STATE_TEST=pass scenarios=9 assertions=$ownerAssertions kotlin=2.0.21")
 }

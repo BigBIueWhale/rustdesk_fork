@@ -29,8 +29,13 @@ class PermissionRequestTransparentActivity: Activity() {
 
         dismissAll()
         openPrompts.add(this)
+        // Without a generation the prompt starts the service. With one it belongs to that service,
+        // which Stop can have ended before this Activity existed and dismissAll() could reach it.
+        val requestedFor = intent.getLongExtra(EXT_SERVICE_GENERATION, 0L)
+        val status = MainService.currentStatus()
         if (intent.action != ACT_REQUEST_MEDIA_PROJECTION ||
-            MainService.currentStatus()?.mediaProjectionReady == true
+            status?.mediaProjectionReady == true ||
+            (requestedFor != 0L && requestedFor != status?.generation)
         ) {
             finishActivity(REQ_REQUEST_MEDIA_PROJECTION)
             finish()

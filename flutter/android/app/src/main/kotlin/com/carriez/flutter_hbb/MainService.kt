@@ -74,7 +74,8 @@ class MainService : Service() {
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
-        if (!mayInject()) {
+        val startsAction = if (kind == 0) mask == TOUCH_PAN_START else startsMouseAction(mask)
+        if (!mayInject(startsAction)) {
             return true
         }
         val inputService = InputService.ctx ?: return false
@@ -111,7 +112,7 @@ class MainService : Service() {
     @Synchronized
     fun rustKeyEventInput(connectionId: Int, input: ByteArray): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
-        if (!mayInject()) {
+        if (!mayInject(startsAction = true)) {
             return true
         }
         val inputService = InputService.ctx ?: return false
@@ -122,8 +123,8 @@ class MainService : Service() {
     }
 
     /** Whether input of a peer may reach the phone now, see [InjectedInputGuard]. */
-    private fun mayInject(): Boolean {
-        val decision = inputGuard.decide(captureGranted = mediaProjection != null) {
+    private fun mayInject(startsAction: Boolean): Boolean {
+        val decision = inputGuard.decide(mediaProjection != null, startsAction) {
             getSystemService(KeyguardManager::class.java).isKeyguardLocked
         }
         if (decision == InjectedInputGuard.Decision.CLOSE_PERMISSION_SCREEN) {
@@ -1057,6 +1058,7 @@ class MainService : Service() {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            putExtra(EXT_SERVICE_GENERATION, nativeServerGeneration)
         }
         startActivity(intent)
     }

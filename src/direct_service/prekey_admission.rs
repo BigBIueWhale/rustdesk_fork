@@ -66,13 +66,17 @@ impl Room {
     }
 }
 
-/// Who a connection counts for. An IPv4-mapped address is its IPv4 host, and one host can use every
-/// address of its IPv6 network. Any local process may use any loopback address, so all of them are
-/// one source.
+/// Who a connection counts for. An IPv4-mapped address is its IPv4 host. Any local process may use any
+/// loopback address, so all of them are one source.
+///
+/// With IPv6, anybody can get a /48 for nothing, which has 65,536 networks of the usual size. If each
+/// of them counted for itself, he could guess that much faster than with one IPv4 address, and fill
+/// the line with sources that were never there before. The neighbours in a /48 share a source, as
+/// those behind one IPv4 address do.
 fn source_of(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 64 << 64).into(),
+        IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 80 << 80).into(),
         host => host,
     }
 }
@@ -661,7 +665,8 @@ mod tests {
         assert_eq!(parse("127.0.0.1"), parse("127.200.3.4"));
         assert_eq!(parse("127.0.0.1"), parse("::1"));
         assert_eq!(parse("2001:db8:1:2::1"), parse("2001:db8:1:2:ffff::9"));
-        assert_ne!(parse("2001:db8:1:2::1"), parse("2001:db8:1:3::1"));
+        assert_eq!(parse("2001:db8:1:2::1"), parse("2001:db8:1:ffff::1"));
+        assert_ne!(parse("2001:db8:1:2::1"), parse("2001:db8:2:2::1"));
     }
 
     #[test]

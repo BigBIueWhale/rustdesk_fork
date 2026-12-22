@@ -140,6 +140,7 @@ fn without_memory<T>(decode: impl FnOnce() -> T) -> T {
 
 // One test, because `growth` and `without_memory` concern the whole process.
 #[test]
+#[cfg_attr(feature = "linux-pkg-config", ignore = "needs our libvpx: `scripts/build deb` runs it")]
 fn a_frame_of_a_forbidden_size_is_refused_before_it_is_allocated() {
     // Otherwise malloc raises this limit after each large block and keeps such blocks, and `growth` would miss their reuse.
     assert_eq!(unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) }, 1);

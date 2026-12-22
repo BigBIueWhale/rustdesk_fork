@@ -274,12 +274,18 @@ sessions take no keys.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
   and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
   Windows has the same code, but has not been run there)
+- Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
+  folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
+  (tested on Linux; the notice has not been seen on Windows)
 
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
   list is that of Windows and has no more room. The file transfer has no such limit.
+- On Linux, a copied file or folder with `%`, `#` or `?` in its own name may not be found on pasting: `encode_path_to_uri` in
+  `libs/arboard/src/platform/linux/url.rs` leaves these characters as they are. Read in the code, not seen. What is inside of a
+  folder is not affected.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
@@ -405,11 +411,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   server process before, and he cannot make the service wait either. (used on Debian 12 with LightDM: login, logout, killed
   processes, `pkill`, a restart of the service and of the computer, with another account that tried to take the port all the
   time; the flood and the waiting are tested without an installed service)
-- A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
-  network folder, stays behind, and the next one starts beside it. (used) If another program had the port before, the
+- A server process that has taken no connection for a minute is replaced. (used) One that is stuck in the kernel, for example
+  by a network folder, stays behind, and the next one starts beside it (used), up to twenty for each account. If another program had the port before, the
   service tries again every five seconds (used), and the main window says so. (read)
 - Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
-  30 seconds. The terminal is one of root then (used), and files can be reached too. (type check only)
+  30 seconds, with a terminal and the files of root. Only a desktop ends that, and not somebody who logs in at the text prompt.
+  (used)
 - A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
@@ -423,14 +430,17 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
   lets its owner in. (tested with an installed service)
-- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root (used), and when its loop has not
-  turned for five minutes. (read) Only `systemctl stop` ends it for longer.
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root and when its loop has not turned for
+  five minutes. Only `systemctl stop` ends it for longer. (used)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
+  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
+  Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
@@ -464,6 +474,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
+  sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
+  refuse such a message. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
@@ -536,8 +549,7 @@ Everything here is read only. A legitimate Apple computer is needed.
 - Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
   `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
   slow keeps the owner out like that. The check has to be given up instead. (read)
-- `scripts/fast check macos` checks the types of the whole program for macOS on Linux. Nothing is linked or run.
-- The iOS app does not compile: it is a viewer only, but the code takes the connection manager of a host along.
+- `scripts/fast check macos ios` checks the types of the whole program for both systems on Linux. Nothing is linked or run.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.
 - On iOS the stored settings are encrypted with a key from the Keychain and excluded from backups.
 
@@ -683,8 +695,9 @@ measured.
 **Works.**
 
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows, macOS
-  and Android, the bridge to Dart, and all Flutter tests. What needs a display, a second account or a sound server runs in a VM with
-  `--native-tests`, and so does what installs or starts the program ([`scripts/README.md`](scripts/README.md)).
+  and Android, the bridge to Dart, and all Flutter tests. `scripts/fast test` runs every test that needs no VM. What needs a display,
+  a second account or a sound server runs in a VM with `--native-tests`, and so does what installs or starts the program
+  ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
@@ -703,8 +716,7 @@ measured.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
   places.
-- Some old tests (`scripts/run-*-tests.py`) cut functions out of the source and compile them against stand-ins, and nothing runs
-  them any more. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
+- The VM launcher is still larger than what it does.
 - `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
   packages that exist, with their checksums.
 
@@ -732,7 +744,7 @@ automatic updates, host-key fingerprints and one-time passwords.
 
 ## Accepted risks
 
-- Whoever has the password has the computer, as with SSH.
+- Whoever has the password has the computer, as with SSH. On Linux he is root while there is neither a desktop nor a login screen.
 - Whoever controls a computer can read its stored value for the password and what is typed on it, and a compromised remote computer
   sees what is on the clipboard of a viewer that is connected with the clipboard on.
 - A flood from the owner's own address, or more new addresses than the listener can answer, can delay a login.

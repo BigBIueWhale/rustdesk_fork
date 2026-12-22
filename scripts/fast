@@ -34,6 +34,7 @@ NEED = 4 * GIB      # what the tests of the main crate or all Flutter tests take
 LIMIT = 8 * GIB     # what it can take at most
 SPARE = 7 * GIB     # stays free on the machine: below 6 GiB the VM queue begins to stop its runs
 SECONDS = 1800
+PASS_SECONDS = 120
 ARRIVAL = time.time_ns()
 SCRIPTS = Path(__file__).resolve().parent
 SLICE = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/fast.slice")
@@ -47,7 +48,7 @@ ENVIRONMENT = {
 }
 
 # Docker's archive has one tar file per layer. An entry .wh.X in a layer deletes X of the layers below it.
-UNPACK = r"""cd /out; mkdir layers root; tar -xzf /online/verifier-images/devcheck.docker.tar.gz -C layers
+LAYERS = r"""cd /out; mkdir layers root; tar -xzf /online/verifier-images/devcheck.docker.tar.gz -C layers
 for layer in $(python3 -I -c 'import json; print(*json.load(open("layers/manifest.json"))[0]["Layers"])'); do
     tar -tf "layers/$layer" | { grep -E '(^|/)\.wh\.' || true; } | while IFS= read -r name; do
         case "$name" in
@@ -57,7 +58,8 @@ for layer in $(python3 -I -c 'import json; print(*json.load(open("layers/manifes
     done
     tar -xf "layers/$layer" -C root --no-same-owner --exclude='.wh.*'
 done
-rm -rf layers; mkdir -p root/source root/bridge root/cargo-target root/online root/inputs/native-headers root/opt/llvm
+"""
+UNPACK = LAYERS + r"""rm -rf layers; mkdir -p root/source root/bridge root/cargo-target root/online root/inputs/native-headers root/opt/llvm
 tar -xf /flutter.tar.xz -C root/opt --no-same-owner --exclude=flutter/.pub-preload-cache \
     --exclude=flutter/bin/cache/flutter_web_sdk '--exclude=flutter/bin/cache/artifacts/engine/android-*'
 llvm=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
@@ -140,20 +142,33 @@ def scopes():
 
 
 def room():
-    """Memory for one more run. It may be reserved for a VM that has not used it yet: a sandbox lives for seconds, and
-    gives the memory back as soon as the machine runs short of it."""
-    free = queue.available_memory() - SPARE
+    """Memory for one more run, now and when the sandboxes have ended. It may be reserved for a VM that has not used it
+    yet: a sandbox lives for seconds, and gives the memory back as soon as the machine runs short of it."""
+    free, held = queue.available_memory() - SPARE, 0
     for scope in scopes():
         need = int(scope.stem.split("-")[2]) * GIB if scope.stem.count("-") == 2 else NEED
         try:
-            free -= max(need - int((scope / "memory.current").read_text()), 0)
+            used = int((scope / "memory.current").read_text())
         except OSError:
-            pass  # It has just ended.
-    return free
+            continue  # It has just ended.
+        free -= max(need - used, 0)
+        held += max(need, used)
+    return free, free + held
+
+
+def must_wait(ticket, need):
+    """Whether the memory is missing now, or belongs to a run that came earlier."""
+    free, later = room()
+    if free < need:
+        return True
+    # A small run may pass a large one, but for two minutes only if just other sandboxes are in the way of that one.
+    return any(free >= older or later >= older and time.time_ns() - arrival > PASS_SECONDS * 10 ** 9
+               for arrival, older in earlier(ticket))
 
 
 def earlier(ticket):
-    """What the waiting runs need that came before this one. A ticket is locked while its owner lives."""
+    """When the waiting runs came that are older than this one, and what they need. A ticket is locked while its owner
+    lives."""
     for path in sorted(ticket.parent.iterdir()):
         if path == ticket:
             return
@@ -162,20 +177,20 @@ def earlier(ticket):
                 fcntl.flock(other, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 path.unlink()
             except BlockingIOError:
-                yield int(path.name.split("-")[1]) * GIB
+                arrival, need = map(int, path.name.split("-"))
+                yield arrival, need * GIB
 
 
-def start(command, need):
+def start(command, need, limit, seconds):
     """Wait for memory, then start the command in a scope of its own. Return the process and its scope."""
     line = STORE / "waiting"
     held, told = lock(line), False
     ticket = line / f"{ARRIVAL}-{need // GIB}"
     mine = lock(ticket, os.O_CREAT)
-    # The oldest run that fits goes first.
-    while (free := room()) < need or any(free >= older for older in earlier(ticket)):
+    while must_wait(ticket, need):
         os.close(held)
         if not told:
-            print(f"fast: waiting for memory, {need // GIB} GiB needed, {max(free, 0) / GIB:.1f} left", flush=True)
+            print(f"fast: waiting for memory, {need // GIB} GiB needed, {max(room()[0], 0) / GIB:.1f} left", flush=True)
         told = True
         time.sleep(1)
         held = lock(line)
@@ -192,8 +207,8 @@ def start(command, need):
         if not (SLICE / f"{old.name}.scope").exists():
             remove(old)
     name = f"fast-{time.time_ns()}-{need // GIB}"
-    limits = [f"MemoryMax={LIMIT}", "MemorySwapMax=0", "TasksMax=4096", "CPUWeight=50", "OOMPolicy=kill",
-              f"RuntimeMaxSec={SECONDS}"]
+    limits = [f"MemoryMax={limit}", "MemorySwapMax=0", "TasksMax=4096", "CPUWeight=50", "OOMPolicy=kill",
+              f"RuntimeMaxSec={seconds}"]
     process = subprocess.Popen(
         ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={name}", "--slice=fast.slice",
          *(word for limit in limits for word in ("-p", limit)), "setpriv", "--pdeathsig", "KILL",
@@ -209,15 +224,16 @@ def start(command, need):
     return process, scope
 
 
-def sandbox(setup, mounts, script, *arguments, show=print, need=2 * GIB):
+def sandbox(setup, mounts, script, *arguments, show=print, need=2 * GIB, limit=LIMIT, seconds=SECONDS,
+            environment=ENVIRONMENT):
     """Run a bash script in the sandbox and return its status. `setup` runs before, outside the sandbox."""
     command = ["bash", "-euc", f'ulimit -c 0; umask 022; {setup}\n"$@" || echo "fast: status $?"', "bash", "bwrap",
                "--unshare-all", "--unshare-user", "--disable-userns", "--uid", "1000", "--gid", "1000",
                "--cap-drop", "ALL", "--die-with-parent", "--new-session", *map(str, mounts), "--clearenv",
-               *(word for key, value in ENVIRONMENT.items() for word in ("--setenv", key, value)),
+               *(word for key, value in environment.items() for word in ("--setenv", key, value)),
                "bash", "-euo", "pipefail", "-c", script, "fast", *arguments]
     while True:
-        process, scope = start(command, need)
+        process, scope = start(command, need, limit, seconds)
         yielded = threading.Event()
 
         def stop():
@@ -247,7 +263,7 @@ def sandbox(setup, mounts, script, *arguments, show=print, need=2 * GIB):
             stop()
         if not yielded.is_set():
             if process.returncode:
-                print(f"fast: the sandbox ended early; its limits are {LIMIT // GIB} GiB and {SECONDS // 60} minutes")
+                print(f"fast: the sandbox ended early; its limits are {limit // GIB} GiB and {seconds // 60} minutes")
             return status or process.returncode
         print("fast: stopped, because the machine ran short of memory; it goes on when there is room", flush=True)
 

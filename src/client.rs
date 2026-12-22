@@ -6088,14 +6088,19 @@ mod tests {
         let start = std::time::Instant::now();
         let mut lost = LostProofs::default();
         let mut proofs = 0;
-        // Every 15 seconds one exchange goes through. Then the false one takes what it can get.
+        // Every 15 seconds one exchange goes through. Then the false one takes what it can get, but leaves
+        // one proof for the next exchange, because an empty store would end this.
         for cycle in 0..24 * 3600 / 15 {
             let begin = start + Duration::from_secs(15) * cycle;
             if lost.may_go(begin) {
                 lost.one_was_right(begin);
             }
             for moment in 1..100 {
-                proofs += usize::from(lost.may_go(begin + Duration::from_millis(150) * moment));
+                let now = begin + Duration::from_millis(150) * moment;
+                let mut then = lost;
+                if then.may_go(now) && then.may_go(now) {
+                    proofs += usize::from(lost.may_go(now));
+                }
             }
         }
         assert!((2_800..=5_900).contains(&proofs), "{proofs}");

@@ -12324,7 +12324,7 @@ image's compiler, not with the GCC 8 of the release.
 
 - libsodium 1.0.22 (*archive*): default and selected implementations give the fixed results of `vectors.rs`, and all six tests of
   the production password derivation pass, with the fixed libargon2 results. The CPU has AVX2 and no AVX-512.
-- libvpx 1.17.0 with the seven port patches (*archive*): `frame_size_limit` passes. As a control, the same test ran with Debian's
+- libvpx 1.17.0 with the eight port patches, 0003 to 0010 (*archive*): `frame_size_limit` passes. As a control, the same test ran with Debian's
   libvpx 1.12. It failed as it must: a VP8 packet of 64 bytes made that library allocate 319 MiB before it refused the frame.
 - `libs/libsodium-sys` stops a build without the pinned library (`tests/pinned.rs`), and the changed libyuv port passes
   `--libyuv-port-tests` with GCC 8.
@@ -12371,7 +12371,8 @@ port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and
   only for displays that it has asked for, refuses 4:4:4 color that it did not ask for, and keeps the memory of all decoders within
   one fixed budget. The budget must count bytes that the decoders hold, not the pixels of their present frames, because a VP9
   decoder keeps each buffer at the largest size it ever had. `vpx_codec_set_frame_buffer_functions` lets the viewer count and
-  refuse VP9's buffers exactly. VP8 has no such callback, but it reallocates its buffers for each new size, so there the size of the
+  refuse VP9's frame buffers exactly, but only those. Motion vectors and the decoder's context stay outside, up to about 125 MiB
+  for each decoder, so the budget needs a fixed allowance for them. VP8 has no such callback, but it reallocates its buffers for each new size, so there the size of the
   last key frame gives them.
 - *A failed allocation.* VP8 answered it with a value outside `vpx_codec_err_t`, which was undefined behavior in Rust. The port
   returns a defined error now. `VpxEncoder` also built its configuration from zeros, which is no valid bit depth, before libvpx

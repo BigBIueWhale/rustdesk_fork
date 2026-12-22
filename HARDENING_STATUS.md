@@ -485,7 +485,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   tested)
 - Another account cannot become the desktop with an SSH login that it calls one. Nor can it hide the desktop with thousands of
   short logins, or with files where X servers have theirs. A second X server in the session, Xephyr for example, changes
-  nothing. (tested without an installed service)
+  nothing. A desktop that has ended is given up even while the others cannot be looked at. (tested without an installed service)
 - Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
   process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
   of the user can)

@@ -3003,7 +3003,7 @@ fn x11_server_behind(
 }
 
 /// The display of a session for which logind names none, as with GDM or `startx`. `former` is the one
-/// that was right last time. An error means that the search did not come to its end.
+/// that was right last time. An error means that the search for the first one did not come to its end.
 fn selected_session_x11_socket_display(
     uid: &str,
     scope: &str,
@@ -3060,7 +3060,8 @@ impl<F: Fn(&fs::Metadata, &Path) -> Option<X11Server>> X11DisplaySearch<'_, F> {
         let is_complete = self.look_at_unusual(&mut found)?;
         let display = chosen_x11_display(&found, X11Server::InSession, former)
             .or_else(|| chosen_x11_display(&found, X11Server::OfUser, former));
-        if display.is_none() && !is_complete {
+        // One that was right and does not answer any more is gone, even if others lie in the way of the next.
+        if display.is_none() && !is_complete && former.is_none() {
             bail!("there is too much in {} to find the display", self.directory.display());
         }
         Ok(display)
@@ -3287,6 +3288,10 @@ mod desktop {
                         self.unknown_because = err;
                     }
                 }
+                Err(err) if session_has_ended(&self.sid) => {
+                    log::warn!("The desktop is gone, and no other can be found yet: {err}");
+                    *self = Self::default();
+                }
                 Err(err) => log::warn!("The desktop stays as it was, it cannot be observed: {err}"),
             }
         }
@@ -3398,6 +3403,8 @@ mod desktop {
                 assert_eq!(find(folder, no_time, Some(1500), in_session).unwrap(), Some(1500));
                 // Without an answer, "nothing" would end the server of this desktop.
                 assert!(find(folder, no_time, None, |_, _| None).is_err());
+                // The former one is gone. Holding it would show a dead desktop for as long as they like.
+                assert_eq!(find(folder, no_time, Some(2), |_, _| None).unwrap(), None);
                 assert_eq!(find(folder, LONG, None, |_, _| None).unwrap(), None);
             });
         }

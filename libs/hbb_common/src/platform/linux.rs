@@ -133,14 +133,14 @@ fn find_controlled_session(
     // The desktop on the screen comes before everything else. These two questions find it, however many
     // sessions others open and close meanwhile.
     if let Some(id) = id_on_screen(ask) {
-        let session = observe_session(ask, record, id)?;
+        let session = observe_session(ask, record, id, current)?;
         if session.as_ref().is_some_and(LoginctlSession::is_desktop_on_screen) {
             return Ok(session);
         }
     }
     let mut sessions = Vec::new();
     for id in parse_loginctl_session_ids(&ask(LoginctlQuery::ListSessions)?)? {
-        sessions.extend(observe_session(ask, record, id)?);
+        sessions.extend(observe_session(ask, record, id, current)?);
     }
     Ok(controlled_session_of(&sessions, current).cloned())
 }
@@ -157,23 +157,53 @@ fn observe_session(
     ask: AskLogind,
     record: ReadRecord,
     id: String,
+    current: &str,
 ) -> io::Result<Option<LoginctlSession>> {
-    let Some(began) = record(&id)?.filter(|began| !began.is_only_text_from_elsewhere()) else {
+    let record_of_it = record(&id)?;
+    if record_of_it.as_ref().is_some_and(SessionRecord::is_only_text_from_elsewhere) {
         return Ok(None);
-    };
+    }
     let properties = &LOGINCTL_SELECTION_PROPERTIES;
     match ask(LoginctlQuery::SessionProperties { session: &id, properties }) {
         Ok(answer) => {
             let values = parse_loginctl_session_properties(&answer, properties)?;
             let session = LoginctlSession::from_properties(id, values)?;
-            Ok(Some(session).filter(|session| began.confirms(session)))
+            // At a seat, `startx` makes a desktop of a text login. Whoever is there sits in front of the
+            // computer. logind deletes a record that it cannot write, for example while /run is full, and
+            // the session goes on. The one that is controlled was looked at when it was chosen.
+            let counts = !session.seat.is_empty()
+                || record_of_it.map_or(session.id == current, |record| record.began_as_desktop);
+            Ok(Some(session).filter(|_| counts))
         }
-        Err(err) if matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => Err(err),
+        Err(err) if is_without_answer(&err) => Err(err),
         // Many end every minute on a busy computer, and one of them says nothing about the others.
         Err(err) => match record(&id)? {
             Some(_) => Err(err),
             None => Ok(None),
         },
+    }
+}
+
+fn is_without_answer(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::Interrupted)
+}
+
+/// Whether this session is over for certain. It is for the case that a lookup fails: the others may keep it
+/// from its end for as long as they like, and a desktop that is gone must not be served that long.
+pub fn session_has_ended(id: &str) -> bool {
+    let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
+    let mut lookup = LoginctlLookup::new(deadline, &|| false);
+    has_ended(&mut |query| lookup.query(query).map(|output| output.stdout), &SessionRecord::read, id)
+}
+
+fn has_ended(ask: AskLogind, record: ReadRecord, id: &str) -> bool {
+    let properties = &[LoginctlProperty::State];
+    match ask(LoginctlQuery::SessionProperties { session: id, properties }) {
+        Ok(answer) => parse_loginctl_session_properties(&answer, properties)
+            .is_ok_and(|values| values == ["closing"]),
+        Err(err) if is_without_answer(&err) => false,
+        // This is also the answer while logind itself is away.
+        Err(_) => matches!(record(id), Ok(None)),
     }
 }
 
@@ -187,7 +217,7 @@ struct SessionRecord {
 }
 
 impl SessionRecord {
-    /// `None` if there is no such session any more.
+    /// `None` if there is no record. In most cases the session has ended.
     fn read(id: &str) -> io::Result<Option<Self>> {
         const LIMIT: u64 = 64 * 1024;
         let mut text = Vec::new();
@@ -200,25 +230,22 @@ impl SessionRecord {
     }
 
     fn parse(text: &str) -> Self {
-        // The owner of a session also chooses the name of its display, with line breaks if he likes. That
-        // comes after the types, so the first line of each kind is the true one.
-        let first = |name| text.lines().find_map(|line| line.strip_prefix(name));
-        let began_as = first("ORIGINAL_TYPE=").or_else(|| first("TYPE="));
+        // The owner of a session also chooses the name of its display, with line breaks if he likes. The
+        // types and the seat stand before it.
+        let is_from_logind = |line: &&str| !line.starts_with("DISPLAY=");
+        let value_of = |name| {
+            text.lines().take_while(is_from_logind).find_map(|line| line.strip_prefix(name))
+        };
+        let began_as = value_of("ORIGINAL_TYPE=").or_else(|| value_of("TYPE="));
         Self {
             began_as_desktop: began_as.is_some_and(is_type_of_desktop),
-            names_a_seat: first("SEAT=").is_some(),
+            names_a_seat: value_of("SEAT=").is_some(),
         }
     }
 
     /// Saves the question to logind. There can be thousands of these.
     fn is_only_text_from_elsewhere(&self) -> bool {
         !self.began_as_desktop && !self.names_a_seat
-    }
-
-    /// At a seat, `startx` makes a desktop of a text login. Whoever is there sits in front of the
-    /// computer. Which seat it is, only logind's own answer says.
-    fn confirms(&self, session: &LoginctlSession) -> bool {
-        self.began_as_desktop || !session.seat.is_empty()
     }
 }
 
@@ -1828,7 +1855,7 @@ mod tests {
     }
 
     /// What logind says: the session on the screen, and of each session its state, its seat, its type now
-    /// and what is written down about it. Without the last one it has just ended.
+    /// and what is written down about it. One whose state is "ended" does so between the two looks at it.
     fn choose(
         on_screen: &str,
         sessions: &[(&str, &str, &str, &str, Option<&str>)],
@@ -1845,20 +1872,18 @@ mod tests {
             }
             LoginctlQuery::SessionProperties { session, .. } => {
                 let (id, state, seat, kind, record) = of(session);
-                if record.is_none() || *state == "no answer" {
+                assert!(record.map_or(true, |record| !SessionRecord::parse(record).is_only_text_from_elsewhere()));
+                if ["ended", "no answer"].contains(state) {
                     return Err(io::Error::new(io::ErrorKind::Other, "loginctl query failed"));
                 }
                 Ok(format!("User=1000\nName=owner-{id}\nSeat={seat}\nState={state}\nType={kind}\n").into_bytes())
             }
         };
-        let is_first = std::cell::RefCell::new(std::collections::HashSet::new());
+        let looked_at = std::cell::RefCell::new(std::collections::HashSet::new());
         let record = |id: &str| {
-            // One that ends does so between the two looks at it.
-            let just_ends = of(id).4.is_none();
-            if just_ends && is_first.borrow_mut().insert(id.to_owned()) {
-                return Ok(Some(SessionRecord::parse("TYPE=x11\n")));
-            }
-            Ok(of(id).4.map(SessionRecord::parse))
+            let is_first = looked_at.borrow_mut().insert(id.to_owned());
+            let is_there = is_first || of(id).1 != "ended";
+            Ok(of(id).4.filter(|_| is_there).map(SessionRecord::parse))
         };
         Ok(find_controlled_session(&mut ask, &record, current)?.map(|session| session.id))
     }
@@ -1884,6 +1909,46 @@ mod tests {
     }
 
     #[test]
+    fn a_seat_in_the_name_of_the_display_costs_no_question() {
+        // `choose` refuses a question about a session that can be no desktop. Five hundred of them would use
+        // up the time.
+        let forged = Some("TYPE=x11\nORIGINAL_TYPE=tty\nCLASS=user\nDISPLAY=:0\nSEAT=seat0\n");
+        let sessions = [("7", "active", "", "x11", forged), ("9", "active", "", "x11", XRDP)];
+        assert_eq!(choose("no seat", &sessions, "").unwrap().as_deref(), Some("9"));
+        assert!(!SessionRecord::parse(forged.unwrap()).names_a_seat);
+    }
+
+    #[test]
+    fn a_session_goes_on_without_its_record() {
+        let screen = ("2", "active", "seat0", "wayland", None);
+        let elsewhere = ("9", "active", "", "x11", None);
+        assert_eq!(choose("2", &[screen, elsewhere], "").unwrap().as_deref(), Some("2"));
+        assert_eq!(choose("no seat", &[("2", "online", "seat0", "x11", None)], "").unwrap().as_deref(), Some("2"));
+        // How it began is unknown, so it does not become the desktop. It only stays the desktop.
+        assert_eq!(choose("no seat", &[elsewhere], "").unwrap(), None);
+        assert_eq!(choose("no seat", &[elsewhere], "9").unwrap().as_deref(), Some("9"));
+    }
+
+    #[test]
+    fn a_desktop_that_is_gone_is_not_held() {
+        let ended = |answer: Result<&str, io::ErrorKind>, record: Option<&str>| {
+            let mut ask = |_: LoginctlQuery| match answer {
+                Ok(state) => Ok(format!("State={state}\n").into_bytes()),
+                Err(kind) => Err(io::Error::from(kind)),
+            };
+            has_ended(&mut ask, &|_: &str| Ok(record.map(SessionRecord::parse)), "9")
+        };
+        assert!(ended(Err(io::ErrorKind::Other), None));
+        assert!(ended(Ok("closing"), XRDP));
+        for state in ["active", "online"] {
+            assert!(!ended(Ok(state), None), "{state}");
+        }
+        // logind is away or busy.
+        assert!(!ended(Err(io::ErrorKind::Other), XRDP));
+        assert!(!ended(Err(io::ErrorKind::TimedOut), None));
+    }
+
+    #[test]
     fn startx_on_the_text_console_is_a_desktop() {
         let console = Some("TYPE=x11\nORIGINAL_TYPE=tty\nSEAT=seat0\nTTY=tty1\n");
         let found = choose("3", &[("3", "active", "seat0", "x11", console)], "");
@@ -1892,11 +1957,13 @@ mod tests {
 
     #[test]
     fn sessions_that_end_meanwhile_say_nothing_about_the_others() {
-        let ended = ("8", "active", "", "x11", None);
+        let ended = ("8", "ended", "", "x11", XRDP);
         let desktop = ("9", "active", "", "x11", XRDP);
         assert_eq!(choose("no seat", &[ended, desktop], "").unwrap().as_deref(), Some("9"));
         // One that is still there and gives no answer could be the desktop.
         assert!(choose("no seat", &[("8", "no answer", "", "x11", XRDP), desktop], "").is_err());
+        // One that has ended before the first look at it.
+        assert_eq!(choose("no seat", &[("8", "ended", "", "x11", None), desktop], "").unwrap().as_deref(), Some("9"));
         // The one on the screen needs none of the others.
         let screen = ("2", "active", "seat0", "wayland", Some("TYPE=wayland\nORIGINAL_TYPE=wayland\nSEAT=seat0\n"));
         let others = [("8", "no answer", "", "x11", XRDP), screen];

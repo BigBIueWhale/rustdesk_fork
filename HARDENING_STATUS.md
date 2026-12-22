@@ -60,12 +60,19 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
+- connecting by an IPv4 address, an IPv6 address with and without a port, and a name with addresses of both kinds, also with a viewer
+  without IPv6 and with a remote computer whose system has none; two tabs, one of each kind, and files over IPv6
+- 20 connections a second to the public port during an update from this version on, a killed service, a killed server process and a
+  restart of the service: none was refused
+- the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
 
 What was found there and is still wrong:
 
 - While a text console is in front on the remote computer, its picture is black, without a word.
+- On a computer with 1 GB of memory and no swap, the system ended the viewer twice in ordinary use, at 510 and 570 MB.
 
-Corrected since, and not used again yet: the list of suggestions covered the Connect button.
+Corrected since, and not used again yet: the list of suggestions covered the Connect button; a window ended for good when the remote
+computer came back with fewer monitors; after a restart from the viewer one had to connect again by hand.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 

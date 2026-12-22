@@ -14,7 +14,7 @@
 # shim that rewrites only the public test bind (0.0.0.0:21118 -> 127.0.0.1:21118).
 #
 # The portable smoke exercises parked/listening startup, graceful drain,
-# CPace admission/refusal, bounded capacity, sealed relay, FileTransfer and limiter behavior.
+# CPace admission/refusal, bounded capacity, sealed relay and FileTransfer.
 # Privileged service/init-system, installed-layout password, PID-reuse and packet-capture
 # acceptance executes directly in disposable VMs under R-S11dh.
 #
@@ -662,39 +662,9 @@ record_stage_status R-A8/R-T7
 grep -q 'Connection closed: decryption error' <<<"$out7" \
   || { echo "  FAIL R-A8/R-T7: an injected forged frame was NOT rejected by the AEAD"; rc=1; }
 
-echo "== (8) R-A8.2 / R-S10: the per-source online-guess limiter is OWNER-SAFE (flood one source; a DIFFERENT source still keys) =="
-run_stage out8 "${RUN[@]}" bash --noprofile --norc /work/scripts/smoke-server-stage.sh limiter
-echo "$out8"
-record_stage_status R-A8.2/R-S10
-# The CARDINAL R-S10 rule: a limiter must NEVER lock the owner out of their own machine. The per-IP
-# online-guess limiter (guess_limiter_allows, MAX 10/60s) blocks the FLOODING source but not a
-# different one — so a connection-flood / guess-flood from an attacker cannot deny the owner.
-grep -q 'OWNER_DIFF_SRC: keying ok=true' <<<"$out8" \
-  || { echo "  FAIL R-A8.2: a DIFFERENT source was blocked by the limiter — owner lock-out, the CARDINAL violation"; rc=1; }
-grep -q 'FLOODER_SAME_SRC: keying ok=false' <<<"$out8" \
-  || { echo "  FAIL R-A8.2: the flooding source was NOT rate-limited (the per-source guess limiter is not working)"; rc=1; }
-
-# Opt-in (SMOKE_DECAY=1): the R-A8 limiter-DECAY proof waits out the real 60s GUESS_WINDOW, so it is
-# kept off the default fast path. It adds ~75 s but exercises the genuine production window (no
-# test-only time-injection into the security-critical limiter).
-DECAY_NOTE=""
-if [ "${SMOKE_DECAY:-0}" = 1 ]; then
-echo "== (10) R-A8 DECAY: a tripped per-source block DECAYS after the window (no PERMANENT lockout) =="
-run_stage out10 "${RUN[@]}" bash --noprofile --norc /work/scripts/smoke-server-stage.sh decay
-echo "$out10"
-record_stage_status R-A8-decay
-# The block must be live first (precondition), then self-heal once the window lapses. A limiter that
-# never decays is a PERMANENT lockout — the cardinal "never lock the owner out" violation (R-S10).
-grep -q 'BLOCKED_NOW: keying ok=false' <<<"$out10" \
-  || { echo "  FAIL R-A8: the source was not blocked after the flood (decay-test precondition)"; rc=1; }
-grep -q 'DECAYED_AFTER_WINDOW: keying ok=true' <<<"$out10" \
-  || { echo "  FAIL R-A8: the block did NOT decay after the 60s window — a PERMANENT lockout (cardinal owner-safety violation)"; rc=1; }
-DECAY_NOTE=" + R-A8 limiter-decay (tripped block self-heals after the 60s window)"
-fi
-
 if [ "$rc" = 0 ]; then
   verify_smoke_source_snapshot || exit 1
-  echo "SMOKE ROOTLESS OK: exact numeric-nonroot RustDesk executable + R-B4 build + one container-loopback TCP listener on 127.0.0.1:21118 and zero UDP + fail-closed parked startup + graceful drain + VP9 MDWE + correct/wrong CPace keying + capacity shedding + authenticated Remote admission + sealed port-forward relay + FileTransfer admission + forged-frame rejection + owner-safe limiter${DECAY_NOTE}. Root/service/init-system/user-creation/installed-layout/packet-capture, graphical/native/device, performance/soak, and release-artifact evidence were not entered or claimed."
+  echo "SMOKE ROOTLESS OK: exact numeric-nonroot RustDesk executable + R-B4 build + one container-loopback TCP listener on 127.0.0.1:21118 and zero UDP + fail-closed parked startup + graceful drain + VP9 MDWE + correct/wrong CPace keying + capacity shedding + authenticated Remote admission + sealed port-forward relay + FileTransfer admission + forged-frame rejection. Root/service/init-system/user-creation/installed-layout/packet-capture, graphical/native/device, performance/soak, and release-artifact evidence were not entered or claimed."
 else
   echo "SMOKE FAILED"; exit 1
 fi

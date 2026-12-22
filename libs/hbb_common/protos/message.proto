@@ -377,6 +377,17 @@ message ClipboardPart {
   bool file_list = 4;
 }
 
+// What two computers tell each other about a copy beside the copy itself.
+message ClipboardNews {
+  enum Kind {
+    Copied = 0;       // By the viewer: something was copied and is being read. A paste should wait for it.
+    Nothing = 1;      // By the viewer: what was copied has nothing to send.
+    PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
+    PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.
+  }
+  Kind kind = 1;
+}
+
 enum FileType {
   Dir = 0;
   DirLink = 2;
@@ -767,6 +778,7 @@ message TestDelay {
 message CpaceStep1 {
   bytes sid_a = 1; // initiator's fresh 16-byte sid nonce (R-P1/R-P8)
   bytes ad_a = 2;  // associated data, fixed b"viewer" — sender-bound (R-P5)
+  bytes ticket = 3; // from step 4 of an earlier session, or empty; it proves nothing (R-S10)
 }
 message CpaceStep2 {
   bytes sid_b = 1; // responder's fresh 16-byte sid nonce
@@ -779,6 +791,11 @@ message CpaceStep3 {
 }
 message CpaceStep4 {
   bytes tb = 1; // responder key-confirmation tag, HMAC-SHA512 (64B) (R-P3)
+  bytes ticket = 2; // to be shown in step 1 next time (R-S10)
+}
+// Instead of step 4 the password was wrong, or instead of step 2 or 4 none is checked now (R-S10).
+message CpaceRefusal {
+  uint32 pause = 1; // seconds until one is checked again, or 0 if this one was wrong
 }
 message Cpace {
   oneof union {
@@ -786,6 +803,7 @@ message Cpace {
     CpaceStep2 step2 = 2;
     CpaceStep3 step3 = 3;
     CpaceStep4 step4 = 4;
+    CpaceRefusal refusal = 5;
   }
 }
 
@@ -1020,5 +1038,6 @@ message Message {
     TerminalResponse terminal_response = 32;
     VideoFrameReceipt video_frame_receipt = 33;
     ClipboardPart clipboard_part = 34;
+    ClipboardNews clipboard_news = 35;
   }
 }

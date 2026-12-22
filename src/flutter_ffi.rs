@@ -840,6 +840,7 @@ pub fn session_enter_or_leave(_session_id: SessionID, _enter: bool) -> SyncRetur
         let keyboard_mode = session.get_keyboard_mode();
         if _enter {
             set_cur_session_id_(_session_id, &keyboard_mode);
+            crate::client::Interface::send(&*session, crate::client::Data::OfferClip);
             crate::keyboard::client::change_grab_status(
                 crate::common::GrabState::Run,
                 &keyboard_mode,
@@ -1834,7 +1835,8 @@ pub fn main_device_name(name: String) {
 }
 
 pub fn main_remove_peer(id: String) -> Result<()> {
-    PeerConfig::remove(&id)
+    PeerConfig::remove(&id)?;
+    LocalConfig::set_ticket(&id, None)
 }
 
 // R-R2b / R-G1 (§19): main_supported_hwdecodings (the {"h264","h265"} decode-ability query the

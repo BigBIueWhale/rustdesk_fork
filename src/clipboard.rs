@@ -13,6 +13,7 @@ mod android_clip;
 pub(crate) mod android_viewer;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod clipboard_session;
+pub(crate) mod gate;
 pub(crate) mod limits;
 #[cfg(any(target_os = "android", test))]
 mod viewer_clip;
@@ -72,8 +73,8 @@ enum ClipboardUpdateRequest {
         png: bytes::Bytes,
         completion: SyncSender<Result<(), String>>,
     },
-    #[cfg(test)]
-    Barrier(std::sync::mpsc::SyncSender<()>),
+    /// Runs when everything before it is done.
+    Then(Box<dyn FnOnce() + Send>),
     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
     SetFiles {
         files: Vec<String>,
@@ -93,8 +94,7 @@ impl ClipboardUpdateRequest {
             Self::SetFiles { .. } => true,
             #[cfg(all(feature = "unix-file-copy-paste", not(target_os = "windows")))]
             Self::TryEmptyFiles { .. } => false,
-            #[cfg(test)]
-            Self::Barrier(_) => false,
+            Self::Then(_) => false,
         }
     }
 
@@ -288,18 +288,39 @@ mod reading_order_tests {
     }
 }
 
-/// Counts what the listener has found to send, each because the clipboard had changed.
+/// The newest copy that the viewer has sent to all sessions, or got from one.
 #[cfg(not(target_os = "android"))]
-static COPIES_FOUND: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(not(target_os = "android"))]
-pub(crate) fn copies_found() -> u64 {
-    COPIES_FOUND.load(Ordering::Relaxed)
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct NewestCopy {
+    /// Another copy has another number.
+    pub(crate) number: u64,
+    /// The session that brought it, or nothing if it was made on this computer.
+    pub(crate) session: Option<u64>,
 }
 
 #[cfg(not(target_os = "android"))]
-pub(crate) fn found_copy() {
-    COPIES_FOUND.fetch_add(1, Ordering::Relaxed);
+static NEWEST_COPY: Mutex<NewestCopy> = Mutex::new(NewestCopy { number: 0, session: None });
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn newest_copy() -> NewestCopy {
+    *NEWEST_COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Notes a copy that the listener has found, or that a session has brought.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn found_copy(session: Option<u64>) {
+    let mut newest = NEWEST_COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *newest = NewestCopy { number: newest.number + 1, session };
+}
+
+/// Whether RustDesk itself has put on the clipboard what is there now. This reads nothing.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
+    if ctx.is_none() {
+        *ctx = ClipboardContext::new().ok();
+    }
+    ctx.as_mut()
+        .is_some_and(|ctx| ctx.inner.is_set_by_us(RUSTDESK_CLIPBOARD_OWNER_FORMAT))
 }
 
 #[cfg(not(target_os = "android"))]
@@ -309,7 +330,7 @@ pub fn check_clipboard(
     force: bool,
 ) -> Option<Message> {
     let (msg, _) = read_clipboard_message(ctx, side, force)?;
-    found_copy();
+    found_copy(None);
     Some(msg)
 }
 
@@ -905,6 +926,13 @@ pub(crate) fn copy_screenshot_to_clipboard(png: bytes::Bytes) -> ResultType<()> 
         .map_err(|error| hbb_common::anyhow::anyhow!(error))
 }
 
+/// Runs `action` when all copies that were handed over until now are on the clipboard, or are not needed
+/// any more.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn after_clipboard_updates(action: impl FnOnce() + Send + 'static) {
+    enqueue_clipboard_update(ClipboardUpdateRequest::Then(Box::new(action)));
+}
+
 #[cfg(not(target_os = "android"))]
 fn enqueue_clipboard_update(request: ClipboardUpdateRequest) {
     if let Err(error) = try_enqueue_clipboard_update(request) {
@@ -951,12 +979,7 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
                 log::debug!("screenshot caller retired before native clipboard completion");
             }
         }
-        #[cfg(test)]
-        ClipboardUpdateRequest::Barrier(completion) => {
-            if completion.send(()).is_err() {
-                log::debug!("clipboard test observer retired before dispatcher completion");
-            }
-        }
+        ClipboardUpdateRequest::Then(action) => action(),
         #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
         ClipboardUpdateRequest::SetFiles { files, side } => {
             if !files.iter().all(|file| is_linux_file_clipboard_url_for_side(file, side)) {
@@ -1201,11 +1224,11 @@ pub fn get_current_clipboard_msg(
     peer_platform: &str,
     side: ClipboardSide,
 ) -> Option<Message> {
-    let found = copies_found();
+    let newest = newest_copy();
     // Also what another peer has put here: people copy on one computer, connect to the next one and
     // paste there.
     let (msg, clipboards) = read_clipboard_message(&mut None, side, true)?;
-    if copies_found() != found {
+    if newest_copy() != newest {
         // The listener has sent a newer clip in the meantime.
         return None;
     }
@@ -1621,8 +1644,7 @@ pub mod clipboard_listener {
                 let mut socket = libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 };
                 loop {
                     self.check_live()?;
-                    // Only a blocked native wait polls cancellation. The existing
-                    // event-loop sleep and its immediate shutdown wake are unchanged.
+                    // A wait for the server ends early when the connection is retired.
                     let timeout = self.startup_deadline.get().map(|deadline| {
                         deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 50)
                     }).unwrap_or(50) as libc::c_int;
@@ -1865,10 +1887,12 @@ pub mod clipboard_listener {
                         Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    let event = self.connection.poll_for_event();
+                    // Waits in the stream, which looks for the shutdown while it does. The user may paste
+                    // right after the copy, so a change must not go unnoticed for half a second.
+                    let event = self.connection.wait_for_event();
                     if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
                     match event.map_err(native_error)? {
-                        Some(Event::XfixesSelectionNotify(event))
+                        Event::XfixesSelectionNotify(event)
                             if event.window == self.window && event.selection == self.selection =>
                         {
                             match self.handler.on_clipboard_change() {
@@ -1877,17 +1901,11 @@ pub mod clipboard_listener {
                                 CallbackResult::StopWithError(error) => return Err(error),
                             }
                         }
-                        Some(Event::Error(error)) => {
+                        Event::Error(error) => {
                             return Err(io::Error::new(io::ErrorKind::Other,
                                 format!("X11 clipboard protocol error: {error:?}")));
                         }
-                        Some(_) => {},
-                        None => {
-                            match self.receiver.recv_timeout(self.handler.sleep_interval()) {
-                                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                                Err(mpsc::RecvTimeoutError::Timeout) => {},
-                            }
-                        }
+                        _ => {},
                     }
                 }
             }
@@ -2048,6 +2066,11 @@ pub mod clipboard_listener {
                 .subscribers
                 .retain(|_, subscriber| subscriber.sender.notify_change());
             CallbackResult::Next
+        }
+
+        /// macOS does not tell when the clipboard changes. The user may paste right after the copy.
+        fn sleep_interval(&self) -> Duration {
+            Duration::from_millis(100)
         }
 
         fn on_clipboard_error(&mut self, error: io::Error) -> CallbackResult {

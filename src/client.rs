@@ -46,8 +46,8 @@ use hbb_common::tokio::sync::OnceCell;
 use hbb_common::{
     allow_err, bail,
     config::{
-        self, keys, Config, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT, DIRECT_PORT,
-        READ_TIMEOUT,
+        self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
+        DIRECT_PORT, READ_TIMEOUT,
     },
     fs::JobType,
     get_version_number, log,
@@ -203,6 +203,17 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // The viewer tries again by itself here too.
+            Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
+                let wait = match seconds {
+                    0..=90 => format!("{seconds} seconds"),
+                    _ => format!("{} minutes", seconds / 60 + 1),
+                };
+                return write!(
+                    formatter,
+                    "Too many wrong passwords were entered on this device or in its network. The remote computer accepts the next one in {wait}."
+                );
             }
         };
         formatter.write_str(message)
@@ -512,11 +523,37 @@ impl Client {
                 (String::new(), false, false)
             }
         };
-        let derived_prs = Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+        let mut derived_prs =
+            Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+
+        const WRONG: ViewerKeyingError =
+            ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
+        let lch = interface.get_lch();
+        let (id, refused_prs) = {
+            let lch = lch.read().unwrap();
+            (lch.id.clone(), lch.refused_prs.clone())
+        };
+        if derived_prs == refused_prs {
+            // Another window may have saved the right one since.
+            let saved = PeerConfig::load(&id).password_prs;
+            derived_prs = String::from_utf8(saved).unwrap_or_default();
+            if derived_prs.is_empty() || derived_prs == refused_prs {
+                return Err(WRONG.into());
+            }
+        }
 
         // to-do: remember the port for each peer, so that we can retry easier
         let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
-        Self::key_initiator(&derived_prs, &mut stream).await?;
+        let ticket = LocalConfig::get_ticket(&id);
+        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        if matches!(keyed, Err(WRONG)) {
+            lch.write().unwrap().refused_prs = derived_prs.clone();
+        }
+        if let Some(next) = keyed? {
+            if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
+                log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
+            }
+        }
         if onboarding {
             // R-S9/R-P1/R-S16: stage the DERIVED Argon2id PRS (never the plaintext) so the peer-info
             // save path persists the memory-hard viewer twin — and a fresh re-entry OVERWRITES a stale
@@ -564,20 +601,26 @@ impl Client {
     /// any application message. All memory-hard credential preparation has already completed, so
     /// the responder's first-frame deadline measures transport/peer progress rather than local
     /// Argon2id work.
-    async fn key_initiator(prs: &str, conn: &mut Stream) -> Result<(), ViewerKeyingError> {
+    ///
+    /// `ticket` is what this returned after an earlier connection to the same computer.
+    async fn key_initiator(
+        prs: &str,
+        ticket: Option<hbb_common::cpace::Ticket>,
+        conn: &mut Stream,
+    ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let keys = {
+        let (keys, next_ticket) = {
             let Some(fs) = conn.as_framed_tcp_mut() else {
                 return Err(ViewerKeyingError::UnsupportedTransport);
             };
-            hbb_common::cpace::run_initiator(fs, prs)
+            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
                 .await
                 .map_err(ViewerKeyingError::Handshake)?
         };
         conn.set_session_keys(keys);
-        Ok(())
+        Ok(next_ticket)
     }
 
     #[inline]
@@ -685,6 +728,7 @@ impl Client {
             .spawn(move || {
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
+                    is_announced: false,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
@@ -851,6 +895,8 @@ impl ClipboardState {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClientClipboardHandler {
     ctx: Option<crate::clipboard::ClipboardContext>,
+    /// The peers were told of a copy, and not yet what came of it.
+    is_announced: bool,
     #[cfg(not(feature = "flutter"))]
     client_clip_ctx: Option<ClientClipboardContext>,
 }
@@ -886,16 +932,34 @@ impl ClientClipboardHandler {
         }
     }
 
+    /// Something was copied. The peers hear of that at once, because it can take seconds to read it, and the
+    /// user may press the keys for pasting before. What a peer has copied and we have put here is no news.
     fn check_clipboard(&mut self) {
+        let changes = clipboard_listener::changes();
+        if !crate::clipboard::is_set_by_us(&mut self.ctx) {
+            self.tell_all(clipboard_news::Kind::Copied, true);
+            self.is_announced = true;
+        }
+        let announced_files = self.send_clipboard();
+        // If it has changed again, a paste goes on waiting for what comes now. That can also be a clip that
+        // we have put here ourselves, and then the announcement before it still needs an answer.
+        if self.is_announced && clipboard_listener::changes() == changes {
+            self.tell_all(clipboard_news::Kind::Nothing, !announced_files);
+            self.is_announced = false;
+        }
+    }
+
+    /// Returns whether files were announced. Whoever may have them waits for them now.
+    fn send_clipboard(&mut self) -> bool {
         #[cfg(feature = "unix-file-copy-paste")]
         if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Client, false) {
             if !urls.is_empty() {
                 #[cfg(target_os = "macos")]
                 if crate::clipboard::is_file_url_set_by_rustdesk(&urls) {
-                    return;
+                    return false;
                 }
                 if self.is_file_required() {
-                    crate::clipboard::found_copy();
+                    crate::clipboard::found_copy(None);
                     match clipboard::platform::unix::serv_files::list_local_files(&urls) {
                         Ok(files) => clipboard::announce_files_to_viewers(
                             files,
@@ -903,9 +967,10 @@ impl ClientClipboardHandler {
                         ),
                         Err(e) => {
                             log::error!("Failed to list clipboard files: {}", e);
+                            return false;
                         }
                     }
-                    return;
+                    return true;
                 }
             }
         }
@@ -913,6 +978,21 @@ impl ClientClipboardHandler {
         if let Some(msg) = check_clipboard(&mut self.ctx, ClipboardSide::Client, false) {
             if self.is_text_required() {
                 self.send_msg(msg);
+            }
+        }
+        false
+    }
+
+    /// Tells the peers about a copy, also those that may have files if `file_peers` is set.
+    fn tell_all(&self, kind: clipboard_news::Kind, file_peers: bool) {
+        #[cfg(feature = "flutter")]
+        crate::flutter::tell_about_copy(kind, file_peers);
+        #[cfg(not(feature = "flutter"))]
+        if let Some(ctx) = &self.client_clip_ctx {
+            if ctx.cfg.waits_for_copy(file_peers) {
+                if let Err(err) = ctx.tx.send(Data::Message(wire::news(kind))) {
+                    log::debug!("clipboard news outlived its viewer round: {err}");
+                }
             }
         }
     }
@@ -1427,6 +1507,11 @@ pub struct LoginConfigHandler {
     // pre-connect PRS preparation. Never persisted directly; a successful onboarding stages its
     // derived PRS and clears this one-attempt override (A2).
     pub connect_password: String,
+    /// What the computer has said is not its password (derived, like `password_prs`). This session
+    /// does not send it again before somebody enters one: a forgotten tunnel would use up the tries
+    /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
+    /// answer, and a good password may be stored nowhere else.
+    pub(crate) refused_prs: String,
     pub remember: bool,
     config: PeerConfig,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
@@ -4095,6 +4180,8 @@ pub enum Data {
     KeyboardInput(KeyboardInputCommand),
     /// The clip in `ViewerCommandControl` is ready.
     LargeClip,
+    /// The user is in this session, so the peer should have what was copied on another one.
+    OfferClip,
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
@@ -4139,9 +4226,8 @@ impl KeyboardInputCommand {
 // continuing could strand remote input state or corrupt a multi-step operation. Clean close uses
 // the same out-of-band terminal plane, so it cannot wait behind a full command queue.
 const VIEWER_COMMAND_QUEUE_CAPACITY: usize = 256;
-/// Up to this size a clip keeps its place before the input that follows it, so that a paste right
-/// after the copy brings the new clip. The input does not wait for a larger one.
-pub(crate) const WHOLE_CLIP_BYTES: usize = 8 * 1024 * 1024;
+/// A larger clip has its own place beside the queue, whose limits it could exceed.
+const LARGE_CLIP_BYTES: usize = 1024 * 1024;
 const VIEWER_COMMAND_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
 const VIEWER_COMMAND_QUEUE_MAX_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2
@@ -4317,6 +4403,7 @@ impl Data {
             | Self::NewVoiceCall
             | Self::CloseVoiceCall
             | Self::LargeClip
+            | Self::OfferClip
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),
@@ -4370,7 +4457,7 @@ impl ViewerCommandSender {
     pub(crate) fn send(&self, data: Data) -> Result<(), ViewerCommandAdmissionError> {
         let data = match data {
             Data::Message(clip)
-                if wire::is_clip(&clip) && clip.compute_size() > WHOLE_CLIP_BYTES as u64 =>
+                if wire::is_clip(&clip) && clip.compute_size() > LARGE_CLIP_BYTES as u64 =>
             {
                 return self.send_with_commit(Data::LargeClip, || {
                     *self.control.large_clip.lock().unwrap() = Some(clip);
@@ -4989,6 +5076,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Paused(30)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -4996,9 +5087,13 @@ mod tests {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
             if expected == ConnectionErrorPresentation::Error {
-                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                use hbb_common::cpace::HandshakeError;
+                let passes = matches!(
+                    error,
+                    ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                );
                 let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
-                assert_eq!(retries, error == lost, "{error:?}");
+                assert_eq!(retries, passes, "{error:?}");
             }
         }
 

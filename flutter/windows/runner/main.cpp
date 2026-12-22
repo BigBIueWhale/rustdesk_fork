@@ -157,6 +157,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
+  // R-F5: the engine's default renderer changed; the remote picture keeps the one that is in use until
+  // a pixel test on Windows has passed with the new one.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
   // connection manager hide icon from taskbar
   bool is_cm_page = false;
   auto cmParam = std::string("--cm");

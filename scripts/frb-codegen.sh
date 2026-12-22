@@ -180,7 +180,7 @@ esac
 require_online_complete
 verify_online_shas \
     "rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
-    "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
+    "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
     "llvm-${LLVM_VERSION}.tar.xz" "$SHA256_LLVM_15_0_6" \
     "frb-${FLUTTER_RUST_BRIDGE_VERSION}.tar.gz" "$SHA256_FRB_1_80_1"
 python3 - "$ONLINE_DIR" "$FLUTTER_RUST_BRIDGE_VERSION" "$RUST_VERSION" "$FLUTTER_VERSION" "$LLVM_VERSION" <<'PY'
@@ -311,12 +311,14 @@ for relative in "${GENERATED_BRIDGES[@]}"; do
 done
 
 log "generating FRB outputs from private source snapshot with image $IMAGE_ID"
+mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache "$BUILD_UID" "$BUILD_GID")
 verifier_vm_docker run --rm --pull=never --network=none --read-only --user "$BUILD_UID:$BUILD_GID" \
     --cap-drop=ALL --security-opt=no-new-privileges \
     --pids-limit=512 --memory=12g --memory-swap=12g --cpus=4 \
     --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=10g \
     --mount "type=bind,source=$WORK_SOURCE,target=/src" \
     --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly" \
+    "${pub_cache_mounts[@]}" \
     --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
     --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
     --workdir /src "$IMAGE_ID" \
@@ -329,7 +331,7 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only --user "$BUI
         mkdir -p "$TC" "$HOME" "$CARGO_HOME" "$SHIM"
         export HOME CARGO_HOME
         tar -C "$TC" -xf /online/rust-'"$RUST_VERSION"'.tar.xz
-        tar -C "$TC" -xf /online/flutter-'"$FLUTTER_VERSION"'.tar.xz
+        tar -C "$TC" --exclude=flutter/.pub-preload-cache -xf /online/flutter-'"$FLUTTER_VERSION"'.tar.xz
         tar -C "$TC" -xf /online/llvm-'"$LLVM_VERSION"'.tar.xz
         rust_installer=("$TC"/rust-1.*/install.sh)
         [ "${#rust_installer[@]}" -eq 1 ] && [ -f "${rust_installer[0]}" ]

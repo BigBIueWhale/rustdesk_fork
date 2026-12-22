@@ -2,7 +2,6 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:external_path/external_path.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -19,7 +18,7 @@ import 'global_event_dispatcher.dart';
 /// Hides the platform differences.
 class PlatformFFI {
   String _dir = '';
-  // _homeDir is only needed for Android and IOS.
+  // _homeDir is only needed for iOS. On Android the service sets it.
   String _homeDir = '';
   final _eventDispatcher = GlobalEventDispatcher(
     onDiagnostic: (error, stackTrace) =>
@@ -134,23 +133,11 @@ class PlatformFFI {
       }
       _startListenEvent(_ffiBind); // global event
       try {
-        if (isAndroid) {
-          // only support for android
-          final externalStorageDirectories =
-              await ExternalPath.getExternalStorageDirectories();
-          if (externalStorageDirectories != null &&
-              externalStorageDirectories.isNotEmpty) {
-            _homeDir = externalStorageDirectories.first;
-          } else {
-            debugPrint('No Android external storage directory is available');
-          }
-        } else if (isIOS) {
+        if (isIOS) {
           // The previous code was `_homeDir = (await getDownloadsDirectory())?.path ?? '';`,
           // which provided the `downloads` path in the sandbox.
           // It is unclear why we now use the `data` directory in the sandbox instead.
           _homeDir = _ffiBind.mainGetDataDirIos(appDir: _dir);
-        } else {
-          // no need to set home dir
         }
       } catch (e) {
         debugPrintStack(label: 'initialize failed: $e');

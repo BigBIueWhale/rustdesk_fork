@@ -1413,23 +1413,20 @@ struct ServiceChildBootstrap {
 }
 
 impl ServiceChildBootstrap {
-    fn create() -> ResultType<(Self, File)> {
-        let mut descriptors = [-1; 2];
-        let rc = unsafe {
-            hbb_common::libc::pipe2(
-                descriptors.as_mut_ptr(),
-                hbb_common::libc::O_CLOEXEC | hbb_common::libc::O_NONBLOCK,
-            )
+    /// The child reads the secret of the tickets first. Unlike the environment, nothing that the
+    /// child starts inherits it, neither the owner's terminal nor a helper.
+    fn create(ticket_secret: &[u8]) -> ResultType<(Self, File)> {
+        let create = || {
+            let (mut ready, child) = std::os::unix::net::UnixStream::pair()?;
+            ready.write_all(ticket_secret)?;
+            ready.set_nonblocking(true)?;
+            Ok::<_, std::io::Error>((ready, child))
         };
-        if rc != 0 {
-            return Err(anyhow!(
-                "Failed to create the Linux service-child bootstrap pipe: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let ready = unsafe { File::from_raw_fd(descriptors[0]) };
-        let child = unsafe { File::from_raw_fd(descriptors[1]) };
-        Ok((Self { ready }, child))
+        let (ready, child) = create().map_err(|err| {
+            anyhow!("Failed to create the Linux service-child bootstrap socket: {err}")
+        })?;
+        let file = |socket| File::from(std::os::fd::OwnedFd::from(socket));
+        Ok((Self { ready: file(ready) }, file(child)))
     }
 
     fn wait_for_stop(
@@ -1596,6 +1593,17 @@ fn make_service_owned_process_nondumpable() -> ResultType<()> {
     if dumpable != 0 {
         bail!("Linux service child remained dumpable after hardening");
     }
+    Ok(())
+}
+
+fn inherit_ticket_secret(bootstrap_fd: c_int) -> ResultType<()> {
+    // SAFETY: the descriptor is open, and `publish_service_child_bootstrap_ready` closes it.
+    let mut bootstrap = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(bootstrap_fd) });
+    let mut secret = [0; crate::direct_service::guesses::SECRET_BYTES];
+    bootstrap
+        .read_exact(&mut secret)
+        .map_err(|err| anyhow!("Failed to read the secret of the service: {err}"))?;
+    crate::direct_service::guesses::inherit_server_secret(secret);
     Ok(())
 }
 
@@ -2013,7 +2021,8 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
         .map(|executable| format!("/proc/self/fd/{}", executable.as_raw_fd()))
         .unwrap_or_else(|| "/proc/self/exe".to_owned());
     let mut command = Command::new(executable_path);
-    let (mut bootstrap, bootstrap_child) = ServiceChildBootstrap::create()?;
+    let (mut bootstrap, bootstrap_child) =
+        ServiceChildBootstrap::create(crate::direct_service::guesses::server_secret())?;
     let bootstrap_fd = bootstrap_child.as_raw_fd();
     command
         .arg("--server")
@@ -2192,6 +2201,7 @@ pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
             .map_err(|err| anyhow!("Failed to close the service executable descriptor: {err}"))?;
     }
     arm_linux_child_parent_death(expected_parent)?;
+    inherit_ticket_secret(bootstrap_fd)?;
     publish_service_child_bootstrap_ready(bootstrap_fd)
 }
 
@@ -5994,6 +6004,20 @@ pub fn install_service() -> bool {
 #[cfg(test)]
 mod service_lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn a_child_reads_the_secret_and_reports_over_one_descriptor() {
+        let secret = [7; crate::direct_service::guesses::SECRET_BYTES];
+        let (mut service, mut child) = ServiceChildBootstrap::create(&secret).unwrap();
+        let mut inherited = [0; crate::direct_service::guesses::SECRET_BYTES];
+        child.read_exact(&mut inherited).unwrap();
+        assert_eq!(inherited, secret);
+        child.write_all(&[SERVICE_CHILD_BOOTSTRAP_READY]).unwrap();
+        drop(child);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        service.wait_for_ready_marker(deadline).unwrap();
+        assert!(service.wait_for_ready_marker(deadline).is_err(), "it has left");
+    }
 
     #[test]
     fn r_s11cb_service_child_comparison_requires_exact_contents() {

@@ -9,7 +9,7 @@ this ledger agree, and that no advisory is recorded as open. Advisory freshness 
 Appendix C #2b accepts the general in-process native-decoder residual and recommends
 sandboxing; the previous worker sandbox was removed. That disposition does not
 clear a specific advisory or establish decoder safety. Current evidence and missing
-acceptance are recorded in [the hardening ledger](../HARDENING_STATUS.md#appendix-c-2b-native-decode-rce-surface--accepted-residual).
+acceptance are recorded in [the hardening ledger](../HARDENING_STATUS.md#libraries-that-read-foreign-data).
 
 ## Source Set
 

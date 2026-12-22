@@ -145,6 +145,9 @@ FlutterWindow::FlutterWindow(
   RECT frame;
   GetClientRect(window_handle, &frame);
   flutter::DartProject project(L"data");
+  // R-F5: the engine's default renderer changed; the remote picture keeps the one that is in use until
+  // a pixel test on Windows has passed with the new one.
+  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
   project.set_dart_entrypoint_arguments({"multi_window", std::to_string(id), std::move(args)});
   flutter_controller_ = std::make_unique<flutter::FlutterViewController>(
       frame.right - frame.left, frame.bottom - frame.top, project);

@@ -2213,8 +2213,6 @@ pub struct PeerConfig {
     pub view_only: ViewOnly,
     #[serde(flatten)]
     pub show_my_cursor: ShowMyCursor,
-    #[serde(flatten)]
-    pub sync_init_clipboard: SyncInitClipboard,
     // Mouse wheel or touchpad scroll mode
     #[serde(
         default = "PeerConfig::default_reverse_mouse_wheel",
@@ -2328,7 +2326,6 @@ impl Default for PeerConfig {
             ui_flutter: Default::default(),
             info: Default::default(),
             transfer: Default::default(),
-            sync_init_clipboard: Default::default(),
         }
     }
 }
@@ -6255,13 +6252,6 @@ serde_field_bool!(
     "ShowMyCursor::default_show_my_cursor"
 );
 
-serde_field_bool!(
-    SyncInitClipboard,
-    "sync-init-clipboard",
-    default_sync_init_clipboard,
-    "SyncInitClipboard::default_sync_init_clipboard"
-);
-
 fn update_preferences<T, R>(
     file: PathBuf, cache: &mut T, read_error: &'static str, mutate: impl Fn(&mut T) -> R,
 ) -> crate::ResultType<R>
@@ -6312,6 +6302,10 @@ pub struct LocalConfig {
     // Various data for flutter ui
     #[serde(default)]
     ui_flutter: HashMap<String, String>,
+    /// What each computer gave this viewer after the password (`cpace::Ticket`). They are not in
+    /// the file of the computer, where a write could undo the one that saves a new password.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tickets: HashMap<String, String>,
 }
 
 impl LocalConfig {
@@ -6357,6 +6351,24 @@ impl LocalConfig {
             } else {
                 let selected: HashSet<_> = ids.iter().collect();
                 candidate.fav.retain(|id| !selected.contains(id));
+            }
+        })
+    }
+
+    pub fn get_ticket(id: &str) -> Option<crate::cpace::Ticket> {
+        let config = LOCAL_CONFIG.read().unwrap();
+        let ticket = base64::decode(config.tickets.get(id)?, base64::Variant::Original).ok()?;
+        std::convert::TryInto::try_into(&ticket[..]).ok()
+    }
+
+    pub fn set_ticket(id: &str, ticket: Option<crate::cpace::Ticket>) -> crate::ResultType<()> {
+        let ticket = ticket.map(|ticket| base64::encode(ticket, base64::Variant::Original));
+        Self::update(|candidate| match &ticket {
+            Some(ticket) => {
+                candidate.tickets.insert(id.to_owned(), ticket.clone());
+            }
+            None => {
+                candidate.tickets.remove(id);
             }
         })
     }
@@ -6717,7 +6729,6 @@ pub mod keys {
     pub const OPTION_CUSTOM_IMAGE_QUALITY: &str = "custom_image_quality";
     pub const OPTION_CUSTOM_FPS: &str = "custom-fps";
     pub const OPTION_CODEC_PREFERENCE: &str = "codec-preference";
-    pub const OPTION_SYNC_INIT_CLIPBOARD: &str = "sync-init-clipboard";
     pub const OPTION_THEME: &str = "theme";
     pub const OPTION_LANGUAGE: &str = "lang";
     pub const OPTION_REMOTE_MENUBAR_DRAG_LEFT: &str = "remote-menubar-drag-left";
@@ -6863,7 +6874,6 @@ pub mod keys {
         OPTION_CUSTOM_IMAGE_QUALITY,
         OPTION_CUSTOM_FPS,
         OPTION_CODEC_PREFERENCE,
-        OPTION_SYNC_INIT_CLIPBOARD,
         OPTION_TRACKPAD_SPEED,
     ];
     // DEFAULT_LOCAL_SETTINGS, OVERWRITE_LOCAL_SETTINGS

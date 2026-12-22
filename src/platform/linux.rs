@@ -2448,7 +2448,7 @@ mod process_cleanup_tests {
         };
         assert_eq!(
             selected_service_child_principal(&login_wayland).unwrap(),
-            Some(ServiceChildPrincipal::RootService)
+            Some(ServiceChildPrincipal::ActiveDesktopUser)
         );
 
         assert_eq!(

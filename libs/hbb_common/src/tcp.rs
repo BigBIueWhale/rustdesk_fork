@@ -738,7 +738,7 @@ impl FramedStream {
             },
             || Ok(Bytes::from(msg.write_to_bytes()?)),
             None,
-            moving::is_fleeting(msg),
+            moving::worth_of(msg),
         )
         .await
     }
@@ -753,7 +753,7 @@ impl FramedStream {
         let plaintext_bytes = bytes.len();
         // What is kept must not hold a larger buffer that it is a part of.
         let bytes = if self.can_move() { Bytes::copy_from_slice(&bytes) } else { bytes };
-        self.send_payload(|| Ok(plaintext_bytes), || Ok(bytes), None, false)
+        self.send_payload(|| Ok(plaintext_bytes), || Ok(bytes), None, moving::Worth::Kept)
             .await
     }
 
@@ -774,7 +774,7 @@ impl FramedStream {
             },
             || Ok(Bytes::from(msg.write_to_bytes()?)),
             Some(completion),
-            moving::is_fleeting(msg),
+            moving::worth_of(msg),
         )
         .await?;
         Ok(receipt)
@@ -785,7 +785,7 @@ impl FramedStream {
         measure: impl FnOnce() -> ResultType<usize>,
         encode: impl FnOnce() -> ResultType<Bytes>,
         completion: Option<oneshot::Sender<io::Result<()>>>,
-        is_fleeting: bool,
+        worth: moving::Worth,
     ) -> ResultType<()> {
         if self.poison {
             self.poison_and_retire_writer().await;
@@ -794,7 +794,7 @@ impl FramedStream {
 
         let result: ResultType<()> = async {
             if self.moving.is_some() {
-                return self.send_moving(encode()?, is_fleeting, completion);
+                return self.send_moving(encode()?, worth, completion);
             }
             match &mut self.state {
                 StreamState::Unkeyed(framed) => {

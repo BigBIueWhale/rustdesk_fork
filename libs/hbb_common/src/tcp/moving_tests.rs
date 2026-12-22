@@ -1,5 +1,5 @@
 use super::*;
-use crate::message_proto::{ChatMessage, TestDelay, VideoFrame};
+use crate::message_proto::{ChatMessage, MouseEvent, TestDelay, VideoFrame, VideoFrameReceipt};
 use sodiumoxide::base64;
 use std::sync::atomic::AtomicU8;
 use tokio::{
@@ -102,10 +102,6 @@ async fn ask(viewer: &mut FramedStream, host: &mut FramedStream) -> Result<Answe
         answer = answer => answer,
         _ = host.keep_up() => unreachable!("the host has given up"),
     }
-}
-
-fn holds(pool: &Pool) -> usize {
-    pool.0.load(Ordering::Relaxed)
 }
 
 #[tokio::test]
@@ -296,10 +292,9 @@ async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
     assert!(tokio::time::timeout(Duration::from_millis(20), signals.room()).await.is_err());
 
     // Others can go on, each with a little, when all of them together have too much.
-    let shared = Share { pool: &OUTGOING, own: 0 };
-    let mut greedy = Share { pool: &OUTGOING, own: 0 };
+    let mut greedy = Share::default();
     greedy.set(SHARED + SMALL);
-    let mut other = shared;
+    let mut other = Share::default();
     other.set(SMALL - 1);
     assert!(other.has_room());
     other.set(SMALL);
@@ -324,7 +319,7 @@ async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
         _ = host.next() => unreachable!("the viewer sends nothing"),
     };
     drop((end.unwrap(), host));
-    assert_eq!((holds(&OUTGOING), holds(&INCOMING)), (0, 0));
+    assert_eq!(KEPT.load(Ordering::Relaxed), 0);
 }
 
 /// Two programs that first write a lot and only then read. Between them each side has to read on,
@@ -352,6 +347,123 @@ async fn both_directions_full_at_once_do_not_block_each_other() {
     tokio::time::timeout(Duration::from_secs(20), both).await.unwrap();
 }
 
+/// The other program has sent as much as it may, and this one uploads much more before it reads any of it.
+/// What the other one confirms is behind all of that.
+#[tokio::test]
+async fn an_upload_goes_on_while_its_program_reads_nothing() {
+    set_password(12);
+    let (mut viewer, mut host) = session(FILES).await;
+    let has_room = |stream: &FramedStream| stream.signals().0.has_room.load(Ordering::Acquire);
+    let upload = async {
+        let signals = viewer.signals();
+        for _ in 0..3 * LARGE / TUNNEL_MESSAGE {
+            tokio::select! {
+                _ = signals.room() => {}
+                _ = viewer.keep_up() => panic!("the session has broken"),
+            }
+            viewer.send_bytes(vec![1; TUNNEL_MESSAGE].into()).await.unwrap();
+        }
+        viewer.flush_writer().await.unwrap();
+    };
+    let answer = async {
+        let mut taken = 0;
+        while taken < 3 * LARGE {
+            while has_room(&host) {
+                host.send_bytes(vec![2; TUNNEL_MESSAGE - 1].into()).await.unwrap();
+            }
+            taken += host.next().await.unwrap().unwrap().len();
+        }
+    };
+    let both = async { tokio::join!(upload, answer) };
+    tokio::time::timeout(Duration::from_secs(20), both).await.unwrap();
+}
+
+/// A long message is on its way. Sound may be dropped meanwhile, but what is sent only once arrives.
+#[tokio::test]
+async fn only_sound_is_dropped_while_the_writer_is_busy() {
+    set_password(13);
+    let (mut viewer, mut host) = session(CONTROL).await;
+    host.send_bytes(vec![0; 24 << 20].into()).await.unwrap();
+    let mut sound = Msg::new();
+    sound.set_audio_frame(Default::default());
+    for _ in 0..2 * SOUND_FRAMES_WAITING {
+        host.send(&sound).await.unwrap();
+    }
+    let [mut probe, mut receipt, mut release] = [Msg::new(), Msg::new(), Msg::new()];
+    probe.set_test_delay(TestDelay::new());
+    receipt.set_video_frame_receipt(VideoFrameReceipt::new());
+    release.set_mouse_event(MouseEvent::new());
+    let wanted = [probe, receipt, release];
+    for message in &wanted {
+        host.send(message).await.unwrap();
+    }
+    host.send(&text("end")).await.unwrap();
+    let (mut heard, mut arrived) = (0, vec![]);
+    loop {
+        let bytes = tokio::select! {
+            bytes = viewer.next() => bytes.unwrap().unwrap(),
+            _ = host.keep_up() => unreachable!("the host has given up"),
+        };
+        if bytes.len() == 24 << 20 {
+            continue;
+        }
+        let message = Msg::parse_from_bytes(&bytes).unwrap();
+        match message.union {
+            Some(Union::AudioFrame(_)) => heard += 1,
+            Some(Union::Misc(_)) => break,
+            _ => arrived.push(message),
+        }
+    }
+    assert_eq!(arrived, wanted);
+    assert!(heard < 2 * SOUND_FRAMES_WAITING, "the writer was not busy");
+}
+
+/// The program at the host is busy, so nobody looks at the questions of the viewer.
+#[tokio::test]
+async fn a_busy_session_is_not_taken_for_one_that_is_over() {
+    set_password(14);
+    let (mut viewer, mut host) = session(CONTROL).await;
+    host.send(&text("one")).await.unwrap();
+    for number in 0..4 {
+        let (mut connection, mut accepted) = keyed().await;
+        let question = viewer.ask(&connection).unwrap();
+        connection.send_bytes(question).await.unwrap();
+        let question = accepted.next().await.unwrap().unwrap();
+        assert!(hand_over(accepted, &question, generation()).is_ok());
+        let answer = tokio::time::timeout(Duration::from_millis(50), connection.next()).await;
+        match answer {
+            Err(_) => assert!(number < 2, "this one does not wait for an answer in vain"),
+            Ok(end) => assert!(number >= 2 && !matches!(end, Some(Ok(_)))),
+        }
+        connection.abandon();
+    }
+    let a_while = Duration::from_millis(50);
+    assert!(tokio::time::timeout(a_while, host.keep_up()).await.is_err());
+    assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+    assert_eq!(next(&mut viewer, &mut host).await, "one");
+}
+
+#[tokio::test]
+async fn a_message_that_is_too_long_for_a_tunnel_is_not_read() {
+    set_password(15);
+    let (mut viewer, mut host) = session(FILES).await;
+    host.expect_at_most(TUNNEL_MESSAGE);
+    for _ in 0..2 {
+        viewer.send_bytes(vec![1; TUNNEL_MESSAGE].into()).await.unwrap();
+        let bytes = tokio::select! {
+            bytes = host.next() => bytes.unwrap().unwrap(),
+            _ = viewer.keep_up() => unreachable!("the viewer has given up"),
+        };
+        assert_eq!(bytes.len(), TUNNEL_MESSAGE);
+        // The limit goes with the session.
+        assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+    }
+    viewer.send_bytes(vec![1; TUNNEL_MESSAGE + 1].into()).await.unwrap();
+    let both = async { tokio::join!(host.next(), viewer.next()) };
+    assert!(tokio::time::timeout(Duration::from_millis(500), both).await.is_err());
+    assert!(host.is_lost());
+}
+
 #[test]
 fn only_what_nobody_needs_later_is_not_kept() {
     let mut probe = Msg::new();
@@ -361,10 +473,12 @@ fn only_what_nobody_needs_later_is_not_kept() {
     misc.set_refresh_video(true);
     refresh.set_misc(misc);
     for message in [&picture(), &probe, &refresh] {
-        assert!(is_fleeting(message));
+        assert_eq!(worth_of(message), Worth::Fleeting);
     }
-    assert!(!is_fleeting(&text("typed")) && !is_fleeting(&Msg::new()));
-    assert!(!is_fleeting(&ChatMessage::new()));
+    for message in [&text("typed"), &Msg::new()] {
+        assert_eq!(worth_of(message), Worth::Kept);
+    }
+    assert_eq!(worth_of(&ChatMessage::new()), Worth::Kept);
 }
 
 /// What a tunnel pays for being able to move.

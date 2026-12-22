@@ -5,7 +5,7 @@
 //! half second and proves the password on it. The session then goes on there
 //! (`hbb_common::moving_session`). If the old connection speaks first, nothing has happened.
 
-use super::{silence::Silence, ViewerKeyingError};
+use super::{silence::Silence, ViewerKeyingError, WRONG};
 use crate::common::moving_kind;
 use hbb_common::{
     bytes::BytesMut,
@@ -14,6 +14,7 @@ use hbb_common::{
     log,
     moving_session::is_answer,
     rendezvous_proto::ConnType,
+    sodiumoxide::crypto::hash::sha256,
     tcp::{
         moving::{Answer, Kind, SIGN_OF_LIFE},
         FramedStream,
@@ -21,7 +22,7 @@ use hbb_common::{
     tokio::{
         self,
         net::lookup_host,
-        sync::Notify,
+        sync::{Notify, Semaphore},
         time::{interval, sleep, timeout, Duration, Instant, Interval, MissedTickBehavior},
     },
     ResultType, Stream,
@@ -31,41 +32,71 @@ use std::{
     io,
     net::SocketAddr,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex, Weak,
     },
 };
 
-/// Between two attempts to connect. After the first minute it is twice as long.
-const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(500);
-/// An attempt gets so long, for a slow network. So several of them are on their way at once.
+/// A connection gets so long, for a slow network. So several of them are on their way at once.
 const CONNECT_LIMIT: Duration = Duration::from_secs(3);
-const MOST_ATTEMPTS: usize = 6;
+const MOST_CONNECTING: usize = 6;
+/// The password needs two round trips. If the network goes away again meanwhile, nothing says so.
+const KEY_LIMIT: Duration = Duration::from_secs(4);
+/// One attempt of each search waits longer, for a host that is flooded by strangers or a network that is
+/// slower still. The handshake has limits of its own.
+const PATIENT_KEY_LIMIT: Duration = Duration::from_secs(30);
+/// So long the others wait for the first answer to the password. If it is wrong, one mistake is enough:
+/// after five of them the host lets this address wait.
+const FIRST_PROOF: Duration = Duration::from_secs(1);
 /// The answer of the host to the question whether the session goes on. It needs one round trip.
 const ANSWER_LIMIT: Duration = Duration::from_secs(4);
 /// Between two attempts to look up a name. The system asks for several seconds itself.
 const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
 
-/// Those that look for the same computer. A tunnel can have a hundred connections. Together they do not
-/// make many more attempts than one session, and as soon as one succeeds the others try at once.
-#[derive(Default)]
-struct Searchers {
-    count: AtomicUsize,
-    reached: Notify,
+/// Between two attempts of `others` and this one, when the computer has been away for so long. It may be
+/// switched off until tomorrow.
+fn pause(away: Duration, others: u32) -> Duration {
+    let alone = match away.as_secs() {
+        0..=59 => Duration::from_millis(500),
+        60..=299 => Duration::from_secs(1),
+        300..=1799 => Duration::from_secs(5),
+        _ => Duration::from_secs(15),
+    };
+    alone + alone / 4 * others.saturating_sub(3)
 }
 
-static SEARCHERS: Mutex<BTreeMap<String, Weak<Searchers>>> = Mutex::new(BTreeMap::new());
+/// Those that look for the same computer with the same password. A tunnel can have a hundred connections.
+/// Together they do not make many more attempts than one session, and as soon as one succeeds the others
+/// try at once.
+struct Searchers {
+    count: AtomicUsize,
+    /// One has reached the computer, or has learned that the password is wrong.
+    news: Notify,
+    is_wrong: AtomicBool,
+    /// Whoever proves the password first. It is closed when the password is right.
+    first_proof: Semaphore,
+}
+
+type Target = (String, sha256::Digest);
+
+static SEARCHERS: Mutex<BTreeMap<Target, Weak<Searchers>>> = Mutex::new(BTreeMap::new());
 
 struct Searching(Arc<Searchers>);
 
 impl Searching {
-    fn begin(target: &str) -> Self {
+    fn begin(target: &str, password: &str) -> Self {
+        let target = (target.to_owned(), sha256::hash(password.as_bytes()));
         let mut all = SEARCHERS.lock().unwrap();
         all.retain(|_, searchers| searchers.strong_count() > 0);
-        let known = all.get(target).and_then(Weak::upgrade);
+        let known = all.get(&target).and_then(Weak::upgrade);
         let searchers = known.unwrap_or_else(|| {
-            let new = Arc::<Searchers>::default();
-            all.insert(target.to_owned(), Arc::downgrade(&new));
+            let new = Arc::new(Searchers {
+                count: AtomicUsize::new(0),
+                news: Notify::new(),
+                is_wrong: AtomicBool::new(false),
+                first_proof: Semaphore::new(1),
+            });
+            all.insert(target, Arc::downgrade(&new));
             new
         });
         searchers.count.fetch_add(1, Ordering::Relaxed);
@@ -73,13 +104,8 @@ impl Searching {
     }
 
     fn pause(&self, started: Instant) -> Duration {
-        let others = self.0.count.load(Ordering::Relaxed).saturating_sub(4) as u32;
-        let pause = BETWEEN_ATTEMPTS + BETWEEN_ATTEMPTS / 4 * others;
-        if started.elapsed() < Duration::from_secs(60) {
-            pause
-        } else {
-            pause * 2
-        }
+        let others = self.0.count.load(Ordering::Relaxed).saturating_sub(1);
+        pause(started.elapsed(), others as u32)
     }
 }
 
@@ -89,17 +115,52 @@ impl Drop for Searching {
     }
 }
 
+impl Searchers {
+    /// Proves the password on a new connection. `None` if that takes too long, or is of no use any more.
+    async fn prove<F>(&self, proof: F, limit: Duration) -> Option<(Stream, Keyed)>
+    where
+        F: std::future::Future<Output = (Stream, Keyed)>,
+    {
+        let mut turn = Some(timeout(FIRST_PROOF, self.first_proof.acquire()).await);
+        if self.is_wrong.load(Ordering::Acquire) {
+            return None;
+        }
+        tokio::pin!(proof);
+        let mut proved = timeout(FIRST_PROOF, &mut proof).await;
+        if proved.is_err() {
+            turn = None;
+            proved = timeout(limit - FIRST_PROOF, proof).await;
+        }
+        let proved = proved.ok()?;
+        match &proved.1 {
+            Ok(_) => self.first_proof.close(),
+            Err(WRONG) => {
+                self.is_wrong.store(true, Ordering::Release);
+                self.news.notify_waiters();
+            }
+            Err(_) => {}
+        }
+        drop(turn);
+        Some(proved)
+    }
+}
+
 pub(super) type Keyed = Result<Option<Ticket>, ViewerKeyingError>;
 
 /// Connects as soon as the computer can be reached, and returns the first connection on which `key`
-/// has an answer to the password. `last` is where the computer was.
-pub(super) async fn find<K, F>(target: &str, last: Option<SocketAddr>, key: K) -> (Stream, Keyed)
+/// has proved `password`. `last` is where the computer was.
+pub(super) async fn find<K, F>(
+    target: &str,
+    password: &str,
+    last: Option<SocketAddr>,
+    key: K,
+) -> Result<(Stream, Option<Ticket>), ViewerKeyingError>
 where
     K: Fn(Stream) -> F,
     F: std::future::Future<Output = (Stream, Keyed)>,
 {
-    let searching = Searching::begin(target);
-    let reached = &searching.0.reached;
+    let searching = Searching::begin(target, password);
+    let searchers = &*searching.0;
     let started = Instant::now();
     let mut addresses: Vec<SocketAddr> = last.into_iter().collect();
     let look_up = |pause| async move {
@@ -111,15 +172,27 @@ where
     // An old version closes the connection without a word if the password is wrong, and so does a
     // network that goes away again.
     let without_a_word = AtomicUsize::new(0);
+    // The attempts that have a connection.
+    let connected = AtomicUsize::new(0);
+    let has_patient_one = AtomicBool::new(false);
     let mut attempts = FuturesUnordered::new();
     let mut turn = 0;
     let attempt = |address| {
         let (key, without_a_word) = (&key, &without_a_word);
+        let (connected, has_patient_one) = (&connected, &has_patient_one);
         async move {
             let limit = CONNECT_LIMIT.as_millis() as u64;
             let stream = FramedStream::new(address, None, limit).await.ok()?;
-            reached.notify_waiters();
-            let (stream, keyed) = key(Stream::Tcp(stream)).await;
+            connected.fetch_add(1, Ordering::Relaxed);
+            searchers.news.notify_waiters();
+            let is_patient = !has_patient_one.swap(true, Ordering::Relaxed);
+            let limit = if is_patient { PATIENT_KEY_LIMIT } else { KEY_LIMIT };
+            let proved = searchers.prove(key(Stream::Tcp(stream)), limit).await;
+            if is_patient {
+                has_patient_one.store(false, Ordering::Relaxed);
+            }
+            connected.fetch_sub(1, Ordering::Relaxed);
+            let (stream, keyed): (Stream, Keyed) = proved?;
             match keyed {
                 Err(ViewerKeyingError::Handshake(HandshakeError::Io)) => None,
                 Err(ViewerKeyingError::Handshake(HandshakeError::PeerConfirmationUnavailable)) => {
@@ -133,23 +206,30 @@ where
     let next = sleep(Duration::ZERO);
     tokio::pin!(next);
     loop {
+        let news = searchers.news.notified();
+        if searchers.is_wrong.load(Ordering::Acquire) {
+            return Err(WRONG);
+        }
         let begins = tokio::select! {
             found = attempts.next(), if !attempts.is_empty() => match found {
-                Some(Some(found)) => return found,
+                Some(Some((stream, keyed))) => return keyed.map(|ticket| (stream, ticket)),
                 _ => false,
             },
             found = &mut lookup => {
                 if let Ok(found) = found {
                     addresses = found;
                 }
-                lookup.set(look_up(BETWEEN_LOOKUPS));
+                lookup.set(look_up(BETWEEN_LOOKUPS.max(searching.pause(started))));
                 false
             }
             _ = &mut next => true,
-            _ = reached.notified() => true,
+            // The news may be from an attempt of this search.
+            _ = news => connected.load(Ordering::Relaxed) == 0,
         };
         if begins {
-            if attempts.len() < MOST_ATTEMPTS && !addresses.is_empty() {
+            // One that waits for an answer to the password does not keep others from connecting.
+            let connecting = attempts.len().saturating_sub(connected.load(Ordering::Relaxed));
+            if connecting < MOST_CONNECTING && !addresses.is_empty() {
                 attempts.push(attempt(addresses[turn % addresses.len()]));
                 turn += 1;
             }

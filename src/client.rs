@@ -161,6 +161,9 @@ enum ViewerKeyingError {
     Handshake(hbb_common::cpace::HandshakeError),
 }
 
+const WRONG: ViewerKeyingError =
+    ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
+
 impl ViewerKeyingError {
     fn requests_credential_entry(self) -> bool {
         matches!(
@@ -529,8 +532,6 @@ impl Client {
         let mut derived_prs =
             Self::prepare_initiator_credential(&credential, credential_is_derived)?;
 
-        const WRONG: ViewerKeyingError =
-            ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
         let lch = interface.get_lch();
         let (id, refused_prs) = {
             let lch = lch.read().unwrap();
@@ -552,19 +553,21 @@ impl Client {
             let keyed = Self::key_initiator(prs, ticket, &mut stream).await;
             (stream, keyed)
         };
-        let (stream, keyed) = match again {
-            Some(last) => network_return::find(&target, last, key).await,
+        let keyed = match again {
+            Some(last) => network_return::find(&target, prs, last, key).await,
             None => {
                 let stream = connect_tcp_local(target, None, CONNECT_TIMEOUT)
                     .await
                     .context(Unreachable)?;
-                key(stream).await
+                let (stream, keyed) = key(stream).await;
+                keyed.map(|ticket| (stream, ticket))
             }
         };
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
-        if let Some(next) = keyed? {
+        let (stream, ticket) = keyed?;
+        if let Some(next) = ticket {
             if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
             }

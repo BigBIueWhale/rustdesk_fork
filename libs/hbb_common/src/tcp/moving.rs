@@ -9,7 +9,7 @@ use crate::{
     config::{Config, PermanentPasswordInForce},
     log,
     message_proto::{message::Union, misc, Message as Msg},
-    moving_session::{Ask, Broken, Channel, Frame, Half, Id, Role, Secret, ASK, FLEETING, MESSAGE},
+    moving_session::{cost, Ask, Broken, Channel, Frame, Half, Id, Role, Secret, ASK, FLEETING, MESSAGE},
 };
 use bytes::Buf;
 use std::{
@@ -33,29 +33,38 @@ const REPORT_DELAY: Duration = Duration::from_millis(100);
 /// the network is away.
 pub const SIGN_OF_LIFE: Duration = Duration::from_secs(5);
 /// Sound that is sent faster than the network takes it is dropped.
-const FLEETING_FRAMES_WAITING: usize = 64;
+const SOUND_FRAMES_WAITING: usize = 64;
+/// So many frames wait for a writer that is busy with a long one. Nobody points or types so much. A peer
+/// that takes nothing for so long is gone.
+const MOST_FRAMES_WAITING: usize = 1 << 17;
+/// The longest message in a tunnel. One read from a program gives 8 KB, and never more than 64.
+pub const TUNNEL_MESSAGE: usize = 1 << 20;
 
 /// How much the connections of this process keep. Each may always keep `SMALL`, so one that is
 /// stuck does not stop the others, and up to `LARGE` as long as all of them together have more than
 /// `SMALL` by no more than `SHARED`. While they wait for the network there is a sealed copy too.
-/// With 16 sessions and 256 tunnels that is some 250 MB, and on a phone 20.
+/// With 16 sessions and 256 tunnels that is some 125 MB, and on a phone 25. What waits in a tunnel for its
+/// program to take it can be as much again: the peer keeps no more either.
 const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const SMALL: usize = if MOBILE { 64 * 1024 } else { 256 * 1024 };
-const LARGE: usize = if MOBILE { 2 << 20 } else { 8 << 20 };
+const LARGE: usize = if MOBILE { 2 << 20 } else { LARGE_ON_A_COMPUTER };
+const LARGE_ON_A_COMPUTER: usize = 8 << 20;
 const SHARED: usize = if MOBILE { 8 << 20 } else { 56 << 20 };
 /// What cannot wait, such as a key or an answer, may exceed `LARGE` by this: some small messages, and one
 /// that is as long as any can be, such as the list of a large folder. A session that needs more is
 /// broken.
 const RESERVE: usize = (1 << 20) + crate::cpace::MAX_SESSION_PACKET;
 
-struct Pool(AtomicUsize);
+/// How much a tunnel reads that its program does not take. A peer that waits for room as this side does
+/// never has more than this unconfirmed, on any platform. So this side always reads on, and sees what the
+/// peer has confirmed behind it. Otherwise two programs that both write first would wait for ever.
+const INBOX: usize = LARGE_ON_A_COMPUTER + TUNNEL_MESSAGE + 1024;
 
-/// What was sent and is not confirmed, and what has arrived and was not taken.
-static OUTGOING: Pool = Pool(AtomicUsize::new(0));
-static INCOMING: Pool = Pool(AtomicUsize::new(0));
+/// What all connections together keep beyond `SMALL`.
+static KEPT: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Default)]
 struct Share {
-    pool: &'static Pool,
     own: usize,
 }
 
@@ -65,14 +74,14 @@ impl Share {
         let after = own.saturating_sub(SMALL);
         self.own = own;
         if after > before {
-            self.pool.0.fetch_add(after - before, Ordering::Relaxed);
+            KEPT.fetch_add(after - before, Ordering::Relaxed);
         } else {
-            self.pool.0.fetch_sub(before - after, Ordering::Relaxed);
+            KEPT.fetch_sub(before - after, Ordering::Relaxed);
         }
     }
 
     fn has_room(&self) -> bool {
-        self.own < SMALL || self.own < LARGE && self.pool.0.load(Ordering::Relaxed) < SHARED
+        self.own < SMALL || self.own < LARGE && KEPT.load(Ordering::Relaxed) < SHARED
     }
 }
 
@@ -190,7 +199,8 @@ pub(super) struct Moving {
     backlog: VecDeque<(Frame, Option<Completion>)>,
     /// What has arrived while the program could not take it.
     inbox: VecDeque<Frame>,
-    inbox_share: Share,
+    inbox_bytes: usize,
+    longest_message: Option<usize>,
     /// The peer has ended its connection regularly.
     has_ended: bool,
     /// Whether the peer's frames have a form already. The viewer says so.
@@ -231,24 +241,36 @@ impl Drop for Completion {
     }
 }
 
-/// What nobody needs after the network was away. It has no number, and is dropped then.
-pub(super) fn is_fleeting(message: &impl Message) -> bool {
+/// What becomes of a message when the network is slow or goes away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Worth {
+    /// It has a number, and is kept until the peer has reported it.
+    Kept,
+    /// Nobody needs it after the network was away, so it has no number and is dropped then. As long as the
+    /// connection lives it arrives, however slow that is: a receipt, the answer to a probe and the end of
+    /// a click are sent only once.
+    Fleeting,
+    /// Nobody needs it later than now.
+    Sound,
+}
+
+pub(super) fn worth_of(message: &impl Message) -> Worth {
     let message: &dyn Any = message;
     match message.downcast_ref::<Msg>().and_then(|message| message.union.as_ref()) {
+        Some(Union::AudioFrame(_)) => Worth::Sound,
         Some(
             Union::VideoFrame(_)
             | Union::VideoFrameReceipt(_)
-            | Union::AudioFrame(_)
             | Union::TestDelay(_)
             | Union::CursorPosition(_)
             | Union::MouseEvent(_)
             | Union::PointerDeviceEvent(_),
-        ) => true,
-        Some(Union::Misc(misc)) => matches!(
-            misc.union,
-            Some(misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_))
-        ),
-        _ => false,
+        ) => Worth::Fleeting,
+        Some(Union::Misc(misc)) => match misc.union {
+            Some(misc::Union::RefreshVideo(_) | misc::Union::RefreshVideoDisplay(_)) => Worth::Fleeting,
+            _ => Worth::Kept,
+        },
+        _ => Worth::Kept,
     }
 }
 
@@ -262,6 +284,9 @@ pub enum Answer {
 
 /// Gives the connection to the session that `ask` names, if it exists here. Otherwise the host has to
 /// send the returned frame on it. The viewer can log in there then.
+///
+/// A session that has not looked at the last questions yet, or is just ending, takes no more. Whether it
+/// goes on is not known then, so this closes the connection without an answer, and the viewer asks again.
 pub fn hand_over(
     stream: FramedStream,
     ask: &[u8],
@@ -275,11 +300,14 @@ pub fn hand_over(
     match sessions.get(&ask.id) {
         Some(Entry::Live(session)) => {
             let arrival = Arrival { stream, ask, credential_generation };
-            session.try_send(arrival).map_err(|error| {
-                let (mpsc::error::TrySendError::Full(arrival)
-                | mpsc::error::TrySendError::Closed(arrival)) = error;
-                (arrival.stream, refused(false))
-            })
+            if let Err(
+                mpsc::error::TrySendError::Full(arrival)
+                | mpsc::error::TrySendError::Closed(arrival),
+            ) = session.try_send(arrival)
+            {
+                arrival.stream.abandon();
+            }
+            Ok(())
         }
         Some(Entry::Ended(_)) => Err((stream, refused(true))),
         None => Err((stream, refused(false))),
@@ -305,6 +333,13 @@ fn length(frame: &Frame) -> usize {
     }
 }
 
+fn cost_of(frame: &Frame) -> usize {
+    match frame {
+        Frame::Message(message) | Frame::Fleeting(message) => cost(message),
+        _ => 0,
+    }
+}
+
 impl KeyedStream {
     fn frames_waiting(&self) -> usize {
         WRITER_CHANNEL_CAP - self.writer_admission.frames.available_permits()
@@ -319,6 +354,13 @@ impl KeyedStream {
         let bytes = length + sodiumoxide::crypto::secretbox::MACBYTES;
         Ok(admission.frames.available_permits() > 0
             && admission.ciphertext_bytes.available_permits() >= bytes)
+    }
+
+    /// The cap of a keyed stream only becomes smaller (R-S7).
+    fn expect_at_most(&mut self, message: usize) {
+        let codec = self.read.codec_mut();
+        let sealed = 1 + message + sodiumoxide::crypto::secretbox::MACBYTES;
+        codec.set_max_packet_length(codec.max_packet_length().min(sealed));
     }
 
     /// Ends this connection now, whatever is still on its way in it.
@@ -382,18 +424,29 @@ impl FramedStream {
             next: None,
             backlog: VecDeque::new(),
             inbox: VecDeque::new(),
-            inbox_share: Share { pool: &INCOMING, own: 0 },
+            inbox_bytes: 0,
+            longest_message: None,
             has_ended: false,
             has_begun: role == Role::Viewer,
             unreported: 0,
             report_at: None,
             sent_at: Instant::now(),
-            share: Share { pool: &OUTGOING, own: 0 },
+            share: Share::default(),
             signals: Signals::new(),
             lost_at: None,
             reads: 0,
         }));
         Ok(())
+    }
+
+    /// No later message of the peer is longer than this. If one is, the connection ends before it is read.
+    pub fn expect_at_most(&mut self, message: usize) {
+        if let StreamState::Keyed(connection) = &mut self.state {
+            connection.expect_at_most(message);
+        }
+        if let Some(moving) = &mut self.moving {
+            moving.longest_message = Some(message);
+        }
     }
 
     pub fn can_move(&self) -> bool {
@@ -507,7 +560,7 @@ impl FramedStream {
         }
         // The peer sends again what was not taken.
         moving.inbox.clear();
-        moving.inbox_share.set(0);
+        moving.inbox_bytes = 0;
         moving.backlog.clear();
         moving.report_at = None;
         moving.lost_at.get_or_insert_with(Instant::now);
@@ -521,7 +574,7 @@ impl FramedStream {
     pub(super) fn send_moving(
         &mut self,
         message: Bytes,
-        is_fleeting: bool,
+        worth: Worth,
         completion: Option<oneshot::Sender<io::Result<()>>>,
     ) -> ResultType<()> {
         let Some(moving) = &mut self.moving else {
@@ -532,13 +585,19 @@ impl FramedStream {
             sender: Some(sender),
             is_certain: true,
         });
-        if is_fleeting {
+        if worth != Worth::Kept {
             let is_late = !moving.backlog.is_empty()
                 || matches!(&self.state, StreamState::Keyed(connection)
-                    if connection.frames_waiting() >= FLEETING_FRAMES_WAITING);
-            if is_up && (completion.is_some() || !is_late) {
-                self.transmit(Frame::Fleeting(message), completion);
+                    if connection.frames_waiting() >= SOUND_FRAMES_WAITING);
+            if !is_up || worth == Worth::Sound && is_late && completion.is_none() {
+                return Ok(());
             }
+            if moving.backlog.len() >= MOST_FRAMES_WAITING {
+                log::warn!("The peer takes nothing any more");
+                self.lose();
+                return Ok(());
+            }
+            self.transmit(Frame::Fleeting(message), completion);
             return Ok(());
         }
         if moving.share.own > LARGE + RESERVE {
@@ -604,7 +663,7 @@ impl FramedStream {
             let moving = self.moving.as_mut()?;
             if let Some(frame) = moving.inbox.pop_front() {
                 let length = length(&frame);
-                moving.inbox_share.set(moving.inbox_share.own - length);
+                moving.inbox_bytes -= cost_of(&frame);
                 let has_number = matches!(frame, Frame::Message(_));
                 let link = moving.half.link();
                 let message = link.map_or(Ok(None), |link| moving.half.receive(link, frame));
@@ -639,7 +698,7 @@ impl FramedStream {
     pub async fn keep_up(&mut self) -> Error {
         loop {
             match &self.moving {
-                Some(moving) if moving.inbox_share.has_room() && !moving.has_ended => {}
+                Some(moving) if moving.inbox_bytes <= INBOX && !moving.has_ended => {}
                 _ => std::future::pending().await,
             }
             if let Err(error) = self.step().await {
@@ -729,7 +788,7 @@ impl FramedStream {
         };
         let result = match frame {
             Ok(frame @ (Frame::Message(_) | Frame::Fleeting(_))) => {
-                moving.inbox_share.set(moving.inbox_share.own + length(&frame));
+                moving.inbox_bytes += cost_of(&frame);
                 moving.inbox.push_back(frame);
                 Ok(())
             }
@@ -781,10 +840,13 @@ impl FramedStream {
         }
     }
 
-    fn go_on(&mut self, connection: KeyedStream, first: Option<Frame>) {
+    fn go_on(&mut self, mut connection: KeyedStream, first: Option<Frame>) {
         let Some(moving) = &mut self.moving else {
             return;
         };
+        if let Some(longest) = moving.longest_message {
+            connection.expect_at_most(longest);
+        }
         moving.lost_at = None;
         moving.unreported = 0;
         moving.sent_at = Instant::now();
@@ -801,7 +863,7 @@ impl FramedStream {
     async fn send_with_receipt_for_test(&mut self, bytes: Bytes) -> WriterReceipt {
         let (completion, receipt) = oneshot::channel();
         let length = bytes.len();
-        self.send_payload(|| Ok(length), || Ok(bytes), Some(completion), false).await.unwrap();
+        self.send_payload(|| Ok(length), || Ok(bytes), Some(completion), Worth::Kept).await.unwrap();
         receipt
     }
 

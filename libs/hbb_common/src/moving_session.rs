@@ -254,7 +254,8 @@ pub struct Half {
     reported: u64,
 }
 
-fn cost(message: &Bytes) -> usize {
+/// The memory that a message takes while it waits.
+pub fn cost(message: &Bytes) -> usize {
     message.len() + 2 * std::mem::size_of::<Bytes>()
 }
 

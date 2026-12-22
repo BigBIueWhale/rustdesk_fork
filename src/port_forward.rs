@@ -1,9 +1,14 @@
-use std::{future::Future, net::SocketAddr, sync::Arc};
+use std::{
+    future::Future,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     client::{
         network_return::{Keeper, Next},
-        Client, Interface, PortForwardTarget,
+        Client, Interface, PortForwardTarget, CLOSED_BY_HOST,
     },
     common::moving_kind,
 };
@@ -19,7 +24,8 @@ use hbb_common::{
     message_proto::*,
     protobuf::Message as _,
     rendezvous_proto::ConnType,
-    tcp, timeout,
+    tcp::{self, moving::TUNNEL_MESSAGE},
+    timeout,
     tokio::{
         self,
         net::TcpStream,
@@ -413,14 +419,38 @@ where
     relay(stream).await
 }
 
+/// The session of a connection could not go on after the network was away.
+#[derive(Debug)]
+struct SessionLost(String);
+
+impl std::fmt::Display for SessionLost {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SessionLost {}
+
+const AWAY_FOR_TOO_LONG: &str = "The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.";
+/// All connections of a tunnel lose their sessions for the same reason and at about the same time.
+const TELL_AGAIN_AFTER: Duration = Duration::from_secs(60);
+
+/// `told` is when the person was told of a lost session the last time.
 fn report_connection_result(
     interface: &impl Interface,
+    told: &mut Option<Instant>,
     result: Result<ConnectionTaskResult, tokio::task::JoinError>,
 ) {
     match result {
         Ok((addr, Ok(()))) => log::info!("connection from {:?} closed", addr),
         Ok((addr, Err(err))) => {
             log::warn!("port-forward connection from {:?} failed: {}", addr, err);
+            if err.is::<SessionLost>() {
+                if told.map_or(false, |at| at.elapsed() < TELL_AGAIN_AFTER) {
+                    return;
+                }
+                *told = Some(Instant::now());
+            }
             interface.msgbox("error", "Error", &err.to_string(), "");
         }
         Err(err) => {
@@ -520,6 +550,7 @@ pub(crate) async fn listen_admitted(
     let admission = TunnelAdmission::new();
     let mut tasks = JoinSet::<ConnectionTaskResult>::new();
     let mut control = control;
+    let mut told = None;
     let listener_result = loop {
         if control.close.is_cancelled() {
             break Ok(());
@@ -535,7 +566,7 @@ pub(crate) async fn listen_admitted(
             Err(mpsc::error::TryRecvError::Empty) => {}
         }
         reap_ready_tasks(&mut tasks, |completed| {
-            report_connection_result(&interface, completed)
+            report_connection_result(&interface, &mut told, completed)
         });
         tokio::select! {
             biased;
@@ -551,7 +582,7 @@ pub(crate) async fn listen_admitted(
             }
             completed = tasks.join_next(), if !tasks.is_empty() => {
                 if let Some(completed) = completed {
-                    report_connection_result(&interface, completed);
+                    report_connection_result(&interface, &mut told, completed);
                 }
             }
             accepted = listener.accept() => {
@@ -592,7 +623,7 @@ pub(crate) async fn listen_admitted(
     cancellation.cancel();
     drop(listener);
     drain_join_set(&mut tasks, |completed| {
-        report_connection_result(&interface, completed)
+        report_connection_result(&interface, &mut told, completed)
     })
     .await;
     listener_result
@@ -735,6 +766,7 @@ pub(crate) async fn run_forward(
     let mut stream = stream;
     let mut keeper = Keeper::new(ConnType::PORT_FORWARD);
     let signals = stream.signals();
+    stream.tcp().expect_at_most(TUNNEL_MESSAGE);
     let relay = async {
         loop {
             // Read EOF retires the relay only after its admitted local write completes.
@@ -770,8 +802,9 @@ pub(crate) async fn run_forward(
                 next = keeper.next(&mut stream, takes_message, find) => {
                     let res = match next {
                         Next::Read(res) => res,
-                        Next::LogIn | Next::Ended => bail!("The tunnel was away for too long"),
-                        Next::Failed(err) => return Err(err),
+                        Next::LogIn => return Err(SessionLost(AWAY_FOR_TOO_LONG.to_owned()).into()),
+                        Next::Ended => return Err(SessionLost(CLOSED_BY_HOST.to_owned()).into()),
+                        Next::Failed(err) => return Err(SessionLost(err.to_string()).into()),
                     };
                     match res {
                         Some(Ok(bytes)) => {

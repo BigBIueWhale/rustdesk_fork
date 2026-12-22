@@ -8777,6 +8777,7 @@ impl Connection {
         rx_from_cm: &mut crate::ui_cm_interface::CmEgressReceiver,
         cancellation: &hbb_common::tokio_util::sync::CancellationToken,
     ) -> ResultType<()> {
+        use hbb_common::tcp::moving::TUNNEL_MESSAGE;
         if let Some(forward) = self.port_forward_socket.take() {
             log::info!("Running port forwarding loop");
             let (writer, mut reader) = forward.split();
@@ -8786,6 +8787,11 @@ impl Connection {
             tokio::pin!(pending_write);
             let Self { stream, host_end, authed_conn_id, .. } = self;
             let signals = stream.signals();
+            // A viewer from before sessions could move sends all that its program has written during the
+            // login as its first message, and that may be long.
+            if stream.can_move() {
+                stream.tcp().expect_at_most(TUNNEL_MESSAGE);
+            }
             let mut last_recv_time = Instant::now();
             let mut idle_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
             // Retain the same relay future across nonterminal CM messages so a pending
@@ -8833,6 +8839,7 @@ impl Connection {
                                 last_recv_time = Instant::now();
                                 // peer -> decrypted frame -> local target.
                                 let bytes = res?;
+                                stream.tcp().expect_at_most(TUNNEL_MESSAGE);
                                 let Some(mut writer) = local_writer.take() else {
                                     bail!("Local tunnel writer is unavailable");
                                 };

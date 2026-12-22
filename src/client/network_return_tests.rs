@@ -495,6 +495,57 @@ async fn a_tunnel_delivers_every_byte_over_two_outages() {
     relay.await.unwrap().unwrap();
 }
 
+fn wrong() -> Keyed {
+    Err(WRONG)
+}
+
+/// Many connections of a tunnel look for the same computer. How often they prove `password`, and how
+/// many of them end with a connection.
+async fn search_together(password: &str, answer: fn() -> Keyed) -> (usize, usize) {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    let proofs = AtomicUsize::new(0);
+    let key = |stream| {
+        let proofs = &proofs;
+        async move {
+            proofs.fetch_add(1, Ordering::Relaxed);
+            sleep(Duration::from_millis(300)).await;
+            (stream, answer())
+        }
+    };
+    let searches = (0..30).map(|_| find(&target, password, None, &key));
+    let searches = hbb_common::futures::future::join_all(searches);
+    let found = timeout(Duration::from_secs(3), searches).await.unwrap();
+    (proofs.load(Ordering::Relaxed), found.iter().filter(|found| found.is_ok()).count())
+}
+
+#[tokio::test]
+async fn many_connections_make_one_mistake_and_wait_only_for_the_first_proof() {
+    // Another window knows the new password.
+    let (former, new) = tokio::join!(search_together("a", wrong), search_together("b", || Ok(None)));
+    assert_eq!(former, (1, 0));
+    assert_eq!(new.1, 30);
+}
+
+/// The network comes back for a moment and goes again, so nobody answers those that have connected.
+#[tokio::test]
+async fn attempts_that_hang_do_not_keep_others_back() {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = host.local_addr().unwrap().to_string();
+    let proofs = AtomicUsize::new(0);
+    let key = |stream| {
+        let number = proofs.fetch_add(1, Ordering::Relaxed);
+        async move {
+            if number < 2 * MOST_CONNECTING {
+                std::future::pending::<()>().await;
+            }
+            (stream, Ok(None))
+        }
+    };
+    let found = timeout(Duration::from_secs(9), find(&target, "a", None, key)).await;
+    assert!(found.unwrap().is_ok());
+}
+
 #[test]
 #[ignore = "a measurement of a quarter of an hour"]
 fn how_long_it_takes() {

@@ -16,7 +16,7 @@ use tokio::{
 
 use crate::{anyhow::anyhow, bail, get_version_number, message_proto::*, ResultType, Stream};
 // https://doc.rust-lang.org/std/os/windows/fs/trait.MetadataExt.html
-use crate::{compress::compress, config::Config, path_style::{ChangedNames, PathStyle}};
+use crate::{compress::compress, config::Config, path_style::{storable_paths, ChangedNames, PathStyle}};
 
 mod file_block;
 #[cfg(test)]
@@ -382,6 +382,7 @@ struct ListedPiece {
     /// Names, and why they are left out.
     not_sent: Vec<(String, String)>,
     changed_names: Option<ChangedNames>,
+    windows_names: Option<WindowsNames>,
     more: bool,
 }
 
@@ -393,7 +394,8 @@ impl ListedPiece {
             Found::NotSent(name, reason) => not_sent.push((name, reason)),
             Found::File(_) => {}
         })?;
-        Ok(Self { files, empty_dirs, not_sent, changed_names: walk.take_changed_names(), more })
+        let (changed_names, windows_names) = (walk.take_changed_names(), walk.take_windows_names());
+        Ok(Self { files, empty_dirs, not_sent, changed_names, windows_names, more })
     }
 }
 
@@ -501,6 +503,16 @@ pub struct TransferJob {
     paths_here: std::collections::HashMap<i32, PathBuf>,
     #[serde(skip_serializing)]
     changed_names: Option<ChangedNames>,
+    // In a send job for the next message with a list.
+    #[serde(skip_serializing)]
+    windows_names: Option<WindowsNames>,
+    // Whether the drive refuses names as Windows does, and what files of the current piece are called there.
+    #[serde(skip_serializing)]
+    refuses_names: Option<bool>,
+    #[serde(skip_serializing)]
+    stored_names: std::collections::HashMap<i32, String>,
+    #[serde(skip_serializing)]
+    names_changed_here: Option<ChangedNames>,
     // Everything is sent, and the receiver has not answered yet.
     #[serde(skip_serializing)]
     awaits_answer: bool,
@@ -2717,6 +2729,7 @@ impl TransferJob {
         for (name, reason) in &piece.not_sent { self.known_failures.add(self.first_file as i32, name, reason); }
         self.not_sent.extend(piece.not_sent);
         self.note_changed_names(piece.changed_names);
+        self.windows_names = piece.windows_names;
         self.list_goes_on = piece.more;
         self.totals_changed = true;
         self.walk = if self.list_goes_on { Some(walk) } else { None };
@@ -2763,6 +2776,7 @@ impl TransferJob {
                 more: self.list_goes_on,
                 empty_dirs,
                 changed_names: self.changed_names.as_ref().map(ChangedNames::to_message).into(),
+                windows_names: self.windows_names.take().into(),
                 ..Default::default()
             }).into(),
             ..Default::default()
@@ -2795,7 +2809,67 @@ impl TransferJob {
             self.finished_size = self.size_before + before.map(|file| file.size).sum::<u64>();
         }
         if let Some(names) = piece.changed_names.as_ref() { self.note_changed_names(ChangedNames::from_message(names)); }
-        self.create_empty_directories(piece.empty_dirs).await
+        let mut names = piece.windows_names.into_option().unwrap_or_default();
+        if !self.in_pieces && PathStyle::LOCAL == PathStyle::Unix {
+            // An earlier version does not know them, but it has sent the whole list.
+            let found = storable_paths(self.files.iter().map(|file| file.name.as_str()).filter(|name| !name.is_empty()),
+                PathStyle::Unix, PathStyle::Windows)?;
+            if let Some((stored, changed)) = found {
+                names.names = self.files.iter().map(|file| file.name.clone()).collect();
+                names.stored = stored;
+                names.changed_names = Some(changed.to_message()).into();
+            }
+        }
+        let mut stored = self.names_for_drive(resumes, names).await?;
+        let mut empty_dirs = piece.empty_dirs;
+        for name in &mut empty_dirs {
+            if let Some(stored) = stored.remove(name) { *name = stored; }
+        }
+        self.stored_names = self.files.iter().zip(self.first_file as i32..)
+            .filter_map(|(file, file_num)| Some((file_num, stored.remove(&file.name)?))).collect();
+        self.create_empty_directories(empty_dirs).await
+    }
+
+    /// A drive such as FAT refuses names that Windows refuses. It gets the names that Windows would get.
+    async fn names_for_drive(&mut self, is_first: bool, names: WindowsNames)
+        -> ResultType<std::collections::HashMap<String, String>> {
+        let none = std::collections::HashMap::new();
+        if PathStyle::LOCAL != PathStyle::Unix { return Ok(none); }
+        if names.names.len() != names.stored.len() { bail!("the names for this drive are incomplete"); }
+        // The folder or the single file itself.
+        let base = self.path.file_name().and_then(|name| name.to_str()).filter(|_| is_first).and_then(|name| {
+            let stored = PathStyle::Windows.storable_name(name).ok()?;
+            (stored != name).then(|| (ChangedNames::new(name, &stored), stored))
+        });
+        if base.is_none() && names.names.is_empty() { return Ok(none); }
+        let refuses = match self.refuses_names {
+            Some(refuses) => refuses,
+            None => {
+                let around = self.path.parent().unwrap_or(&self.path).to_owned();
+                tokio::task::spawn_blocking(move || receive::refuses_names(&around)).await?
+            }
+        };
+        self.refuses_names = Some(refuses);
+        if !refuses { return Ok(none); }
+        let mut changed = names.changed_names.as_ref().and_then(ChangedNames::from_message);
+        if let Some((change, stored)) = base {
+            self.path.set_file_name(stored);
+            changed = Some(change.and(changed));
+        }
+        self.names_changed_here = match self.names_changed_here.take() {
+            Some(earlier) => Some(earlier.and(changed)),
+            None => changed,
+        };
+        Ok(names.names.into_iter().zip(names.stored).collect())
+    }
+
+    /// What this drive could not store under its own name, since the last call. The sender does not know it.
+    pub fn take_names_changed_here(&mut self) -> Option<ChangedNames> { self.names_changed_here.take() }
+
+    /// How the current file is called here.
+    fn stored_name(&self) -> Option<&str> {
+        let name = self.stored_names.get(&self.file_num);
+        name.or_else(|| self.file(self.file_num).map(|file| &file.name)).map(String::as_str)
     }
 
     async fn create_empty_directories(&mut self, names: Vec<String>) -> ResultType<()> {
@@ -2912,9 +2986,7 @@ impl TransferJob {
         if self.role != TransferRole::Receive {
             bail!("cannot admit an incoming digest into a send job");
         }
-        let file = self.file(digest.file_num)
-            .ok_or_else(|| anyhow!("invalid digest file number {}", digest.file_num))?;
-        let path = Self::join(&self.path, &file.name);
+        if self.file(digest.file_num).is_none() { bail!("invalid digest file number {}", digest.file_num); }
         if digest.file_num == self.file_num && self.incoming.is_some() {
             bail!("file {} is already being received", digest.file_num);
         }
@@ -2934,6 +3006,7 @@ impl TransferJob {
             last_modified: digest.last_modified,
             ..Default::default()
         };
+        let path = Self::join(&self.path, self.stored_name().unwrap_or_default());
         // The file may have changed since it was listed.
         self.update_file(size, modified)?;
         self.digest = FileDigest { size, modified };
@@ -2988,12 +3061,12 @@ impl TransferJob {
 
     /// Where the current file goes.
     fn target(&self) -> ResultType<Target> {
-        let entry = self.file(self.file_num).ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
-        validate_file_name_no_traversal(&entry.name)?;
+        let name = self.stored_name().ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
+        validate_file_name_no_traversal(name)?;
         // The time is cut off to whole milliseconds.
         let began = Duration::from_millis(self.began.saturating_add(1));
         let since = if self.goes_on { UNIX_EPOCH.checked_add(began) } else { None };
-        Ok(Target { base: self.path.clone(), name: entry.name.clone(), drive: self.drive, connection: self.conn_id, since })
+        Ok(Target { base: self.path.clone(), name: name.to_owned(), drive: self.drive, connection: self.conn_id, since })
     }
 
     /// Whether the next file goes to another directory than the last one.
@@ -4432,6 +4505,9 @@ mod tests {
 
     /// How many files a piece of a list has.
     pub(super) static PIECE_FILES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(10_000);
+
+    /// Files cannot get names that FAT refuses. A test cannot mount one.
+    pub(super) static DRIVE_REFUSES_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     /// The part of a file that is still arriving.
     fn part_of(path: impl AsRef<Path>) -> Option<PathBuf> {
@@ -6907,6 +6983,70 @@ mod tests {
         assert_eq!((std::fs::read(to.join("c")).unwrap(), std::fs::read(to.join("y/new")).unwrap()), (b"last".to_vec(), b"new".to_vec()));
         assert!(!to.join("z").exists() && !to.join("a/late").exists());
         assert_eq!(std::fs::read_dir(to.join("b")).unwrap().count(), 22);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_onto_a_drive_that_refuses_names() {
+        let tmp = TestTempDir::new("rustdesk_drive_names");
+        let from = tmp.join("from");
+        let names = [("12:30.log", "12_30 (2).log"), ("12_30.log", "12_30.log"), ("README", "README"), ("readme", "readme (2)"),
+            ("what?/a|b", "what_/a_b"), ("what?/plain", "what_/plain"), ("what?/more/x*", "what_/more/x_")];
+        for folder in ["what?/more", "empty?"] { std::fs::create_dir_all(from.join(folder)).unwrap(); }
+        for (name, _) in names { std::fs::write(from.join(name), name).unwrap(); }
+        let here = |to: &Path| -> std::collections::BTreeMap<String, String> {
+            get_recursive_files(&get_string(to), true).unwrap().into_iter()
+                .map(|file| (std::fs::read_to_string(to.join(&file.name)).unwrap(), file.name)).collect()
+        };
+        for refuses in [false, true] {
+            DRIVE_REFUSES_NAMES.store(refuses, Ordering::SeqCst);
+            let expected: std::collections::BTreeMap<_, _> = names.iter()
+                .map(|(name, stored)| ((*name).to_owned(), if refuses { *stored } else { *name }.to_owned())).collect();
+            // With an interruption after each number of files.
+            for stop_at in 0..=names.len() as i32 {
+                let to = tmp.join(&format!("{stop_at} at 12:30"));
+                let (mut sender, mut receiver) = start_in_pieces(&from, &to, &TransferJobMeta::default(), 3).await;
+                let changed = receiver.take_names_changed_here().map(|names| names.to_string());
+                assert_eq!(changed.is_some(), refuses);
+                assert!(changed.map_or(true, |changed| changed.contains("at 12:30 \u{2192} ")));
+                transfer_in_pieces(&mut sender, &mut receiver, stop_at, || {}).await.unwrap();
+                let meta = receiver.gen_meta();
+                drop(receiver);
+                let to = PathBuf::from(&meta.to);
+                assert_eq!(to.file_name().unwrap().to_str().unwrap().contains(':'), !refuses);
+                let (mut sender, mut receiver) = start_in_pieces(&from, &to, &meta, 3).await;
+                transfer_in_pieces(&mut sender, &mut receiver, -1, || {}).await.unwrap();
+                let num = sender.file_num();
+                receiver.finalize_write(num).await.unwrap();
+                assert_eq!(here(&to), expected, "{stop_at}");
+                assert!(to.join(if refuses { "empty_" } else { "empty?" }).is_dir());
+                assert_eq!(std::fs::read_dir(&to).unwrap().count(), 6);
+            }
+            // An earlier version sends its list at once and does not know these names.
+            let to = tmp.join("earlier");
+            let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), from.clone(), 0, true, false, true).unwrap();
+            let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), to.clone(), 0, true, false, true);
+            receiver.take_list(sender.files().clone(), None).await.unwrap();
+            transfer(&mut sender, &mut receiver).await.unwrap();
+            assert_eq!(here(&to), expected);
+            std::fs::remove_dir_all(&to).unwrap();
+            // A single file.
+            let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), from.join("what?/a|b"), 0, true, false,
+                true).unwrap();
+            let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("a|b"), 0, true, false, true);
+            receiver.take_list(sender.files().clone(), None).await.unwrap();
+            transfer(&mut sender, &mut receiver).await.unwrap();
+            assert_eq!(std::fs::read(tmp.join(if refuses { "a_b" } else { "a|b" })).unwrap(), b"what?/a|b");
+        }
+        DRIVE_REFUSES_NAMES.store(false, Ordering::SeqCst);
+        PIECE_FILES.store(10_000, Ordering::SeqCst);
+        // A hostile sender cannot leave the folder with these names either.
+        let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, true, false, true);
+        receiver.refuses_names = Some(true);
+        let names = WindowsNames { names: vec!["a".to_owned()], stored: vec!["../a".to_owned()], ..Default::default() };
+        let piece = FileListPiece { windows_names: Some(names).into(), ..Default::default() };
+        receiver.take_list(vec![new_file_entry("a"), new_file_entry("b")], Some(piece)).await.unwrap();
+        assert!(receiver.target().is_err());
     }
 
     #[cfg(unix)]

@@ -11,7 +11,7 @@
 //! interrupted transfer goes on at the name where it was. What is before that is not looked at again.
 
 use super::{explain, get_string, Directory, FileEntry, FileType, Links, ListSize, ResultType, Task};
-use crate::path_style::{storable_paths, ChangedNames, PathStyle};
+use crate::{message_proto::WindowsNames, path_style::{storable_paths, ChangedNames, PathStyle}};
 use std::{
     collections::VecDeque,
     ffi::{OsStr, OsString},
@@ -38,6 +38,8 @@ pub(super) enum Found {
 struct Name {
     /// How the receiver stores it.
     sent: String,
+    /// How it stores it on a drive that refuses the same names as Windows, if that is another one.
+    windows: Option<String>,
     here: OsString,
     is_directory: bool,
 }
@@ -46,6 +48,7 @@ struct Level {
     directory: Directory,
     prefix: PathBuf,
     sent: String,
+    windows: String,
     names: std::vec::IntoIter<Name>,
     is_empty: bool,
 }
@@ -66,6 +69,8 @@ pub(super) struct Walk {
     /// The folder on this way that is gone, with everything that was still to be sent of it.
     gone: Option<String>,
     changed_names: Option<ChangedNames>,
+    windows_names: WindowsNames,
+    changed_for_windows: Option<ChangedNames>,
 }
 
 impl std::fmt::Debug for Walk {
@@ -97,6 +102,8 @@ impl Walk {
             start_in: String::new(),
             gone: None,
             changed_names: None,
+            windows_names: Default::default(),
+            changed_for_windows: None,
         };
         let found = std::fs::metadata(path)?;
         if found.is_file() {
@@ -107,7 +114,7 @@ impl Walk {
                 ..Default::default()
             });
         } else {
-            walk.enter(Directory::open(path)?, PathBuf::new(), String::new())?;
+            walk.enter(Directory::open(path)?, PathBuf::new(), String::new(), String::new())?;
         }
         Ok(walk)
     }
@@ -115,7 +122,7 @@ impl Walk {
     fn names(&self, directory: &Directory) -> ResultType<Vec<Name>> {
         let found = directory.names()?;
         let mut names: Vec<_> = found.into_iter().map(|(here, is_directory)| {
-            Name { sent: here.to_string_lossy().into_owned(), here, is_directory }
+            Name { sent: here.to_string_lossy().into_owned(), windows: None, here, is_directory }
         }).collect();
         if let Some((sender, receiver)) = self.styles {
             // All names of the directory are known here, so two of them cannot meet.
@@ -123,12 +130,21 @@ impl Walk {
             if let Some((adapted, _)) = adapted {
                 for (name, sent) in names.iter_mut().zip(adapted) { name.sent = sent; }
             }
+            if (sender, receiver) == (PathStyle::Unix, PathStyle::Unix) {
+                // The sender cannot know the drive. This also separates names that differ only in their case.
+                let adapted = storable_paths(names.iter().map(|name| name.sent.as_str()), sender, PathStyle::Windows)?;
+                if let Some((adapted, _)) = adapted {
+                    for (name, windows) in names.iter_mut().zip(adapted) {
+                        name.windows = Some(windows).filter(|windows| *windows != name.sent);
+                    }
+                }
+            }
         }
         names.sort_unstable_by(|left, right| (&left.sent, &left.here).cmp(&(&right.sent, &right.here)));
         Ok(names)
     }
 
-    fn enter(&mut self, directory: Directory, prefix: PathBuf, sent: String) -> ResultType<()> {
+    fn enter(&mut self, directory: Directory, prefix: PathBuf, sent: String, windows: String) -> ResultType<()> {
         let mut names = self.names(&directory)?;
         if let Some(first) = self.start.pop_front() {
             let before = names.partition_point(|name| name.sent < first);
@@ -139,7 +155,7 @@ impl Walk {
                 && (name.is_directory || self.to_send && directory.leads_to_folder(&name.here)));
             if !is_here { self.lose_start(); }
         }
-        self.levels.push(Level { directory, prefix, sent, names: names.into_iter(), is_empty: true });
+        self.levels.push(Level { directory, prefix, sent, windows, names: names.into_iter(), is_empty: true });
         Ok(())
     }
 
@@ -153,11 +169,29 @@ impl Walk {
     /// The names that were changed since the last call.
     pub(super) fn take_changed_names(&mut self) -> Option<ChangedNames> { self.changed_names.take() }
 
+    /// For what was found since the last call.
+    pub(super) fn take_windows_names(&mut self) -> Option<WindowsNames> {
+        let mut names = std::mem::take(&mut self.windows_names);
+        names.changed_names = self.changed_for_windows.take().map(|changed| changed.to_message()).into();
+        (!names.names.is_empty()).then_some(names)
+    }
+
+    fn note_windows_name(&mut self, sent: &str, windows: String) {
+        if windows == sent { return; }
+        self.windows_names.names.push(sent.to_owned());
+        self.windows_names.stored.push(windows);
+    }
+
     /// The next files, up to the limits, and whether there can be more. Everything else that was found on
     /// the way goes to `other`.
     pub(super) fn files(&mut self, limits: Limits, mut other: impl FnMut(Found)) -> ResultType<(Vec<FoundFile>, bool)> {
         let (started, mut size, mut files, mut others) = (Instant::now(), limits.size, Vec::new(), 0);
+        let mut counted = 0;
         loop {
+            for windows in &self.windows_names.stored[counted..] {
+                size.add(windows)?;
+                counted += 1;
+            }
             if files.len() + others >= limits.files || others >= limits.others || size.used >= limits.enough
                 || started.elapsed() >= limits.time {
                 return Ok((files, true));
@@ -178,6 +212,13 @@ impl Walk {
     }
 
     fn note_change(&mut self, name: &Name) {
+        if let Some(windows) = &name.windows {
+            let change = ChangedNames::new(&name.sent, windows);
+            self.changed_for_windows = Some(match self.changed_for_windows.take() {
+                Some(earlier) => earlier.and(Some(change)),
+                None => change,
+            });
+        }
         let here = name.here.to_string_lossy();
         if here == name.sent.as_str() { return; }
         let change = ChangedNames::new(&here, &name.sent);
@@ -200,7 +241,10 @@ impl Iterator for Walk {
             let level = self.levels.last_mut()?;
             let Some(name) = level.names.next() else {
                 let level = self.levels.pop()?;
-                if level.is_empty { return Some(Found::EmptyDirectory(level.sent)); }
+                if level.is_empty {
+                    self.note_windows_name(&level.sent, level.windows);
+                    return Some(Found::EmptyDirectory(level.sent));
+                }
                 continue;
             };
             let Some((mut entry, problem)) = level.directory.examine(&name.here, name.is_directory, self.include_hidden) else {
@@ -232,17 +276,19 @@ impl Iterator for Walk {
                 Some(_) => joined(&level.sent, &name.sent),
                 None => get_string(&here),
             };
+            let windows = joined(&level.windows, name.windows.as_ref().unwrap_or(&name.sent));
             match entry.entry_type.enum_value() {
                 Ok(FileType::File) => {
                     self.lose_start();
                     self.note_change(&name);
+                    if self.styles.is_some() { self.note_windows_name(&sent, windows); }
                     let is_same = Path::new(&sent) == here;
                     entry.name = sent;
                     return Some(Found::File(FoundFile { entry, here: (!is_same).then_some(here) }));
                 }
                 Ok(FileType::Dir) => {
                     let entered = level.directory.open_child(&entry.name, is_link).map_err(Into::into)
-                        .and_then(|child| self.enter(child, here.clone(), sent));
+                        .and_then(|child| self.enter(child, here.clone(), sent, windows));
                     match entered {
                         Ok(()) => self.note_change(&name),
                         Err(error) if error.downcast_ref::<std::io::Error>()

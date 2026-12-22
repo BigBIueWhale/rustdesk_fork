@@ -3154,6 +3154,11 @@ async fn handle_fs(
             responder.send(ipc::CmFileResponseKind::WriteSkipped {
                 id: transfer.job.id(), generation: transfer.generation, file_num, reason })?;
         }
+        if let Some(names) = transfer.job.take_names_changed_here() {
+            let names = names.to_message();
+            responder.send(ipc::CmFileResponseKind::WriteRenamed {
+                id: transfer.job.id(), generation: transfer.generation, names: (names.count, names.name, names.stored) })?;
+        }
     }
     Ok(job_log)
 }

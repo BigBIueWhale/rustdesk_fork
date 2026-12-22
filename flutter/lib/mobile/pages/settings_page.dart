@@ -404,6 +404,10 @@ class _SettingsState extends State<SettingsPage> {
                 leading: Icon(Icons.query_builder)),
             // R-G8 / §19 (de-brand): no "Privacy Statement" link to rustdesk.com — a sovereign
             // fork advertises no upstream privacy policy.
+            SettingsTile(
+                title: const Text('RustDesk Hardened Fork'),
+                description: const SelectableText(kLicenseAndSource),
+                leading: const Icon(Icons.gavel)),
           ],
         ),
       ],

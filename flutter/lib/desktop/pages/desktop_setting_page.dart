@@ -1153,7 +1153,11 @@ class _AboutState extends State<_About> {
                             style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 color: Colors.white),
-                          )
+                          ),
+                          const Text(
+                            kLicenseAndSource,
+                            style: TextStyle(color: Colors.white),
+                          ),
                         ],
                       ),
                     ),

@@ -89,7 +89,8 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "Purslane Ltd" "\0"
+            VALUE "Comments", "A changed version of RustDesk under the GNU AGPL 3.0. Source: https://github.com/BigBIueWhale/rustdesk_fork" "\0"
+            VALUE "CompanyName", "RustDesk Hardened Fork" "\0"
             VALUE "FileDescription", "RustDesk Remote Desktop" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "rustdesk" "\0"

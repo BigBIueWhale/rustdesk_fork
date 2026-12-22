@@ -77,6 +77,8 @@ BLOCK "040904b0"
 {{
 VALUE "FileDescription", "RustDesk Remote Desktop"
 VALUE "FileVersion", "{version}"
+VALUE "Comments", "A changed version of RustDesk under the GNU AGPL 3.0. Source: https://github.com/BigBIueWhale/rustdesk_fork"
+VALUE "CompanyName", "RustDesk Hardened Fork"
 VALUE "LegalCopyright", "Copyright © 2025 Purslane Ltd. All rights reserved."
 VALUE "OriginalFilename", "rustdesk.exe"
 VALUE "ProductName", "RustDesk"

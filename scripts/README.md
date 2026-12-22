@@ -18,9 +18,9 @@ gives a package only if both are equal; `--once` leaves out the second time. Bot
 modes and scripts are compared with a list ([verify-debian-package-authority.py](./verify-debian-package-authority.py)), because its service runs
 as root.
 
-The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
-file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be
-installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
+The app is signed after the comparison, with a test key, and the name of the file ends in `TEST-KEY.apk`. `--final-key` takes the
+[key for publishing](../docs/ANDROID-SIGNING-RECOVERY.md). A phone updates an app only to one with the same key, so the test version has to be
+removed before the final one can be installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
 
 Whatever opens a port, installs something or starts the program does not belong on your computer. It runs in a VM without a network:
 
@@ -245,12 +245,14 @@ every file that is in place against its pin.
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) and its [guest part](./smoke-verifier-vm-authority-guest.sh) | starts the test VMs and runs a mode in them |
 | [vm-transient-storage.py](./vm-transient-storage.py) | the place of all large files, the queue, memory and disk |
 | [native-tests.py](./native-tests.py), [x11_native_tests.py](./x11_native_tests.py) | the tests that need a display, a sound server or a second account |
+| [licences.py](./licences.py) | collects the licences of all libraries for the package; `build.py` and `build` call it |
+| [windows-imports.py](./windows-imports.py) | refuses Windows programs that need more than Windows has; `build.py` calls it |
 | [windows-check.py](./windows-check.py) | the type check for Windows, for `scripts/fast check windows` |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
 | [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
-| [package-identity.py](./package-identity.py), [fork-version.sh](./fork-version.sh) | [versions](../docs/VERSIONING.md) |
-| [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |
+| [release](./release) | makes the draft of a release from finished packages; [how](../docs/VERSIONING.md#preparing-a-release) |
+| [package-identity.py](./package-identity.py) | [versions](../docs/VERSIONING.md) |
 | [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | the sources of the patched Flutter engine for Linux |
 | [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py) | checks the origin of Microsoft's Build Tools; run it by hand when their list changes |

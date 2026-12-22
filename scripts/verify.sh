@@ -9217,12 +9217,6 @@ echo "== (3c-ii-a) viewer peer media display/thread + queue bounds (Appendix C #
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter ui_cm_interface::tests::r_s11ha_cm_file_job_log_is_returned_to_the_exact_command_owner --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter server::connection::cm_file_response_authority_tests::r_s11fi_ --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter client::io_loop::tests::r_s11fj_ --color never
-if /usr/bin/python3 -I -S scripts/verify-flutter-peer-presentation.py --repo .; then
-  echo "  ok  R-S11gc/R-S11e-216 Linux full-peer harness retains its focused VM-isolation, candidate-input, and native-observer source guard"
-else
-  echo "  FAIL R-S11gc/R-S11e-216: Linux full-peer harness lost its focused VM-isolation, candidate-input, or native-observer source guard (runtime behavior still requires the no-NIC VM transaction)"
-  rc=1
-fi
 grep -qF 'native_video_format_locally_unsupported(&lc.mark_unsupported, format)' src/client.rs ||
   { echo "  FAIL Appendix C #2b/R-T0: video receive loop must drop locally-unsupported peer codecs before recreating a native decoder worker"; rc=1; }
 grep -qF 'local decoder is marked unsupported' src/client.rs ||

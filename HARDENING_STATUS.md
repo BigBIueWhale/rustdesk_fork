@@ -112,9 +112,6 @@ directions.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
-- **IPv6 gives a guesser more than IPv4.** Each /64 network counts as one source (R-T1), and a /48, which anybody can get
-  for nothing, has 65,536 of them. That is over a million guesses in the first half hour and some nine million a day, not
-  2,900. With two of them he can also hold up every viewer that has no ticket. (worked out from the code, not tried)
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,

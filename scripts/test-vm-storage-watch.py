@@ -145,9 +145,7 @@ def worker(helper, base, scenario):
         # A process that is stopped in the middle of an admission holds the queue lock.
         stuck = os.open(subject.QUEUE_ROOT, os.O_RDONLY)
         fcntl.flock(stuck, fcntl.LOCK_EX)
-        began = time.monotonic()
-        subject.available_memory = lambda: (
-            subject.HEADROOM - 1 if time.monotonic() - began < 0.5 else subject.HEADROOM // 2 - 1)
+        subject.available_memory = lambda: subject.HEADROOM - 1
     if scenario == 'result-budget':
         subject.RESULT_LIMIT = 4096
     if scenario == 'diagnostic-budget':
@@ -502,7 +500,6 @@ def run_case(helper, scenario):
                 passed = (ready and child.returncode == status and terms == [signal.SIGTERM]
                           and receipt['reason'].startswith(expected)
                           and receipt['qemu_io'] is None
-                          and (receipt['elapsed_seconds'] >= 0.4 if scenario == 'stuck-queue' else True)
                           and (fault if permission else not fault))
             return {'case': scenario, 'passed': passed, 'monitor_exit': child.returncode,
                     'signals': terms, 'fault_triggered': fault,

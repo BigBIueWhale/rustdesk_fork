@@ -455,8 +455,8 @@ async fn a_host_cannot_choose_the_files_of_a_local_deletion() {
     }
 }
 
-#[test]
-fn transfers_land_in_the_chosen_directory_under_the_listed_name() {
+#[tokio::test(flavor = "current_thread")]
+async fn transfers_land_in_the_chosen_directory_under_the_listed_name() {
     let remote = remote(ConnType::FILE_TRANSFER);
     let session = &remote.handler;
     assert_eq!(
@@ -493,8 +493,8 @@ fn transfers_land_in_the_chosen_directory_under_the_listed_name() {
     );
 }
 
-#[test]
-fn clipboard_text_is_shared_only_by_an_open_remote_session() {
+#[tokio::test(flavor = "current_thread")]
+async fn clipboard_text_is_shared_only_by_an_open_remote_session() {
     for (conn_type, view_only, disabled, expected) in [
         (ConnType::DEFAULT_CONN, false, false, true),
         (ConnType::DEFAULT_CONN, true, false, false),

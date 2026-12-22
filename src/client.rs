@@ -4198,6 +4198,8 @@ struct ViewerCommandLimits {
     max_queued_bytes: usize,
 }
 
+/// One for each file or folder the user selected. They wait here only until the session has read them.
+const MAX_QUEUED_TRANSFERS: usize = 65_536;
 const VIEWER_COMMAND_LIMITS: ViewerCommandLimits = ViewerCommandLimits {
     capacity: VIEWER_COMMAND_QUEUE_CAPACITY,
     max_payload_bytes: VIEWER_COMMAND_MAX_PAYLOAD_BYTES,
@@ -4293,8 +4295,7 @@ struct ViewerCommandControl {
 #[derive(Clone)]
 pub(crate) struct ViewerCommandSender {
     commands: hbb_common::tokio::sync::mpsc::Sender<QueuedViewerCommand>,
-    /// One for each file or folder the user selected, however many that are.
-    transfers: hbb_common::tokio::sync::mpsc::UnboundedSender<Data>,
+    transfers: hbb_common::tokio::sync::mpsc::Sender<Data>,
     bytes: Arc<hbb_common::tokio::sync::Semaphore>,
     control: Arc<ViewerCommandControl>,
     limits: ViewerCommandLimits,
@@ -4302,7 +4303,7 @@ pub(crate) struct ViewerCommandSender {
 
 pub(crate) struct ViewerCommandReceiver {
     commands: hbb_common::tokio::sync::mpsc::Receiver<QueuedViewerCommand>,
-    transfers: hbb_common::tokio::sync::mpsc::UnboundedReceiver<Data>,
+    transfers: hbb_common::tokio::sync::mpsc::Receiver<Data>,
     control: Arc<ViewerCommandControl>,
     changed: hbb_common::tokio::sync::watch::Receiver<ViewerCommandTerminal>,
     terminal_delivered: bool,
@@ -4316,7 +4317,8 @@ fn viewer_command_channel_with_limits(
     limits: ViewerCommandLimits,
 ) -> (ViewerCommandSender, ViewerCommandReceiver) {
     let (commands, receiver) = hbb_common::tokio::sync::mpsc::channel(limits.capacity);
-    let (transfers, transfer_receiver) = hbb_common::tokio::sync::mpsc::unbounded_channel();
+    let (transfers, transfer_receiver) =
+        hbb_common::tokio::sync::mpsc::channel(MAX_QUEUED_TRANSFERS);
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
@@ -4506,9 +4508,26 @@ impl ViewerCommandSender {
         }
 
         if matches!(&data, Data::SendFiles(_) | Data::AddJob(_) | Data::ResumeJob(_)) {
-            if commit() && self.transfers.send(data).is_err() {
-                self.set_terminal_locked(&mut terminal, ViewerCommandTerminal::ReceiverGone);
-                return Err(ViewerCommandAdmissionError::ReceiverGone);
+            use hbb_common::tokio::sync::mpsc::error::TrySendError;
+
+            let permit = match self.transfers.try_reserve() {
+                Ok(permit) => permit,
+                // This item fails. The session and the other transfers go on.
+                Err(TrySendError::Full(())) => {
+                    return Err(ViewerCommandAdmissionError::Failed(
+                        ViewerCommandFailure::CommandCapacity {
+                            queued: MAX_QUEUED_TRANSFERS,
+                            limit: MAX_QUEUED_TRANSFERS,
+                        },
+                    ));
+                }
+                Err(TrySendError::Closed(())) => {
+                    self.set_terminal_locked(&mut terminal, ViewerCommandTerminal::ReceiverGone);
+                    return Err(ViewerCommandAdmissionError::ReceiverGone);
+                }
+            };
+            if commit() {
+                permit.send(data);
             }
             return Ok(());
         }
@@ -5429,6 +5448,25 @@ mod tests {
             Some(Err(ViewerCommandFailure::ProducersGone))
         ));
         assert!(receiver.recv().await.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_full_transfer_queue_fails_the_item_and_not_the_session() {
+        let (sender, mut receiver) = viewer_command_channel();
+        for id in 0..MAX_QUEUED_TRANSFERS as i32 {
+            sender.send(Data::ResumeJob((id, true))).unwrap();
+        }
+        assert!(sender.send(Data::ResumeJob((-1, true))).is_err());
+        sender.send(Data::CancelJob(7)).unwrap();
+        for id in 0..MAX_QUEUED_TRANSFERS as i32 {
+            assert!(
+                matches!(receiver.recv().await, Some(Ok(Data::ResumeJob((next, true)))) if next == id)
+            );
+        }
+        assert!(matches!(
+            receiver.recv().await,
+            Some(Ok(Data::CancelJob(7)))
+        ));
     }
 
     #[test]

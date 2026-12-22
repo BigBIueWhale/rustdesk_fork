@@ -62,10 +62,15 @@ fn describe_ports(report: &crate::ipc::public_port::Report) -> String {
         ),
         None => format!("The port is {chosen}."),
     }];
+    let missing: Vec<_> = report.missing.iter().map(ToString::to_string).collect();
+    let over = match missing.join(" and over ") {
+        none if none.is_empty() => none,
+        missing => format!(" over {missing}"),
+    };
     for former in others {
         lines.push(format!(
             "Port {former} stays open too until somebody has logged in on port {chosen} from the \
-             internet, because a firewall or a router may block that."
+             internet{over}, because a firewall or a router may block that."
         ));
         let administrator = if cfg!(windows) { "" } else { "sudo " };
         lines.push(format!(
@@ -974,12 +979,16 @@ mod tests {
 
     #[test]
     fn port_says_what_an_owner_far_away_has_to_know() {
-        let says = |ports: &[u16], open: Option<&[u16]>| {
+        use hbb_common::public_port::Family;
+
+        let says_with = |ports: &[u16], open: Option<&[u16]>, missing: &[Family]| {
             describe_ports(&crate::ipc::public_port::Report {
                 ports: ports.to_vec(),
                 open: open.map(<[u16]>::to_vec),
+                missing: missing.to_vec(),
             })
         };
+        let says = |ports: &[u16], open: Option<&[u16]>| says_with(ports, open, &[]);
         assert_eq!(says(&[4443], Some(&[4443])), "Port 4443 is open.");
         assert!(says(&[4443], Some(&[])).starts_with("Port 4443 is not open:"));
         assert_eq!(says(&[4443], None), "The port is 4443.");
@@ -988,6 +997,14 @@ mod tests {
         assert_eq!((lines.len(), lines[0]), (3, "Port 4443 is open."));
         assert!(lines[1].starts_with("Port 21118 stays open too until"));
         assert!(lines[2].ends_with("rustdesk --port 4443"));
+        for (missing, expected) in [
+            (&[][..], "from the internet, because"),
+            (&[Family::Ipv6], "from the internet over IPv6, because"),
+            (&Family::BOTH, "from the internet over IPv4 and over IPv6, because"),
+        ] {
+            let said = says_with(&[4443, 21118], None, missing);
+            assert!(said.contains(expected), "{said}");
+        }
 
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert_eq!(port_problem(&denied.into()).ends_with("Use sudo."), cfg!(unix));

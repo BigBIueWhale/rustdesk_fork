@@ -61,8 +61,9 @@ It is made to stand in the open internet. A firewall that lets in only addresses
 3. Connect from outside of your network, over a mobile phone for example, now with the port in the address, as in `203.0.113.7:4443`.
 
 Until somebody has logged in that way, the former port stays open too. So you can change the port from afar, and a firewall that you forgot
-does not lock you out. A login from the same network, a VPN or a container does not count, because it does not pass the router. If you never
-come from outside, enter the command once more, and the former port closes at once. `rustdesk --port` alone shows how it stands.
+does not lock you out. A login from the same network, a VPN or a container does not count, because it does not pass the router. Routers treat IPv4 and
+IPv6 apart, so a host that has both waits for a login over each of them. If one of them never comes, enter the command once more, and the
+former port closes at once. `rustdesk --port` alone shows how it stands and what is still missing.
 
 ## Connect
 

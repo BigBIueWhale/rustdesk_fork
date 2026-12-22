@@ -140,7 +140,8 @@ directions.
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
   the new one from the internet, also over a restart: a firewall that blocks the new port locks nobody out. A login from the same
-  network, a VPN or a container does not count. The window and `--port` say so, and the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  network, a VPN or a container does not count, and a host with IPv4 and IPv6 waits for one over each of them, because a router
+  can let in only one. The window and `--port` say so, and the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
@@ -154,7 +155,9 @@ directions.
   5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
   password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
   store every ten minutes at most. On a train, where the network often goes away in the middle of the exchange, it does not
-  stand still, and the hundred connections of a tunnel wait for each other for a moment. (tested)
+  stand still, and the hundred connections of a tunnel wait for each other for up to three seconds. On a line with a round trip
+  of more than half a second, or when a bad line has emptied the store, the last of them try again a little later. (tested, but not
+  such a line)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested

@@ -4,10 +4,12 @@
 //! port on has one socket to pass. IPv4 hosts arrive on it as `::ffff:a.b.c.d`.
 
 use crate::tcp::{bind_listener, PUBLIC_BACKLOG};
+use serde_derive::{Deserialize, Serialize};
 use socket2::SockRef;
 use std::{
     io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
+    fmt,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, UdpSocket},
 };
 use tokio::net::TcpSocket;
 
@@ -72,11 +74,70 @@ pub fn is_from_the_internet(from: IpAddr, own: IpAddr) -> bool {
             is_public(from) && from.octets()[..3] != own.octets()[..3]
         }
         (IpAddr::V6(from), IpAddr::V6(own)) => {
-            // All addresses that are given to networks begin like this.
-            from.segments()[0] & 0xe000 == 0x2000 && from.segments()[..3] != own.segments()[..3]
+            is_global(from) && from.segments()[..3] != own.segments()[..3]
         }
         _ => false,
     }
+}
+
+/// A router and its firewall treat the two apart. A login with one of them says nothing about the other.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Family {
+    #[serde(rename = "IPv4")]
+    Ipv4,
+    #[serde(rename = "IPv6")]
+    Ipv6,
+}
+
+impl Family {
+    pub const BOTH: [Self; 2] = [Self::Ipv4, Self::Ipv6];
+
+    pub fn of(address: IpAddr) -> Self {
+        match address {
+            IpAddr::V4(_) => Self::Ipv4,
+            IpAddr::V6(_) => Self::Ipv6,
+        }
+    }
+
+    /// Those with which this computer has a way to the internet. Nobody can come in with the other.
+    pub fn of_this_computer() -> Vec<Self> {
+        let has_a_way = |family: &Self| family.has_a_way();
+        Self::BOTH.iter().copied().filter(has_a_way).collect()
+    }
+
+    /// Asks the system for the way to an address that nobody has. Nothing is sent for that.
+    fn has_a_way(&self) -> bool {
+        let (from, to): (IpAddr, IpAddr) = match self {
+            Self::Ipv4 => (Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::new(192, 0, 2, 1).into()),
+            Self::Ipv6 => {
+                let nobody = Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1);
+                (Ipv6Addr::UNSPECIFIED.into(), nobody.into())
+            }
+        };
+        let own = UdpSocket::bind((from, 0)).and_then(|socket| {
+            socket.connect((to, 9))?;
+            socket.local_addr()
+        });
+        match own.map(|own| own.ip()) {
+            Ok(IpAddr::V4(own)) => !own.is_loopback(),
+            Ok(IpAddr::V6(own)) => is_global(own),
+            Err(_) => false,
+        }
+    }
+}
+
+impl fmt::Display for Family {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Ipv4 => "IPv4",
+            Self::Ipv6 => "IPv6",
+        })
+    }
+}
+
+/// All IPv6 addresses that are given to networks begin like this.
+fn is_global(address: Ipv6Addr) -> bool {
+    address.segments()[0] & 0xe000 == 0x2000
 }
 
 fn is_public(address: Ipv4Addr) -> bool {
@@ -96,6 +157,18 @@ fn is_public(address: Ipv4Addr) -> bool {
 mod tests {
     use super::*;
     use std::net::TcpStream;
+
+    #[test]
+    fn a_computer_knows_with_what_it_can_be_reached() {
+        // What this one has is for its network to say, but the loopback alone is no way out.
+        for family in Family::of_this_computer() {
+            assert!(family.has_a_way());
+        }
+        assert_eq!(Family::of(Ipv6Addr::LOCALHOST.into()), Family::Ipv6);
+        assert_eq!(Family::of(Ipv4Addr::LOCALHOST.into()), Family::Ipv4);
+        assert_eq!(serde_json::to_string(&Family::BOTH).unwrap(), r#"["IPv4","IPv6"]"#);
+        assert_eq!(Family::Ipv6.to_string(), "IPv6");
+    }
 
     #[test]
     fn only_who_has_passed_the_router_comes_from_the_internet() {

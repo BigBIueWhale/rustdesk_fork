@@ -64,28 +64,35 @@ async fn ask_service_for_ports() {
 }
 
 /// Somebody has proved the password at `own_address`. If he came `from` the internet, the way to that port
-/// is open, and nobody needs the port that was chosen before it. Whoever stores the port learns that. A
-/// login from this computer or its network says nothing about the firewall of the router.
+/// is open, at least with the same family. Whoever stores the port learns that, and closes the former one
+/// when nobody needs it any more. A login from this computer or its network says nothing about the
+/// firewall of the router.
 pub(crate) fn note_login(own_address: std::net::SocketAddr, from: std::net::IpAddr) {
     let own_address = public_port::origin(own_address);
     if !public_port::is_from_the_internet(from, own_address.ip()) {
         return;
     }
-    let port = own_address.port();
+    let (port, family) = (own_address.port(), public_port::Family::of(from));
     #[cfg(windows)]
     if crate::common::is_service_owned_server_process() {
-        return crate::platform::windows::note_login(port);
+        return crate::platform::windows::note_login(port, family);
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if crate::common::is_service_owned_server_process() {
         tokio::task::spawn_blocking(move || {
-            if let Err(err) = crate::ipc::public_port::note_login(port) {
+            if let Err(err) = crate::ipc::public_port::note_login(port, family) {
                 log::warn!("The service does not know that port {port} can be reached: {err}");
             }
         });
         return;
     }
-    if let Err(err) = Config::confirm_public_port(port) {
+    confirm_public_port(port, family);
+}
+
+/// In the process that stores the port.
+pub(crate) fn confirm_public_port(port: u16, family: public_port::Family) {
+    let has = public_port::Family::of_this_computer();
+    if let Err(err) = Config::confirm_public_port(port, family, &has) {
         log::error!("The former public port stays open: {err}");
     }
 }

@@ -155545,11 +155545,11 @@ refused plain text at half the stated limit. All are corrected.
 **What supports this.** Reasoning over the sources named above, and these runs in the verifier VM (`--named-tests`,
 Rust 1.75, Linux x86_64):
 
-- `c901bcf6`: 53 tests of the main crate, among them the clip owner, the size limit, the notice interval and the
-  character check.
-- `3cf81737`: the pointer tests of `scrap`. This scratch commit is `7656df47` plus a change that lets the JNI bridge of
-  `scrap` compile on Linux, so its types are checked there. The same change at `ccf1f61f`, on `84503791`, did this for
-  the clipboard handlers, `android_viewer.rs` and a copy of the session list as well.
+- `8754492d`: 59 tests of the main crate, among them the clip owner, the check of a session, the size limit, the notice
+  interval and the character check.
+- `7a7f4055`: 20 of these on a scratch commit, `77913387` plus a change that lets the JNI bridge of `scrap`, the
+  clipboard handlers and `android_viewer.rs` compile on Linux, so their types are checked there.
+- `3cf81737`: the pointer tests of `scrap`, on `7656df47` with an earlier form of that change.
 
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.

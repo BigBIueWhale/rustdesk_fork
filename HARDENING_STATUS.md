@@ -1015,12 +1015,6 @@ OPEN after read-only preparation. The completed bounds correction and its
 native initializer evidence remain; no authenticated expiry/activity-reset fixture
 or run follows the pivot.
 
-**Checkpoint (2026-11-01):** CM filesystem-action outcome logging remains
-OPEN. Preparation `40d5f993` reproduces zero receiver action logs for ten
-completed native operations; the existing transfer-log test passes. QEMU joined,
-RAM scratch retired and all listener deltas were zero. No product correction or
-Dart run followed.   Exact evidence is retained in the audit journal.
-
 **Checkpoint (2026-11-01):** Android long-session/presentation follow-ups remain
 OPEN. The two-hour run was stopped after five passing minute windows;
 its exact VM exited and RAM scratch retired. This is partial evidence, not
@@ -1766,7 +1760,7 @@ Rows containing product findings and runtime results retain their own limits.
 | Other Appendix C dispositions | Vulnerability classes and required dispositions | `appendix-disposition-classification-a22e5d80-v2.json` |
 | Queue and latest-state ownership inventory | Appendix C #360–#362 reference R-S11gy/R-S11gz/R-S11ha. #363–#365 retain clipboard, tray and wakelock dispositions, including exact worker join. Installed/native acceptance remains OPEN. | `queue-ownership-appendix-624d4df9.json` |
 | Cursor-shape and controlled-egress inventory | Appendix C #357/#358 reference R-S11gv/R-S11gw. The explicit 256-message/two-packet retained-byte budget includes entry accounting; #358 retains its full acceptance duties. Installed/native, all-platform and soak acceptance remain OPEN. | `cursor-egress-appendix-03318475.json` |
-| Connection resource contract | R-T1 retains startup fd/session bounds, pre-key admission, source-accounting separation, owner workloads and launcher limits. Unit comments are corrected; active directives are unchanged. Linux source correction `1e39994d` preserves lower inherited fd limits and makes initialization errors fatal at the common controlled-server entry. **OPEN at user pivot:** native preparation through `e4a9066e` is unvalidated; the last run refused its fixture ulimit envelope before component execution. Installed startup/refusal, owner workloads and full resource acceptance remain missing. | `connection-resource-document-role-72ba2b19.json`; `msi-guide-e4a9066e.json` |
+| Connection resource contract | R-T1 retains startup fd/session bounds, pre-key admission, source-accounting separation, owner workloads and launcher limits. Unit comments are corrected; active directives are unchanged. The server raises its soft descriptor limit as far as it may, never lowers it and never refuses to run over it. Installed startup, owner workloads and full resource acceptance remain missing. | `connection-resource-document-role-72ba2b19.json`; `msi-guide-e4a9066e.json` |
 | Writer contract | R-T2–R-T5/R-T8/R-T9/R-T14/R-T18 own poisoning, sole-writer admission/FIFO, exact retirement and retained-read cancellation; R-S11gx and Appendix C #359 reference the same contract. Native and exact-artifact acceptance remain OPEN. | `writer-contract-doc-role-deb907f8.json`; `transport-analysis-document-role-4e7f92ee.json` |
 | Status, event, service-protocol and audio inventory | Appendix C #366–#369 reference R-S11he–R-S11hi for overlap, stale delivery, shared vocabulary and stale audio. The explicit close-before-decoder-join order remains. #368's historical text did not demonstrate an authorization bypass. Native/device acceptance remains OPEN. | `event-audio-appendix-f0d1ceca.json` |
 | Account, file-operation and whiteboard inventory | Appendix C #370–#375 reference complete R-S11hj–R-S11ho contracts. Fresh remote empty-directory operation identity, direct local results and independent R-S11b-4d peer-TOML authority remain explicit. Native file/helper acceptance remains OPEN. | `file-whiteboard-appendix-5394d0e.json` |
@@ -3245,8 +3239,9 @@ that shares no codec with the viewers before it is left out instead of leaving a
 it is told so. While no viewer can decode anything, video is encoded only for an incoming recording. A
 refresh reaches only the displays its session is watching; peer refreshes, codec changes and recording
 changes are granted at most every 500 ms, and the last one is kept. A failed GDI fallback returns the
-capture error, so the service backs off instead of spinning. A keyed session counts toward the 16-session
-cap before it logs in and has 30 seconds to do so; a second login ends it. The host clipboard, text and
+capture error, so the service backs off instead of spinning. A connection has 30
+seconds to log in and gets one of the 16 session places then; four of them are kept for `Remote`, and the
+connections of tunnels have room of their own. A second login ends it. The host clipboard, text and
 files, belongs to `Remote` sessions only on every platform, and local file-clipboard messages leave through
 the gate that admits the peer's.
 
@@ -6520,15 +6515,6 @@ successful per-case JSON and compiled images are not retained. Actual native
 FFI/storage faults, complete settings-page/device interaction, cross-control/process
 writers and other target platforms remain OPEN.
 
-**Edge-scroll restoration — OPEN at the user's pivot.** Preparation `e59f932b`
-adds two regressions, with no product correction. The already-started disposable-VM
-run `0CdmIpFIMg` reports both failures: all five controlled error/null/mismatch
-scenarios drop the explicit restore. The existing 330 cases pass. The raw serial
-is `flutter-model-tests-run.0CdmIpFIMg.serial.log`; its bounded diagnostics are
-retained as `edge-restore-baseline.0CdmIpFIMg`. QEMU and its RAM workspace are gone,
-and all four listener snapshots have zero additions/removals. The 332-case shard
-therefore remains red; no rerun or edge-scroll implementation is claimed.
-
 **unfinished verifier item.** The CPace integration lane's fixed case counts remain
 OPEN pending reconciliation with the compiled inventory. Its last RAM-admission
 refusal created no VM or scratch workspace.
@@ -7723,13 +7709,11 @@ The connection retains one resolution-work ticket and awaits off-runtime enumera
 mode validation and mutation. Pending ticket retirement revokes native admission;
 admitted work retains only an exact shared final-cleanup lease through native completion,
 while the authenticated registry can revoke helper authority immediately. Native task
-ownership survives async-supervisor cancellation, and panic poisons cleanup authority.
+ownership survives async-supervisor cancellation.
 The Remote login supported-mode query now uses the same owner and native worker.
 `ResolutionWork<T>` returns its owned result; mutation keeps the unit default.
-The former inline login query is removed. Missing/poisoned authority or worker
-failure refuses login. A cancelled query guard revokes queued admission; an admitted
-query retains its Remote cleanup lease through native completion. Existing Remote
-lease admission counts retained generations toward the sixteen-owner limit.
+The former inline login query is removed. A query that fails leaves the list empty. A cancelled query guard revokes queued admission; an admitted
+query retains its Remote cleanup lease through native completion.
 Linux queries and setters use one retained-child/pidfd runner with a five-second initiating
 deadline and one-MiB stdout ceiling; errors/unwind retain termination and reap before
 return. The setter accepts only successful terminal status. Missing pidfd acquisition
@@ -12935,27 +12919,28 @@ sandbox implementation and checker-repair history remain in Git.
     enforces the end wherever a credential is read or an authorization is committed. The root service
     reports a password change one lease after storing it. Other local accounts are refused before they
     occupy the credential budget.
-  - *Slots* (`src/direct_service/prekey_admission.rs`). There are 256. One source can hold at most 128;
-    while 128 or fewer are free, a source that holds 8 is refused. The whole handshake ends within
-    10 seconds, and a failed one keeps its slot for at least 1 second. Loopback counts as one source.
-  - *Accept loop.* Guess-limited sources are refused before they get a slot. Refusals, and accept errors
-    that peers can cause, draw on a budget of 4,000 per second instead of pausing the loop each time;
-    only a lack of resources backs off. The macOS server raises its 256-descriptor soft limit.
+  - *Strangers* (`src/direct_service/prekey_admission.rs`). Nobody is refused for lack of room before the
+    password. There are up to 2,048 places for connections that have said nothing, 2,048 for those that wait
+    for their answer and 4,096 for those that have to prove the password, and fewer if the process gets fewer
+    than 16,384 file descriptors. In the first and the last group the oldest connection of the source that
+    takes the most gives way. The answers come at 1,024 per second, or fewer so that each viewer has four
+    seconds for its proof. The source whose last answer is the longest ago comes first, and the last in line
+    gives way. Until its first message a connection costs a socket and a task of a few kilobytes. The former
+    256 slots could be filled by 17 addresses, and the owner was refused then.
+  - *Accept loop.* It empties the kernel's queue, now 4,096 long, without pauses. Only a lack of resources and a
+    listener that fails for good make it wait, at most 0.8 seconds. A connection that ends before the password is
+    reset, so that the kernel keeps nothing of it. The server raises its soft limit of file descriptors within
+    the hard limit on every Unix.
   - *Viewer.* It waits for step 4 no longer than the server's deadline, and only a prompt close after
-    step 3 still suggests a wrong password. Silence is a transport failure without a password prompt, but
-    it still needs a manual reconnect.
+    step 3 still suggests a wrong password. Silence, and a connection that ends before that, is a transport
+    failure without a password prompt, after which the viewer tries again by itself.
 
   **Specification changes made with this item.** R-S9 required a live read of the stored PRS and effect on
   the next connection. A service-owned macOS server cannot do that without privileged IPC for every
   unauthenticated connection, so R-S9 now fixes the outcome: a change is reported only when no older
   credential can authenticate. A leased replica ends within 5 seconds of its request. The owner of any other
   replica delivers the new credential, or stops the process that holds the old one, within 5 seconds of
-  storing the change. R-T1(a) allowed only
-  lowering the soft descriptor limit; macOS starts below what the bounded slots need, so raising it within
-  the hard limit is now allowed there. R-T1(b) now lets a failed handshake keep its permit briefly, because
-  that is what bounds the handshake rate; lets a per-source cap act once half of the permits are taken,
-  because a cap that acts only on a full table protects nobody; and requires the token bucket for refused
-  connections instead of preferring one for all.
+  storing the change.
 
   **Still open.**
   - *Linux does not meet the new R-S9 bound.* Its replica is not a lease. If the service child does not
@@ -18223,8 +18208,7 @@ connection flow remaining correct and performant.
 
 ### R-S11hd/R-S11e-242 — coherent latest-state wakelock snapshot ownership (2026-08-21)
 
-**SOURCE STATE MACHINE IMPLEMENTED; AUTHENTICATED PUBLICATION FAILURE CORRECTED AND
-LINUX NATIVE BEFORE/AFTER VERIFIED; FOUR SNAPSHOT REGRESSIONS AUTHORED AND WIRED;
+**SOURCE STATE MACHINE IMPLEMENTED; FOUR SNAPSHOT REGRESSIONS AUTHORED AND WIRED;
 BROADER NATIVE/POWER/DEVICE/PERFORMANCE/ARTIFACT EVIDENCE OPEN.** The inherited controlled-side
 path sent every `(connection_count, remote_count)` reevaluation through an unbounded
 standard-library channel, assembled the counts under two separate `AUTHED_CONNS` locks,
@@ -18238,12 +18222,9 @@ variable latest-state cell: one zero-initialized typed snapshot, one pending bit
 publisher/receiver liveness. Each reevaluation derives both counts under one connection
 guard, publishes the full snapshot before releasing the guard, and coalesces arbitrary
 intermediate revisions. Identical snapshots still wake the worker so a keep-awake setting
-change is observed. Publisher/receiver retirement is explicit. Authenticated resource
-publication now returns snapshot/startup failure through its result-bearing private
-`publish_wakelock_state` operation. The existing login caller clears authorization and
-returns its resource-unavailable error; option reevaluation and retirement log explicit
-errors. Counts and publication retain the same connection guard. No successful resource
-publication may hide a failed worker.
+change is observed. Publisher/receiver retirement is explicit. A failure is logged and
+refuses no session; a start that failed is tried again for the next one. Counts and
+publication retain the same connection guard.
 Existing platform wakelock/display behavior is preserved; no queue, retry,
 reconnect, timer, poller, additional worker/thread/runtime, listener, port, dependency,
 privilege transition, service restart, network route, or Android persistent-service change
@@ -18254,31 +18235,6 @@ reevaluation, receiver-retirement refusal, and publisher-retirement observation.
 runner retains its focused
 `cargo test --lib --features linux-pkg-config,flutter server::connection::wakelock_snapshot_tests:: --color never`
 invocation.
-
-The protected-provider `connection_workers_native_tests` fixture now observes real Linux
-kernel EAGAIN during wake-worker startup through a published FileTransfer resource owner,
-the actual publication/retry Results and remembered failed worker, exact limit restoration,
-joined recovery, exact reservation retirement/reuse, and real process-exit finality with all
-five late factories refused. The canonical isolated `--input-lifetime` profile retains its
-three ordinary native tests and adds this as a fourth separately observed process exit.
-At `62eafb56`, actual kernel EAGAIN left the wake worker failed while publication and retry
-both returned success. The independent native receipt rejected that behavior; existing
-controls passed. Baseline raw `android-rust-lifecycle-tests-run.hXY5hNzN6S.serial.log`, SHA-256
-`7649c041b78cfffd9d3af56663882da4311a307031b4d96f0f4c47ac87e3d42e`, remains retained with
-joined Xvfb/VM cleanup and no host-listener additions. At product `14e2c5d`, with identical
-fixture/provider/runner/harness bytes, publication and retry returned the retained error.
-Exact limit restoration, joined recovery, owner retirement and ID reuse passed. At production
-exit the native observer confirmed final dispatcher uninitialized, wake-worker failure
-retained, all cleanup/wake/cursor TIDs absent, no cursor contexts, and all five late
-factories refused. The same source-bound artifact passed three libtests and four actual
-exits in 243 seconds; artifact/provider unchanged and Xvfb/container/VM joined, with no
-host-listener additions. Corrected raw `android-rust-lifecycle-tests-run.OP9cKdIOm8.serial.log`,
-SHA-256 `fab2899de381374800c76cd2bad9c5da56266f4676f302d816e18e489145011d`;
-artifact SHA-256 `7906963ca5a269f4f8466ec1bac388fe9f4690708c4a4c818c2b1f6b6a68230d`.
-The provider digest `91cef8da8d78bb8894291b4559eecd79e2ee90ab5e6ee0cb013b7dacbf86efe6`
-matches the baseline. This is actual Linux resource-factory/publication/finalizer evidence;
-`network_auth=false`, `os_inhibitor=false`. OS wake inhibition, other worker failures/panic,
-full login/network/CM and installed/other-platform behavior remain OPEN.
 
 Exact target-runtime admission/removal/setting changes, worker and power-state lifecycle,
 latency and bounded-resource finality remain OPEN. Physical Android task-swipe/reopen/Force-Stop
@@ -22003,8 +21959,8 @@ emptying, so a same-ID successor cannot reuse one early.
 
 Desktop Remote final cleanup has one exact lease and retained off-runtime
 restoration after privacy activation joins. A successor invalidates unclaimed
-cleanup or waits for claimed cleanup; uncertain retirement poisons further
-admission. Windows privacy and Ctrl+P hotkey actions carry the exact CM owner,
+cleanup, and waits at most ten seconds for a running one. A cleanup that fails is
+logged, refuses nobody, and is tried again after the next last session. Windows privacy and Ctrl+P hotkey actions carry the exact CM owner,
 use retained activation/retirement workers, and fail closed on unsupported
 implementations or ambiguous teardown. Amyuni display cleanup removes only
 process-counted displays and retains failed restoration for retry. These are

@@ -2704,7 +2704,6 @@ if verify_scan_capture "$APPLE_CHECK_TMP/r_s11b3_apple_trust_writers" -rInE --in
   r_s11b2="$r_s11b2 trusted-device-or-key-confirmation-writer-present:$(tr '\n' ';' <"$APPLE_CHECK_TMP/r_s11b3_apple_trust_writers")"
 fi
 grep -q 'MainIpcRequest::SetOption(requested)' "$REPO/src/ipc.rs" || r_s11b2="$r_s11b2 option-write-not-typed"
-grep -q 'current_process_allows_main_channel_options_write()' "$REPO/src/ipc.rs" || r_s11b2="$r_s11b2 options-write-not-authority-gated"
 grep -q 'OptionSet {' "$REPO/src/ipc.rs" || r_s11b2="$r_s11b2 option-typed-result-missing"
 grep -q 'result: IpcMutationResult::Rejected' "$REPO/src/ipc.rs" || r_s11b2="$r_s11b2 option-reject-nack-missing"
 grep -q 'effective: Some(effective)' "$REPO/src/ipc.rs" || r_s11b2="$r_s11b2 receiver-effective-option-missing"

@@ -26,9 +26,10 @@ User=root
 RuntimeDirectory=rustdesk
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# The server bounds its own connections, sessions and descriptors (R-T1). The hard
-# limit stays at systemd's usual value for the programs of the owner's terminal.
-LimitNOFILE=8192:524288
+# The server bounds its own connections, sessions and descriptors (R-T1). It has room for
+# thousands of strangers that have not proved the password. The hard limit stays at
+# systemd's usual value for the programs of the owner's terminal.
+LimitNOFILE=16384:524288
 # The owner's programs count as tasks of this service; systemd's default would limit them.
 TasksMax=infinity
 # A program of the terminal that runs out of memory must not end the service.

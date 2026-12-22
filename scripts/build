@@ -22,6 +22,7 @@ What it rests on:
 import hashlib
 import importlib.machinery
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 
@@ -152,7 +154,10 @@ allprojects {
     downloads(repositories)
 }
 END
+python3 scripts/licences.py android "$1"
 (cd flutter; flutter build apk --release --target-platform "$4" --split-per-abi)
+unzip -p "flutter/build/app/outputs/flutter-apk/app-$2-release.apk" assets/flutter_assets/NOTICES.Z >/tmp/NOTICES.Z
+python3 scripts/licences.py check /tmp/NOTICES.Z
 step application
 """
 SIGN = """/opt/android-sdk/build-tools/*/apksigner sign --key /tmp/key/key.pk8 --cert /tmp/key/certificate.pem \\
@@ -320,6 +325,34 @@ def check_library(library):
             sys.exit("build: the package does not contain the patched libvpx")
 
 
+# The Debian package of each library that the files in ours load. The lists of Ubuntu and Debian add "t64" to some names.
+DEBIAN_LIBRARIES = {
+    "libc6": "libc.so.6 libm.so.6 libdl.so.2 librt.so.1 libpthread.so.0 libutil.so.1 ld-linux-x86-64.so.2",
+    "libstdc++6": "libstdc++.so.6 libgcc_s.so.1",
+    # GTK needs all of these itself, so they come with it.
+    "libgtk-3-0": "libgtk-3.so.0 libgdk-3.so.0 libgobject-2.0.so.0 libglib-2.0.so.0 libgio-2.0.so.0 libpango-1.0.so.0 "
+                  "libpangocairo-1.0.so.0 libcairo.so.2 libcairo-gobject.so.2 libgdk_pixbuf-2.0.so.0 libatk-1.0.so.0 "
+                  "libepoxy.so.0 libfontconfig.so.1 libwayland-client.so.0",
+    "libdbus-1-3": "libdbus-1.so.3", "libpulse0": "libpulse.so.0 libpulse-simple.so.0",
+    "libx11-6": "libX11.so.6 libxcb.so.1 libXdmcp.so.6", "libx11-xcb1": "libX11-xcb.so.1", "libxfixes3": "libXfixes.so.3",
+    "libxtst6": "libXtst.so.6", "libxcb-randr0": "libxcb-randr.so.0", "libxcb-shm0": "libxcb-shm.so.0",
+}
+
+
+def check_loaded_libraries(package, directory):
+    """The program does not start on a lean server when the package does not name a library that it loads."""
+    subprocess.run(["dpkg-deb", "-x", package, directory], check=True)
+    files = [path for path in directory.rglob("*") if path.is_file() and not path.is_symlink()]
+    programs = [path for path in files if path.open("rb").read(4) == b"\x7fELF"]
+    output = subprocess.run(["readelf", "-d", *programs], check=True, stdout=subprocess.PIPE, text=True).stdout
+    loaded = set(re.findall(r"\(NEEDED\).*\[(.*)\]", output)) - {path.name for path in programs}
+    depends = subprocess.run(["dpkg-deb", "-f", package, "Depends"], check=True, stdout=subprocess.PIPE, text=True).stdout
+    named = {"libc6", "libstdc++6", *re.findall(r"[a-z0-9.+-]+", depends)}  # Every system has these two.
+    known = {library for name in DEBIAN_LIBRARIES if name in named for library in DEBIAN_LIBRARIES[name].split()}
+    if loaded - known:
+        sys.exit(f"build: name the package of {', '.join(sorted(loaded - known))} in build.py and in DEBIAN_LIBRARIES")
+
+
 def check_deb(package, version, source):
     authority = load("verify-debian-package-authority.py")
     try:
@@ -332,6 +365,8 @@ def check_deb(package, version, source):
         sys.exit("build: the version of the package is not that of FORK_VERSION")
     check_library(output("bash", "-o", "pipefail", "-c",
                          'dpkg-deb --fsys-tarfile "$1" | tar -xO ./usr/share/rustdesk/lib/librustdesk.so', "bash", package))
+    with tempfile.TemporaryDirectory(dir=source.parent) as directory:
+        check_loaded_libraries(package, Path(directory))
 
 
 def make_key(place, name):
@@ -412,6 +447,28 @@ def check_apk(image, package, source, abi, version, key):
         sys.exit(f"build: Kotlin and Rust do not find each other's functions: {missing}")
 
 
+def digest(file):
+    with open(file, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def keep(package, name, version, commit, builds):
+    """Store a finished package, and its SHA-256 and from how many equal builds it is, for scripts/release."""
+    result = STORE / f"packages/{version}-{commit[:12]}/{name}"
+    result.parent.mkdir(parents=True, exist_ok=True)
+    held = fast.lock(result.parent)
+    shutil.copyfile(package, result)
+    record = result.parent / "builds.json"
+    known = json.loads(record.read_text()) if record.exists() else {}
+    former, sha256 = known.get(name, {}), digest(result)
+    if former.get("sha256") == sha256:
+        builds = max(builds, former["builds"])
+    known[name] = {"sha256": sha256, "builds": builds}
+    record.write_text(json.dumps(known, indent=1, sort_keys=True) + "\n")
+    os.close(held)
+    return result
+
+
 def main():
     kind = sys.argv[1] if len(sys.argv) > 1 else ""
     options = set(sys.argv[2:])
@@ -449,7 +506,7 @@ def main():
         if kind == "deb":
             check_deb(package, version, work / name / "src")
         packages.append(package)
-        digests.append(hashlib.sha256(package.read_bytes()).hexdigest())
+        digests.append(digest(package))
         print(f"build: {name} package {digests[-1]}, {package.stat().st_size} bytes", flush=True)
     if len(set(digests)) != 1:
         sys.exit(f"build: the two builds differ; both are in {work}")
@@ -458,12 +515,7 @@ def main():
         abi = ANDROID[kind][0]
         package, name = sign_apk(image, package, work, key), f"rustdesk-{version}-{abi}{'' if key == FINAL_KEY else '-TEST-KEY'}.apk"
         check_apk(image, package, work / "first/src", abi, version, key)
-    result = STORE / f"packages/{version}-{commit[:12]}/{name}"
-    result.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(package, result)
-    files = sorted(path for path in result.parent.iterdir() if path.name != "SHA256SUMS")
-    (result.parent / "SHA256SUMS").write_text(
-        "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in files))
+    result = keep(package, name, version, commit, len(digests))
     fast.remove(work)
     os.close(held)
     print(f"build: {result} after {(time.monotonic() - began) / 60:.0f} minutes, built {len(digests)} time(s)")

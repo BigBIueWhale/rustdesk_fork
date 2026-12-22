@@ -216,6 +216,10 @@ while input still worked is corrected: it needed a slow viewer without texture r
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
+- With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
+  waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
+  Everything that protects a viewer from a hostile host stays the same. (tested for the messages of both sides; not yet between the
+  finished programs)
 
 **Open.**
 

@@ -281,6 +281,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
   silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
+- The service holds the public port open for as long as it runs and gives every server process the same socket. A
+  connection that comes while one is being replaced waits for the next, and no other program can take the port in
+  between. The socket itself is tested on Linux.
+- If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
@@ -304,6 +308,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 Known limits:
 
+- After a restart of the service itself, Windows can refuse the port until the last connections of the former one have
+  ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.

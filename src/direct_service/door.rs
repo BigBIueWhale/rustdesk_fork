@@ -1,0 +1,167 @@
+//! The public port, which the service holds open for as long as it runs.
+//!
+//! The server child is replaced when the desktop moves to another session and when something goes
+//! wrong with it. If each child opened the port itself, any local program could take it in between
+//! and keep the owner out, and whoever connected at that moment was refused. So the service opens
+//! the port and gives every child the same socket. A connection that arrives while there is no
+//! child waits in the queue of the kernel, and the next child serves it.
+//!
+//! The service never accepts a connection. It opens the port only while a password is stored. Who
+//! may come in is decided by the child, with the password that the service gave it.
+
+use hbb_common::log;
+use std::{
+    io,
+    net::TcpListener,
+    time::{Duration, Instant},
+};
+
+const RETRY: Duration = Duration::from_secs(5);
+const REPORT: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DoorState {
+    Open,
+    NoPassword,
+    /// Another program has the port, or the system refuses it.
+    Unavailable,
+}
+
+#[derive(Default)]
+pub(crate) struct Door {
+    listener: Option<TcpListener>,
+    has_password: bool,
+    next_attempt: Option<Instant>,
+    next_report: Option<Instant>,
+}
+
+impl Door {
+    /// Opens the port when there is a password, and closes it when there is none. Returns whether
+    /// that changed anything. The child that runs has no use then: it has no socket, or one that
+    /// must not stay open.
+    pub(crate) fn follow(
+        &mut self,
+        has_password: bool,
+        now: Instant,
+        open: impl FnOnce() -> io::Result<TcpListener>,
+    ) -> bool {
+        self.has_password = has_password;
+        if !has_password {
+            self.next_attempt = None;
+            return self.listener.take().is_some();
+        }
+        if self.listener.is_some() || self.next_attempt.is_some_and(|attempt| now < attempt) {
+            return false;
+        }
+        match open() {
+            Ok(listener) => {
+                log::info!("The service holds the public port open");
+                self.listener = Some(listener);
+                self.next_attempt = None;
+                self.next_report = None;
+                true
+            }
+            Err(err) => {
+                self.next_attempt = Some(now + RETRY);
+                if self.next_report.map_or(true, |report| now >= report) {
+                    self.next_report = Some(now + REPORT);
+                    log::error!(
+                        "Nobody can connect, because the public port cannot be opened: {err}. \
+                         Trying again every {RETRY:?}"
+                    );
+                }
+                false
+            }
+        }
+    }
+
+    pub(crate) fn listener(&self) -> Option<&TcpListener> {
+        self.listener.as_ref()
+    }
+
+    pub(crate) fn state(&self) -> DoorState {
+        match (&self.listener, self.has_password) {
+            (Some(_), _) => DoorState::Open,
+            (None, false) => DoorState::NoPassword,
+            (None, true) => DoorState::Unavailable,
+        }
+    }
+}
+
+/// Opens the public port for a process that hands the socket on.
+pub(crate) fn open_public_port() -> io::Result<TcpListener> {
+    listen(hbb_common::tcp::bind_listener(super::public_address(), |_| Ok(()))?)
+}
+
+pub(crate) fn listen(bound: TcpListener) -> io::Result<TcpListener> {
+    socket2::SockRef::from(&bound).listen(hbb_common::tcp::PUBLIC_BACKLOG as i32)?;
+    Ok(bound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hbb_common::tokio::{
+        self,
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+
+    fn open(port: u16) -> io::Result<TcpListener> {
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        listen(hbb_common::tcp::bind_listener(address, |_| Ok(()))?)
+    }
+
+    /// What a child does with the socket that it gets.
+    fn child(door: &Door) -> tokio::net::TcpListener {
+        let socket = door.listener().unwrap().try_clone().unwrap();
+        socket.set_nonblocking(true).unwrap();
+        tokio::net::TcpListener::from_std(socket).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_comes_between_two_children_is_served_by_the_next() {
+        let mut door = Door::default();
+        assert!(door.follow(true, Instant::now(), || open(0)));
+        let address = door.listener().unwrap().local_addr().unwrap();
+
+        let first = child(&door);
+        let (_early, accepted) = tokio::join!(TcpStream::connect(address), first.accept());
+        accepted.unwrap();
+        drop(first);
+
+        // No child, and still nobody else gets the port.
+        assert_eq!(open(address.port()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        let mut owner = TcpStream::connect(address).await.unwrap();
+        owner.write_all(b"hello").await.unwrap();
+
+        let (mut served, _) = child(&door).accept().await.unwrap();
+        let mut greeting = [0; 5];
+        served.read_exact(&mut greeting).await.unwrap();
+        assert_eq!(&greeting, b"hello");
+    }
+
+    #[tokio::test]
+    async fn the_port_is_open_only_while_there_is_a_password() {
+        let mut now = Instant::now();
+        let mut door = Door::default();
+        assert!(!door.follow(false, now, || panic!("opened without a password")));
+        assert_eq!(door.state(), DoorState::NoPassword);
+
+        // Another program has the port. The service waits for it.
+        let other = open(0).unwrap();
+        let address = other.local_addr().unwrap();
+        assert!(!door.follow(true, now, || open(address.port())));
+        assert_eq!(door.state(), DoorState::Unavailable);
+        drop(other);
+        assert!(!door.follow(true, now, || panic!("tried again without a pause")));
+        now += RETRY;
+        assert!(door.follow(true, now, || open(address.port())));
+        assert_eq!(door.state(), DoorState::Open);
+        assert!(!door.follow(true, now, || panic!("opened twice")));
+
+        assert!(door.follow(false, now, || panic!("opened without a password")));
+        assert_eq!(door.state(), DoorState::NoPassword);
+        assert!(TcpStream::connect(address).await.is_err());
+    }
+}

@@ -1,0 +1,243 @@
+//! A page of memory that the service shares with its server child, and with nobody else.
+//!
+//! The child counts the turns of its network runtime there, and the service leaves the socket of
+//! the public port for it. Both run as LocalSystem. The child inherits the handle, so there is no
+//! name that another program could open or take.
+
+use super::{set_inheritable, ServiceOwnedWindowsHandle};
+use crate::direct_service::door::{Door, DoorState};
+use crate::ipc;
+use hbb_common::{anyhow::anyhow, log, tokio, ResultType};
+use std::{
+    cell::UnsafeCell,
+    io,
+    net::TcpListener,
+    os::windows::io::{AsRawSocket, FromRawSocket},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        OnceLock,
+    },
+    time::Duration,
+};
+use windows::{
+    core::PCWSTR,
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+        Networking::WinSock::{
+            WSADuplicateSocketW, WSASocketW, WSAStartup, FROM_PROTOCOL_INFO, SOCKET, WSADATA,
+            WSAPROTOCOL_INFOW, WSA_FLAG_NO_HANDLE_INHERIT, WSA_FLAG_OVERLAPPED,
+        },
+        System::Memory::{
+            CreateFileMappingW, MapViewOfFile, UnmapViewOfFile, FILE_MAP_ALL_ACCESS,
+            MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
+        },
+    },
+};
+
+#[repr(C)]
+struct Content {
+    /// Changes with every turn of the network runtime.
+    turns: AtomicU32,
+    /// One of the values below. It says whether `socket` may be read.
+    door: AtomicU32,
+    /// Written once, before `door` says so. The child can use it once.
+    socket: UnsafeCell<WSAPROTOCOL_INFOW>,
+}
+
+// `door` decides who may touch `socket`, and the rest is atomic.
+unsafe impl Sync for Content {}
+
+// The memory is new and zero.
+const DOOR_UNDECIDED: u32 = 0;
+const DOOR_NO_PASSWORD: u32 = 1;
+const DOOR_UNAVAILABLE: u32 = 2;
+const DOOR_HANDED_OVER: u32 = 3;
+
+fn map(mapping: HANDLE) -> ResultType<*const Content> {
+    let size = std::mem::size_of::<Content>();
+    let view = unsafe { MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, size) };
+    if view.Value.is_null() {
+        return Err(anyhow!(
+            "could not map the page of the server child: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(view.Value as *const Content)
+}
+
+/// The side of the service.
+pub(super) struct ServerPage {
+    mapping: ServiceOwnedWindowsHandle,
+    content: *const Content,
+    last_turns: u32,
+}
+
+impl ServerPage {
+    pub(super) fn new() -> ResultType<Self> {
+        let size = std::mem::size_of::<Content>() as u32;
+        let mapping = unsafe {
+            CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, size, PCWSTR::null())
+        }
+        .map_err(|err| anyhow!("could not create the page of the server child: {err}"))?;
+        let mapping = ServiceOwnedWindowsHandle::new(mapping.0 as _, "page of the server child")?;
+        let content = map(HANDLE(mapping.raw() as _))?;
+        Ok(Self {
+            mapping,
+            content,
+            last_turns: 0,
+        })
+    }
+
+    fn content(&self) -> &Content {
+        unsafe { &*self.content }
+    }
+
+    /// The handle for the child, and its value for `WINDOWS_SERVICE_PAGE_ENV`. Only the launch of
+    /// the child may happen until `keep` is called.
+    pub(super) fn lend(&self) -> ResultType<(super::HANDLE, String)> {
+        set_inheritable(&self.mapping, true)?;
+        let handle = self.mapping.raw();
+        Ok((handle, (handle as usize).to_string()))
+    }
+
+    pub(super) fn keep(&self) -> ResultType<()> {
+        set_inheritable(&self.mapping, false)
+    }
+
+    /// Whether the network runtime of the child has turned since the last call.
+    pub(super) fn network_has_turned(&mut self) -> bool {
+        let turns = self.content().turns.load(Ordering::Relaxed);
+        std::mem::replace(&mut self.last_turns, turns) != turns
+    }
+
+    /// Gives a new child the public port, or tells it why there is none.
+    pub(super) fn hand_over(&self, door: &Door, child: u32) -> ResultType<()> {
+        let Some(listener) = door.listener() else {
+            self.tell(door);
+            return Ok(());
+        };
+        let content = self.content();
+        let socket = SOCKET(listener.as_raw_socket() as usize);
+        if unsafe { WSADuplicateSocketW(socket, child, content.socket.get()) } != 0 {
+            return Err(anyhow!(
+                "could not give the server child the public port: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        content.door.store(DOOR_HANDED_OVER, Ordering::Release);
+        Ok(())
+    }
+
+    /// Tells a child without the port why it has none.
+    pub(super) fn tell(&self, door: &Door) {
+        let state = match door.state() {
+            // The child will be replaced by one that gets the port.
+            DoorState::Open => return,
+            DoorState::NoPassword => DOOR_NO_PASSWORD,
+            DoorState::Unavailable => DOOR_UNAVAILABLE,
+        };
+        self.content().door.store(state, Ordering::Release);
+    }
+}
+
+impl Drop for ServerPage {
+    fn drop(&mut self) {
+        let view = MEMORY_MAPPED_VIEW_ADDRESS {
+            Value: self.content as _,
+        };
+        if let Err(err) = unsafe { UnmapViewOfFile(view) } {
+            log::error!("Could not unmap the page of a server child: {err}");
+        }
+    }
+}
+
+/// The side of the child.
+fn page_from_service() -> Option<&'static Content> {
+    static PAGE: OnceLock<Option<&'static Content>> = OnceLock::new();
+    *PAGE.get_or_init(|| {
+        if !crate::common::is_service_owned_server_process() {
+            return None;
+        }
+        let handle = std::env::var(ipc::WINDOWS_SERVICE_PAGE_ENV)
+            .ok()
+            .and_then(|handle| handle.parse::<usize>().ok());
+        let Some(handle) = handle else {
+            log::error!("The service did not say which page it shares with this server");
+            return None;
+        };
+        let handle = HANDLE(handle as _);
+        let content = map(handle);
+        // No helper of this process inherits it.
+        unsafe { CloseHandle(handle) }.ok();
+        // The view stays until this process ends.
+        content
+            .map(|content| unsafe { &*content })
+            .map_err(|err| log::error!("{err}"))
+            .ok()
+    })
+}
+
+/// Tells the service that the network runtime of its child turns. The service replaces a child that
+/// does not say so for a minute, because nobody can connect to it.
+pub(crate) fn note_network_turn() {
+    if let Some(page) = page_from_service() {
+        page.turns.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The public port that the service holds open. This process never opens it itself.
+///
+/// The socket stays here when the caller drops what it got, because it is given only once. While a
+/// new password is on its way, the caller has none and takes no connections, but they can wait.
+pub(crate) async fn take_public_port() -> io::Result<tokio::net::TcpListener> {
+    static TAKEN: OnceLock<TcpListener> = OnceLock::new();
+
+    let error = |kind, text: &str| Err(io::Error::new(kind, text));
+    let Some(page) = page_from_service() else {
+        return error(io::ErrorKind::NotFound, "the service shares no page with this server");
+    };
+    // The service decides right after it has started this process.
+    for _ in 0..50 {
+        if page.door.load(Ordering::Acquire) != DOOR_UNDECIDED {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if TAKEN.get().is_none() {
+        match page.door.load(Ordering::Acquire) {
+            DOOR_HANDED_OVER => {
+                let listener = open_handed_over(unsafe { &*page.socket.get() })?;
+                TAKEN.get_or_init(|| listener);
+            }
+            DOOR_UNAVAILABLE => {
+                return error(io::ErrorKind::AddrInUse, "the service cannot open the port")
+            }
+            _ => return error(io::ErrorKind::NotFound, "the service has not opened the port"),
+        }
+    }
+    let Some(taken) = TAKEN.get() else {
+        return error(io::ErrorKind::NotFound, "the public port was lost");
+    };
+    let listener = taken.try_clone()?;
+    listener.set_nonblocking(true)?;
+    tokio::net::TcpListener::from_std(listener)
+}
+
+fn open_handed_over(info: &WSAPROTOCOL_INFOW) -> io::Result<TcpListener> {
+    let started = unsafe { WSAStartup(0x0202, &mut WSADATA::default()) };
+    if started != 0 {
+        return Err(io::Error::from_raw_os_error(started));
+    }
+    let socket = unsafe {
+        WSASocketW(
+            FROM_PROTOCOL_INFO,
+            FROM_PROTOCOL_INFO,
+            FROM_PROTOCOL_INFO,
+            Some(info),
+            0,
+            WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT,
+        )
+    }
+    .map_err(|_| io::Error::last_os_error())?;
+    Ok(unsafe { TcpListener::from_raw_socket(socket.0 as _) })
+}

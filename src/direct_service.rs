@@ -6,12 +6,13 @@ use hbb_common::{
     log, sleep, tokio, ResultType,
 };
 pub mod guesses;
+#[cfg(any(windows, test))]
+pub(crate) mod door;
 mod prekey_admission;
 pub use prekey_admission::{Room, Stranger, Strangers};
 #[cfg(unix)]
 mod resource_limits;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(target_os = "android")]
 use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
@@ -86,14 +87,23 @@ pub fn is_direct_listener_bound() -> bool {
 
 /// Why the accept loop holds no open port: a code for the status text of the UI, and after
 /// `bind-failed:` the error of the system.
-#[cfg(target_os = "android")]
-static ANDROID_LISTENER_CLOSED_BECAUSE: Mutex<String> = Mutex::new(String::new());
+static LISTENER_CLOSED_BECAUSE: Mutex<String> = Mutex::new(String::new());
 
 fn note_listener_closed(because: &str) {
-    #[cfg(target_os = "android")]
-    because.clone_into(&mut *ANDROID_LISTENER_CLOSED_BECAUSE.lock().unwrap());
-    #[cfg(not(target_os = "android"))]
-    let _ = because;
+    because.clone_into(&mut *LISTENER_CLOSED_BECAUSE.lock().unwrap());
+}
+
+/// What the desktop shows about the port: "true" while it is open, "port-in-use" if another program
+/// has it, and otherwise "false".
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn desktop_listener_state() -> &'static str {
+    if is_direct_listener_bound() {
+        "true"
+    } else if *LISTENER_CLOSED_BECAUSE.lock().unwrap() == "port-in-use" {
+        "port-in-use"
+    } else {
+        "false"
+    }
 }
 
 /// What the UI says about the port. Unlike the status of `MainService` it also covers a listener
@@ -101,7 +111,7 @@ fn note_listener_closed(because: &str) {
 #[cfg(target_os = "android")]
 pub fn android_listener_ui_state() -> String {
     let owner = ANDROID_LISTENER_OWNER.lock().unwrap();
-    let closed_because = ANDROID_LISTENER_CLOSED_BECAUSE.lock().unwrap();
+    let closed_because = LISTENER_CLOSED_BECAUSE.lock().unwrap();
     owner
         .lifecycle
         .ui_state(is_direct_listener_bound(), &closed_because)
@@ -1062,6 +1072,28 @@ fn pause_after_accept_error(
     Some(std::time::Duration::from_millis(50 << doublings))
 }
 
+/// Where the public port is open. The native Windows full-peer presentation transaction runs the REAL
+/// Flutter viewer/server stack in a disposable zero-interface VM. Its non-default probe build is
+/// additionally compile-confined to loopback, so the runtime evidence can never create a wildcard bind.
+/// Release-artifact compilation never enables this feature.
+fn public_address() -> std::net::SocketAddr {
+    let only_loopback = cfg!(all(windows, feature = "windows-full-peer-presentation-probe"));
+    let address = if only_loopback { [127, 0, 0, 1] } else { [0; 4] };
+    (address, get_direct_port() as u16).into()
+}
+
+/// Opens the public port, or takes the one that the service holds.
+async fn open_port() -> ResultType<tokio::net::TcpListener> {
+    #[cfg(windows)]
+    if crate::common::is_service_owned_server_process() {
+        return Ok(crate::platform::windows::take_public_port().await?);
+    }
+    #[cfg(all(windows, feature = "windows-full-peer-presentation-probe"))]
+    return hbb_common::tcp::new_exclusive_listener(public_address()).await;
+    #[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
+    hbb_common::tcp::listen_any_v4(public_address().port()).await
+}
+
 /// Serves `accepted` and what else waits in the kernel's queue. When that queue is full, the kernel
 /// drops new connections, the owner's too, so it is emptied before the loop looks at anything else.
 fn take_connections(
@@ -1241,25 +1273,7 @@ async fn direct_server(
         // the port as the compile-time constant get_direct_port() → 21118, never a runtime option.
         if listener.is_none() {
             port = get_direct_port();
-            // The native Windows full-peer presentation transaction runs the REAL Flutter
-            // viewer/server stack in a disposable zero-interface VM. Its non-default probe build
-            // is additionally compile-confined to an exclusive loopback listener, so the runtime
-            // evidence can never create a wildcard bind. Release-artifact compilation never
-            // enables this feature; the shipped direct-only service retains the audited v4 public
-            // bind immediately below.
-            #[cfg(all(
-                target_os = "windows",
-                feature = "windows-full-peer-presentation-probe"
-            ))]
-            let bind_result = hbb_common::tcp::new_exclusive_listener(
-                std::net::SocketAddr::from(([127, 0, 0, 1], port as u16)),
-            )
-            .await;
-            #[cfg(not(all(
-                target_os = "windows",
-                feature = "windows-full-peer-presentation-probe"
-            )))]
-            let bind_result = hbb_common::tcp::listen_any_v4(port as _).await;
+            let bind_result = open_port().await;
             match bind_result {
                 Ok(l) => {
                     bind_err_streak = 0; // a successful bind resets the retry back-off

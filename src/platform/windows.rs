@@ -2,7 +2,10 @@ use super::{
     windows_restarts::{Restarts, Silence},
     CursorData, ResultType,
 };
-use crate::ipc;
+use crate::{
+    direct_service::door::{open_public_port, Door},
+    ipc,
+};
 use hbb_common::{
     allow_err,
     anyhow::anyhow,
@@ -149,7 +152,10 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod ipc_listener;
+mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
+use server_page::ServerPage;
+pub(crate) use server_page::{note_network_turn, take_public_port};
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -2009,14 +2015,13 @@ struct WindowsServiceProcessTree {
     process: ServiceOwnedWindowsHandle,
     identity: ipc::WindowsProcessIdentityKey,
     session_id: DWORD,
-    heartbeat: ServiceOwnedWindowsHandle,
+    page: ServerPage,
 }
 
 impl WindowsServiceProcessTree {
     /// Whether the network runtime of the child has not turned for so long that it hangs.
-    fn network_hangs(&self, silence: &mut Silence) -> bool {
-        // The event resets itself, so this asks about the time since the last call.
-        if unsafe { WaitForSingleObject(self.heartbeat.raw(), 0) } == WAIT_OBJECT_0 {
+    fn network_hangs(&mut self, silence: &mut Silence) -> bool {
+        if self.page.network_has_turned() {
             silence.heard();
             return false;
         }
@@ -2404,30 +2409,6 @@ fn set_inheritable(handle: &ServiceOwnedWindowsHandle, inheritable: bool) -> Res
     Ok(())
 }
 
-/// Tells the service that the network runtime of its child turns. The service replaces a child that
-/// does not say so for a minute, because nobody can connect to it.
-pub(crate) fn note_network_turn() {
-    static HEARTBEAT: OnceLock<Option<usize>> = OnceLock::new();
-    let heartbeat = HEARTBEAT.get_or_init(|| {
-        if !crate::common::is_service_owned_server_process() {
-            return None;
-        }
-        let handle = std::env::var(ipc::WINDOWS_SERVICE_HEARTBEAT_ENV)
-            .ok()
-            .and_then(|handle| handle.parse::<usize>().ok());
-        let Some(handle) = handle else {
-            log::error!("The service did not say how to tell it that the network works");
-            return None;
-        };
-        // No helper of this process gets it.
-        unsafe { SetHandleInformation(handle as HANDLE, HANDLE_FLAG_INHERIT, 0) };
-        Some(handle)
-    });
-    if let Some(handle) = heartbeat {
-        unsafe { winapi::um::synchapi::SetEvent(*handle as HANDLE) };
-    }
-}
-
 fn create_inheritable_current_process_proof() -> ResultType<ServiceOwnedWindowsHandle> {
     let raw = unsafe {
         OpenProcess(
@@ -2468,7 +2449,10 @@ fn windows_process_identity(
     })
 }
 
-fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsServiceProcessTree> {
+fn launch_windows_service_server(
+    session_id: DWORD,
+    door: &Door,
+) -> ResultType<WindowsServiceProcessTree> {
     // The child reads the configuration once, when it starts, and refuses it if others could have
     // changed it.
     if let Err(err) = Config::maintain_windows_service_root() {
@@ -2480,12 +2464,8 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
     let supervisor_identity = ipc::current_windows_process_identity_key()?;
     let supervisor_pid = supervisor_identity.pid.to_string();
     let supervisor_creation = supervisor_identity.creation_time.to_string();
-    let heartbeat = unsafe {
-        winapi::um::synchapi::CreateEventW(null_mut(), FALSE, FALSE, std::ptr::null())
-    };
-    let heartbeat = ServiceOwnedWindowsHandle::new(heartbeat, "heartbeat of the server child")?;
-    set_inheritable(&heartbeat, true)?;
-    let heartbeat_value = (heartbeat.raw() as usize).to_string();
+    let page = ServerPage::new()?;
+    let (page_handle, page_value) = page.lend()?;
     let launched = launch_process_in_session_with_env(
         &exe,
         &["--server", crate::common::SERVICE_OWNED_SERVER_ARG],
@@ -2501,10 +2481,10 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
                 ipc::WINDOWS_SERVICE_SUPERVISOR_CREATION_ENV,
                 supervisor_creation.as_str(),
             ),
-            (ipc::WINDOWS_SERVICE_HEARTBEAT_ENV, heartbeat_value.as_str()),
+            (ipc::WINDOWS_SERVICE_PAGE_ENV, page_value.as_str()),
         ],
         job.raw(),
-        heartbeat.raw(),
+        page_handle,
     )?;
     // Whatever may have started ends with the job when this fails.
     if launched.process.is_null() || launched.process == INVALID_HANDLE_VALUE {
@@ -2520,13 +2500,14 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
     }
     let process = ServiceOwnedWindowsHandle::new(launched.process, "service-owned child process")?;
     let identity = windows_process_identity(launched.process_id, process.raw())?;
-    set_inheritable(&heartbeat, false)?;
+    page.keep()?;
+    page.hand_over(door, identity.pid)?;
     Ok(WindowsServiceProcessTree {
         job,
         process,
         identity,
         session_id,
-        heartbeat,
+        page,
     })
 }
 
@@ -2589,6 +2570,7 @@ fn windows_service_child_is_silent(err: &hbb_common::anyhow::Error) -> bool {
 
 /// The server child in the session of the desktop. Nothing that goes wrong with it ends the service.
 struct WindowsServerChild {
+    door: Door,
     tree: Option<WindowsServiceProcessTree>,
     restarts: Restarts,
     next_question: Instant,
@@ -2598,6 +2580,7 @@ struct WindowsServerChild {
 impl WindowsServerChild {
     fn new() -> Self {
         Self {
+            door: Door::default(),
             tree: None,
             restarts: Restarts::default(),
             next_question: Instant::now(),
@@ -2624,7 +2607,14 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        if let Some(tree) = self.tree.as_ref() {
+        let has_password = Config::has_permanent_password();
+        if self.door.follow(has_password, Instant::now(), open_public_port) {
+            // It gets the port when it starts, and must not keep one that is closed. Without a
+            // password or without the port it has no sessions that could end.
+            self.stop(true, None).await;
+        }
+        if let Some(tree) = self.tree.as_mut() {
+            tree.page.tell(&self.door);
             let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
             let is_running = tree.main_process_is_running().unwrap_or_else(|err| {
                 log::error!("{err}");
@@ -2693,7 +2683,7 @@ impl WindowsServerChild {
         if stop_latched.load(Ordering::Acquire) {
             return;
         }
-        let launched = launch_windows_service_server(session_id);
+        let launched = launch_windows_service_server(session_id, &self.door);
         let now = Instant::now();
         match launched {
             Ok(tree) => {

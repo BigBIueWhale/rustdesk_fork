@@ -4,7 +4,6 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::JNIEnv;
 use jni::{
     objects::{GlobalRef, JClass, JObject},
-    strings::JNIString,
     JavaVM,
 };
 
@@ -23,6 +22,7 @@ use super::frame_raw_generation::{
     read_video_frame, GenerationOwnedScreenSize, GenerationOwnedVideoFrame,
 };
 use super::main_service_generation::MainServiceGenerationState;
+use super::pointer_input::PeerPointer;
 
 lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
@@ -36,16 +36,14 @@ lazy_static! {
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref CLIPBOARDS_HOST: Mutex<Option<MultiClipboards>> = Mutex::new(None);
-    static ref CLIPBOARDS_CLIENT: Mutex<Option<MultiClipboards>> = Mutex::new(None);
 }
 
 const MAX_AUDIO_FRAME_TIMEOUT: Duration = Duration::from_millis(1000);
 const MAX_ANDROID_VIDEO_RAW_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ANDROID_AUDIO_RAW_BYTES: usize = 4 * 1024 * 1024;
-const ANDROID_CLIPBOARD_SIDE_PREFIX_BYTES: usize = 1;
 const MAX_ANDROID_CLIPBOARD_PROTO_BYTES: usize = 64 * 1024 * 1024;
-const MAX_ANDROID_CLIPBOARD_UPDATE_BYTES: usize =
-    ANDROID_CLIPBOARD_SIDE_PREFIX_BYTES + MAX_ANDROID_CLIPBOARD_PROTO_BYTES;
+/// Local references that the frame of one Java call reserves. A call may create more.
+const JAVA_CALL_LOCAL_REFERENCES: i32 = 16;
 
 struct MainServiceContext {
     generation: MainServiceGenerationState,
@@ -92,12 +90,48 @@ pub fn get_audio_raw<'a>(dst: &mut Vec<u8>, last: &mut Vec<u8>) -> Option<()> {
     AUDIO_RAW.lock().ok()?.take(dst, last)
 }
 
-pub fn get_clipboards(client: bool) -> Option<MultiClipboards> {
-    if client {
-        CLIPBOARDS_CLIENT.lock().ok()?.take()
-    } else {
-        CLIPBOARDS_HOST.lock().ok()?.take()
+pub fn take_host_clipboards() -> Option<MultiClipboards> {
+    CLIPBOARDS_HOST.lock().ok()?.take()
+}
+
+/// The only way in which this crate calls Java.
+///
+/// A thread that Rust attached has no Java caller that would free its local references or handle an
+/// exception. References would pile up until the process dies, and a pending exception would make
+/// every later call on the thread fail and end the process when the thread detaches. Here the frame
+/// frees the references, and an exception becomes an error for the caller.
+fn call_java<T, E: From<JniError>>(
+    env: &mut JNIEnv,
+    name: &str,
+    call: impl FnOnce(&mut JNIEnv) -> Result<T, E>,
+) -> Result<T, E> {
+    if clear_java_exception(env) {
+        log::error!("cleared a Java exception that was pending before {name}");
     }
+    let result = env.with_local_frame(JAVA_CALL_LOCAL_REFERENCES, call);
+    if clear_java_exception(env) {
+        log::error!("Java threw an exception in {name}");
+        return Err(JniError::JavaException.into());
+    }
+    result
+}
+
+/// Clears the pending exception, if there is one, and prints its stack trace to the system log.
+fn clear_java_exception(env: &JNIEnv) -> bool {
+    match env.exception_check() {
+        Ok(false) => return false,
+        Ok(true) => {}
+        Err(error) => {
+            log::error!("could not check for a Java exception: {error}");
+            return false;
+        }
+    }
+    for result in [env.exception_describe(), env.exception_clear()] {
+        if let Err(error) = result {
+            log::error!("could not clear a Java exception: {error}");
+        }
+    }
+    true
 }
 
 #[no_mangle]
@@ -155,43 +189,38 @@ pub extern "system" fn Java_ffi_FFI_onAudioFrameUpdate(
     }
 }
 
+/// Reads the clip that Kotlin serialized into `buffer`.
+pub fn parse_clipboards(env: &JNIEnv, buffer: &JByteBuffer) -> Option<MultiClipboards> {
+    let (Ok(data), Ok(len)) = (
+        env.get_direct_buffer_address(buffer),
+        env.get_direct_buffer_capacity(buffer),
+    ) else {
+        log::warn!("dropping an Android clip without a direct buffer");
+        return None;
+    };
+    if data.is_null() || len > MAX_ANDROID_CLIPBOARD_PROTO_BYTES {
+        log::warn!("dropping an Android clip with an invalid buffer of {len} bytes");
+        return None;
+    }
+    // The Java caller holds the buffer until its call into Rust returns.
+    let data = unsafe { std::slice::from_raw_parts(data, len) };
+    match MultiClipboards::parse_from_bytes(data) {
+        Ok(clipboards) => Some(clipboards),
+        Err(error) => {
+            log::warn!("dropping a malformed Android clip: {error}");
+            None
+        }
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_ffi_FFI_onClipboardUpdate(
     env: JNIEnv,
     _class: JClass,
     buffer: JByteBuffer,
 ) {
-    if let Ok(data) = env.get_direct_buffer_address(&buffer) {
-        if let Ok(len) = env.get_direct_buffer_capacity(&buffer) {
-            if data.is_null() {
-                log::warn!("dropping null Android clipboard update before protobuf parse");
-                return;
-            }
-            if len <= ANDROID_CLIPBOARD_SIDE_PREFIX_BYTES {
-                log::warn!("dropping malformed Android clipboard update before protobuf parse");
-                return;
-            }
-            if len > MAX_ANDROID_CLIPBOARD_UPDATE_BYTES {
-                log::warn!(
-                    "dropping oversized Android clipboard update before protobuf parse: {} > {}",
-                    len,
-                    MAX_ANDROID_CLIPBOARD_UPDATE_BYTES
-                );
-                return;
-            }
-            let data = unsafe { std::slice::from_raw_parts(data, len) };
-            let Some(payload) = data.get(ANDROID_CLIPBOARD_SIDE_PREFIX_BYTES..) else {
-                return;
-            };
-            if let Ok(clips) = MultiClipboards::parse_from_bytes(payload) {
-                let is_client = data[0] == 1;
-                if is_client {
-                    *CLIPBOARDS_CLIENT.lock().unwrap() = Some(clips);
-                } else {
-                    *CLIPBOARDS_HOST.lock().unwrap() = Some(clips);
-                }
-            }
-        }
+    if let Some(clipboards) = parse_clipboards(&env, &buffer) {
+        *CLIPBOARDS_HOST.lock().unwrap() = Some(clipboards);
     }
 }
 
@@ -634,28 +663,10 @@ pub fn clear_codec_info() {
     *MEDIA_CODEC_INFOS.write().unwrap() = None;
 }
 
-// another way to fix "reference table overflow" error caused by new_string and call_main_service_pointer_input frequently calld
-// is below, but here I change kind from string to int for performance
-/*
-        env.with_local_frame(10, || {
-            let kind = env.new_string(kind)?;
-            env.call_method(
-                ctx,
-                "rustPointerInput",
-                "(Ljava/lang/String;III)V",
-                &[
-                    JValue::Object(&JObject::from(kind)),
-                    JValue::Int(mask),
-                    JValue::Int(x),
-                    JValue::Int(y),
-                ],
-            )?;
-            Ok(JObject::null())
-        })?;
-*/
 pub fn call_main_service_pointer_input_for_generation(
     generation: u64,
     connection_id: i32,
+    pointer: &mut PeerPointer,
     kind: &str,
     mask: i32,
     x: i32,
@@ -672,21 +683,25 @@ pub fn call_main_service_pointer_input_for_generation(
     {
         return Err(JniError::ThrowFailed(-1));
     }
+    let is_touch = kind == "touch";
+    let screen = screen_size_for_generation(generation).map(|(width, height, _)| (width, height));
+    let (x, y) = pointer.admit(is_touch, mask, (x, y), screen);
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    let kind = if kind == "touch" { 0 } else { 1 };
-    env.call_method(
-        &context.owner,
-        "rustPointerInput",
-        "(IIIII)Z",
-        &[
-            JValue::Int(connection_id),
-            JValue::Int(kind),
-            JValue::Int(mask),
-            JValue::Int(x),
-            JValue::Int(y),
-        ],
-    )?
-    .z()
+    call_java(&mut env, "rustPointerInput", |env| -> JniResult<bool> {
+        env.call_method(
+            &context.owner,
+            "rustPointerInput",
+            "(IIIII)Z",
+            &[
+                JValue::Int(connection_id),
+                JValue::Int(if is_touch { 0 } else { 1 }),
+                JValue::Int(mask),
+                JValue::Int(x),
+                JValue::Int(y),
+            ],
+        )?
+        .z()
+    })
 }
 
 pub fn call_main_service_key_event_for_generation(
@@ -706,63 +721,77 @@ pub fn call_main_service_key_event_for_generation(
         return Err(JniError::ThrowFailed(-1));
     }
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    let data = env.byte_array_from_slice(data)?;
-
-    env.call_method(
-        &context.owner,
-        "rustKeyEventInput",
-        "(I[B)Z",
-        &[
-            JValue::Int(connection_id),
-            JValue::Object(&JObject::from(data)),
-        ],
-    )?
-    .z()
-}
-
-fn _call_clipboard_manager<S, T>(name: S, sig: T, args: &[JValue]) -> JniResult<()>
-where
-    S: Into<JNIString>,
-    T: Into<JNIString> + AsRef<str>,
-{
-    if let (Some(jvm), Some(cm)) = (
-        JVM.read().unwrap().as_ref(),
-        CLIPBOARD_MANAGER.read().unwrap().as_ref(),
-    ) {
-        let mut env = jvm.attach_current_thread()?;
-        env.call_method(cm, name, sig, args)?;
-        return Ok(());
-    } else {
-        return Err(JniError::ThrowFailed(-1));
-    }
-}
-
-pub fn call_clipboard_manager_update_sanitized_clipboard(data: &[u8]) -> JniResult<()> {
-    if let (Some(jvm), Some(cm)) = (
-        JVM.read().unwrap().as_ref(),
-        CLIPBOARD_MANAGER.read().unwrap().as_ref(),
-    ) {
-        let mut env = jvm.attach_current_thread()?;
+    call_java(&mut env, "rustKeyEventInput", |env| -> JniResult<bool> {
         let data = env.byte_array_from_slice(data)?;
-
         env.call_method(
-            cm,
-            "rustUpdateSanitizedClipboard",
-            "([B)V",
-            &[JValue::Object(&JObject::from(data))],
-        )?;
-        return Ok(());
-    } else {
-        return Err(JniError::ThrowFailed(-1));
-    }
+            &context.owner,
+            "rustKeyEventInput",
+            "(I[B)Z",
+            &[
+                JValue::Int(connection_id),
+                JValue::Object(&JObject::from(data)),
+            ],
+        )?
+        .z()
+    })
 }
 
-pub fn call_clipboard_manager_enable_client_clipboard(enable: bool) -> JniResult<()> {
-    _call_clipboard_manager(
-        "rustEnableClientClipboard",
-        "(Z)V",
-        &[JValue::Bool(jboolean::from(enable))],
-    )
+fn call_clipboard_manager<T>(
+    name: &str,
+    call: impl FnOnce(&mut JNIEnv, &GlobalRef) -> JniResult<T>,
+) -> JniResult<T> {
+    let jvm = JVM.read().unwrap();
+    let manager = CLIPBOARD_MANAGER.read().unwrap();
+    let (Some(jvm), Some(manager)) = (jvm.as_ref(), manager.as_ref()) else {
+        return Err(JniError::ThrowFailed(-1));
+    };
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    call_java(&mut env, name, |env| call(env, manager))
+}
+
+/// When the clip that this app can see now was copied, in milliseconds of the system clock.
+///
+/// Android hides the clipboard from an app without the focus, so `None` means that the clipboard is
+/// empty or that the app cannot see it.
+pub fn call_clipboard_manager_clip_time() -> JniResult<Option<i64>> {
+    let copied_at = call_clipboard_manager("rustClipTime", |env, manager| {
+        env.call_method(manager, "rustClipTime", "()J", &[])?.j()
+    })?;
+    Ok((copied_at != 0).then_some(copied_at))
+}
+
+/// Puts a peer's text on the phone's clipboard. The caller has bounded its size.
+pub fn call_clipboard_manager_set_peer_clip(text: &str, html: Option<&str>) -> JniResult<()> {
+    call_clipboard_manager("rustSetPeerClip", |env, manager| {
+        let text = JObject::from(env.new_string(text)?);
+        let html = match html {
+            Some(html) => JObject::from(env.new_string(html)?),
+            None => JObject::null(),
+        };
+        env.call_method(
+            manager,
+            "rustSetPeerClip",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&text), JValue::Object(&html)],
+        )?
+        .v()
+    })
+}
+
+/// Shows `text`, translated, in a short system message, whichever app is on the screen.
+pub fn call_clipboard_manager_show_notice(text: &str) -> JniResult<()> {
+    let context = APPLICATION_CONTEXT.read().unwrap().clone();
+    let context = context.ok_or(JniError::ThrowFailed(-1))?;
+    call_clipboard_manager("rustShowNotice", |env, manager| {
+        let text = JObject::from(env.new_string(text)?);
+        env.call_method(
+            manager,
+            "rustShowNotice",
+            "(Landroid/content/Context;Ljava/lang/String;)V",
+            &[JValue::Object(context.as_obj()), JValue::Object(&text)],
+        )?
+        .v()
+    })
 }
 
 pub fn call_main_service_admit_controlled_connection_for_generation(
@@ -779,19 +808,23 @@ pub fn call_main_service_admit_controlled_connection_for_generation(
         return Err(JniError::ThrowFailed(-1));
     }
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    env.with_local_frame(4, |env| -> JniResult<bool> {
-        let client_json = env.new_string(client_json)?;
-        env.call_method(
-            &context.owner,
-            "rustAdmitControlledConnection",
-            "(JLjava/lang/String;)Z",
-            &[
-                JValue::Long(generation),
-                JValue::Object(&JObject::from(client_json)),
-            ],
-        )?
-        .z()
-    })
+    call_java(
+        &mut env,
+        "rustAdmitControlledConnection",
+        |env| -> JniResult<bool> {
+            let client_json = env.new_string(client_json)?;
+            env.call_method(
+                &context.owner,
+                "rustAdmitControlledConnection",
+                "(JLjava/lang/String;)Z",
+                &[
+                    JValue::Long(generation),
+                    JValue::Object(&JObject::from(client_json)),
+                ],
+            )?
+            .z()
+        },
+    )
 }
 
 pub fn call_main_service_set_by_name_for_generation(
@@ -809,7 +842,7 @@ pub fn call_main_service_set_by_name_for_generation(
         return Err(JniError::ThrowFailed(-1));
     }
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    env.with_local_frame(10, |env| -> JniResult<()> {
+    call_java(&mut env, "rustSetByName", |env| -> JniResult<()> {
         let name = env.new_string(name)?;
         let arg1 = env.new_string(arg1.unwrap_or(""))?;
         let arg2 = env.new_string(arg2.unwrap_or(""))?;
@@ -843,13 +876,19 @@ pub fn call_main_service_listener_worker_stopped_for_generation(generation: u64)
         return Err(JniError::ThrowFailed(-1));
     }
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    env.call_method(
-        &context.owner,
+    call_java(
+        &mut env,
         "rustListenerWorkerStopped",
-        "(J)V",
-        &[JValue::Long(generation as jlong)],
-    )?;
-    Ok(())
+        |env| -> JniResult<()> {
+            env.call_method(
+                &context.owner,
+                "rustListenerWorkerStopped",
+                "(J)V",
+                &[JValue::Long(generation as jlong)],
+            )?
+            .v()
+        },
+    )
 }
 
 pub fn call_main_service_set_half_scale_for_generation(
@@ -865,13 +904,15 @@ pub fn call_main_service_set_half_scale_for_generation(
         return Err(JniError::ThrowFailed(-1));
     }
     let mut env = jvm.attach_current_thread_as_daemon()?;
-    env.call_method(
-        &context.owner,
-        "rustSetHalfScale",
-        "(Z)V",
-        &[JValue::Bool(jboolean::from(half_scale))],
-    )?;
-    Ok(())
+    call_java(&mut env, "rustSetHalfScale", |env| -> JniResult<()> {
+        env.call_method(
+            &context.owner,
+            "rustSetHalfScale",
+            "(Z)V",
+            &[JValue::Bool(jboolean::from(half_scale))],
+        )?
+        .v()
+    })
 }
 
 // Difference between MainService, MainActivity, JNI_OnLoad:
@@ -928,7 +969,10 @@ pub extern "system" fn Java_ffi_FFI_onAppStart(
         log::error!("application context is null");
         return jboolean::from(false);
     }
-    let app_dir = match android_app_dir_from_context(&mut env, &ctx) {
+    let app_dir = call_java(&mut env, "Context.getDir", |env| {
+        android_app_dir_from_context(env, &ctx)
+    });
+    let app_dir = match app_dir {
         Ok(app_dir) => app_dir,
         Err(error) => {
             log::error!("failed to derive Android app directory: {error}");

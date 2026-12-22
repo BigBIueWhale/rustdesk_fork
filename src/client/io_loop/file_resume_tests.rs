@@ -516,6 +516,13 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
                             assert!(confirmation_elapsed.is_some());
                             assert_eq!((done.id, done.file_num), (ID, 1));
                             assert_eq!(tail, b"tail");
+                            // The host has saved it. Until it says so, the viewer keeps the upload in its list.
+                            let mut response = FileResponse::new();
+                            response.set_done(FileTransferDone { id: ID, file_num: 1, ..Default::default() });
+                            let mut message = Message::new();
+                            message.set_file_response(response);
+                            peer.send(&message).await.unwrap();
+                            peer.flush_writer().await.unwrap();
                             complete = true;
                         }
                         _ => panic!("unexpected resume response: {response:?}"),
@@ -530,7 +537,8 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
             assert!(tokio::task::spawn_blocking(move || session.close_and_join()).await.unwrap());
             assert!(live.0.thread.lock().unwrap().is_none());
             let saved = live.0.lc.read().unwrap();
-            assert!(saved.config.transfer.read_jobs.is_empty() && saved.config.transfer.write_jobs.is_empty());
+            let left = [&saved.config.transfer.read_jobs, &saved.config.transfer.write_jobs];
+            assert!(left.iter().all(|jobs| jobs.is_empty()), "upload {upload} from {offset} is still listed: {left:?}");
             drop(saved);
             if !upload {
                 assert_eq!(live.0.ui_handler.file_completion_count(), 1);

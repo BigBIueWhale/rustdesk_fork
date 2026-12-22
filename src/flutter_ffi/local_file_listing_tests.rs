@@ -33,33 +33,28 @@ impl Drop for Fixture {
     }
 }
 
-fn assert_failure(path: String, expected_fragment: Option<&str>) {
-    let id = SessionID::new_v4();
-    let native = [
-        fs::read_dir(&fs::get_path(&path), false).err().expect("native flat listing must fail").to_string(),
-        fs::get_empty_dirs_recursive(&path, false).err().expect("native empty-directory listing must fail").to_string(),
-    ];
-    let current = [
-        session_read_local_dir_sync(id, path.clone(), false).err().expect("flat export must retain the error").to_string(),
-        session_read_local_empty_dirs_recursive_sync(id, path, false).err().expect("empty-directory export must retain the error").to_string(),
-    ];
-    assert_eq!(current, native, "both exports must retain the original native cause");
-    if let Some(fragment) = expected_fragment {
-        assert!(current.iter().all(|error| error.contains(fragment)));
-    }
-}
-
 #[test]
-fn listing_exports_preserve_filesystem_errors() {
+fn listing_exports_say_in_words_what_is_wrong() {
     let fixture = Fixture::new();
-    assert_failure(fixture.0.join("missing").to_str().unwrap().to_owned(), None);
     let source = fixture.0.join("source");
     std::fs::write(&source, b"retained").unwrap();
-    assert_failure(source.join("child").to_str().unwrap().to_owned(), None);
-    assert_eq!(std::fs::read(source).unwrap(), b"retained");
     let blocked = Fixture::new();
     std::fs::set_permissions(&blocked.0, std::fs::Permissions::from_mode(0)).unwrap();
-    assert_failure(blocked.path(), Some("Permission denied"));
+    for (path, words) in [
+        (fixture.0.join("missing"), "it no longer exists"),
+        (source.join("child"), "Not a directory (os error 20)"),
+        (blocked.0.clone(), "no permission to read this"),
+    ] {
+        let path = path.to_str().unwrap().to_owned();
+        let id = SessionID::new_v4();
+        for result in [
+            session_read_local_dir_sync(id, path.clone(), false),
+            session_read_local_empty_dirs_recursive_sync(id, path.clone(), false),
+        ] {
+            assert_eq!(result.err().expect("the listing must fail").to_string(), words, "{path}");
+        }
+    }
+    assert_eq!(std::fs::read(source).unwrap(), b"retained");
 }
 
 #[test]

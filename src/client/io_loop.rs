@@ -1440,6 +1440,8 @@ impl<T: InvokeUiSession> Remote<T> {
 
         let mut last_recv_time = Instant::now();
         let mut received = false;
+        let terminal_output = self.handler.terminal_output.clone();
+        terminal_output.restart();
         let conn_type = if self.handler.is_file_transfer() {
             ConnType::FILE_TRANSFER
         } else if self.handler.is_view_camera() {
@@ -1554,7 +1556,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
-                        res = peer.next() => {
+                        res = peer.next(), if terminal_output.may_read() => {
                             if let Some(res) = res {
                                 match res {
                                     Err(err) => {
@@ -1660,6 +1662,21 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
+                        _ = terminal_output.progressed() => {
+                            if let Some(total) = terminal_output.take_report() {
+                                let mut action = TerminalAction::new();
+                                action.set_output_shown(TerminalOutputShown {
+                                    total,
+                                    ..Default::default()
+                                });
+                                let mut message = Message::new();
+                                message.set_terminal_action(action);
+                                if let Err(err) = peer.send(&message).await {
+                                    log::error!("failed to report shown terminal output: {err}");
+                                    break;
+                                }
+                            }
+                        }
                         _ = self.recording_changed.notified() => {
                             if !self.update_record_state(&mut peer).await {
                                 break;
@@ -1756,6 +1773,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         _ = status_timer.tick() => {
+                            if !terminal_output.may_read() {
+                                // It is the window that is behind, and not the host that is silent.
+                                last_recv_time = Instant::now();
+                            }
                             let elapsed = fps_instant.elapsed().as_millis();
                             if elapsed < 1000 {
                                 continue;
@@ -4404,7 +4425,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             );
                         }
                     }
-                    self.handler.handle_terminal_response(response);
+                    let cost = self.handler.handle_terminal_response(response);
+                    self.handler.terminal_output.hand_over(cost);
                 }
                 _ => {}
             }

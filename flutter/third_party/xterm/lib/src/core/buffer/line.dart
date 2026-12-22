@@ -135,6 +135,8 @@ class BufferLine with IndexedItem {
   /// Erase cells whose index satisfies [start] <= index < [end]. Erased cells
   /// are filled with [style].
   void eraseRange(int start, int end, CursorStyle style) {
+    if (start >= end) return;
+
     // reset cell one to the left if start is second cell of a wide char
     if (start > 0 && getWidth(start - 1) == 2) {
       eraseCell(start - 1, style);
@@ -278,7 +280,7 @@ class BufferLine with IndexedItem {
         // the only exception is that if that last cell is wider
         // than 1 then we have to add the diff
         final lastCellWidth = getWidth(i);
-        return i + lastCellWidth;
+        return min(i + lastCellWidth, cols);
       }
     }
     return 0;

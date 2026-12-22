@@ -54,8 +54,6 @@ pub use thiserror;
 pub use toml;
 pub use uuid;
 pub mod stream;
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub use rustls_platform_verifier;
 pub use stream::Stream;
 pub use whoami;
 pub use libloading;
@@ -410,7 +408,7 @@ fn file_logger(
     path: std::path::PathBuf,
 ) -> Result<flexi_logger::Logger, flexi_logger::FlexiLoggerError> {
     use flexi_logger::*;
-    Ok(Logger::try_with_env_or_str("debug,rustls=warn")?
+    Ok(Logger::try_with_env_or_str("debug")?
         .panic_if_error_channel_is_broken(false)
         .log_to_file(FileSpec::default().directory(path))
         .write_mode(if is_async {
@@ -434,7 +432,7 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
         #[cfg(debug_assertions)]
         {
             use env_logger::*;
-            init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "info,rustls=warn"));
+            init_from_env(Env::default().filter_or(DEFAULT_FILTER_ENV, "info"));
         }
         #[cfg(not(debug_assertions))]
         {

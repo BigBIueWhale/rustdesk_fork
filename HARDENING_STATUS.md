@@ -1222,10 +1222,6 @@ cleanup/profile draft is retained in stash `000d0b21d4a3d77909197fde7629ef1f7048
 it has no accepted compilation or native result.
  chat lifecycle work stays open.
 
-**Checkpoint (2026-10-28):** The new October RustSec advisory/reachability review
-remains OPEN after read-only research. No dependency update, decoder
-regression or fresh advisory scan ran.
-
 **Checkpoint (2026-10-28):** Parent-build and option-ack integration validation
 remain OPEN. Diagnostic correction `b33e9f58` is committed; no current
 parent compilation or native option-ack run followed it. Audio device-selection
@@ -1824,7 +1820,7 @@ timings and process/private/RAM cleanup.
 | Text/fonts, `5de34d94` / `9752caf6` | Removed unused `extended_text`, `google_fonts`, `extended_text_library`; the local path-label widget and terminal monospace family already replaced their consumers. Offline enforced-lock resolution, sixteen rendered path-label cases, three scoped parser controls and inventory pass. Initial failure came from selecting the open models parser controls. | `fonts-labels-9752caf6.json`; `fonts-inventory-9752caf6.json`; initial refusal: `fonts-labels-5de34d94.json` |
 | UI dependencies, `c1613852` / `8d6d8707` | Removed unused `contextmenu`, `flex_color_picker`, `after_layout`, `animations`, `flex_seed_scheme`, `dropdown_button2` and the direct HTTP declaration. Tuple/HTTP remain transitive; SQLite remains required/pinned. The first snapshot passes 61 menu/widget cases and inventory; the second passes offline enforced-lock resolution, fresh bridge generation, twelve combo-box/widget cases, three parser controls and inventory. | `ui-deps-{menu,inventory}-c1613852.json`; `dropdown-{widget,inventory}-8d6d8707.json` |
 | Candidate Flutter lock, `59b51e80` | Removed the same eleven orphaned packages without upgrading retained records. Strict offline resolution, fresh bridge generation and the complete Linux build pass as recorded in Current Verdict. Additional artifact inventory remains OPEN; SDK promotion remains OPEN. | Current Verdict's candidate-SDK evidence |
-| Unused TLS builder, `c2fafa4d` | Deleted callerless `hbb_common::verifier`, four direct declarations and exclusive `tokio-rustls` / `webpki-roots`. Pinned Cargo 1.75 retains shared `ring` through `rustls-webpki` and removes inactive `rustls` log/ring edges. Offline locked build passes nineteen controller tests; inventory matches. Android platform-verifier JNI/Gradle, direct TCP/CPace and shared dependencies remain. Dormant-code retirement does not demonstrate a live LPE. | `unused-tls-builder-e8ebc14d.json` |
+| Unused TLS builder, `c2fafa4d` | Deleted callerless `hbb_common::verifier`, four direct declarations and exclusive `tokio-rustls` / `webpki-roots`. Pinned Cargo 1.75 retains shared `ring` through `rustls-webpki` and removes inactive `rustls` log/ring edges. Offline locked build passes nineteen controller tests; inventory matches. The Android platform verifier, which it kept, has since been removed (`cdf848e5`). Dormant-code retirement does not demonstrate a live LPE. | `unused-tls-builder-e8ebc14d.json` |
 | Clipboard dependency chain, `546fa719` / `12dc3926` | Removed eight unused declarations and five exclusive records: Git `x11-clipboard` 0.8.1, `x11rb` / `x11rb-protocol` 0.12.0, `gethostname` 0.3.0, `winapi-wsapoll` 0.1.2. Active X11 listener, registry `x11-clipboard` 0.9.2 and file-copy feature remain. The runner seeds its private lock from the root lock, selects fixture/clipboard together and requires file-copy, within unchanged 1-GiB container / 2-GiB guest limits. Pinned Rust 1.75 passes 43 helper/FD, dispatcher and routing cases with unchanged executables; inventory passes after reconciling earlier Wayland-removal drift. Publication is controlled; mounted FUSE and desktop clipboard sessions were not exercised. | `clipboard-dependencies-12dc3926.json` |
 
 Earlier inventory reconciliation, WebM, Wake-on-LAN, interface, OpenSSL and ZIP
@@ -7520,12 +7516,11 @@ fixture and pinned dependencies, unchanged-product `ee93ff6a` fails the capacity
 and truncated EOF refusal. All 34 component tests pass in 0.33 seconds (97 seconds including
 VM setup/build), covering exact contents of eight real loopback TCP frames through pinned
 Tokio `FramedRead`, fragmented writes, coalesced frames, clean EOF and a joined sender.
-The focused inventory now includes four previously omitted existing EOF controls and that
-new TCP test. Its named `clipboard-response` profile uses a 2 GiB guest, 6 GiB RAM scratch
-and 4 GiB overlay ceiling instead of standard scratch sizing; admission, 6 GiB host headroom,
-monitoring, hard limits and joined retirement remain enforced. Both A/B RAM workspaces are
-retired. Source/artifact/raw bindings and the profile checks are retained in
-`.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`.
+The receipts are in `.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`. The program that
+ran them, `--cm-clipboard-response-tests`, is deleted: it rebuilt modules whose 43 tests are ordinary crate
+tests. All 43 passed there at `8aaa863b` with `--named-tests rustdesk lib linux-pkg-config clipboard_non_file::
++ hbb_common lib - compress::tests bytes_codec::tests`, 28 and 15. `verify.sh` also runs the 28,
+`--compression-tests` the 2 of `compress` and `--writer-retirement-tests` the 13 of `bytes_codec`.
 Capacity observations establish no total-allocation or whole-service memory bound, installed
 IPC/Windows clipboard acceptance, new LPE closure or R-F5 presentation/latency result.
 
@@ -8417,9 +8412,11 @@ in a real run. A run that an outsider starves of memory between its admission an
 absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
-The default authority workload stops before its admission cases because
-`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
-does not contain; that failure predates this change and is **OPEN**.
+The default authority workload stopped before its admission cases, because a string check of the Flutter
+peer scripts wanted text that a later commit had changed. That check is deleted because it only read source.
+The launcher and the harness enforce the isolation it looked for while they run. Its renderer-order part has
+no such counterpart: only `my_application.cc` and `flutter_window.cc` themselves choose the renderer before
+the engine starts, and nothing tests that order. The default workload has not run since: **OPEN**.
 
 The per-profile figures below that count RAM scratch are historical measurements of the earlier
 `/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
@@ -12388,7 +12385,7 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Rust test profiles that generate the Flutter bridge — corrected in source, no VM evidence yet, OPEN.**
+- **Rust test profiles that generate the Flutter bridge — repaired; one of twelve has run, OPEN.**
   Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
   `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
   `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
@@ -12398,8 +12395,8 @@ sandbox implementation and checker-repair history remain in Git.
   `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
   `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
   `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
-  `online/candidates/flutter-plugin-migration`, which was absent from this machine on 2026-12-21.
-  - *What one passing `--option-ack-tests` run leaves open.* It proves the generator, the option-ack Dart
+  `online/candidates/flutter-plugin-migration`.
+  - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
   - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
@@ -12407,14 +12404,32 @@ sandbox implementation and checker-repair history remain in Git.
     recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
     select 3.24.5 and the older cache, which cannot resolve the current lock.
 
+- **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
+  `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
+  text markers and compile them against stand-in types. They test real behavior that nothing else covers,
+  but a change near a fragment breaks them. After `087f5e99` replaced crates.io protobuf with
+  `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
+  had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
+  tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
+  source. `--control-egress-tests` passes its 94 tests at `8aaa863b`; the other three have not run since.
+  `run-fuse-response-tests.py` has the same protobuf fault, so
+  `--fusermount-process-tests` fails after its first 18 tests; the fix is in lane native-rebuild, where all
+  43 tests pass (`f7ad0626`), and lands with it. Most of these tests can be ordinary crate
+  tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
+  `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
+  test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or
+  macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
+  group, and delete the extracted copy each time.
+
 - **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
   `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
   file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
   `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
   which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
-  publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
-  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused. On 2026-12-22
-  a mirror also served the same bytes for each of the 1,218 signed files, so the first list of keys rests on both.
+  publisher's digest matches and a mirror of another operator serves the same bytes; two were vendored crate files
+  that `Cargo.lock` authenticated; they left the list with the rustls verifier. No staged file differed. Fifteen
+  altered files were all refused. On 2026-12-22 a mirror also served the same bytes for each of the 1,218 signed
+  files, so the first list of keys rests on both.
   - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
     any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
     not prove who owns a key.
@@ -14200,10 +14215,10 @@ sandbox implementation and checker-repair history remain in Git.
   writable, permissive, or mixed seeds.
 
   The dependency-controlled JVM no longer executes against a virtiofs-backed writable output or directly
-  memory-maps its SDK/Maven classpath archives through virtiofs. The transaction makes independently validated
-  guest-local projections of the exact Android SDK closure (including the pinned command-line-tools archive for
-  closure validation) and the `rustls-platform-verifier-android` Maven repository, then shadow-mounts only the
-  SDK and Maven subtrees read-only at their canonical `/online` paths. The canonical inputs remain read-only.
+  memory-maps its SDK classpath archives through virtiofs. The transaction makes an independently validated
+  guest-local projection of the exact Android SDK closure (including the pinned command-line-tools archive for
+  closure validation), then shadow-mounts only the SDK subtree read-only at its canonical `/online` path. The
+  canonical inputs remain read-only.
   Gradle writes one different-filesystem guest-local producer root; only after exit does trusted code revalidate
   canonical and projected inputs, normalize and digest the quiescent output, import it into the still-unmounted
   durable candidate, require producer-before/import/producer-after/durable digests to agree, and publish.
@@ -14600,8 +14615,8 @@ sandbox implementation and checker-repair history remain in Git.
   parameter. A null decision output, missing bundled core, or missing symbol still returns
   `EXIT_FAILURE`; a successful false decision returns `EXIT_SUCCESS`; and only a true decision
   enters `g_application_run`. Rust's existing nonzero exits for validation, authorization, and
-  command failures are unchanged. The fast full-peer harness source-contract check binds both
-  branches in the actual Linux runner. The
+  command failures are unchanged. The R-S11c-10s check in `verify.sh` binds both branches in the
+  actual Linux runner. The
   sixth exact committed release-bundle transaction made the shipped authenticated
   `--password-stdin` command print `Done!` and exit zero, after which the same process reached typed
   `user-server` state. The run then stopped at the separate literal-loopback harness contradiction
@@ -14673,18 +14688,7 @@ sandbox implementation and checker-repair history remain in Git.
   change the host RustDesk service, binary, configuration, listener, display, firewall, route, or
   network state. A green transaction does not establish the broader R-B10 online closure.
 
-  The focused source checker follows the maintained retained-app replay entry and receipts, fixed
-  guest Docker channel with pre/post generation replay, digest-bound read-only source, bounded-RAM
-  no-NIC admission, renderer ordering and real viewer/controller result path. Obsolete candidate CLI,
-  SDK/build-log and pin-wording catalogues are removed (352 to 233 lines). The shared gate remains;
-  the checker also runs as numeric UID/GID 4000 in the ordinary authority VM. The unchanged old checker
-  fails there on its retired `assert_clean_worktree` requirement; `d6f1088d` passes the checker and the
-  existing VM authority transaction in 96 seconds, including real guest-Docker allowed/refused entry
-  controls and joined cleanup. `peer-source-contract-413d11d4.json` retains both runs and scope.
-  This checks source and entry authority only; it supplies no new app build, pixel, recovery,
-  installed or current-product evidence. The former self-mutation catalogue, documentation wording
-  checks and verifier-of-verifier copies remain deleted. The real full-peer harness remains the
-  authoritative executable presentation test.
+  The real full-peer harness is the only presentation test. The check that searched its source is deleted.
 
   The obsolete five-file synthetic Flutter texture/X11 smoke was also deleted. It acquired direct
   host-Docker authority and could not establish an authenticated capture-to-present product path,
@@ -15488,8 +15492,8 @@ sandbox implementation and checker-repair history remain in Git.
   complete canonical closure, current cold/release/signed artifacts, native/device and display/session
   behavior, performance/soak and external review remain OPEN. No pin, product, scanner, freshness
   rule or broader release acceptance changed in this current-state ledger correction.
-- **R-S11dg/R-S11e-125 — Rust advisory execution authority — CURRENT NO-NIC
-  RUSTSEC SCAN PASS 2026-09-22; RELEASE EVIDENCE OPEN.** `scripts/audit.sh`
+- **R-S11dg/R-S11e-125 — Rust advisory execution authority — SNAPSHOT EXPIRED
+  2026-10-15; LAST SCAN PASS 2026-09-22; RELEASE EVIDENCE OPEN.** `scripts/audit.sh`
   refuses UID/GID zero and authenticates R-S11dh before reading repository audit
   inputs or creating scratch. Both immutable-image inspections and all three
   bounded preflight/scanner launches use only the fixed guest client,
@@ -16674,19 +16678,68 @@ sandbox implementation and checker-repair history remain in Git.
   bundle, including the Apple gate and the release-gate ledger/requirements
   wording, so future Apple-source drift fails release verification rather than passing a
   "complete/proven" milestone silently.
-- **R-R3 dependency-advisory gates** — `scripts/audit.sh` now separates image acquisition from verdict execution,
-  uses only one exact local image content ID, verifies its acquisition metadata, scanner bytes, toolchain, and exact
-  RustSec checkout, enforces an unoverrideable 90-day database-age ceiling, and runs both `cargo-audit` and
-  locked/offline `cargo-deny check advisories` nonroot with no pull/network/capabilities, read-only inputs, bounded
-  resources, strict structured finality, and a canonical-hashed Cargo vendor closure. The exact 2026-07-17 RustSec
-  snapshot and policy were reviewed on 2026-07-22; both scanner verdicts are green for the recorded lockfile, policy,
-  vendor closure, image, and snapshot, while freshness is reevaluated on every invocation. Independently archived
-  and provenance-verified image distribution plus exact R-B2/R-B10 artifacts remain open. `scripts/dart-audit.sh`
-  runs pinned offline OSV for `flutter/pubspec.lock` and requires reason-bearing future accepts. Exact no-NIC VM
-  run `run.EDeOJHBrIT` is green for the 2026-09-10 Pub snapshot, current lockfile, empty policy, and pinned audit
-  image at source commit `a82aaba`; its precise scope and remaining gaps are recorded in R-S11df. `scripts/verify.sh`
-  mutation-binds both advisory authority models; `scripts/native-codec-watch.sh` covers the vcpkg native-codec watch
-  separately.
+- **Rust dependencies (R-R3, R-S7, R-B12) — corrected in source; the downloads, both audit verdicts and every
+  Windows and Android compile are OPEN.** Both audit gates are red: the RustSec snapshot of 2026-07-17 passed its
+  90 days on 2026-10-15 and the Pub snapshot its 30 days on 2026-10-10.
+
+  | Defect | Reach | State |
+  | --- | --- | --- |
+  | zstd decodes v0.4 to v0.7 frames before it checks the window limit; v0.7 allocates up to 128 MiB | An authenticated peer, through every decoder | Fixed: the legacy decoders are not compiled |
+  | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | An authenticated peer: the bytes land in a file or clipboard content that it sent (`src/clipboard/limits.rs:61`), and it can read a received file back | Needs zstd 1.6.0: follow-up commit |
+  | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
+  | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the reader crashes or its heap goes to the peer | Fixed: `libs/arboard/src/item.rs` cuts the fragment out within the data |
+  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed: more than 65 MiB (text: 65 Mi UTF-16 units) is refused before the copy |
+  | Colours or a colour profile before the pixels were decoded as pixels | A wrong image, no memory fault | Fixed in `dib.rs`; profiles before and after the pixels are read |
+  | Reading CF_DIBV5 first after PrtSc makes Windows shift what other programs paste later by three pixels | The user's other programs, while a session shares the clipboard | Fix taken from rustdesk-org/arboard (`c4e55f0`, `e993c4d`, `cb51d0e`), not run on Windows |
+
+  Tests in the networkless verifier VM at `9882ef7b`: twelve decoder tests of hbb_common and the sixteen tests of the
+  separate file-block crate pass. With the legacy decoders compiled in again (`f9fdedbc`, not landed), the same test
+  fails because a v0.7 frame that declares a 128 MiB window decodes. Peers of earlier fork versions stay compatible
+  by reasoning only: the frame format is unchanged, and for a file block both compressors declare at most 128 KiB.
+  At `24281d0b` those twelve tests pass again, and eleven of `libs/arboard`: image layouts, truncation at every
+  length, every value of every header byte, every pair of HTML offsets, and the size limit. The main crate compiles
+  for Linux with the smaller lockfile, without the `flutter` feature; 30 clipboard and `common` tests pass, and 8
+  that need an X11 display are ignored. The code that calls Windows in `libs/arboard/src/platform/windows.rs` has
+  been read only, not compiled. The Linux and macOS readers of that crate still copy an item of any size.
+
+  On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
+  `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
+  started. The LocalSystem `--server` asks it over IPC and would read the clipboard itself only if
+  `is_local_system()` failed on its own token. When the app runs without the service, `--cm` inherits the token
+  of the app, and the viewer reads in the app itself. If the user started the app as administrator, both are
+  elevated and read what the user's ordinary programs put on the clipboard.
+
+  The rustls verifier, which only an Android start-up call used, is gone with twelve other crates and its
+  prebuilt AAR. 52 more packages that no code used are gone too. Most were optional and never enabled, but the
+  `serial` crates were compiled on Linux and Windows, and `cacao` with its dependencies on macOS.
+
+  `deny.toml` was rewritten against the RustSec database of 2026-12-21 (`068bac9e`): matched against the
+  follow-up's lockfile, its 38 accepts are exactly the advisories that remain. Neither scanner checks Git
+  dependencies or the crates in `libs/` that replace upstream ones, so `arboard`, `enigo`, `nokhwa-bindings-linux`,
+  `portable_pty` and `protobuf` need their upstreams watched.
+
+  Until the follow-up updates their crates, 14 more advisories match the lockfile and have no accept. None reaches us:
+
+  | Crate | Advisory | Why it does not reach us |
+  | --- | --- | --- |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0395, 0399, 0402, 0404 | Need its `experimental` feature, which is off |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0401, 0403, 0406 | Need `zdict_builder`, `legacy` and `zstdmt`, which are off |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0397 | Needs `OutBuffer::around_pos`, which neither we nor the zstd crate call |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0400 | Needs one context for streaming and one-shot calls; ours do one or the other |
+  | zstd-sys 2.0.11 | RUSTSEC-2026-0410 | Only on wasm32 |
+  | event-listener 5.3.1 | RUSTSEC-2026-0221 | Needs a tag that must not change threads; async-lock and event-listener-strategy set no tag |
+  | libz-sys 1.1.18 | RUSTSEC-2026-0418 | Its build script prints the environment only with cc 1.6.0 or later; cc 1.2.13 is locked |
+  | serde_json 1.0.118 | RUSTSEC-2026-0650 | Needs `raw_value`, which is off on every target |
+  | serde_json 1.0.118 | RUSTSEC-2026-0659 | Needs a map with `bool` keys read from JSON text; there is none |
+
+  Remaining, in this order, after the source commits land: (1) make the follow-up commit against the lockfile of
+  that moment and compute its closure pins; (2) move `online/inputs/cargo-vendor` and `cargo-vendor-config.toml`
+  aside and run `scripts/online-fetch.sh --rust-test-inputs`, which must reproduce those pins; (3) run
+  `--maintenance-discover-osv-pub-database`, commit its pins and retire the old `dart-audit-inputs/Pub-all.zip`;
+  (4) build both audit image candidates, commit the pins that they print, retire the old image archives, promote
+  the candidates and run `--rust-audit` and `--dart-audit`; (5) pin the whole input closure again. Also open:
+  removing the never-enabled `hwcodec`, `vram` and `mediacodec` features with their code, and the independently
+  archived image distribution of R-B2/R-B10. `scripts/native-codec-watch.sh` covers the vcpkg codecs.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by
@@ -17337,8 +17390,11 @@ do not explain the older Android/Windows/Debian symptoms.  consolidation changes
 
 **Named Linux components accepted; current whole-application, installed/native,
 other-platform and release acceptance OPEN.** R-S11gw–R-S11gz below share the
-focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`.
-The latest retained run is `91e4a699`: all 92 named component tests, 37 source inputs
+focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`. Its latest run passed
+all 94 tests at `8aaa863b`. The ten it no longer extracts, `control_egress_tests::` and `r_s11gy_cm_egress`,
+passed in the crate at the same commit with `--named-tests rustdesk lib linux-pkg-config`; `verify.sh` runs
+them only with the `flutter` feature, which is another build.
+The latest run with a retained capsule is `91e4a699`: all 92 named component tests, 37 source inputs
 and 62 extracted production parts are bound in `session-tunnel-mode-6e51cedc.json`.
 It predates the later receive-parent correction and is not current whole-app proof.
 The older 69-case `b292e2bf` result, including checked voice-request allocation,

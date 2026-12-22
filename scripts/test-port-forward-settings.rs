@@ -6,7 +6,7 @@ use protobuf::Message as _;
 use std::{ops::Deref, path::PathBuf, sync::{Arc, Mutex, RwLock}, time::Duration};
 use tokio::time::Duration as TokioDuration;
 #[cfg(pf_settings_results)]
-use std::{collections::{HashMap, HashSet}, net::SocketAddr, sync::atomic::{AtomicUsize, Ordering}};
+use std::{collections::{HashMap, HashSet}, net::SocketAddr, sync::atomic::{AtomicBool, AtomicUsize, Ordering}};
 #[cfg(pf_settings_results)]
 use tokio::sync::{mpsc, Semaphore, OwnedSemaphorePermit};
 #[cfg(pf_settings_results)]

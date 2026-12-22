@@ -181,6 +181,23 @@ mod tests {
             admitted, 0,
             "output bounds cannot authorize excessive decoder history"
         );
+
+        // The limit is exact for both callers: the shared decoder and file blocks.
+        for limit in [MAX_DECOMPRESSED.ilog2(), 17] {
+            let decode = |window: u8| {
+                let frame = [0x28, 0xb5, 0x2f, 0xfd, 0, window, 25, 0, 0, b'a', b'b', b'c'];
+                let mut output = Vec::new();
+                io::Read::read_to_end(&mut decoder_with_window_limit(&frame, limit)?, &mut output)?;
+                io::Result::Ok(output)
+            };
+            let at_limit = ((limit - 10) << 3) as u8;
+            assert_eq!(decode(at_limit).unwrap(), b"abc");
+            // The next window that a frame header can express is one eighth larger.
+            assert_eq!(
+                decode(at_limit + 1).unwrap_err().to_string(),
+                "Frame requires too much memory for decoding"
+            );
+        }
     }
 
     #[test]
@@ -199,5 +216,33 @@ mod tests {
             try_decompress_with_limit(b"not a zstd frame", 64).is_err(),
             "malformed input must remain an explicit receive failure"
         );
+
+        // One frame with one RLE block: ten bytes that decode to 128 KiB.
+        const BLOCK: usize = 128 * 1024;
+        let expanding = [0x28, 0xb5, 0x2f, 0xfd, 0, 0x38, 0x03, 0, 0x10, 0x5a];
+        let empty_skippable = [0x50, 0x2a, 0x4d, 0x18, 0, 0, 0, 0];
+        let two = [&expanding[..], &empty_skippable, &expanding].concat();
+        for (input, length) in [(&expanding[..], BLOCK), (&two[..], 2 * BLOCK)] {
+            assert_eq!(try_decompress_with_limit(input, length).unwrap(), vec![0x5a; length]);
+            for limit in [0, 1, BLOCK - 1, length - 1] {
+                assert!(try_decompress_with_limit(input, limit).is_err());
+            }
+        }
+
+        // A complete zstd v0.7 frame of three bytes. A v0.7 decoder returns them, after allocating
+        // the 128 MiB window that the frame declares. The other magic numbers are v0.1 to v0.6.
+        let v07 = [0x27, 0xb5, 0x2f, 0xfd, 0, 0x88, 0x40, 0, 3, b'a', b'b', b'c', 0xc0, 0, 0];
+        for magic in [
+            0xfd2f_b527_u32, 0x1eb5_2ffd, 0xfd2f_b522, 0xfd2f_b523, 0xfd2f_b524, 0xfd2f_b525,
+            0xfd2f_b526,
+        ] {
+            let mut frame = v07;
+            frame[..4].copy_from_slice(&magic.to_le_bytes());
+            assert_eq!(
+                try_decompress(&frame).unwrap_err().to_string(),
+                "Unknown frame descriptor",
+                "legacy frame {magic:#x} must be refused before its header is used"
+            );
+        }
     }
 }

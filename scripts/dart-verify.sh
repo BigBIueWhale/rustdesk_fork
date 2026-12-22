@@ -373,6 +373,8 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
     flutter test --no-pub test/mobile_file_session_lifecycle_test.dart
     echo "  == R-S11hm flutter test: file commands and job results remain exact-session-owned =="
     flutter test --no-pub test/file_command_session_ownership_test.dart
+    echo "  == R-S8/R-S19 flutter test: hostile file listings cannot choose a local path =="
+    flutter test --no-pub test/file_hostile_listing_test.dart
     echo "  == R-S11hk flutter test: file confirmations are bounded and exact-session-owned =="
     flutter test --no-pub test/file_dialog_event_loop_test.dart
     echo "  == R-S11eo flutter test: mobile session preparation is bounded and latest-wins =="
@@ -562,6 +564,13 @@ PY
       server::connection::cm_file_response_authority_tests::r_s11fi_ -- --test-threads=1
     cargo test --offline --locked --lib --features flutter,unix-file-copy-paste \
       client::io_loop::tests::r_s11fj_ -- --test-threads=1
+    echo "  == R-S8/R-S19 viewer files and clipboard against a hostile host =="
+    cargo test --offline --locked -p hbb_common --lib \
+      path_style::tests:: -- --test-threads=1
+    cargo test --offline --locked --lib --features flutter,unix-file-copy-paste \
+      client::io_loop::hostile_host_tests:: -- --test-threads=1
+    cargo test --offline --locked --lib --features flutter,unix-file-copy-paste \
+      clipboard::file_exchange_tests:: -- --test-threads=1
     echo "  == R-S11ec outgoing clipboard exact-round lifecycle regression =="
     cargo test --offline --locked --lib --features flutter,unix-file-copy-paste \
       client::tests::clipboard_leases_track_exact_network_rounds_without_stale_stop -- --test-threads=1

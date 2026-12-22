@@ -333,6 +333,8 @@ pub struct PasteboardContext {
     paste_task: Arc<Mutex<PasteTask>>,
     placeholder_dir: PathBuf,
     placeholder_dir_handle: Arc<File>,
+    // The connection whose files the pasteboard offers.
+    offered_by: Option<i32>,
 }
 
 unsafe impl Send for PasteboardContext {}
@@ -464,7 +466,12 @@ impl PasteboardContext {
     }
 
     // Just removing the file can also make paste option in the context menu disappear.
-    fn empty_clipboard_(&mut self, _conn_id: i32) -> bool {
+    fn empty_clipboard_(&mut self, conn_id: i32) -> bool {
+        // Zero is the local user withdrawing the file clipboard from every connection.
+        if conn_id != 0 && self.offered_by != Some(conn_id) {
+            return false;
+        }
+        self.offered_by = None;
         self.tx_remove_file
             .as_ref()
             .map(|tx| tx.send("".to_string()).ok());
@@ -476,6 +483,7 @@ impl PasteboardContext {
     }
 
     fn server_clip_file_(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError> {
+        crate::admit_peer_message(conn_id, &msg)?;
         match msg {
             ClipboardFile::FormatList { format_list } => {
                 let temp_files =
@@ -503,6 +511,7 @@ impl PasteboardContext {
                     });
                 }
                 self.handle_format_list(conn_id, format_list)?;
+                self.offered_by = Some(conn_id);
             }
             ClipboardFile::FormatDataResponse {
                 msg_flags,
@@ -602,18 +611,28 @@ impl PasteboardContext {
         format_data: Vec<u8>,
     ) -> Result<(), CliprdrError> {
         log::debug!("handle format data response, msg_flags: {msg_flags}");
+        // One paste is one target directory for one connection. Taking it here means no later
+        // message can write there again.
+        let task_info = {
+            let mut waiting = PASTE_OBSERVER_INFO.lock().unwrap();
+            if waiting.as_ref().map(|task| task.conn_id) != Some(conn_id) {
+                return Err(CliprdrError::InvalidRequest {
+                    description: "no paste is waiting for this connection's file list".to_string(),
+                });
+            }
+            waiting.take()
+        };
         if msg_flags != 0x1 {
-            // return failure message?
+            return Err(CliprdrError::CommonError {
+                description: "the peer could not provide its file list".to_string(),
+            });
         }
 
-        let mut task_lock = self.paste_task.lock().unwrap();
-        let target_dir = PASTE_OBSERVER_INFO
-            .lock()
-            .unwrap()
+        let Some(target_dir) = task_info
             .as_ref()
-            .map(|task| task.target_path.clone());
-        // unreachable in normal case
-        let Some(target_dir) = target_dir.as_ref().map(|d| Path::new(d).parent()).flatten() else {
+            .and_then(|task| Path::new(&task.target_path).parent())
+            .map(Path::to_owned)
+        else {
             return Err(CliprdrError::CommonError {
                 description: "failed to get parent path".to_string(),
             });
@@ -624,27 +643,8 @@ impl PasteboardContext {
                 description: "target path does not exist".to_string(),
             });
         }
-        let target_dir = target_dir.to_owned();
-        match FileDescription::parse_file_descriptors(format_data, conn_id) {
-            Ok(files) => {
-                if let Err(e) = task_lock.start(target_dir, files) {
-                    PASTE_OBSERVER_INFO
-                        .lock()
-                        .unwrap()
-                        .replace(PasteObserverInfo::default());
-                    Err(e)
-                } else {
-                    Ok(())
-                }
-            }
-            Err(e) => {
-                PASTE_OBSERVER_INFO
-                    .lock()
-                    .unwrap()
-                    .replace(PasteObserverInfo::default());
-                Err(e)
-            }
-        }
+        let files = FileDescription::parse_file_descriptors(format_data, conn_id)?;
+        self.paste_task.lock().unwrap().start(target_dir, files)
     }
 
     fn handle_file_contents_response(
@@ -699,7 +699,6 @@ fn handle_paste_result(
         .lock()
         .unwrap()
         .replace(task_info.clone());
-    // to-do: add a timeout to clear data in `PASTE_OBSERVER_INFO`.
     remove_placeholder_file_logged(
         placeholder_dir_handle,
         placeholder_dir,
@@ -745,6 +744,7 @@ pub fn create_pasteboard_context() -> ResultType<Box<PasteboardContext>> {
         paste_task: Arc::new(Mutex::new(PasteTask::new(rx))),
         placeholder_dir,
         placeholder_dir_handle,
+        offered_by: None,
     });
     context.init();
     Ok(context)

@@ -7780,14 +7780,15 @@ mod tests {
     async fn a_file_that_appears_after_the_answer_stays() {
         let tmp = TestTempDir::new("rustdesk_appears");
         for folder in ["from", "to"] { std::fs::create_dir_all(tmp.join(folder)).unwrap(); }
-        for name in ["1 new", "2 the same", "3 large", "4 a folder", "5 changes there", "6 goes there", "7 last"] {
-            std::fs::write(tmp.join("from").join(name), if name == "3 large" { vec![b'x'; 200_000] } else { b"sent".to_vec() }).unwrap();
+        for name in ["1 new", "2 the same", "3 large", "4 a folder", "5 changes there", "6 goes there", "7 last",
+            "8 large one changes", "9 same length"] {
+            std::fs::write(tmp.join("from").join(name), if name.contains("large") { vec![b'x'; 200_000] } else { b"sent".to_vec() }).unwrap();
         }
         let mut wire = wire_that_asks_ahead(&tmp).await;
         // The question and the answer.
         wire.send().await;
         wire.receive().await;
-        assert_eq!(wire.on_the_way_back[0].answers.len(), 7);
+        assert_eq!(wire.on_the_way_back[0].answers.len(), 9);
         for name in ["1 new", "3 large"] { std::fs::write(tmp.join("to").join(name), "my own").unwrap(); }
         std::fs::create_dir(tmp.join("to/4 a folder")).unwrap();
         std::fs::copy(tmp.join("from/2 the same"), tmp.join("to/2 the same")).unwrap();
@@ -7795,6 +7796,10 @@ mod tests {
         filetime::set_file_mtime(tmp.join("to/2 the same"), time).unwrap();
         std::fs::write(tmp.join("from/5 changes there"), "sent later").unwrap();
         std::fs::remove_file(tmp.join("from/6 goes there")).unwrap();
+        std::fs::write(tmp.join("from/8 large one changes"), vec![b'y'; 200_010]).unwrap();
+        std::fs::write(tmp.join("from/9 same length"), "tnes").unwrap();
+        let later = filetime::FileTime::from_unix_time(time.unix_seconds() + 100, 0);
+        filetime::set_file_mtime(tmp.join("from/9 same length"), later).unwrap();
         wire.run().await;
         let told = wire.end.unwrap().unwrap();
         for text in ["1 new as \"1 new (1)\"", "3 large as \"3 large (1)\"", "4 a folder: a directory has the name"] {
@@ -7802,13 +7807,16 @@ mod tests {
         }
         let here = |name: &str| std::fs::read(tmp.join("to").join(name)).map(|content| String::from_utf8(content).unwrap()).ok();
         for (name, content) in [("1 new", "my own"), ("1 new (1)", "sent"), ("2 the same", "sent"), ("3 large", "my own"),
-            ("5 changes there", "sent later"), ("7 last", "sent")] {
+            ("5 changes there", "sent later"), ("7 last", "sent"), ("9 same length", "tnes")] {
             assert_eq!(here(name).as_deref(), Some(content), "{name}");
         }
         assert_eq!(here("3 large (1)").unwrap().len(), 200_000);
+        assert!(here("8 large one changes").unwrap() == "y".repeat(200_010));
+        let found = std::fs::metadata(tmp.join("to/9 same length")).unwrap();
+        assert_eq!(filetime::FileTime::from_last_modification_time(&found), later);
         assert!(here("6 goes there").is_none() && here("2 the same (1)").is_none());
         // Nothing else, and no part is left.
-        assert_eq!(std::fs::read_dir(tmp.join("to")).unwrap().count(), 8);
+        assert_eq!(std::fs::read_dir(tmp.join("to")).unwrap().count(), 10);
     }
 
     #[cfg(unix)]

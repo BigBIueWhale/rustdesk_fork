@@ -1908,7 +1908,8 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         // One at a time, and only when the last request has left this computer.
-                        _ = std::future::ready(()), if self.file_writes.is_empty()
+                        // Before the login is answered, nobody knows what the host can do.
+                        _ = std::future::ready(()), if self.is_connected && self.file_writes.is_empty()
                             && self.transfers.has_next(self.retiring_transfers()) => {
                             if !self.start_next_transfer(&mut peer).await {
                                 break;

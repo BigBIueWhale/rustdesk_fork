@@ -409,6 +409,10 @@ sessions take no keys.
   used)
 - A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
   takes it. (tested on Linux, where the same code runs; not yet run on Windows)
+- Many small files go as fast as large ones, also over a line that is slow to answer: up to 256 files are announced ahead, and
+  small ones share a message. Before a file is written, the receiver looks again whether there is one with its name. With an
+  older computer on the other side, each file waits for its answer. (tested on Linux with both loops and the connection
+  manager, and in thousands of random courses with interruptions; not yet between two computers)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
@@ -434,8 +438,8 @@ sessions take no keys.
 **Open.**
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
-- Each file of a folder is sent only when the other computer has answered for it, so many small files take one way there and
-  back each. The same holds for a pasted folder.
+- Each file of a pasted folder is asked for only when the one before it has come, so many small files take one way there and
+  back each. A transfer in the file manager does not wait.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.

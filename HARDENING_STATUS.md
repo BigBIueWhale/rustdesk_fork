@@ -384,6 +384,8 @@ sessions take no keys.
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
   one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
+- A host can only list the folders that the viewer has asked for, and a list of deep paths or of files without names does not
+  fill the viewer's memory. (tested)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -416,6 +418,8 @@ sessions take no keys.
   less, git, htop, tmux and others)
 - Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
   (tested)
+- A pasted text cannot end the paste by itself and run as a command. A program that does not know pastes, such as the command
+  prompt of Windows, gets several lines only after a question that shows them. (tested, not yet used)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 

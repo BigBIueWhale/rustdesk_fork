@@ -89,7 +89,9 @@ directions.
   addresses while the owner logs in. (tested on Linux)
 - Guessing: five wrong passwords are free, then there is a pause of 30 seconds after each one. Only for whoever has tried
   more than twenty it grows, up to ten minutes, with the number of guessers. That is some 2,900 guesses a day from one
-  address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address. A viewer that has proved the password once has a ticket: it comes first in
+  address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address, and
+  so does the rest of a whole provider when 200 of its networks guess. A household (/56) keeps two guesses a day when its
+  neighbours use up all others. A viewer that has proved the password once has a ticket: it comes first in
   line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the

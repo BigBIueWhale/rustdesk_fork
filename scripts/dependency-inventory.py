@@ -63,7 +63,6 @@ EXPECTED = {
             "device_info_plus",
             "draggable_float_widget",
             "dynamic_layouts",
-            "external_path",
             "ffi",
             "file_selector",
             "flutter",

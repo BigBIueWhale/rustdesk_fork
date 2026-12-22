@@ -252,7 +252,8 @@ every file that is in place against its pin.
 | [apple-check.sh](./apple-check.sh) | the type check for macOS and iOS, for `scripts/fast check macos ios` |
 | [known-holes](./known-holes) | compares the Rust and Dart packages with the holes that are publicly known today, and says how far the origins of our own copies and of Git packages have moved on; needs the network |
 | [native-codec-watch.sh](./native-codec-watch.sh) | pins of the libraries in C |
-| [package-identity.py](./package-identity.py), [fork-version.sh](./fork-version.sh) | [versions](../docs/VERSIONING.md) |
+| [release](./release) | makes the draft of a release from finished packages; [how](../docs/VERSIONING.md#preparing-a-release) |
+| [package-identity.py](./package-identity.py) | [versions](../docs/VERSIONING.md) |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |
 | [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | the sources of the patched Flutter engine for Linux |
 | [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py) | checks the origin of Microsoft's Build Tools; run it by hand when their list changes |

@@ -14,7 +14,6 @@
 #   source "$SCRIPT_DIR/lib.sh"
 #   load_pins
 #   require_cmd cargo rustc
-#   assert_version "rustc 1.75" "$(rustc --version)"
 
 # Strict mode for any script that sources us (callers should also set it).
 set -euo pipefail
@@ -63,25 +62,12 @@ load_pins() {
     [ -n "${RUST_VERSION:-}" ] || die "pins.env is missing RUST_VERSION — refusing to guess"
 }
 
-# ── Environment validation (exact versions, then abort) ───────────────────────
-# require_cmd: each named tool MUST be on PATH, else abort. Presence only — pair
-# with assert_version for the version check.
+# require_cmd: each named tool MUST be on PATH, else abort.
 require_cmd() {
     local missing=()
     local c
     for c in "$@"; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
     [ ${#missing[@]} -eq 0 ] || die "required tool(s) not found: ${missing[*]}"
-}
-
-# assert_version EXPECT ACTUAL: ACTUAL must CONTAIN the EXACT pinned EXPECT string,
-# else abort. Validates the pinned version, not mere presence (R-B9). Example:
-#   assert_version "$RUST_VERSION" "$(rustc --version)"   # "1.75" in "rustc 1.75.0 ..."
-assert_version() {
-    local expect="$1" actual="$2"
-    case "$actual" in
-        *"$expect"*) log "version OK: matched '$expect'" ;;
-        *) die "version mismatch: expected to find '$expect', got '$actual' — pin from pins.env, do not upgrade in place" ;;
-    esac
 }
 
 # ── SHA-256 verification of ./online artifacts (R-B10/R-B12), fail-closed ──────
@@ -284,30 +270,6 @@ verify_online_shas() {
     log "./online artifact SHAs re-verified against pins.env"
 }
 
-# assert_source_date_epoch: the reproducible-build timestamp MUST be a valid integer that actually
-# propagated. build.rs version generation and every mtime-stamping step depend on it; if unset or
-# non-numeric, release builds refuse to proceed before any wall-clock value can enter an artifact
-# (R-B2). Assert its canonical non-negative decimal form and log the value so a malformed caller
-# override cannot pass unnoticed.
-assert_source_date_epoch() {
-    case "${SOURCE_DATE_EPOCH:-}" in
-        ''|*[!0-9]*|0[0-9]*) die "SOURCE_DATE_EPOCH is unset or not a canonical non-negative integer ('${SOURCE_DATE_EPOCH:-}') — refusing to build with a non-deterministic timestamp (R-B2). Release entry points supply the explicit SOURCE_DATE_EPOCH_PIN from scripts/pins.env." ;;
-    esac
-    log "SOURCE_DATE_EPOCH = $SOURCE_DATE_EPOCH (deterministic build timestamp, R-B2)"
-}
-
-# assert_offline: assert no network is reachable from the compile container, so a
-# build that "works" could not have silently fetched (paired with the R-B10
-# canary build.rs in CI). Best-effort; the authoritative isolation is
-# --network=none on the container itself.
-assert_offline() {
-    if command -v curl >/dev/null 2>&1; then
-        ! curl -sSf --max-time 2 https://example.com >/dev/null 2>&1 \
-            || die "network is reachable inside the build step — it MUST run with --network=none (R-B10)"
-    fi
-    log "offline guard OK"
-}
-
 # Windows callers prove verifier-VM admission before loading this helper. Check
 # that VM's nested-build environment; residue is failure, never cleanup authority.
 assert_no_build_host_network_residual() {
@@ -355,16 +317,6 @@ assert_no_build_host_network_residual() {
     fi
 
     log "build-host network preflight OK (no virbr0, no libvirt default-network DNS/DHCP listener, no harness-attributable ip_forward)"
-}
-
-# ── Submodule / lockfile state (R-B9: assert before compiling) ────────────────
-# assert_repo_state: hbb_common is absorbed in-tree (not a submodule) and the
-# committed lockfile must be the one we build from (--locked).
-assert_repo_state() {
-    [ -f "$REPO_ROOT/libs/hbb_common/src/lib.rs" ] || die "libs/hbb_common is not populated in-tree (R-R1)"
-    [ ! -f "$REPO_ROOT/.gitmodules" ] || die ".gitmodules present — hbb_common must be absorbed in-tree, not a submodule (R-R1)"
-    [ -f "$REPO_ROOT/Cargo.lock" ] || die "Cargo.lock missing — the build is lockfile-pinned (R-R1, --locked)"
-    [ -f "$REPO_ROOT/rust-toolchain.toml" ] || die "rust-toolchain.toml missing — the toolchain pin upstream omits (R-R1)"
 }
 
 # assert_clean_worktree: a RELEASE build MUST compile committed HEAD, not a dirty / stale /

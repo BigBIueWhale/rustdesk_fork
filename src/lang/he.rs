@@ -647,5 +647,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Suggest a good password", "הצעת סיסמה טובה"),
         ("Keep it now. It is not shown again.", "יש לשמור אותה עכשיו. היא לא תוצג שוב."),
         ("The password of this computer is one of the first that strangers try. Please choose another one.", "הסיסמה של המחשב הזה היא מהראשונות שזרים מנסים. נא לבחור סיסמה אחרת."),
+        ("No answer from the remote computer for {} seconds.", "אין תשובה מהמחשב המרוחק כבר {} שניות."),
+        ("Keys and clicks are not sent meanwhile.", "בינתיים הקשות ולחיצות לא נשלחות."),
     ].iter().cloned().collect();
 }

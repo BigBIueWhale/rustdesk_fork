@@ -104,18 +104,7 @@ fn the_viewer_reconnects_only_while_its_password_may_be_right() {
         (USER_SWITCHED, true),
         (PASSWORD_UNCONFIRMED, true),
     ] {
-        for before_first_message in [false, true] {
-            assert_eq!(
-                crate::client::check_if_retry(
-                    "error",
-                    "Connection Error",
-                    reason,
-                    before_first_message,
-                ),
-                reconnects,
-                "{reason}"
-            );
-        }
+        assert_eq!(crate::client::host_reason_passes(reason), reconnects, "{reason}");
     }
 }
 

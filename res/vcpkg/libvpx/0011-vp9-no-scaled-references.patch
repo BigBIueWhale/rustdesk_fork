@@ -1,0 +1,50 @@
+vp9: refuse to predict from a reference frame of another size
+
+Not from upstream. An inter frame may declare another size than its references, and the decoder then
+scales them while it predicts (the is_scaled branch of dec_build_inter_predictors, with its own
+positions, steps and border rules). A hostile computer can choose sizes, steps and vectors freely there.
+
+Our own encoder never needs that. It has rc_resize_allowed at 0, so it cannot resize by itself, and
+src/server/video_service.rs starts a new encoder for every new size: another resolution, a rotated
+phone or another scale. A new encoder starts with a key frame, which replaces all eight references.
+
+The check comes before resize_context_buffers, so nothing is allocated for the refused frame. The error
+is not VPX_CODEC_UNSUP_FEATURE, which means a picture that is too large (0009): the viewer answers this
+one like any damaged frame and asks for a key frame.
+
+diff --git a/vp9/decoder/vp9_decodeframe.c b/vp9/decoder/vp9_decodeframe.c
+--- a/vp9/decoder/vp9_decodeframe.c
++++ b/vp9/decoder/vp9_decodeframe.c
+@@ -1561,7 +1561,6 @@ static void setup_frame_size_with_refs(VP9_COMMON *cm,
+                                        struct vpx_read_bit_buffer *rb) {
+   int width, height;
+   int found = 0, i;
+-  int has_valid_ref_frame = 0;
+   BufferPool *const pool = cm->buffer_pool;
+   for (i = 0; i < REFS_PER_FRAME; ++i) {
+     if (vpx_rb_read_bit(rb)) {
+@@ -1581,18 +1580,16 @@ static void setup_frame_size_with_refs(VP9_COMMON *cm,
+     vpx_internal_error(&cm->error, VPX_CODEC_CORRUPT_FRAME,
+                        "Invalid frame size");
+ 
+-  // Check to make sure at least one of frames that this frame references
+-  // has valid dimensions.
++  // Prediction from a reference of another size is not supported. An encoder
++  // that changes its size starts with a key frame.
+   for (i = 0; i < REFS_PER_FRAME; ++i) {
+     RefBuffer *const ref_frame = &cm->frame_refs[i];
+     assert(ref_frame->idx >= 0 && ref_frame->idx < FRAME_BUFFERS);
+-    has_valid_ref_frame |=
+-        valid_ref_frame_size(ref_frame->buf->y_crop_width,
+-                             ref_frame->buf->y_crop_height, width, height);
++    if (ref_frame->buf->y_crop_width != width ||
++        ref_frame->buf->y_crop_height != height)
++      vpx_internal_error(&cm->error, VPX_CODEC_UNSUP_BITSTREAM,
++                         "Referenced frame has another size");
+   }
+-  if (!has_valid_ref_frame)
+-    vpx_internal_error(&cm->error, VPX_CODEC_CORRUPT_FRAME,
+-                       "Referenced frame has invalid size");
+   for (i = 0; i < REFS_PER_FRAME; ++i) {
+     RefBuffer *const ref_frame = &cm->frame_refs[i];
+     assert(ref_frame->idx >= 0 && ref_frame->idx < FRAME_BUFFERS);

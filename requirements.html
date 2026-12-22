@@ -123,6 +123,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <li>After a slowdown, loss, jitter or a complete loss of the network, picture and reaction are as fresh as before within <strong>2.5 seconds</strong> after the network is as before. If the connection survived, it goes on; if it is gone, the viewer connects again by itself. Nobody has to reconnect, restart or refresh.</li>
 <li>Hours of use must not add delay. Over a session of many hours, the 95th and the 99th percentile of the age of the picture and of the reaction to input rise by at most 0.25 seconds while the network is healthy.</li>
 <li>Input that works while the picture stays behind is a fault, not a success.</li>
+<li>When nothing at all has come from the host for 3 seconds, the window says so, and that keys and clicks are not sent meanwhile. The host lets go of what a silent viewer holds down. Keys and clicks from before or during the silence must not be carried out later, because they were meant for something else.</li>
 <li>What is old is dropped, never queued: at each stage between the capture and the screen at most the newest picture waits. No periodic restart may hide a growing delay.</li>
 <li>A slow or silent viewer must not slow down the others.</li>
 <li>A viewer that lost its network gets its place back at once, also in privacy mode, in a terminal, and when all places are taken. The host recognises it by a random number that only this viewer knows, and only after its own observation that the old session is silent. So nobody can end the session of another one.</li>
@@ -294,7 +295,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 <li>From then on both sides send what the type allows. In a tunnel, each frame after <code>PeerInfo</code> contains plain bytes of the forwarded TCP connection instead of a message, in both directions. Each forwarded TCP connection has a connection of its own.</li>
 <li>Video frames carry a number (<code>generation</code>). The viewer answers each one with a <code>VideoFrameReceipt</code> as soon as it has arrived, before it is decoded. The host sends no further video frame before that. Both sides must support version 1 of this rule for sessions with video.</li>
 <li>A side that announces <code>clipboard_parts_version</code> accepts large clips as a sequence of <code>ClipboardPart</code>. To others, a clip goes in one message or not at all.</li>
-<li>The host sends a <code>TestDelay</code> every second, and the viewer returns it. A viewer from which nothing has come for five such periods is silent (R-F5). A session from which nothing has come for 30 seconds ends.</li>
+<li>The host sends a <code>TestDelay</code> every second, and the viewer returns it. A viewer from which nothing has come for three such periods is silent (R-F5), until it has returned a <code>TestDelay</code> from after that. A session from which nothing has come for 30 seconds ends.</li>
 <li>Whoever ends a session says why with <code>CloseReason</code>.</li>
 </ol>
 <p>Fields that a side does not know are skipped. A peer of another version of this fork is served as far as both know the same parts, and gets an error in words where that is not possible.</p>
@@ -321,7 +322,7 @@ th,td{border:1px solid var(--line);padding:.4em .6em;text-align:left;vertical-al
 </section>
 <section class="req" id="R-T11">
 <p class="t"><a class="id" href="#R-T11">R-T11</a> The port belongs to the program</p>
-<p>The program takes its port so that no other program can take it as well. If it cannot get it, it says so and tries again.</p>
+<p>The program takes its port so that no other program can take it as well. If it cannot get it, it says so and tries again. A service keeps the port open for as long as it runs and a password is set. Whoever connects while its server process is being replaced is served by the next one.</p>
 </section>
 <section class="req" id="R-T0">
 <p class="t"><a class="id" href="#R-T0">R-T0</a> <a class="id" href="#R-T12" id="R-T12">R-T12</a> A flood does not fill the logs</p>

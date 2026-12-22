@@ -109,8 +109,6 @@ directions.
   carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
-- `check_if_retry` in `src/client.rs` decides by the text of an error, and never retries one that contains "handshake". It
-  should look at the kind of the error.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The viewer looks up a host name without a time limit and without a way to cancel it
   (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
@@ -123,6 +121,10 @@ control only. (tested on Linux; read elsewhere)
 
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
 - A viewer that lost its network gets its place back at once: its silent former session ends when it logs in again.
+- When nothing has come from the host for 3 seconds, the window says since when, and that keys and clicks are not sent. The
+  host lets go of a silent viewer's keys after 3 to 4 seconds and carries out nothing that was typed before or during the
+  silence. (tested on Linux with the parts, not in the finished program)
+- When the sound server hangs, a session has no sound but begins, ends and reconnects as usual. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
@@ -143,6 +145,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and
+  decoder)
 - A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
@@ -266,9 +270,6 @@ sessions take no keys.
 
 - A terminal size of zero or above 65,535 is cut without a check (`src/server/terminal_service.rs`).
 - An older viewer cannot tell a new host how far its window is, so a slow network can still end its terminal connection.
-- **First, viewer on Linux:** when the sound server of the viewer's computer hangs, ending or reconnecting a session hangs with it,
-  because it waits for the thread that plays the sound (`shutdown_workers` in `src/client/io_loop.rs`). The thread writes and connects
-  without a time limit.
 - A tunnel ends as soon as the local program has finished sending, although the other side may still answer. Programs that close one
   direction first lose the answer (`run_forward` in `src/port_forward.rs`).
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
@@ -298,6 +299,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
+  synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
@@ -311,8 +314,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - The service leaves a record of its child in `/run/rustdesk/service-child.record`. If another process gets the same number in
   the same boot, the service refuses to start until a restart or until the file is deleted.
-- **First.** The settings are not found when `/home` or `~/.config` is a link (`libs/hbb_common/src/config.rs`), and the program
-  ends when the folder cannot be synchronized.
+- A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - When a slow computer does not answer `loginctl` within a second, the server process and with it the connection end.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
@@ -325,8 +327,15 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Works by reading and type check only.** Nothing of this has run.
 
-- The service ends only when it is stopped. A server process that ends, hangs or cannot be started is replaced after 1 to 30
-  seconds, and Windows restarts the service itself.
+- The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
+  turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
+  silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
+- The service holds the public port open for as long as it runs and gives every server process the same socket. A
+  connection that comes while one is being replaced waits for the next, and no other program can take the port in
+  between. The socket itself is tested on Linux.
+- While the service does not run, a persistent reservation of Windows keeps the port for administrators, so no program
+  takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
+- If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
@@ -345,15 +354,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
 3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
-   beside the setup, a change of the password.
+   beside the setup, a change of the password, the token of the reserved port.
 5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
    rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
    Magnifier and full-screen programs do to it.
 
 Known limits:
 
+- After a restart of the service itself, Windows can refuse the port until the last connections of the former one have
+  ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
+- If the service was killed and not stopped before somebody goes back to an older version, the reservation of the port
+  stays and keeps that version out. An administrator removes it with
+  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`.
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
-- A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
 - In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
@@ -386,6 +399,8 @@ typing with the keyboard on the screen, clicking, text by copy and paste in both
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
 - *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
   end of a session each finish on their own. If the service ends without being asked to, a notice says so.
+- *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
+  a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
 **Open: in an emulator and on a phone** being controlled, sending files, swiping the app away, changing
@@ -441,7 +456,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
 | A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for | Built from source with later upstream fixes and our limit. See below. |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
@@ -458,10 +473,9 @@ No byte of a peer reaches the picture decoders of Flutter.
   [the codec watch](docs/NATIVE-CODEC-WATCH.md).
 - A frame that is too large makes the viewer ask for a new one forever. It should say that this resolution is not supported and
   go on when the size changes.
-- VP9 accepts reference frames of another size, which needs a code path that our encoder never uses. Refuse them.
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
 - `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
-- Nobody has fed damaged input to protobuf, xterm, VP8, VP9 and the picture decoders on purpose.
+- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git
   dependencies or at our own copies (`arboard`, `enigo`, `libsodium-sys`, `nokhwa-bindings-linux`, `portable_pty`, `protobuf`,

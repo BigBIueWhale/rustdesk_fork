@@ -1508,6 +1508,7 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'android-frame-tests': 'x11-focus'})
 cases = [(mode, {}, special.get(mode, 'standard')) for mode in sorted(modes)]
 cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
+              ('hbb-common-fs', {'RUST_TEST_PROFILE': 'file-metadata'}, 'linux-parent-libtest'),
               ('media-kernel-tests', {'MEDIA_NOKHWA': '1'}, 'media-nokhwa'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'credential-dialog'}, 'flutter-dialog-tests'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'mobile-build-date'}, 'flutter-credential-dialog'),

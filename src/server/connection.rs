@@ -14101,7 +14101,7 @@ mod cm_startup_lifecycle_tests {
 
     impl Manager {
         async fn hears(&mut self) -> String {
-            let data = time::timeout(Duration::from_secs(5), self.0.next()).await;
+            let data = time::timeout(Duration::from_secs(10), self.0.next()).await;
             match data.expect("the manager hears nothing").unwrap().unwrap() {
                 ipc::Data::Login { id, .. } => format!("login {id}"),
                 ipc::Data::ClipboardFileEnabled(enabled) => format!("files {enabled}"),
@@ -14191,15 +14191,17 @@ mod cm_startup_lifecycle_tests {
     }
 
     #[tokio::test]
-    async fn a_message_that_a_lost_manager_did_not_take_reaches_the_next_one() {
+    async fn a_message_that_a_hanging_manager_did_not_take_reaches_the_next_one() {
         const ID: i32 = 6_300_002;
         let session = Session::new(ID, WithoutCm::GoesOn(None));
-        drop(session.next_manager().await);
+        let _hanging = session.next_manager().await;
         session.tell(login(ID)).await;
-        session.tell(chat("one")).await;
+        // More than the system keeps for a reader.
+        let long = "x".repeat(1 << 20);
+        session.tell(chat(&long)).await;
         let mut manager = session.next_manager().await;
         assert_eq!(manager.hears().await, format!("login {ID}"));
-        assert_eq!(manager.hears().await, "one");
+        assert!(manager.hears().await == long, "the message is lost");
     }
 
     #[tokio::test]

@@ -2021,7 +2021,8 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
         .map(|executable| format!("/proc/self/fd/{}", executable.as_raw_fd()))
         .unwrap_or_else(|| "/proc/self/exe".to_owned());
     let mut command = Command::new(executable_path);
-    let (mut bootstrap, bootstrap_child) = ServiceChildBootstrap::create(crate::direct_service::guesses::server_secret())?;
+    let (mut bootstrap, bootstrap_child) =
+        ServiceChildBootstrap::create(crate::direct_service::guesses::server_secret())?;
     let bootstrap_fd = bootstrap_child.as_raw_fd();
     command
         .arg("--server")

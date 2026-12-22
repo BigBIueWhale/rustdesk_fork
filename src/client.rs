@@ -46,8 +46,8 @@ use hbb_common::tokio::sync::OnceCell;
 use hbb_common::{
     allow_err, bail,
     config::{
-        self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT, DIRECT_PORT,
-        READ_TIMEOUT,
+        self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
+        DIRECT_PORT, READ_TIMEOUT,
     },
     fs::JobType,
     get_version_number, log,

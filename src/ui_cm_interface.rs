@@ -7214,13 +7214,15 @@ mod tests {
         let (tx, mut rx) = cm_egress_channel();
         let responder = CmFileResponder { tx: &tx, conn_id: 55, cm_auth_token: "token-55" };
         let (mut write_jobs, mut read_jobs) = (Vec::new(), Vec::new());
-        for (id, name) in [(76, "new"), (77, "new"), (78, "mine")] {
+        // The last one is a viewer of an earlier version. It could not go on with a part.
+        for (id, name, is_present) in [(76, "new", true), (77, "new", true), (78, "mine", true), (79, "new", false)] {
             let block = ipc::FS::WriteBlock { id, file_num: 0, conn_id: 55,
                 data: bytes::Bytes::from_static(b"abc"), compressed: false, generation: 15 };
             for command in [
                 ipc::FS::NewWrite { path: get_string(&temp.path), id, file_num: 0,
                     files: vec![ipc::CmReceiveFile { name: name.to_owned(), size: 6, modified_time: 19 }],
-                    piece: None, overwrite_detection: true, total_size: 6, age: 0, conn_id: 55, generation: 15 },
+                    piece: is_present.then(|| hbb_common::message_proto::FileListPiece::default().into()),
+                    overwrite_detection: true, total_size: 6, age: 0, conn_id: 55, generation: 15 },
                 ipc::FS::CheckDigest { id, file_num: 0, conn_id: 55, file_size: 6, last_modified: 19,
                     is_upload: true, is_resume: true, generation: 15, request_id: id as u64 },
                 block,
@@ -7229,7 +7231,7 @@ mod tests {
             }
             match next_cm_file_test_response(&mut rx).await {
                 ipc::CmFileResponseKind::WriteDigest { result, .. } => match (id, result) {
-                    (76, ipc::CmWriteDigestResult::SendConfirm { skip: false }) => {}
+                    (76 | 79, ipc::CmWriteDigestResult::SendConfirm { skip: false }) => {}
                     // The connection was lost after three bytes.
                     (77, ipc::CmWriteDigestResult::Digest { is_identical: true, transferred_size: 3, .. }) => {}
                     (78, ipc::CmWriteDigestResult::Digest { file_size: 4, transferred_size: 0, .. }) => {}
@@ -7260,7 +7262,8 @@ mod tests {
         let start = |conn_id, id, name: &str| [
             ipc::FS::NewWrite { path: get_string(&temp.path), id, file_num: 0,
                 files: vec![ipc::CmReceiveFile { name: name.to_owned(), size: 6, modified_time: 19 }],
-                piece: None, overwrite_detection: true, total_size: 6, age: 0, conn_id, generation: 15 },
+                piece: Some(hbb_common::message_proto::FileListPiece::default().into()),
+                overwrite_detection: true, total_size: 6, age: 0, conn_id, generation: 15 },
             ipc::FS::CheckDigest { id, file_num: 0, conn_id, file_size: 6, last_modified: 19,
                 is_upload: true, is_resume: true, generation: 15, request_id: id as u64 },
         ];

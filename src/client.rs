@@ -2793,7 +2793,10 @@ impl LoginConfigHandler {
 
 
 pub(crate) enum VideoControl {
+    /// Decode from the next key frame on.
     Reset,
+    /// The same, and nobody waits for that frame.
+    Release,
     RecordScreen(Option<recording::RecordingWriter>),
 }
 
@@ -3014,6 +3017,15 @@ impl VideoMailboxSender {
     }
 
     pub(crate) fn begin_refresh(&self) -> bool {
+        self.begin_anew(VideoControl::Reset)
+    }
+
+    /// Nobody watches this display any more.
+    pub(crate) fn release(&self) -> bool {
+        self.begin_anew(VideoControl::Release)
+    }
+
+    fn begin_anew(&self, control: VideoControl) -> bool {
         let mut state = self.shared.state.lock().unwrap();
         if state.closed {
             return false;
@@ -3026,10 +3038,12 @@ impl VideoMailboxSender {
             state.invalidate_frames()
         };
         if open {
-            state.work.retain(|work| {
-                !matches!(work, VideoWork::Control(VideoControl::Reset))
+            state.work.retain(|work| match work {
+                VideoWork::Control(VideoControl::Reset) => false,
+                VideoWork::Control(VideoControl::Release) => matches!(control, VideoControl::Reset),
+                _ => true,
             });
-            state.work.push_back(VideoWork::Control(VideoControl::Reset));
+            state.work.push_back(VideoWork::Control(control));
         }
         drop(state);
         if open {
@@ -3047,7 +3061,7 @@ impl VideoMailboxSender {
         }
 
         let refresh_required = match &control {
-            VideoControl::Reset => {
+            VideoControl::Reset | VideoControl::Release => {
                 let refresh_required = !state.refresh_requested;
                 if !state.invalidate_frames() {
                     drop(state);
@@ -3420,6 +3434,10 @@ impl OwnedVideoThread {
             .map_or(false, VideoMailboxSender::begin_refresh)
     }
 
+    pub(crate) fn release(&self) -> bool {
+        self.mailbox.as_ref().map_or(false, VideoMailboxSender::release)
+    }
+
     pub(crate) fn admit_control(&self, control: VideoControl) -> VideoControlAdmission {
         match self.mailbox.as_ref() {
             Some(mailbox) => mailbox.admit_control(control),
@@ -3488,7 +3506,8 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
         true
     }
 
-    /// There is a picture again, or the display starts anew.
+    /// There is a picture again, or nobody watches the display. A new try alone does not count: if it fails as well, the
+    /// message would come once more, and the loop would forget how long to wait.
     fn end(&mut self) {
         self.needs.store(0, Ordering::Relaxed);
         if let Some(text) = self.text.take() {
@@ -3692,9 +3711,11 @@ where
                             ));
                         }
                     }
-                    VideoMailboxItem::Control(VideoControl::Reset) => {
+                    VideoMailboxItem::Control(control @ (VideoControl::Reset | VideoControl::Release)) => {
                         decoder_generation = None;
-                        no_picture.end();
+                        if matches!(control, VideoControl::Release) {
+                            no_picture.end();
+                        }
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }

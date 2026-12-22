@@ -4810,7 +4810,7 @@ mod process_cleanup_tests {
                     | hbb_common::libc::O_DIRECTORY
                     | hbb_common::libc::O_NOFOLLOW,
             )
-            .open("/proc/self")
+            .open(format!("/proc/{}", std::process::id()))
             .unwrap();
         assert!(process_shares_selector_namespaces(&process_dir, current));
 

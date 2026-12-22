@@ -5648,7 +5648,7 @@ run_focused_rust_tests() {
             )
             required_tests=(
                 ui_cm_interface::tests::cm_file_log_reports_native_read_outcomes
-                ui_cm_interface::tests::cm_file_log_reports_native_operation_outcomes
+                ui_cm_interface::tests::cm_file_operation_reports_native_outcomes
             )
         elif [ "$RUST_TEST_PROFILE" = idle-timeout ]; then
             container_name=rustdesk-idle-timeout-tests

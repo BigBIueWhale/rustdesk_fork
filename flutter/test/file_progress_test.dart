@@ -224,6 +224,15 @@ void main() {
     }
     expect(h.model.currentJobTable, hasLength(6));
     expect(h.ffi.serverModel.clients.single.unreadChatMessageCount.value, 6);
+    // An operation is listed when it is requested; a later failure marks that row.
+    for (final action in ['create_dir', 'rename', 'remove']) {
+      h.action(action, 7, '/late-$action');
+      h.action(action, 7, '/late-$action', error: 'Permission denied');
+      expect(h.model.currentJobTable.last.state, JobState.error);
+      expect(h.model.currentJobTable.last.display(), contains('Permission denied'));
+    }
+    expect(h.model.currentJobTable, hasLength(9));
+    expect(h.ffi.serverModel.clients.single.unreadChatMessageCount.value, 9);
   });
 
   test('CM failed directory removal preserves earlier child outcomes', () async {

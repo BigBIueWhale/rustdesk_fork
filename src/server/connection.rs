@@ -12659,12 +12659,13 @@ impl Connection {
                 match result {
                     Ok(()) => self.send(fs::new_done(id, file_num)).await,
                     Err(error) => {
-                        self.send(fs::new_error(
-                            id,
-                            Self::valid_cm_file_error(error),
-                            file_num,
-                        ))
-                        .await
+                        let error = Self::valid_cm_file_error(error);
+                        // The window got its entry with the request.
+                        let log = self
+                            .file_remove_log_control
+                            .on_failure(id, operation, &error);
+                        self.send_to_cm(log).await;
+                        self.send(fs::new_error(id, error, file_num)).await
                     }
                 }
             }
@@ -14713,6 +14714,29 @@ impl FileRemoveLogControl {
             })
             .unwrap_or_default(),
         )))
+    }
+
+    /// Corrects the entry of an operation that failed.
+    fn on_failure(&mut self, id: i32, operation: ipc::CmFileOperation, error: &str) -> ipc::Data {
+        let (action, path, new_name, dir) = match operation {
+            ipc::CmFileOperation::RemoveDirectory { path, .. } => {
+                self.removed_dirs.retain(|d| d.id != id || d.path != path);
+                ("remove", path, None, true)
+            }
+            ipc::CmFileOperation::RemoveFile { path } => {
+                self.removed_files.retain(|f| f.id != id || f.path != path);
+                ("remove", path, None, false)
+            }
+            ipc::CmFileOperation::CreateDirectory { path } => ("create_dir", path, None, true),
+            ipc::CmFileOperation::Rename { path, new_name } => {
+                ("rename", path, Some(new_name), false)
+            }
+        };
+        let log = serde_json::json!({
+            "id": id, "connId": self.conn_id, "path": path, "dir": dir,
+            "newName": new_name, "error": error,
+        });
+        ipc::Data::FileTransferLog((action.to_owned(), log.to_string()))
     }
 
     fn on_timer(&mut self) -> Vec<ipc::Data> {

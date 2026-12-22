@@ -14,7 +14,13 @@
 //! * A part is only continued if it has one name and the owner that new files have here, and the
 //!   sender compares a hash of its content.
 //!
-//! The part has the permissions of any new file of this user, because the finished file has them.
+//! The part has the permissions of any new file of this user, because the finished file has them. A file
+//! that replaces one of this user gets the permissions of that one.
+//!
+//! A complete file gets its name only when its content is on the drive. So after a power failure, a file
+//! that has its name has its content. To write the content of each file to the drive separately takes
+//! longer than to transfer a small file. So some files wait for each other, see `Group`. A power failure
+//! loses the names of the last group. The sender starts so much earlier when it sends again.
 
 use super::{FileDigest, Folder};
 use crate::{log, sha2::{Digest, Sha256}};
@@ -23,12 +29,15 @@ use std::{
     fs::File,
     io::{self, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 const PART_SUFFIX: &str = ".rustdesk.part";
 /// Parts that nobody has continued for this long are removed.
-const PART_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+const PART_LIFETIME: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// How long the search for them may take. A directory can have millions of names, on a slow network, and
+/// another account can fill one that all may write to.
+const CLEANING_TIME: Duration = Duration::from_secs(1);
 
 /// Where a file goes: `name` as the sender calls it, below `base`, which the user has selected. For a
 /// single file `name` is empty and `base` is the whole path.
@@ -36,9 +45,21 @@ const PART_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 pub(super) struct Target {
     pub(super) base: PathBuf,
     pub(super) name: String,
+    /// The drive that had `base` when the job began. If it is gone, a directory of another drive with this
+    /// path is not where the user wants his files.
+    pub(super) drive: Option<u64>,
+    /// The connection of the job, see `Lease`.
+    pub(super) connection: i32,
+    /// When a job began that goes on without its user. What has changed here since then is not replaced.
+    pub(super) since: Option<SystemTime>,
 }
 
 impl Target {
+    /// Whether the user cannot have meant this file when he agreed to replace what is here.
+    pub(super) fn protects(&self, existing: &Existing) -> bool {
+        self.since.map_or(false, |since| existing.is_newer_than(since))
+    }
+
     /// Links are only followed above and in `base`.
     fn open(&self, create: bool) -> io::Result<(Folder, OsString)> {
         let missing = || io::Error::new(io::ErrorKind::InvalidInput, "the destination has no file name");
@@ -49,7 +70,7 @@ impl Target {
         } else {
             (self.base.as_path(), name.parent().unwrap_or(none), name.file_name())
         };
-        Ok((Folder::open(selected, below, create)?, file.ok_or_else(missing)?.to_owned()))
+        Ok((Folder::open(selected, below, create, self.drive)?, file.ok_or_else(missing)?.to_owned()))
     }
 }
 
@@ -57,6 +78,34 @@ impl Target {
 pub(super) struct Existing {
     pub(super) size: u64,
     pub(super) modified: u64,
+    /// When it was changed or came here.
+    pub(super) touched: Option<SystemTime>,
+    /// The permissions, if it is a file of this user on Unix.
+    pub(super) mode: Option<u32>,
+}
+
+impl Existing {
+    /// Whether it is what the sender describes. FAT stores times since 1980 in steps of two seconds.
+    pub(super) fn is_like(&self, file: &FileDigest) -> bool {
+        const FAT_BEGINS: u64 = 315_532_800;
+        self.size == file.size && (self.modified == file.modified
+            || self.modified >= FAT_BEGINS && self.modified % 2 == 0 && self.modified + 1 == file.modified)
+    }
+
+    fn is_newer_than(&self, time: SystemTime) -> bool { self.touched.map_or(true, |touched| touched > time) }
+}
+
+/// The name for a file that finds its own one taken.
+fn other_name(name: &OsStr, number: usize) -> OsString {
+    let name = name.to_string_lossy();
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (&*name, ""),
+    };
+    let ending = format!(" ({number}){extension}");
+    let mut stem = stem.to_owned();
+    while stem.len() + ending.len() > 240 && !stem.is_empty() { stem.pop(); }
+    format!("{stem}{ending}").into()
 }
 
 fn part_name(name: &OsStr, key: &str) -> OsString {
@@ -105,10 +154,81 @@ fn open_saved(folder: &Folder, part: &OsStr) -> Option<File> {
     }
 }
 
+/// A part that a job of this process writes. The connection of that job can be lost without a notice, and the
+/// sender connects again. Then the new job asks for the part, and the old one lets go at its next tick, see
+/// `TransferJob::tick`. A job that writes meanwhile is alive and keeps it.
+#[derive(Debug)]
+struct Lease {
+    folder: (u64, u64),
+    part: OsString,
+    /// Jobs of the same connection live and die together, so they never ask each other.
+    connection: i32,
+    state: std::sync::Mutex<LeaseState>,
+}
+
+#[derive(Debug)]
+struct LeaseState {
+    used: Instant,
+    claim: Claim,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Claim {
+    None,
+    /// Another job waits for the part.
+    Asked,
+    /// The job that had the part does not touch it any more.
+    Given,
+}
+
+static LEASES: std::sync::Mutex<Vec<std::sync::Weak<Lease>>> = std::sync::Mutex::new(Vec::new());
+
+/// A job that has written nothing for this long can be a dead one.
+const IDLE: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(2) };
+/// How long a new job waits for the part of another one. Then it starts from the beginning.
+pub(super) const PATIENCE: Duration = Duration::from_millis(IDLE.as_millis() as u64 * 3);
+
+impl Lease {
+    fn new(folder: &Folder, part: &OsStr, connection: i32) -> std::sync::Arc<Self> {
+        let lease = std::sync::Arc::new(Self {
+            folder: folder.identity().unwrap_or_default(),
+            part: part.to_owned(),
+            connection,
+            state: std::sync::Mutex::new(LeaseState { used: Instant::now(), claim: Claim::None }),
+        });
+        let mut leases = LEASES.lock().unwrap();
+        leases.retain(|lease| lease.strong_count() > 0);
+        leases.push(std::sync::Arc::downgrade(&lease));
+        lease
+    }
+
+    fn find(folder: &Folder, part: &OsStr) -> Option<std::sync::Arc<Self>> {
+        let folder = folder.identity().ok()?;
+        LEASES.lock().unwrap().iter().filter_map(std::sync::Weak::upgrade)
+            .find(|lease| lease.folder == folder && lease.part == part)
+    }
+
+    /// Whether the part can become free for a job of `connection`. If that job does not wait any longer, the
+    /// one that has the part keeps it.
+    fn ask(&self, connection: i32, may_wait: bool) -> bool {
+        if self.connection == connection { return false; }
+        let mut state = self.state.lock().unwrap();
+        match state.claim {
+            Claim::Given => return true,
+            _ if !may_wait => state.claim = Claim::None,
+            _ if state.used.elapsed() >= IDLE => state.claim = Claim::Asked,
+            _ => {}
+        }
+        may_wait
+    }
+}
+
 /// Removes old parts, and those of another version of `name`.
 fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
     let of_this_file = format!("{}.", name.to_string_lossy());
-    for part in folder.names()? {
+    let started = Instant::now();
+    folder.each_name(&mut |part| {
+        if started.elapsed() > CLEANING_TIME { return false; }
         #[cfg(target_os = "linux")]
         if is_old_container_name(&part) {
             match folder.remove_old_container(&part) {
@@ -117,27 +237,31 @@ fn remove_leftovers(folder: &Folder, name: &OsStr) -> io::Result<()> {
                 Err(error) => log::warn!("cannot remove {part:?}: {error}"),
             }
         }
-        if !is_part_name(&part) { continue; }
-        let Some(file) = open_saved(folder, &part) else { continue };
-        let age = file.metadata()?.modified().ok()
+        if !is_part_name(&part) { return true; }
+        let Some(file) = open_saved(folder, &part) else { return true };
+        let age = file.metadata().and_then(|found| found.modified()).ok()
             .and_then(|time| SystemTime::now().duration_since(time).ok()).unwrap_or_default();
         let shown = part.to_string_lossy();
         if age > PART_LIFETIME || shown.len() == of_this_file.len() + 16 + PART_SUFFIX.len()
             && shown.starts_with(&of_this_file) {
-            folder.remove(&part, &file)?;
+            if let Err(error) = folder.remove(&part, &file) { log::warn!("cannot remove {part:?}: {error}"); }
         }
-    }
-    Ok(())
+        true
+    })
 }
 
-/// How many bytes of this file are here already, and what it would replace.
-pub(super) fn inspect(target: &Target, digest: &FileDigest) -> io::Result<(u64, Option<Existing>)> {
+/// How many bytes of this file are here already, and what it would replace. With `may_wait`, it fails with
+/// `WouldBlock` while a job of another connection has the part: ask again soon.
+pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> io::Result<(u64, Option<Existing>)> {
     let (folder, name) = match target.open(false) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, None)),
         opened => opened?,
     };
-    let saved = match open_saved(&folder, &part_name(&name, &part_key(&name, digest))) {
+    let part = part_name(&name, &part_key(&name, digest));
+    let saved = match open_saved(&folder, &part) {
         Some(part) => part.metadata()?.len(),
+        None if Lease::find(&folder, &part).map_or(false, |lease| lease.ask(target.connection, may_wait)) =>
+            return Err(io::ErrorKind::WouldBlock.into()),
         None => 0,
     };
     // The protocol cannot express a later position.
@@ -154,6 +278,11 @@ pub(super) struct Incoming {
     file: File,
     // A later attempt can continue the part.
     resumable: bool,
+    // There was a file with this name, and the user has agreed to lose it.
+    replaces: bool,
+    // This is the first file for this folder. When it is here, old parts are removed.
+    cleans: bool,
+    lease: std::sync::Arc<Lease>,
     finished: bool,
 }
 
@@ -161,12 +290,9 @@ impl Incoming {
     /// Starts from the beginning. `digest` is empty if the sender did not state it.
     pub(super) fn create(target: &Target, digest: &FileDigest, first_in_folder: bool) -> io::Result<Self> {
         let (folder, name) = target.open(true)?;
-        folder.existing(&name)?;
-        if first_in_folder {
-            if let Err(error) = remove_leftovers(&folder, &name) {
-                log::warn!("cannot remove earlier parts of received files: {error}");
-            }
-        }
+        let existing = folder.existing(&name)?;
+        // So that the file is not sent in vain.
+        if existing.is_some() { folder.can_replace(&name)?; }
         let known = part_name(&name, &part_key(&name, digest));
         if let Some(saved) = open_saved(&folder, &known) { folder.remove(&known, &saved)?; }
         // The first name can be taken, by another transfer of the same file or by another account.
@@ -174,8 +300,15 @@ impl Incoming {
         for part in [known, random_part_name(&name), random_part_name(OsStr::new(""))] {
             match folder.create_file(&part) {
                 Ok(file) => {
-                    let incoming = Self { folder, name, part, file, resumable: digest.size > 0, finished: false };
+                    let lease = Lease::new(&folder, &part, target.connection);
+                    let replaces = existing.as_ref().map_or(false, |existing| !target.protects(existing));
+                    let incoming = Self { folder, name, part, file, resumable: digest.size > 0,
+                        replaces, cleans: first_in_folder, lease, finished: false };
                     super::try_lock(&incoming.file);
+                    // Whoever may not read the old file may not read the new one while it arrives.
+                    if let Some(mode) = existing.and_then(|existing| existing.mode) {
+                        super::folder::set_mode(&incoming.file, mode | 0o600);
+                    }
                     if let Err(error) = incoming.check_size(digest.size) {
                         incoming.discard()?;
                         return Err(error);
@@ -203,8 +336,21 @@ impl Incoming {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
                 "cannot continue after {offset} bytes: {available} of {} have arrived", digest.size)));
         }
-        Ok(Self { folder, name, part, file, resumable: true, finished: false })
+        // The user has agreed to replace the file that was there when the part began. A newer one stays.
+        let began = file.metadata()?.created().ok().or(target.since);
+        let replaces = Self::may_replace(folder.existing(&name)?.as_ref(), began);
+        let lease = Lease::new(&folder, &part, target.connection);
+        Ok(Self { folder, name, part, file, resumable: true, replaces, cleans: true, lease, finished: false })
     }
+
+    /// Whether there is a file that was there already when the part began. Not every filesystem knows when that
+    /// was. If the job does not know it either, its user has been asked just now.
+    fn may_replace(existing: Option<&Existing>, began: Option<SystemTime>) -> bool {
+        existing.map_or(false, |existing| began.map_or(true, |began| !existing.is_newer_than(began)))
+    }
+
+    /// The drive with the folder that the user has selected.
+    pub(super) fn drive(&self) -> u64 { self.folder.drive() }
 
     /// The part at `offset`. It shares its position with every other one.
     pub(super) fn stream(&self, offset: u64) -> io::Result<File> {
@@ -223,7 +369,24 @@ impl Incoming {
             "the file is too large for this drive: {size} bytes")))
     }
 
-    pub(super) fn finish(&mut self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<()> {
+    /// The job of this file is alive.
+    pub(super) fn touch(&self) {
+        let mut state = self.lease.state.lock().unwrap();
+        state.used = Instant::now();
+        if state.claim == Claim::Asked { state.claim = Claim::None; }
+    }
+
+    /// Whether another job waits for this file. Then it gets the part, and this job must drop it.
+    pub(super) fn gives_way(&self) -> bool {
+        let mut state = self.lease.state.lock().unwrap();
+        if state.claim == Claim::Asked { state.claim = Claim::Given; }
+        state.claim == Claim::Given
+    }
+
+    fn is_given_away(&self) -> bool { self.lease.state.lock().unwrap().claim == Claim::Given }
+
+    /// The whole file has arrived. It is not saved yet.
+    pub(super) fn complete(&self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<()> {
         let arrived = self.file.metadata()?.len();
         if arrived != size {
             return Err(io::Error::new(io::ErrorKind::InvalidInput,
@@ -233,23 +396,166 @@ impl Incoming {
             // FAT allows it only to the owner of the mount, and others do not have it.
             log::warn!("cannot set the time of a received file: {error}");
         }
-        super::sync_file(&self.file)?;
-        self.folder.rename(&self.part, &self.file, &self.name)?;
-        if !self.folder.holds(&self.name, &self.file)? {
+        Ok(())
+    }
+
+    /// Gives the file its name, when its content is on the drive. Returns the other name that it got because
+    /// a file with its own name has appeared while it arrived. Without `keeps_both`, it gets none then.
+    fn publish(&mut self, keeps_both: bool) -> io::Result<Option<OsString>> {
+        let mut name = self.name.clone();
+        if self.replaces {
+            if let Some(mode) = self.folder.existing(&name)?.and_then(|existing| existing.mode) {
+                super::folder::set_mode(&self.file, mode);
+            }
+            self.folder.rename(&self.part, &self.file, &name)?;
+        } else {
+            let mut number = 0;
+            while let Err(error) = self.folder.rename_new(&self.part, &self.file, &name) {
+                if error.kind() != io::ErrorKind::AlreadyExists || number == 1000 { return Err(error); }
+                if number == 0 && (!keeps_both || self.is_here(&name)) {
+                    // A later attempt has brought the same file, or will do it.
+                    self.finished = true;
+                    self.folder.remove(&self.part, &self.file)?;
+                    return Ok(None);
+                }
+                number += 1;
+                name = other_name(&self.name, number);
+            }
+        }
+        if !self.folder.holds(&name, &self.file)? {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied,
                 "another process exchanged the received file while it was being saved; it was not \
                  saved, and the previous file may be gone"));
         }
         self.finished = true;
-        self.folder.sync().map_err(|error| io::Error::new(error.kind(), format!(
-            "the file was saved, but may be lost in a power failure: {error}")))
+        Ok(Some(name).filter(|name| *name != self.name))
+    }
+
+    /// Whether the file that has this name is the one that has arrived.
+    fn is_here(&self, name: &OsStr) -> bool {
+        let Ok(arrived) = self.file.metadata() else { return false };
+        let arrived = FileDigest { size: arrived.len(), modified: super::seconds_since_epoch(&arrived) };
+        matches!(self.folder.existing(name), Ok(Some(existing)) if existing.is_like(&arrived))
+    }
+
+    #[cfg(test)]
+    fn finish(&mut self, size: u64, modified: Option<filetime::FileTime>) -> io::Result<Option<OsString>> {
+        self.complete(size, modified)?;
+        super::sync_file(&self.file)?;
+        let other = self.publish(true)?;
+        // A directory that cannot be read cannot be searched.
+        if self.cleans { remove_leftovers(&self.folder, &self.name).ok(); }
+        Ok(other)
     }
 
     /// Removes what has arrived.
     pub(super) fn discard(mut self) -> io::Result<()> {
-        if self.finished { return Ok(()); }
+        if self.finished || self.is_given_away() { return Ok(()); }
         self.finished = true;
         self.folder.remove(&self.part, &self.file)
+    }
+}
+
+/// Complete files whose content is written to the drive together, before they get their names.
+#[derive(Debug, Default)]
+pub(super) struct Group {
+    files: Vec<(i32, String, Incoming)>,
+    bytes: u64,
+    since: Option<Instant>,
+}
+
+/// A file of a group: its number and its name in the list, and the other name that it got or why it could
+/// not be saved.
+pub(super) type Saved = (i32, String, io::Result<Option<OsString>>);
+
+impl Group {
+    /// Each one has two open descriptors.
+    pub(super) const FILES: usize = 32;
+    const BYTES: u64 = 64 << 20;
+    const TIME: Duration = Duration::from_secs(1);
+
+    pub(super) fn add(&mut self, file_num: i32, listed: String, incoming: Incoming, size: u64) {
+        self.files.push((file_num, listed, incoming));
+        self.bytes = self.bytes.saturating_add(size);
+        self.since.get_or_insert_with(Instant::now);
+    }
+
+    pub(super) fn is_empty(&self) -> bool { self.files.is_empty() }
+
+    pub(super) fn is_due(&self) -> bool {
+        self.files.len() >= Self::FILES || self.bytes >= Self::BYTES
+            || self.since.map_or(false, |since| since.elapsed() >= Self::TIME)
+    }
+
+    /// `keeps_both`: see `Incoming::publish`.
+    pub(super) fn save(self, keeps_both: bool) -> Vec<Saved> {
+        let mut group = self;
+        let files = std::mem::take(&mut group.files);
+        // All at once, because the drive or the journal of the filesystem then does it in few steps.
+        #[cfg(target_os = "linux")]
+        for (_, _, incoming) in &files {
+            use std::os::unix::io::AsRawFd;
+            unsafe { crate::libc::sync_file_range(incoming.file.as_raw_fd(), 0, 0, crate::libc::SYNC_FILE_RANGE_WRITE); }
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let synced: Vec<_> = files.iter().map(|_| std::sync::Mutex::new(Ok(()))).collect();
+        std::thread::scope(|scope| {
+            let sync = || loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((_, _, incoming)) = files.get(index) else { break };
+                *synced[index].lock().unwrap() = super::sync_file(&incoming.file);
+            };
+            for _ in 1..files.len().min(8) {
+                // Without a thread, this one does it.
+                if std::thread::Builder::new().spawn_scoped(scope, sync).is_err() { break; }
+            }
+            sync();
+        });
+        let mut saved = Vec::new();
+        let mut folders = std::collections::HashSet::new();
+        for ((file_num, listed, mut incoming), synced) in files.into_iter().zip(synced) {
+            let result = synced.into_inner().unwrap().and_then(|()| incoming.publish(keeps_both));
+            if result.is_ok() && folders.insert(incoming.folder.identity().unwrap_or_default()) {
+                // The names are not worth an error: the files are there.
+                if let Err(error) = incoming.folder.sync() { log::warn!("cannot synchronize a directory: {error}"); }
+            }
+            if result.is_ok() && incoming.cleans {
+                if let Err(error) = remove_leftovers(&incoming.folder, &incoming.name) {
+                    log::warn!("cannot look for earlier parts of received files: {error}");
+                }
+            }
+            let result = match result {
+                Err(error) => {
+                    if let Err(error) = incoming.discard() { log::warn!("cannot remove the part of {listed}: {error}"); }
+                    Err(error)
+                }
+                saved => saved,
+            };
+            saved.push((file_num, listed, result));
+        }
+        saved
+    }
+}
+
+#[cfg(test)]
+impl Incoming {
+    /// What is left if the program is killed.
+    pub(super) fn crash(mut self) { self.finished = true; }
+}
+
+#[cfg(test)]
+impl Group {
+    pub(super) fn crash(mut self) { for (_, _, incoming) in std::mem::take(&mut self.files) { incoming.crash(); } }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        // The connection was lost or the job was cancelled. These files had arrived. A later attempt brings
+        // them again if their names are taken.
+        if self.files.is_empty() { return; }
+        for (_, name, result) in std::mem::take(self).save(false) {
+            if let Err(error) = result { log::warn!("cannot save {name}: {error}"); }
+        }
     }
 }
 
@@ -257,7 +563,7 @@ impl Drop for Incoming {
     fn drop(&mut self) {
         // The connection was lost. Another attempt continues what has arrived.
         let arrived = || self.file.metadata().map_or(false, |part| part.len() > 0);
-        if self.finished || self.resumable && arrived() { return; }
+        if self.finished || self.is_given_away() || self.resumable && arrived() { return; }
         if let Err(error) = self.folder.remove(&self.part, &self.file) {
             log::warn!("cannot remove the part of a received file: {error}");
         }
@@ -291,10 +597,12 @@ mod tests {
 
         /// A single file in this directory.
         fn file(&self, name: &str) -> Target {
-            Target { base: self.0.join(name), name: String::new() }
+            Target { base: self.0.join(name), name: String::new(), drive: None, connection: 1, since: None }
         }
 
-        fn below(&self, name: &str) -> Target { Target { base: self.0.clone(), name: name.to_owned() } }
+        fn below(&self, name: &str) -> Target {
+            Target { base: self.0.clone(), name: name.to_owned(), drive: None, connection: 1, since: None }
+        }
 
         fn part(&self, name: &str) -> PathBuf {
             let name = OsStr::new(name);
@@ -310,7 +618,7 @@ mod tests {
 
     fn time() -> Option<filetime::FileTime> { super::super::file_time(DIGEST.modified) }
 
-    fn receive(target: &Target, content: &[u8]) -> io::Result<()> {
+    fn receive(target: &Target, content: &[u8]) -> io::Result<Option<OsString>> {
         let mut incoming = Incoming::create(target, &DIGEST, true)?;
         incoming.stream(0)?.write_all(content)?;
         incoming.finish(content.len() as u64, time())
@@ -352,7 +660,7 @@ mod tests {
         assert!(std::fs::symlink_metadata(dir.0.join("file")).unwrap().is_file());
         assert_eq!(std::fs::read(dir.0.join("other")).unwrap(), b"untouched");
         std::fs::create_dir(dir.0.join("folder")).unwrap();
-        assert!(inspect(&dir.file("folder"), &DIGEST).is_err() && receive(&dir.file("folder"), b"abcdef").is_err());
+        assert!(inspect(&dir.file("folder"), &DIGEST, false).is_err() && receive(&dir.file("folder"), b"abcdef").is_err());
         assert_eq!(dir.names(), ["file", "folder", "other"]);
     }
 
@@ -363,7 +671,7 @@ mod tests {
         symlink("real", dir.0.join("relative")).unwrap();
         symlink(dir.0.join("relative/sub"), dir.0.join("absolute")).unwrap();
         for (base, name) in [("relative", "one"), ("absolute", "two"), ("real/../absolute", "three")] {
-            receive(&Target { base: dir.0.join(base), name: name.to_owned() }, b"abcdef").unwrap();
+            receive(&Target { base: dir.0.join(base), ..dir.below(name) }, b"abcdef").unwrap();
         }
         receive(&dir.file("absolute/four"), b"abcdef").unwrap();
         assert!(dir.0.join("real/one").is_file());
@@ -380,17 +688,17 @@ mod tests {
     fn an_interrupted_file_continues_only_as_the_same_file() {
         let dir = Dir::new();
         let target = dir.file("file");
-        assert!(matches!(inspect(&target, &DIGEST).unwrap(), (0, None)));
+        assert!(matches!(inspect(&target, &DIGEST, false).unwrap(), (0, None)));
         interrupt(&target);
-        assert_eq!(inspect(&target, &DIGEST).unwrap().0, 3);
+        assert_eq!(inspect(&target, &DIGEST, false).unwrap().0, 3);
         for other in [FileDigest { size: 7, ..DIGEST }, FileDigest { modified: 1, ..DIGEST }] {
-            assert_eq!(inspect(&target, &other).unwrap().0, 0);
+            assert_eq!(inspect(&target, &other, false).unwrap().0, 0);
             assert!(Incoming::resume(&target, &other, 3).is_err());
         }
         assert!(Incoming::resume(&target, &DIGEST, 4).is_err());
         let mut incoming = Incoming::resume(&target, &DIGEST, 3).unwrap();
         // Nobody else can continue it meanwhile.
-        assert_eq!(inspect(&target, &DIGEST).unwrap().0, 0);
+        assert_eq!(inspect(&target, &DIGEST, false).unwrap().0, 0);
         incoming.stream(3).unwrap().write_all(b"def").unwrap();
         incoming.finish(6, time()).unwrap();
         assert_eq!((dir.names(), std::fs::read(dir.0.join("file")).unwrap()), (vec!["file".to_owned()], b"abcdef".to_vec()));
@@ -413,7 +721,7 @@ mod tests {
             incoming.stream(0).unwrap().set_len(5 << 30).unwrap();
             incoming
         });
-        assert_eq!(inspect(&dir.file("file"), &digest).unwrap().0, u64::from(u32::MAX));
+        assert_eq!(inspect(&dir.file("file"), &digest, false).unwrap().0, u64::from(u32::MAX));
         assert!(Incoming::resume(&dir.file("file"), &digest, u32::MAX.into()).is_ok());
     }
 
@@ -436,7 +744,7 @@ mod tests {
             }
             let identity = || std::fs::symlink_metadata(&part).map(|m| (m.ino(), m.mode(), m.nlink())).unwrap();
             let before = identity();
-            assert_eq!(inspect(&dir.file("file"), &DIGEST).unwrap().0, 0, "{kind}");
+            assert_eq!(inspect(&dir.file("file"), &DIGEST, false).unwrap().0, 0, "{kind}");
             assert!(Incoming::resume(&dir.file("file"), &DIGEST, 3).is_err(), "{kind}");
             receive(&dir.file("file"), b"abcdef").unwrap();
             assert_eq!(identity(), before, "{kind}");
@@ -444,8 +752,10 @@ mod tests {
             assert_eq!((dir.names().len(), std::fs::read(dir.0.join("file")).unwrap()), (3, b"abcdef".to_vec()), "{kind}");
             if let Some(mut first) = first {
                 first.stream(0).unwrap().write_all(b"ABCDEF").unwrap();
-                first.finish(6, time()).unwrap();
-                assert_eq!(std::fs::read(dir.0.join("file")).unwrap(), b"ABCDEF");
+                // The second transfer has got the name, with another file.
+                assert_eq!(first.finish(6, super::super::file_time(5)).unwrap(), Some("file (1)".into()));
+                assert_eq!(std::fs::read(dir.0.join("file")).unwrap(), b"abcdef");
+                assert_eq!(std::fs::read(dir.0.join("file (1)")).unwrap(), b"ABCDEF");
             }
         }
     }
@@ -491,6 +801,182 @@ mod tests {
         assert_eq!(dir.names().len(), 6);
     }
 
+    #[test]
+    fn a_search_for_old_parts_ends_soon() {
+        let dir = Dir::new();
+        // Another account can put any number of these into a directory such as /tmp.
+        for index in 0..3000 { std::fs::write(dir.0.join(format!("x{index}.0123456789abcdef.rustdesk.part")), b"").unwrap(); }
+        let started = Instant::now();
+        receive(&dir.file("file"), b"abcdef").unwrap();
+        assert!(started.elapsed() < CLEANING_TIME * 3);
+        assert_eq!(dir.names().len(), 3001);
+    }
+
+    #[test]
+    fn files_get_their_names_together_and_with_their_content() {
+        let dir = Dir::new();
+        let arrive = |name: &str| {
+            let incoming = Incoming::create(&dir.below(name), &DIGEST, false).unwrap();
+            incoming.stream(0).unwrap().write_all(b"abcdef").unwrap();
+            incoming.complete(6, time()).unwrap();
+            incoming
+        };
+        let mut group = Group::default();
+        assert!(group.is_empty() && !group.is_due());
+        for index in 0..Group::FILES {
+            assert!(!group.is_due());
+            let name = format!("{}/{index}", index % 3);
+            group.add(index as i32, name.clone(), arrive(&name), 6);
+            assert!(!dir.0.join(name).exists());
+        }
+        assert!(group.is_due());
+        // One of the names has been taken by a file and one by a directory, and one part is gone.
+        std::fs::write(dir.0.join("0/3"), b"mine").unwrap();
+        std::fs::create_dir(dir.0.join("1/4")).unwrap();
+        let gone = std::fs::read_dir(dir.0.join("2")).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("5.")).unwrap();
+        std::fs::remove_file(gone).unwrap();
+        for (file_num, name, result) in group.save(true) {
+            let index: usize = name.split('/').nth(1).unwrap().parse().unwrap();
+            assert_eq!(file_num as usize, index);
+            match index {
+                3 | 4 => assert_eq!(result.unwrap(), Some(format!("{index} (1)").into())),
+                5 => assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound),
+                _ => assert_eq!((result.unwrap(), std::fs::read(dir.0.join(name)).unwrap()), (None, b"abcdef".to_vec())),
+            }
+        }
+        assert_eq!(std::fs::read(dir.0.join("0/3")).unwrap(), b"mine");
+        // What had arrived when the connection was lost is saved, too.
+        let mut group = Group::default();
+        group.add(0, "last".to_owned(), arrive("last"), Group::BYTES);
+        assert!(group.is_due());
+        drop(group);
+        assert_eq!(std::fs::read(dir.0.join("last")).unwrap(), b"abcdef");
+    }
+
+    #[test]
+    fn a_replaced_file_keeps_its_permissions() {
+        let dir = Dir::new();
+        for mode in [0o600, 0o755, 0o400, 0o4755] {
+            std::fs::write(dir.0.join("file"), b"old").unwrap();
+            std::fs::set_permissions(dir.0.join("file"), PermissionsExt::from_mode(mode)).unwrap();
+            let mut incoming = Incoming::create(&dir.file("file"), &DIGEST, true).unwrap();
+            incoming.stream(0).unwrap().write_all(b"abc").unwrap();
+            // Nobody else can read what may be secret, not even while it arrives.
+            let part = std::fs::metadata(dir.part("file")).unwrap().mode();
+            assert_eq!(part & 0o7777, mode & 0o777 | 0o600);
+            drop(incoming);
+            incoming = Incoming::resume(&dir.file("file"), &DIGEST, 3).unwrap();
+            incoming.stream(3).unwrap().write_all(b"def").unwrap();
+            assert_eq!(incoming.finish(6, time()).unwrap(), None);
+            // The content is another one, so no program becomes one with special rights.
+            assert_eq!(std::fs::metadata(dir.0.join("file")).unwrap().mode() & 0o7777, mode & 0o777);
+            std::fs::remove_file(dir.0.join("file")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_job_ends_when_its_drive_is_gone() {
+        let dir = Dir::new();
+        let mut target = dir.below("sub/file");
+        let incoming = Incoming::create(&target, &DIGEST, true).unwrap();
+        target.drive = Some(incoming.drive());
+        drop(incoming);
+        receive(&target, b"abcdef").unwrap();
+        let is_gone = |result: io::Result<Incoming>| result.unwrap_err().get_ref()
+            .map_or(false, |cause| cause.is::<super::super::folder::Gone>());
+        // The stick was pulled out: another drive has the path, or nothing has it and it is not made again.
+        assert!(is_gone(Incoming::create(&Target { drive: target.drive.map(|drive| drive + 1), ..target.clone() }, &DIGEST, true)));
+        std::fs::remove_dir_all(&dir.0).unwrap();
+        assert!(is_gone(Incoming::create(&target, &DIGEST, true)));
+        assert!(!dir.0.exists());
+    }
+
+    #[test]
+    fn fat_rounds_the_time_of_a_file_down() {
+        for (modified, stated, is_like) in [(1_700_000_000, 1_700_000_000, true), (1_700_000_000, 1_700_000_001, true),
+            (1_700_000_001, 1_700_000_002, false), (1_700_000_002, 1_700_000_001, false), (0, 1, false)] {
+            let existing = Existing { size: 6, modified, touched: None, mode: None };
+            assert_eq!(existing.is_like(&FileDigest { size: 6, modified: stated }), is_like, "{modified} {stated}");
+            assert!(!existing.is_like(&FileDigest { size: 7, modified: stated }));
+        }
+    }
+
+    #[test]
+    fn a_file_that_came_during_an_interruption_stays() {
+        let dir = Dir::new();
+        for comes in [false, true] {
+            std::fs::write(dir.0.join("file"), b"old").unwrap();
+            let target = Target { since: Some(SystemTime::now()), ..dir.file("file") };
+            // The user agrees to lose the old file, and the connection is lost.
+            interrupt(&target);
+            std::thread::sleep(Duration::from_millis(20));
+            if comes {
+                // Its time is that of an old file, but it is here only now.
+                std::fs::write(dir.0.join("other"), b"mine").unwrap();
+                filetime::set_file_mtime(dir.0.join("other"), filetime::FileTime::from_unix_time(1_600_000_000, 0)).unwrap();
+                std::fs::rename(dir.0.join("other"), dir.0.join("file")).unwrap();
+            }
+            // The first attempt has written for some time after that.
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::OpenOptions::new().write(true).open(dir.part("file")).unwrap().write_all(b"abc").unwrap();
+            let incoming = Incoming::resume(&target, &DIGEST, 3).unwrap();
+            // Not every filesystem knows when the part began. Then the job does.
+            let existing = incoming.folder.existing(OsStr::new("file")).unwrap();
+            assert_eq!(Incoming::may_replace(existing.as_ref(), target.since), !comes);
+            assert_eq!(target.protects(&existing.unwrap()), comes);
+            incoming.stream(3).unwrap().write_all(b"def").unwrap();
+            let mut incoming = incoming;
+            assert_eq!(incoming.finish(6, time()).unwrap(), comes.then(|| "file (1)".into()));
+            if comes {
+                // What arrived earlier cannot be continued, and the file starts over.
+                assert_eq!(receive(&target, b"ABCDEF").unwrap(), Some("file (2)".into()));
+            }
+        }
+        assert_eq!(std::fs::read(dir.0.join("file")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(dir.0.join("file (1)")).unwrap(), b"abcdef");
+    }
+
+    #[test]
+    fn a_part_moves_from_a_dead_job_to_the_next_one() {
+        let dir = Dir::new();
+        let target = dir.file("file");
+        let next = Target { connection: 2, ..target.clone() };
+        // How much is here, if the answer does not have to wait.
+        let ask = |target: &Target, may_wait| match inspect(target, &DIGEST, may_wait) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => None,
+            found => Some(found.unwrap().0),
+        };
+        let first = Incoming::create(&target, &DIGEST, true).unwrap();
+        first.stream(0).unwrap().write_all(b"abc").unwrap();
+        std::thread::sleep(IDLE * 2);
+        // A job of the same connection does not ask for it. So this one is alive, too.
+        assert_eq!((ask(&target, true), first.gives_way()), (Some(0), false));
+        // It writes again.
+        assert_eq!(ask(&next, true), None);
+        first.touch();
+        assert!(!first.gives_way());
+        // The other job has waited long enough.
+        std::thread::sleep(IDLE * 2);
+        assert_eq!((ask(&next, true), ask(&next, false), first.gives_way()), (None, Some(0), false));
+        // Nothing happens before its next tick.
+        assert_eq!((ask(&next, true), first.gives_way(), ask(&next, false)), (None, true, None));
+        first.discard().unwrap();
+        assert_eq!(ask(&next, true), Some(3));
+        let mut incoming = Incoming::resume(&next, &DIGEST, 3).unwrap();
+        incoming.stream(3).unwrap().write_all(b"def").unwrap();
+        incoming.finish(6, time()).unwrap();
+        assert_eq!((dir.names(), std::fs::read(dir.0.join("file")).unwrap()), (vec!["file".to_owned()], b"abcdef".to_vec()));
+    }
+
+    #[test]
+    fn another_name_keeps_the_ending() {
+        for (name, other) in [("a.txt", "a (2).txt"), ("a", "a (2)"), (".bashrc", ".bashrc (2)"), ("a.tar.gz", "a.tar (2).gz")] {
+            assert_eq!(other_name(OsStr::new(name), 2), OsStr::new(other));
+        }
+        assert!(other_name(OsStr::new(&"ä".repeat(127)), 2).len() <= 240);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn directories_of_earlier_versions_disappear_unless_they_hold_something_else() {
@@ -499,11 +985,14 @@ mod tests {
         let key = "c".repeat(64);
         for id in ['a', 'b', 'd', 'e'] {
             std::fs::create_dir_all(container(id).join(&key)).unwrap();
-            std::fs::write(container(id).join("identity"), b"x").unwrap();
+            std::fs::write(container(id).join("identity"), container(id).file_name().unwrap().as_encoded_bytes()).unwrap();
             for name in ["payload.download", "resume.digest", "claim.download.lock"] {
                 std::fs::write(container(id).join(&key).join(name), b"x").unwrap();
             }
         }
+        // This one says that it was somewhere else, as a directory of another program does.
+        std::fs::create_dir_all(container('0').join(&key)).unwrap();
+        std::fs::write(container('0').join("identity"), b"x").unwrap();
         // One is empty, one has a foreign file, one is a link, one is in use.
         std::fs::create_dir(container('f')).unwrap();
         std::fs::write(container('b').join(&key).join("letter"), b"x").unwrap();
@@ -513,6 +1002,7 @@ mod tests {
         receive(&dir.file("file"), b"abcdef").unwrap();
         assert!(!container('a').exists() && !container('e').exists() && !container('f').exists());
         assert!(container('b').join(&key).join("payload.download").exists());
+        assert!(container('0').join("identity").exists() && container('0').join(&key).is_dir());
         assert!(std::fs::symlink_metadata(container('9')).is_ok());
         assert!(container('d').join(&key).join("payload.download").exists());
         drop(lock);

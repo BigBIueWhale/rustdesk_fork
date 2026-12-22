@@ -244,11 +244,26 @@ pub struct ChangedNames {
 }
 
 impl ChangedNames {
-    fn new(name: &str, stored: &str) -> Self {
+    pub fn new(name: &str, stored: &str) -> Self {
         Self {
             count: 1,
             name: reported(name),
             stored: reported(stored),
+        }
+    }
+
+    pub fn from_message(names: &crate::message_proto::ChangedNames) -> Option<Self> {
+        let count = std::convert::TryFrom::try_from(names.count).ok().filter(|count: &usize| *count > 0)?;
+        // The other computer has written this. It is escaped and shortened again.
+        Some(Self { count, ..Self::new(&names.name, &names.stored) })
+    }
+
+    pub fn to_message(&self) -> crate::message_proto::ChangedNames {
+        crate::message_proto::ChangedNames {
+            count: std::convert::TryFrom::try_from(self.count).unwrap_or(i32::MAX),
+            name: self.name.clone(),
+            stored: self.stored.clone(),
+            ..Default::default()
         }
     }
 

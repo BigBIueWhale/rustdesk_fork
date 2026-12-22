@@ -18,7 +18,6 @@ class AndroidServiceUiState {
       'If that does not help, force stop RustDesk in the settings of Android. That also turns off Input Control.';
 
   bool _observedRunning = false;
-  bool _failed = false;
   String _listener = '';
   AndroidStartAttempt? _start;
   bool _stopping = false;
@@ -34,27 +33,16 @@ class AndroidServiceUiState {
   bool get ended =>
       !_observedRunning && (_listener.isEmpty || _listener == 'stopped');
 
-  /// Whether a person has to act: the service failed, or Stop left something behind.
-  bool get needsAttention =>
-      !_observedRunning && !_stopping && (_failed || !ended);
+  /// Whether a person has to act: Stop left something behind.
+  bool get needsAttention => !_observedRunning && !_stopping && !ended;
 
   bool observeRunning(bool running) {
     if (_observedRunning == running) {
       return false;
     }
     _observedRunning = running;
-    if (running) {
-      _failed = false;
-    }
     _completeWhenEnded();
     return true;
-  }
-
-  /// The service ended itself because it could not accept connections.
-  bool observeFailure() {
-    final changed = !_failed;
-    _failed = true;
-    return changed;
   }
 
   /// [state] comes from `android_listener_ui_state` in Rust.
@@ -104,16 +92,13 @@ class AndroidServiceUiState {
         // The listener runs on without a port, for example because another app holds it.
         return 'Stop did not finish: the port on :21118 is closed now, but the stopped service can still open it. Stop the service again. $_forceStop';
       }
-      if (_failed) {
-        return 'The service ended because it could not accept connections. Start it again. $_forceStop';
-      }
       return passwordSet
           ? 'The port on :21118 is closed: the service is not running. It opens while the service runs and a permanent password is set; stopping also closes it.'
           : _noPassword;
     }
     return switch (_listener.split(':').first) {
       'open' =>
-        "The port on :21118 is open for connections (e.g. file transfer). Starting screen sharing also shares this device's screen.",
+        'The port on :21118 is open for connections.',
       'no-password' => _noPassword,
       'password-unreadable' =>
         'The port on :21118 is closed: the permanent password cannot be read. Set it again.',

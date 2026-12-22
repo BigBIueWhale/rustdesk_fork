@@ -56,24 +56,16 @@ mod tests {
             .await
             .unwrap();
         let remote = listener.local_addr().unwrap();
-        for before in [true, false] {
-            let stream = if before {
-                FramedStream::before_resolution_boundary(remote, None, 1000).await
-            } else {
-                FramedStream::new(remote, None, 1000).await
-            }
-            .unwrap();
-            let (accepted, peer) = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                listener.accept(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(accepted.local_addr().unwrap(), remote);
-            assert_eq!(peer, stream.local_addr());
-            drop((accepted, stream));
-        }
+        let stream = FramedStream::new(remote, None, 1000).await.unwrap();
+        let (accepted, peer) = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            listener.accept(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(accepted.local_addr().unwrap(), remote);
+        assert_eq!(peer, stream.local_addr());
     }
 
     #[cfg(target_os = "linux")]
@@ -83,17 +75,12 @@ mod tests {
             .await
             .unwrap();
         let address = listener.local_addr().unwrap();
-        let before = FramedStream::before_resolution_boundary(address, Some(address), 1000)
-            .await
-            .err()
-            .expect("occupied local bind must fail");
-        assert!(before.downcast_ref::<std::io::Error>().is_none());
-        let after = FramedStream::new(address, Some(address), 1000)
+        let error = FramedStream::new(address, Some(address), 1000)
             .await
             .err()
             .expect("occupied local bind must fail");
         assert_eq!(
-            after.downcast_ref::<std::io::Error>()
+            error.downcast_ref::<std::io::Error>()
                 .expect("native bind error must be retained")
                 .raw_os_error(),
             Some(libc::EADDRINUSE)

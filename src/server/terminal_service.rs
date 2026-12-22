@@ -5433,16 +5433,18 @@ mod tests {
 
     #[cfg(not(target_os = "windows"))]
     #[test]
-    fn trusted_unix_terminal_shell_returns_absolute_candidate_when_available() {
-        let mut found = false;
-        for candidate in UNIX_TERMINAL_SHELLS {
-            if let Some(shell) = trusted_unix_terminal_shell_path(Path::new(candidate)) {
-                assert!(shell.is_absolute());
-                found = true;
-                break;
-            }
+    fn only_a_shell_that_belongs_to_root_is_started() {
+        use std::os::unix::fs::MetadataExt;
+        // In the sandbox of scripts/fast the system's files do not belong to root.
+        let roots = |path: &Path| path.metadata().map_or(false, |file| file.uid() == 0);
+        assert!(UNIX_TERMINAL_SHELLS.iter().any(|shell| Path::new(shell).exists()));
+        for candidate in UNIX_TERMINAL_SHELLS.map(Path::new) {
+            assert_eq!(
+                trusted_unix_terminal_shell_path(candidate).is_some(),
+                roots(Path::new("/")) && roots(candidate),
+                "{candidate:?}"
+            );
         }
-        assert!(found, "expected one trusted Unix terminal shell candidate");
     }
 
     #[test]

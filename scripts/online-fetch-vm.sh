@@ -511,16 +511,14 @@ SOURCE_COMMIT=
 SOURCE_TREE=
 admit_source() {
     local earlier=$SOURCE_COMMIT unwatched_sources source
-    [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
-        || fail 'online acquisition requires the one checked-out master authority'
+    ! has_worktrees || [ "$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" = refs/heads/master ] \
+        || fail 'of several worktrees only the one on master downloads, because all of them read the result'
     SOURCE_COMMIT="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" \
         || fail 'cannot resolve the acquisition source commit'
     SOURCE_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" \
         || fail 'cannot resolve the acquisition source tree'
-    [ "$SOURCE_COMMIT" = "$(git_closed -C "$REPO_ROOT" rev-parse --verify refs/heads/master)" ] \
-        || fail 'checked-out source differs from master'
     [ -z "$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" ] \
-        || fail 'online acquisition requires a clean source tree'
+        || fail 'commit your changes first, on any branch: the VM gets the files of a commit'
     [ -z "$(git_closed -C "$REPO_ROOT" for-each-ref --format='%(refname)' refs/replace)" ] \
         || fail 'Git replacement refs are forbidden'
     [ "${earlier:-$SOURCE_COMMIT}" = "$SOURCE_COMMIT" ] \
@@ -749,7 +747,7 @@ ONLINE_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$CACHE_EXPORT/inputs")"
 SYSTEMD_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$SYSTEMD_EXPORT")"
 RESULT_EXPORT_ID="$(/usr/bin/stat -c '%d:%i' -- "$RESULT_EXPORT")"
 
-vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" refs/heads/master \
+vm_source_command git_closed -C "$REPO_ROOT" bundle create "$SOURCE_BUNDLE" HEAD \
     || fail 'cannot create the exact committed acquisition source bundle'
 git_closed -C "$REPO_ROOT" bundle verify "$SOURCE_BUNDLE" >/dev/null \
     || fail 'acquisition source bundle verification failed'

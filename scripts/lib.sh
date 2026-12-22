@@ -55,6 +55,13 @@ load_pins() {
     [ -n "${RUST_VERSION:-}" ] || die "pins.env is missing RUST_VERSION — refusing to guess"
 }
 
+# Several worktrees of one repository share the downloads and the caches. Only then it matters which of them has which commit.
+has_worktrees() {
+    local common
+    common="$(/usr/bin/git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir)" || return 0
+    [ -n "$(/usr/bin/find "$common/worktrees" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]
+}
+
 # require_cmd: each named tool MUST be on PATH, else abort.
 require_cmd() {
     local missing=()

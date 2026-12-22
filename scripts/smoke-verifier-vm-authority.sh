@@ -1069,10 +1069,8 @@ for private_root in "$INPUT_ROOT" "$RUN_ROOT"; do
       "$HOST_UID:$HOST_GID:700" ] \
         || fail "verifier-VM private root is not current-user/current-group mode 0700: $private_root"
 done
-# Every workload runs on one exact clean commit, and its results name that commit. The main
-# checkout runs only pushed master. A lane's linked worktree runs its own detached commit,
-# which may not have landed yet; the receipt says so. The Debian lifecycle instead binds the
-# release parent's detached snapshot to the commit of the release artifact.
+# Every workload runs on one exact clean commit, and its results name that commit. Where there are several worktrees, the
+# main checkout runs only pushed master, and every other one its own detached commit; the receipt says whether it has landed.
 FOCUSED_TEST_COMMIT=
 FOCUSED_TEST_TREE=
 admit_source() {
@@ -1083,11 +1081,12 @@ admit_source() {
         || fail 'cannot resolve the source tree'
     [ "${earlier:-$FOCUSED_TEST_COMMIT}" = "$FOCUSED_TEST_COMMIT" ] \
         || fail 'the source commit changed while the run waited for its slot'
-    pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'refs/remotes/origin/master^{commit}')" \
-        || fail 'cannot resolve pushed master'
+    pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --quiet --verify 'refs/remotes/origin/master^{commit}')" || pushed_commit=
     head_status=0
     head_branch="$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" || head_status=$?
-    if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
+    if ! has_worktrees; then
+        : # Nobody else reads what this run writes.
+    elif [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
         [ "$head_branch" = refs/heads/master ] && [ "$FOCUSED_TEST_COMMIT" = "$pushed_commit" ] \
             || fail 'the main checkout runs only pushed master; run other commits from a detached lane worktree'
     else
@@ -1095,7 +1094,7 @@ admit_source() {
     fi
     source_changes="$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" \
         || fail 'cannot inspect the source tree'
-    [ -z "$source_changes" ] || fail 'the source tree must be clean; commit the exact source first'
+    [ -z "$source_changes" ] || fail 'commit your changes first: the VM gets the files of a commit'
     # `git status` trusts the assume-unchanged and skip-worktree flags, so refuse both.
     unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
         || fail 'cannot inspect the source index flags'
@@ -1123,8 +1122,9 @@ admit_source
 vm_storage_preflight
 admit_source
 source_landed=no
-! git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit" \
-    || source_landed=yes
+if [ -n "$pushed_commit" ] && git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit"; then
+    source_landed=yes
+fi
 printf 'VERIFIER_VM_SOURCE=admitted commit=%s tree=%s clean=yes landed=%s\n' \
     "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$source_landed"
 ANDROID_EMULATOR_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
@@ -1366,9 +1366,8 @@ if [ "$MODE" = linux-service-receiver-tests ]; then
         && [[ "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
         || fail 'Android peer artifact identity is malformed'
     [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{commit}")" = \
-      "$ANDROID_RUNTIME_PEER_COMMIT" ] \
-        && git_closed -C "$REPO_ROOT" merge-base --is-ancestor \
-            "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
+      "$ANDROID_RUNTIME_PEER_COMMIT" ] || fail 'there is no such commit'
+    ! has_worktrees || git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
         || fail 'Android peer artifact source is not on pushed master history'
     ANDROID_RUNTIME_PEER_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{tree}")" \
         || fail 'cannot resolve the Android peer artifact source tree'

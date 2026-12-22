@@ -2709,13 +2709,15 @@ main() {
             return 0
             ;;
         '')
-            # What scripts/fast and scripts/build deb read. For scripts/build apk there is also scripts/fetch-android-inputs.
+            # What scripts/fast and scripts/build read. The app also needs what scripts/fetch-android-inputs stores.
             require_image devcheck
             require_image deb-builder
             require_image android-builder
             stage_android_build_inputs
             stage_windows_check_inputs
-            log "everything for scripts/fast and scripts/build deb is there"
+            # The tools of the app's build are the same for a phone and for the emulator.
+            stage_rust_android_x86_input_candidate
+            log "everything for scripts/fast and scripts/build is there, but for what scripts/fetch-android-inputs stores"
             ;;
         *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac

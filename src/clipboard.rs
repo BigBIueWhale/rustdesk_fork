@@ -1623,8 +1623,7 @@ pub mod clipboard_listener {
                 let mut socket = libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 };
                 loop {
                     self.check_live()?;
-                    // Only a blocked native wait polls cancellation. The existing
-                    // event-loop sleep and its immediate shutdown wake are unchanged.
+                    // A wait for the server ends early when the connection is retired.
                     let timeout = self.startup_deadline.get().map(|deadline| {
                         deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 50)
                     }).unwrap_or(50) as libc::c_int;
@@ -1867,10 +1866,12 @@ pub mod clipboard_listener {
                         Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                         Err(mpsc::TryRecvError::Empty) => {}
                     }
-                    let event = self.connection.poll_for_event();
+                    // Waits in the stream, which looks for the shutdown while it does. The user may paste
+                    // right after the copy, so a change must not go unnoticed for half a second.
+                    let event = self.connection.wait_for_event();
                     if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
                     match event.map_err(native_error)? {
-                        Some(Event::XfixesSelectionNotify(event))
+                        Event::XfixesSelectionNotify(event)
                             if event.window == self.window && event.selection == self.selection =>
                         {
                             match self.handler.on_clipboard_change() {
@@ -1879,17 +1880,11 @@ pub mod clipboard_listener {
                                 CallbackResult::StopWithError(error) => return Err(error),
                             }
                         }
-                        Some(Event::Error(error)) => {
+                        Event::Error(error) => {
                             return Err(io::Error::new(io::ErrorKind::Other,
                                 format!("X11 clipboard protocol error: {error:?}")));
                         }
-                        Some(_) => {},
-                        None => {
-                            match self.receiver.recv_timeout(self.handler.sleep_interval()) {
-                                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                                Err(mpsc::RecvTimeoutError::Timeout) => {},
-                            }
-                        }
+                        _ => {},
                     }
                 }
             }
@@ -2050,6 +2045,11 @@ pub mod clipboard_listener {
                 .subscribers
                 .retain(|_, subscriber| subscriber.sender.notify_change());
             CallbackResult::Next
+        }
+
+        /// macOS does not tell when the clipboard changes. The user may paste right after the copy.
+        fn sleep_interval(&self) -> Duration {
+            Duration::from_millis(100)
         }
 
         fn on_clipboard_error(&mut self, error: io::Error) -> CallbackResult {

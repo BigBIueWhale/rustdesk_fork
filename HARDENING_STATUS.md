@@ -257,6 +257,8 @@ sessions take no keys.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
   waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
   less, git, htop, tmux and others)
+- Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
+  (tested)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 

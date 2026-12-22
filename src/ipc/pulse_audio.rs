@@ -12,6 +12,8 @@ const PA_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const PA_AUTHORITY_INTERVAL: Duration = Duration::from_millis(100);
 const PA_SETUP_TIMEOUT: Duration = Duration::from_secs(2);
 const PA_QUEUED_FRAMES: usize = 8;
+/// Then the owner of the recording is looked after, also if the sound server never stops sending.
+const PA_MAX_TURNS: usize = 64;
 /// The system sound and the microphone. A host opens each of them once at a time.
 const PA_MAX_CAPTURES: usize = 2;
 const PA_MAX_FRAGMENT_BYTES: usize = PULSE_AUDIO_IPC_AUDIO_FRAME_BYTES * 32;
@@ -89,14 +91,20 @@ impl PaCaptureFrames {
     }
 }
 
+/// Handles everything that has arrived. The head of a packet and its content take a turn each, and
+/// PipeWire sends one packet for every 10 ms of sound: with one turn between two waits most of it is lost.
 fn iterate_pa(mainloop: &mut pulse::mainloop::standard::Mainloop) -> ResultType<()> {
-    match mainloop.iterate(false) {
-        pulse::mainloop::standard::IterateResult::Success(_) => Ok(()),
-        pulse::mainloop::standard::IterateResult::Quit(_) => bail!("PulseAudio main loop quit"),
-        pulse::mainloop::standard::IterateResult::Err(err) => {
-            bail!("PulseAudio main loop failed: {err}")
+    for _ in 0..PA_MAX_TURNS {
+        match mainloop.iterate(false) {
+            pulse::mainloop::standard::IterateResult::Success(0) => break,
+            pulse::mainloop::standard::IterateResult::Success(_) => {}
+            pulse::mainloop::standard::IterateResult::Quit(_) => bail!("PulseAudio main loop quit"),
+            pulse::mainloop::standard::IterateResult::Err(err) => {
+                bail!("PulseAudio main loop failed: {err}")
+            }
         }
     }
+    Ok(())
 }
 
 async fn wait_for_pa<T>(

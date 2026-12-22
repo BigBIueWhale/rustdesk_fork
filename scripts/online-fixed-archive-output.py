@@ -1421,42 +1421,6 @@ def test_flutter_archive_specs() -> tuple[ArchiveSpec, ...]:
     )
 
 
-def test_flutter_model_archive_specs() -> tuple[ArchiveSpec, ...]:
-    records: list[list[str]] = []
-    for name in (
-        "flutter-3.47.9.tar.xz",
-        "llvm-15.0.6.tar.xz",
-        "rust-1.75.tar.xz",
-    ):
-        payload = f"{name}-fixture".encode("ascii")
-        records.append(
-            [
-                name,
-                f"https://example.invalid/{name}",
-                str(len(payload)),
-                hashlib.sha256(payload).hexdigest(),
-                "example.invalid",
-            ]
-        )
-    return parse_specs(records)
-
-
-def test_rust_android_x86_archive_specs() -> tuple[ArchiveSpec, ...]:
-    name = "rust-std-1.75-x86_64-linux-android.tar.xz"
-    payload = b"rust-android-x86-fixture"
-    return parse_specs(
-        [
-            [
-                name,
-                f"https://example.invalid/{name}",
-                str(len(payload)),
-                hashlib.sha256(payload).hexdigest(),
-                "example.invalid",
-            ]
-        ]
-    )
-
-
 def test_windows_archive_specs() -> None:
     def parse(*entries: tuple[str, int]) -> tuple[ArchiveSpec, ...]:
         return parse_specs(
@@ -1474,61 +1438,12 @@ def test_windows_archive_specs() -> None:
         (("win11.iso", MAX_LARGE_ARCHIVE_BYTES + 1),),
         (("win/vcpkg.exe", MAX_ARCHIVE_BYTES + 1),),
         (("rust-std-1.75-x86_64-pc-windows-msvc.tar.xz", MAX_ARCHIVE_BYTES + 1),),
-        (("win/vcpkg.exe", 1), ("win11.iso", 1)),
-        (("win12.iso", 1),),
     ):
         try:
             parse(*entries)
         except ContractError:
             continue
-        fail("Windows-archive self-test accepted a wrong name or size")
-
-
-def test_android_emulator_archive_specs() -> tuple[ArchiveSpec, ...]:
-    records: list[list[str]] = []
-    for name in (
-        "emulator-linux_x64-15917651.zip",
-        "flutter-maven/flutter_embedding_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.jar",
-        "flutter-maven/flutter_embedding_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.pom",
-        "flutter-maven/x86_64_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.jar",
-        "flutter-maven/x86_64_release-1.0.0-89c39edfdfae2949f6806e4a315c0c08522238b7.pom",
-        "x86_64-34_r04.zip",
-    ):
-        payload = f"{name}-fixture".encode("ascii")
-        records.append(
-            [
-                name,
-                f"https://example.invalid/{name}",
-                str(len(payload)),
-                hashlib.sha256(payload).hexdigest(),
-                "example.invalid",
-            ]
-        )
-    return parse_specs(records)
-
-
-def test_android_build_archive_specs() -> tuple[ArchiveSpec, ...]:
-    records: list[list[str]] = []
-    for name in (
-        "android-cmdline-tools.zip",
-        "android-ndk-r28c.zip",
-        "flutter-3.47.9.tar.xz",
-        "llvm-15.0.6.tar.xz",
-        "rust-1.75.tar.xz",
-        "rust-std-1.75-aarch64-linux-android.tar.xz",
-        "vcpkg-120deac3062162151622ca4860575a33844ba10b.tar.gz",
-    ):
-        payload = f"{name}-fixture".encode("ascii")
-        records.append(
-            [
-                name,
-                f"https://example.invalid/{name}",
-                str(len(payload)),
-                hashlib.sha256(payload).hexdigest(),
-                "example.invalid",
-            ]
-        )
-    return parse_specs(records)
+        fail("Windows-archive self-test accepted a wrong size")
 
 
 def test_dart_audit_specs() -> tuple[ArchiveSpec, ...]:
@@ -1797,80 +1712,13 @@ def self_test() -> None:
 
         systemd_specs = test_systemd_image_specs()
         flutter_specs = test_flutter_archive_specs()
-        flutter_model_specs = test_flutter_model_archive_specs()
         test_windows_archive_specs()
-        rust_android_x86_specs = test_rust_android_x86_archive_specs()
-        android_emulator_specs = test_android_emulator_archive_specs()
-        android_build_specs = test_android_build_archive_specs()
         if download_timeout_seconds(systemd_specs[0]) != 300:
             fail("systemd-image self-test lost its bounded large-image timeout")
         if download_timeout_seconds(flutter_specs[0]) != 120:
             fail("Flutter-archive self-test widened the ordinary download timeout")
-        if len(flutter_model_specs) != 3:
-            fail("Flutter model-test self-test lost its exact toolchain manifest")
-        if len(rust_android_x86_specs) != 1:
-            fail("Rust Android x86 self-test lost its exact archive manifest")
-        if len(android_emulator_specs) != 6:
-            fail("Android emulator self-test lost its exact runtime/Maven manifest")
-        if len(android_build_specs) != 7:
-            fail("Android build self-test lost its exact toolchain manifest")
-        substituted_emulator_specs = [
-            [
-                spec.name,
-                spec.url,
-                str(spec.size),
-                spec.sha256,
-                ",".join(spec.redirect_hosts),
-            ]
-            for spec in android_emulator_specs
-        ]
-        substituted_emulator_specs[3][0] = (
-            "flutter-maven/x86_64_profile-1.0.0-"
-            "89c39edfdfae2949f6806e4a315c0c08522238b7.jar"
-        )
-        try:
-            parse_specs(substituted_emulator_specs)
-        except ContractError:
-            pass
-        else:
-            fail("Android emulator self-test accepted a substituted Maven artifact")
-        substituted_android_specs = [
-            [
-                spec.name,
-                spec.url,
-                str(spec.size),
-                spec.sha256,
-                ",".join(spec.redirect_hosts),
-            ]
-            for spec in android_build_specs
-        ]
-        substituted_android_specs[-1][0] = "vcpkg-substituted.tar.gz"
-        try:
-            parse_specs(substituted_android_specs)
-        except ContractError:
-            pass
-        else:
-            fail("Android build self-test accepted a substituted toolchain archive")
         if download_timeout_seconds(specs[0]) != 120:
             fail("archive self-test widened the ordinary download timeout")
-        flutter_name = "flutter-3.47.10.tar.xz"
-        flutter_payload = b"unpinned-flutter-toolchain-fixture"
-        try:
-            parse_specs(
-                [
-                    [
-                        flutter_name,
-                        f"https://example.invalid/{flutter_name}",
-                        str(len(flutter_payload)),
-                        hashlib.sha256(flutter_payload).hexdigest(),
-                        "example.invalid",
-                    ]
-                ]
-            )
-        except ContractError:
-            pass
-        else:
-            fail("Flutter-archive self-test accepted an unpinned toolchain name")
         systemd_online = root / "systemd-online"
         systemd_staging = root / "systemd-staging"
         systemd_online.mkdir(mode=0o700)

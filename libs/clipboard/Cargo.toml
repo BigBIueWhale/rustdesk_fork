@@ -16,8 +16,7 @@ unix-file-copy-paste = [
 "dep:fuser",
 "dep:libc",
 "dep:dashmap",
-"dep:utf16string",
-"dep:cacao"
+"dep:utf16string"
 ]
 
 [dependencies]
@@ -38,7 +37,6 @@ utf16string = {version = "0.2", optional = true}
 fuser = {version = "0.15", default-features = false, optional = true}
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cacao = {git="https://github.com/clslaid/cacao", branch = "feat/set-file-urls", optional = true}
 # Use `relax-void-encoding`, as that allows us to pass `c_void` instead of implementing `Encode` correctly for `&CGImageRef`
 objc2 = { version = "0.5.1", features = ["relax-void-encoding"] }
 objc2-foundation = { version = "0.2.0", features = ["NSArray", "NSString", "NSEnumerator", "NSGeometry", "NSProgress"] }

@@ -8,7 +8,8 @@ import base64
 import binascii
 import calendar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
@@ -19,6 +20,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -97,7 +99,7 @@ class ObjectCandidate:
     md5_base64: str
     crc32c_base64: str
     updated: str
-    capture_epoch: int
+    updated_epoch: int
 
 
 def parse_metadata(data: bytes) -> ObjectCandidate:
@@ -120,7 +122,7 @@ def parse_metadata(data: bytes) -> ObjectCandidate:
         value.get("contentEncoding") in (None, "identity"),
         "object metadata requests transformed content",
     )
-    updated, capture_epoch = updated_epoch(value.get("updated"))
+    updated, epoch = updated_epoch(value.get("updated"))
     return ObjectCandidate(
         generation=str(generation_value),
         metageneration=str(metageneration_value),
@@ -128,7 +130,7 @@ def parse_metadata(data: bytes) -> ObjectCandidate:
         md5_base64=md5_base64,
         crc32c_base64=crc32c_base64,
         updated=updated,
-        capture_epoch=capture_epoch,
+        updated_epoch=epoch,
     )
 
 
@@ -166,7 +168,28 @@ def validate_response(response, expected_url: str, label: str) -> None:
         require(transfer is None and length.isdigit(), f"{label} framing is ambiguous")
 
 
-def request_bytes(opener, url: str, maximum: int, label: str) -> bytes:
+def response_epoch(value: str | None, label: str) -> int:
+    require(value is not None, f"{label} has no date")
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError) as exc:
+        raise DiscoveryError(f"{label} date is malformed") from exc
+    require(parsed.tzinfo is not None, f"{label} date has no time zone")
+    return int(parsed.astimezone(timezone.utc).timestamp())
+
+
+def capture_epoch(candidate: ObjectCandidate, confirmed: int, now: int) -> int:
+    """The time at which the publisher still served this generation as the latest.
+
+    The snapshot's age counts from here and not from its last update: a publisher that has
+    no new advisory for a month does not make a snapshot that was just taken stale.
+    """
+    require(confirmed >= candidate.updated_epoch, "publisher's date precedes the object's update")
+    require(abs(confirmed - now) <= 86400, "publisher's date differs from the local clock")
+    return confirmed
+
+
+def request_bytes(opener, url: str, maximum: int, label: str) -> tuple[bytes, int]:
     request = urllib.request.Request(
         url,
         headers={
@@ -192,7 +215,7 @@ def request_bytes(opener, url: str, maximum: int, label: str) -> bytes:
                 chunks.append(chunk)
             if length is not None:
                 require(total == int(length), f"{label} length differs from its framing")
-            return b"".join(chunks)
+            return b"".join(chunks), response_epoch(response.headers.get("Date"), label)
     except DiscoveryError:
         raise
     except (OSError, urllib.error.URLError) as exc:
@@ -343,15 +366,18 @@ def write_database(path: Path, data: bytes) -> None:
         os.close(descriptor)
 
 
-def metadata_candidate(opener, url: str, label: str) -> ObjectCandidate:
-    return parse_metadata(request_bytes(opener, url, MAX_METADATA_BYTES, label))
+def metadata_candidate(opener, url: str, label: str) -> tuple[ObjectCandidate, int]:
+    data, epoch = request_bytes(opener, url, MAX_METADATA_BYTES, label)
+    return parse_metadata(data), epoch
 
 
-def print_candidate(candidate: ObjectCandidate, inspection: dict[str, object]) -> None:
+def print_candidate(
+    candidate: ObjectCandidate, captured: int, inspection: dict[str, object]
+) -> None:
     values = (
         ("OSV_DB_PUB_SHA256", inspection["sha256"]),
         ("OSV_DB_PUB_SIZE", candidate.size),
-        ("OSV_DB_PUB_CAPTURE_EPOCH", candidate.capture_epoch),
+        ("OSV_DB_PUB_CAPTURE_EPOCH", captured),
         ("OSV_DB_PUB_GENERATION", candidate.generation),
         ("OSV_DB_PUB_METAGENERATION", candidate.metageneration),
         ("OSV_DB_PUB_UPDATED", candidate.updated),
@@ -372,14 +398,14 @@ def print_candidate(candidate: ObjectCandidate, inspection: dict[str, object]) -
 def discover(validator: Path, validator_sha256: str) -> None:
     validate_validator(validator, validator_sha256)
     opener = build_opener()
-    latest_before = metadata_candidate(opener, METADATA_URL, "latest metadata")
-    exact_metadata = metadata_candidate(
+    latest_before, _ = metadata_candidate(opener, METADATA_URL, "latest metadata")
+    exact_metadata, _ = metadata_candidate(
         opener,
         exact_query(latest_before, media=False),
         "exact-generation metadata",
     )
     require(exact_metadata == latest_before, "exact-generation metadata differs from latest")
-    database = request_bytes(
+    database, _ = request_bytes(
         opener,
         exact_query(latest_before, media=True),
         latest_before.size,
@@ -403,9 +429,10 @@ def discover(validator: Path, validator_sha256: str) -> None:
         all(inspection[name] == value for name, value in digests.items()),
         "structural inspection digests differ from discovery digests",
     )
-    latest_after = metadata_candidate(opener, METADATA_URL, "final latest metadata")
+    latest_after, confirmed = metadata_candidate(opener, METADATA_URL, "final latest metadata")
     require(latest_after == latest_before, "publisher replaced or changed latest during discovery")
-    print_candidate(latest_before, inspection)
+    captured = capture_epoch(latest_before, confirmed, int(time.time()))
+    print_candidate(latest_before, captured, inspection)
 
 
 def expect_failure(operation, label: str) -> None:
@@ -431,7 +458,7 @@ def run_self_test() -> None:
         "updated": "2026-09-22T12:34:56.789Z",
     }
     candidate = parse_metadata(json.dumps(metadata).encode("utf-8"))
-    require(candidate.size == 4 and candidate.capture_epoch == 1790080496,
+    require(candidate.size == 4 and candidate.updated_epoch == 1790080496,
             "metadata fixture result differs")
     checks += 1
     require("alt=media" in exact_query(candidate, media=True)
@@ -454,8 +481,24 @@ def run_self_test() -> None:
             label,
         )
         checks += 1
-    require(checks == 9, f"self-test count drifted: {checks}")
-    print("OSV Pub discovery self-test: PASS (9 decisions)")
+    # 2026-12-22 00:00:00 UTC, three months after the fixture's last update.
+    confirmed = response_epoch("Tue, 22 Dec 2026 00:00:00 GMT", "fixture")
+    require(capture_epoch(candidate, confirmed, confirmed + 5) == 1797897600,
+            "capture time is not the publisher's confirmation")
+    checks += 1
+    for confirmed_epoch, now, label in (
+        (candidate.updated_epoch - 1, candidate.updated_epoch, "confirmation before the update"),
+        (confirmed, confirmed + 86401, "confirmation far from the local clock"),
+    ):
+        expect_failure(
+            lambda value=confirmed_epoch, now=now: capture_epoch(candidate, value, now), label
+        )
+        checks += 1
+    for value in (None, "", "2026-12-22", "Tue, 22 Dec 2026 00:00:00"):
+        expect_failure(lambda value=value: response_epoch(value, "fixture"), "malformed date")
+        checks += 1
+    require(checks == 16, f"self-test count drifted: {checks}")
+    print("OSV Pub discovery self-test: PASS (16 decisions)")
 
 
 def parser() -> argparse.ArgumentParser:

@@ -240,13 +240,13 @@ control only. (tested on Linux; read elsewhere)
   session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
 - After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
   something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
+- The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
+  row or when the server has ended. A running call and file transfers would end with it. (tested; the end of the server on Windows only
+  compiled)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
   monitors)
-- When the connection manager itself ends during sessions, for example because the system is out of memory, all of them end. (read)
-- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
-  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
@@ -277,6 +277,8 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
+- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
+  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 
@@ -449,6 +451,8 @@ sessions take no keys.
 - A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
+- A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
+  the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -498,6 +502,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- What the server process needs to know of a desktop is read from other programs of it, such as `xdg-desktop-portal`. When one of these
+  starts again or names nothing for a moment, the former values stay, and sessions go on. Another value, another login or the end of the
+  desktop still replace the server process. (tested without a desktop)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
@@ -588,6 +595,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- Wayland: when the user of the desktop has a second one, over xrdp for example, the programs of that one can name its display to the
+  service. The server process is replaced then and gets the wrong values. (read: `observe_desktop_processes` in `src/platform/linux.rs`)
 - While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
   account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or

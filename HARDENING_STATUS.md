@@ -12654,43 +12654,32 @@ sandbox implementation and checker-repair history remain in Git.
   macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
   group, and delete the extracted copy each time.
 
-- **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
-  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
-  file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
-  `scripts/authenticate-gradle-dependencies.py` wrote its 1,782 entries from the staged `online/inputs/gradle-home`,
-  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 562 the
-  publisher's digest matches and a mirror of another operator serves the same bytes; two were vendored crate files
-  that `Cargo.lock` authenticated; they left the list with the rustls verifier. No staged file differed. Fifteen
-  altered files were all refused. On 2026-12-22 a mirror also served the same bytes for each of the 1,218 signed
-  files, so the first list of keys rests on both.
-  - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
-    any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
-    not prove who owns a key.
-  - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
-    files that a mirror confirms, 46 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
-    those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
-  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
-    Gradle's writing options, when the file trusts
-    anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
-    and the Windows builder refuse that variable too.
-  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. Flutter's own repository may serve
-    only the group `io.flutter`. JitPack is gone, since the app no longer uses `XXPermissions`. No locked plugin
-    declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
-  - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
-    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21, while the project now uses 8.14.7, 8.11.1 and 2.2.21. Gradle therefore
-    refuses every Android build until the list of `--maintenance-discover-gradle-dependencies` is committed; it also
-    adds Flutter's own engine artifacts, which the present list leaves out. The staged Gradle home
-    was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
-    warmed again from empty with this file in place before a release build uses it.
-
-- **One Flutter version for every platform — 3.47.9; switched in source, no application built, OPEN.** Every builder,
+- **Android dependencies — every download is checked; no strict build has run yet, OPEN.**
+  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata file that it
+  does not list, also for Flutter's included build and the plugins' own build classpaths.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,914 entries on 2026-12-22 from a complete build of both
+  Android applications with Flutter 3.47.9. For 1,523 files a signature by a listed key verifies; for 385 the
+  publisher's digest matches and a mirror of another operator serves the same bytes; six belong to Flutter's
+  engine and equal the pinned SDK.
+  - `flutter/android/gradle/signing-keys.tsv` lists the keys and the groups that each may sign; any other key is refused.
+    Seven entries were new. Google publishes its own key, AndroidX and Gradle trust five others for the same
+    groups, and ReLinker's key has a confirmed address of its maker. The older entries were learned from the files, so
+    they do not prove who owns a key.
+  - *Weak records.* For 34 files there is only a SHA-1 from the publisher and the same bytes at a mirror.
+  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of Gradle's
+    writing options, when the file trusts anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the
+    engine.
+  - *Open.* The staged Gradle home was filled without verification and belongs to the former versions. A release
+    build must not use it.
+- **One Flutter version for every platform — 3.47.9; the Linux package builds, the rest is OPEN.** Every builder,
   test mode, code generator and acquisition uses one block of pins, one SDK, one lock and `online/inputs/pub-cache`.
   Dart 3.13 writes into the root of the Pub cache, so each container gets a private root over read-only packages.
-  - *What has run with it* (`scripts/fast`, without a VM): the bridge generator; 1,304 of 1,310 Dart tests, and the six
-    others also failed on master with 3.47.5; and the type checks for Linux, Flutter, Windows and Android. The
-    acquisition of the Gradle list built the arm64 application, without our native library.
-  - *Inputs.* Both SDK archives and the engine's sources are acquired, in `online/candidates`. Pending, and refused
-    until then: the Gradle list and the digest of all of `online/inputs`. The digests of the Pub cache, the Android
+  - *What has run with it:* `scripts/build deb --once` makes the Linux package, which nobody has installed yet; the
+    acquisition of the Gradle list built both Android applications, without our native library; `scripts/fast` passes the
+    bridge generator and the checks for Linux, Flutter, Windows, Android and Dart, and all Dart tests but a few that
+    also fail with 3.47.5.
+  - *Inputs.* Both SDK archives and the engine's sources are acquired, in `online/candidates`, and the Gradle list is in
+    the project. Pending, and refused until then: the digest of all of `online/inputs`. The digests of the Pub cache, the Android
     SDK tree and the two Windows archives were computed from verified files with steps that also reproduce the former
     pins; an acquisition must reproduce them. The Pub cache digest assumes that Pub of 3.47.9 writes `.git/config`
     like that of 3.47.5, which has the same Pub revision.

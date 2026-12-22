@@ -2,7 +2,7 @@
 
 use super::{
     connections::Reception, descriptors::Question, service_child::ServiceChild,
-    systemd::ServiceNotification,
+    systemd::{ServiceNotification, StoredPorts},
 };
 use crate::{
     direct_service::door::{self, Door},
@@ -51,15 +51,16 @@ fn is_wanted() -> bool {
 impl PublicPort {
     /// `stored` are the ports that systemd has kept while the service started again. Those that are not
     /// wanted any more are closed in the first round.
-    pub(super) fn new(stored: Vec<TcpListener>) -> io::Result<Self> {
+    pub(super) fn new(stored: StoredPorts) -> io::Result<Self> {
         let now = Instant::now();
-        let door = Door::with(stored);
+        let door = Door::with(stored.usable);
         let reception = Reception::new()?;
         reception.open(door.listeners().cloned().collect())?;
         Ok(Self {
             door,
             reception,
-            kept: Kept::Yes,
+            // The first round then tells systemd which ones it should keep.
+            kept: if stored.has_others { Kept::NotYet } else { Kept::Yes },
             watched: None,
             question: None,
             silence: Silence::default(),

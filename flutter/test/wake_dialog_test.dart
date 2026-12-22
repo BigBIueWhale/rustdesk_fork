@@ -1,13 +1,51 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/models/native_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+String _translate(String text) =>
+    text.replaceFirstMapped(RegExp(r'\{(.*?)\}'), (match) => match[1]!);
+
+/// The program behind the window. Whatever is not named here is not asked for, the list of recent
+/// computers for example.
+class _Program implements RustdeskImpl {
+  _Program(this.helpers, {this.through = ''});
+
+  final String helpers;
+  final String through;
+  final asked = <String>[];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    final named = invocation.namedArguments;
+    switch (invocation.memberName) {
+      case #translate:
+        return _translate(named[#name] as String);
+      case #mainGetPeerOption:
+        return Future.value(named[#key] == 'wake-through' ? through : '');
+      case #mainWakeHelpers:
+        return Future.value(helpers);
+      case #mainComputerAnswers:
+        return Future.value(false);
+      case #mainWakeComputer:
+        asked.add(named[#helper] as String);
+        return Future.value(
+            const WakeAnswer(outcome: WakeOutcome.HelperNotReached, reason: ''));
+      default:
+        throw StateError('Unexpected: ${invocation.memberName}');
+    }
+  }
+}
+
 class _Scene {
-  _Scene(this.outcomes, {this.answersAfter});
+  _Scene(this.outcomes, {this.answersAfter, this.reason = ''});
 
   final List<WakeOutcome> outcomes;
+  final String reason;
 
   /// So many calls get no answer. Null if nobody ever answers.
   final int? answersAfter;
@@ -34,7 +72,8 @@ class _Scene {
                   connects: connects,
                   wake: (helper, password, remember) async {
                     log.add('wake $helper "$password" $remember');
-                    return outcomes.removeAt(0);
+                    return WakeAnswer(
+                        outcome: outcomes.removeAt(0), reason: reason);
                   },
                   answers: () async =>
                       answersAfter != null && ++calls > answersAfter!,
@@ -43,8 +82,7 @@ class _Scene {
                   connect: () => log.add('connect'),
                   close: () => log.add('close'),
                   // Like the real one: what stands between the braces is put in.
-                  translate: (text) => text.replaceFirstMapped(
-                      RegExp(r'\{(.*?)\}'), (match) => match[1]!)))));
+                  translate: _translate))));
 
   Future<void> press(WidgetTester tester, String text) async {
     await tester.tap(find.text(text));
@@ -67,6 +105,58 @@ void main() {
         'my office');
     expect(wakeName(peer({'hostname': 'pc-7'})), 'pc-7 (192.0.2.7)');
     expect(wakeName(peer({})), '192.0.2.7');
+  });
+
+  group('without the list of recent computers', () {
+    const helpers = '{"near":[{"id":"192.0.2.8","hostname":"server"}],'
+        '"others":[{"id":"198.51.100.1","alias":"far"}]}';
+
+    Future<_Program> open(WidgetTester tester, String through) async {
+      final program = _Program(helpers, through: through);
+      PlatformFFI.instance.ffiBind = program;
+      final manager = OverlayDialogManager(translateText: (text) => text);
+      final overlay = BlockableOverlayState();
+      manager.setOverlayState(overlay);
+      await tester.pumpWidget(MaterialApp(
+          home: BlockableOverlay(
+              state: overlay, underlying: const SizedBox.expand())));
+      showWakeDialog(Peer.fromJson({'id': '192.0.2.7'}),
+          const WakeReadiness(1, null), () {},
+          dialogManager: manager);
+      await tester.pumpAndSettle();
+      return program;
+    }
+
+    testWidgets('the neighbour is suggested', (tester) async {
+      final program = await open(tester, '');
+      expect(find.text('server (192.0.2.8)'), findsOneWidget);
+      await tester.tap(find.byType(DropdownButton<String>));
+      await tester.pumpAndSettle();
+      expect(find.text('far'), findsWidgets);
+      expect(find.text('This computer'), findsWidgets);
+      expect(program.asked, isEmpty);
+    });
+
+    testWidgets('the one from the last time is known', (tester) async {
+      final program = await open(tester, '198.51.100.1');
+      expect(program.asked, ['198.51.100.1']);
+      expect(find.text('far cannot be reached. Is it awake?'), findsOneWidget);
+    });
+  });
+
+  testWidgets('it says why no packet was sent', (tester) async {
+    for (final (outcome, reason) in [
+      (WakeOutcome.Failed, 'All places are taken.'),
+      (WakeOutcome.PasswordNeeded, 'The password may have been changed.'),
+    ]) {
+      final scene = _Scene([outcome], reason: reason);
+      await scene.show(tester, chosen: '192.0.2.8');
+      await tester.pump();
+      expect(find.text('The packet was not sent. $reason'), findsOneWidget);
+      expect(find.byType(TextField),
+          outcome == WakeOutcome.PasswordNeeded ? findsOneWidget : findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('the first time it asks, and then connects', (tester) async {

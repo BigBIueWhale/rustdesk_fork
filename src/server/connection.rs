@@ -9294,10 +9294,8 @@ impl Connection {
                 return false;
             }
             if !login_video_frame_receipt_version_is_compatible(&lr) {
-                self.send_login_error(
-                    "Incompatible remote video protocol. Upgrade both RustDesk peers.",
-                )
-                .await;
+                self.send_login_error(crate::client::LOGIN_MSG_OTHER_VIDEO_PROTOCOL)
+                    .await;
                 sleep(1.).await;
                 return false;
             }

@@ -27,6 +27,24 @@ class WakeReadiness {
 /// A computer that can send the packet. An empty id stands for this one.
 typedef WakeHelper = ({String id, String name});
 
+/// The saved computers, those first that are probably in the same network as the one to be woken.
+class WakeHelpers {
+  const WakeHelpers(this.near, this.others);
+
+  final List<WakeHelper> near;
+  final List<WakeHelper> others;
+
+  static WakeHelpers decode(String encoded) {
+    final value = jsonDecode(encoded);
+    List<WakeHelper> named(String key) => [
+          for (final other in value[key])
+            if (Peer.fromJson(other) case final peer)
+              (id: peer.id, name: wakeName(peer))
+        ];
+    return WakeHelpers(named('near'), named('others'));
+  }
+}
+
 const _throughOption = 'wake-through';
 const _connectOption = 'wake-connect';
 
@@ -42,28 +60,21 @@ String wakeName(Peer peer) => peer.alias.isNotEmpty
 
 /// Wakes the computer of [peer], and calls [connect] when it answers, if the user wants that.
 Future<void> showWakeDialog(
-    Peer peer, WakeReadiness readiness, VoidCallback connect) async {
+    Peer peer, WakeReadiness readiness, VoidCallback connect,
+    {OverlayDialogManager? dialogManager}) async {
   final through =
       await bind.mainGetPeerOption(id: peer.id, key: _throughOption);
   final connects =
       await bind.mainGetPeerOption(id: peer.id, key: _connectOption) != 'N';
-  final others = [
-    for (final other in gFFI.recentPeersModel.peers)
-      if (other.id != peer.id) other
-  ];
-  final near = bind.mainNeighboursOf(
-      id: peer.id, others: [for (final other in others) other.id]);
-  // Those that are probably in the same network come first.
-  others.sort((a, b) =>
-      (near.contains(b.id) ? 1 : 0) - (near.contains(a.id) ? 1 : 0));
-  await gFFI.dialogManager.show<void>((_, close, __) => WakeDialog(
+  // Not from the list of the window, which is empty until somebody has looked at it.
+  final helpers = WakeHelpers.decode(await bind.mainWakeHelpers(id: peer.id));
+  await (dialogManager ?? gFFI.dialogManager)
+      .show<void>((_, close, __) => WakeDialog(
         computer: peer.id,
         name: wakeName(peer),
         readiness: readiness,
-        helpers: [
-          for (final other in others) (id: other.id, name: wakeName(other))
-        ],
-        suggested: near.isEmpty ? null : others.first.id,
+        helpers: [...helpers.near, ...helpers.others],
+        suggested: helpers.near.firstOrNull?.id,
         chosen: through.isEmpty
             ? null
             : through == _thisComputer
@@ -115,7 +126,7 @@ class WakeDialog extends StatefulWidget {
   /// Who sent the packet the last time. Then it goes out at once.
   final String? chosen;
   final bool connects;
-  final Future<WakeOutcome> Function(
+  final Future<WakeAnswer> Function(
       String helper, String password, bool remember) wake;
   final Future<bool> Function() answers;
   final Future<void> Function(String helper, bool connects) save;
@@ -179,18 +190,18 @@ class _WakeDialogState extends State<WakeDialog> {
     });
     // Perhaps somebody has switched it on already.
     if (await _call()) return;
-    var outcome = WakeOutcome.Failed;
+    var answer = const WakeAnswer(outcome: WakeOutcome.Failed, reason: '');
     try {
-      outcome = await widget.wake(_helper, _password.text, _remember);
+      answer = await widget.wake(_helper, _password.text, _remember);
     } catch (error) {
       debugPrint('The computer was not woken: $error');
     }
     if (!mounted) return;
-    if (outcome != WakeOutcome.Sent) {
+    if (answer.outcome != WakeOutcome.Sent) {
       setState(() {
         _step = _Step.choose;
-        _asksPassword = outcome == WakeOutcome.PasswordNeeded;
-        _problem = _problemOf(outcome);
+        _asksPassword = answer.outcome == WakeOutcome.PasswordNeeded;
+        _problem = _problemOf(answer);
       });
       return;
     }
@@ -226,8 +237,10 @@ class _WakeDialogState extends State<WakeDialog> {
     return true;
   }
 
-  String _problemOf(WakeOutcome outcome) => switch (outcome) {
+  String _problemOf(WakeAnswer answer) => switch (answer.outcome) {
         WakeOutcome.Sent => '',
+        _ when answer.reason.isNotEmpty =>
+          '${widget.translate('The packet was not sent.')} ${widget.translate(answer.reason)}',
         WakeOutcome.NoCards => widget.translate(
             'It has not named its network card yet. Connect to it once while it is awake.'),
         WakeOutcome.NoNetwork =>

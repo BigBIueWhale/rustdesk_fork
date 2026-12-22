@@ -13,3 +13,28 @@ pub enum WakeOutcome {
     HelperTooOld,
     Failed,
 }
+
+/// The outcome, and in words what it does not say by itself. The words may be those of the helper.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WakeAnswer {
+    pub outcome: WakeOutcome,
+    pub reason: String,
+}
+
+impl WakeAnswer {
+    pub(crate) fn failed(reason: impl ToString) -> Self {
+        Self {
+            outcome: WakeOutcome::Failed,
+            reason: reason.to_string(),
+        }
+    }
+}
+
+impl From<WakeOutcome> for WakeAnswer {
+    fn from(outcome: WakeOutcome) -> Self {
+        Self {
+            outcome,
+            reason: String::new(),
+        }
+    }
+}

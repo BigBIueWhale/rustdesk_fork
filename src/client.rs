@@ -133,6 +133,8 @@ pub const LOGIN_MSG_DESKTOP_SESSION_NOT_READY_PASSWORD_WRONG: &str =
     "Desktop session not ready, password wrong";
 pub const LOGIN_MSG_PASSWORD_WRONG: &str = "Wrong Password";
 pub const LOGIN_MSG_OFFLINE: &str = "Offline";
+pub(crate) const LOGIN_MSG_OTHER_VIDEO_PROTOCOL: &str =
+    "Incompatible remote video protocol. Upgrade both RustDesk peers.";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
 pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
 pub const SCRAP_X11_REF_URL: &str = "";

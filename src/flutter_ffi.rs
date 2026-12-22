@@ -31,7 +31,7 @@ use std::{
 pub use dart_sys::Dart_Handle;
 pub use crate::password_mutation::PasswordMutationOutcome;
 pub use crate::public_port_change::PublicPortChange;
-pub use crate::wake_outcome::WakeOutcome;
+pub use crate::wake_outcome::{WakeAnswer, WakeOutcome};
 pub use crate::incoming_recording_status::{RecordingSettingChange, RecordingSettingOutcome};
 
 pub type SessionID = uuid::Uuid;
@@ -1852,7 +1852,7 @@ pub fn main_wake_computer(
     helper: String,
     password: String,
     remember: bool,
-) -> WakeOutcome {
+) -> WakeAnswer {
     crate::client::wake::wake_computer(id, helper, password, remember)
 }
 
@@ -1861,9 +1861,11 @@ pub fn main_computer_answers(id: String) -> bool {
     crate::client::wake::answers(id)
 }
 
-/// Those of `others` that are probably in the same network as the computer `id`.
-pub fn main_neighbours_of(id: String, others: Vec<String>) -> SyncReturn<Vec<String>> {
-    SyncReturn(crate::client::wake::neighbours(&id, others))
+/// The saved computers that could send the packet for `id`, as JSON: those that are probably `near` it, and
+/// the `others`.
+pub fn main_wake_helpers(id: String) -> String {
+    let [near, others] = crate::client::wake::helpers(&id);
+    serde_json::json!({ "near": near, "others": others }).to_string()
 }
 
 /// What is known about waking a computer, as JSON: how many `cards` it has named, and whether one of

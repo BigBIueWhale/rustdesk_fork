@@ -4,8 +4,13 @@
 //! another computer of its owner that is awake there sends it: the helper. The viewer proves the password
 //! to it as always, and then asks for the packet instead of a session.
 
-use super::{Client, LostProofs, ViewerKeyingError, WRONG};
-use crate::wake_outcome::WakeOutcome;
+use super::{
+    Client, LostProofs, ViewerKeyingError, LOGIN_MSG_OFFLINE, LOGIN_MSG_OTHER_VIDEO_PROTOCOL, WRONG,
+};
+use crate::{
+    peer_text::bound_peer_login_error,
+    wake_outcome::{WakeAnswer, WakeOutcome},
+};
 use hbb_common::{
     anyhow::Error,
     config::{Config, LocalConfig, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
@@ -28,7 +33,7 @@ pub(crate) async fn wake_computer(
     helper: String,
     password: String,
     remember: bool,
-) -> WakeOutcome {
+) -> WakeAnswer {
     let cards = match PeerConfig::load(&id) {
         Ok(computer) => wake::addresses(&computer.network_cards),
         Err(err) => {
@@ -37,17 +42,17 @@ pub(crate) async fn wake_computer(
         }
     };
     if cards.is_empty() {
-        return WakeOutcome::NoCards;
+        return WakeOutcome::NoCards.into();
     }
     if !helper.is_empty() {
         return ask_helper(&helper, &password, remember, &cards).await;
     }
     let saved: Vec<_> = address_of(&id).into_iter().collect();
     match tokio::task::spawn_blocking(move || wake::wake(&cards, &saved)).await {
-        Ok(Ok(())) => WakeOutcome::Sent,
+        Ok(Ok(())) => WakeOutcome::Sent.into(),
         failed => {
             log::warn!("No packet was sent: {failed:?}");
-            WakeOutcome::NoNetwork
+            WakeOutcome::NoNetwork.into()
         }
     }
 }
@@ -58,26 +63,36 @@ pub(crate) async fn answers(id: String) -> bool {
     connect_tcp_local(&id, None, 3000).await.is_ok()
 }
 
-/// The computers of `others` that are probably in the same network as `id`: behind the same router with
-/// another port, or with a neighbouring address.
-pub(crate) fn neighbours(id: &str, others: Vec<String>) -> Vec<String> {
-    let Some(computer) = DirectAddress::parse(id) else {
-        return Vec::new();
+/// The saved computers that could send the packet for `id`: those that are probably in the same network,
+/// and all others. They come from the files, because the window may not have shown its list yet.
+#[cfg(feature = "flutter")]
+pub(crate) fn helpers(id: &str) -> [Vec<std::collections::HashMap<&'static str, String>>; 2] {
+    let saved = PeerConfig::peers(None).into_iter().filter(|(other, ..)| other != id);
+    let (near, others): (Vec<_>, Vec<_>) = saved.partition(|(other, ..)| is_near(id, other));
+    [near, others].map(|computers| {
+        let named = |(id, _, info)| crate::ui_interface::peer_to_map(id, info);
+        computers.into_iter().map(named).collect()
+    })
+}
+
+/// Whether two computers are probably in the same network: behind the same router with another port, or
+/// with neighbouring addresses.
+#[cfg(any(feature = "flutter", test))]
+fn is_near(id: &str, other: &str) -> bool {
+    let (Some(computer), Some(other)) = (DirectAddress::parse(id), DirectAddress::parse(other)) else {
+        return false;
     };
-    let is_near = |other: &String| {
-        let Some(other) = DirectAddress::parse(other).filter(|other| *other != computer) else {
-            return false;
-        };
-        other.host.eq_ignore_ascii_case(&computer.host)
-            || match (other.host.parse(), computer.host.parse()) {
-                (Ok(IpAddr::V4(a)), Ok(IpAddr::V4(b))) => {
-                    a.is_private() && a.octets()[..3] == b.octets()[..3]
-                }
-                (Ok(IpAddr::V6(a)), Ok(IpAddr::V6(b))) => a.segments()[..4] == b.segments()[..4],
-                _ => false,
+    if other == computer {
+        return false;
+    }
+    other.host.eq_ignore_ascii_case(&computer.host)
+        || match (other.host.parse(), computer.host.parse()) {
+            (Ok(IpAddr::V4(a)), Ok(IpAddr::V4(b))) => {
+                a.is_private() && a.octets()[..3] == b.octets()[..3]
             }
-    };
-    others.into_iter().filter(is_near).collect()
+            (Ok(IpAddr::V6(a)), Ok(IpAddr::V6(b))) => a.segments()[..4] == b.segments()[..4],
+            _ => false,
+        }
 }
 
 fn address_of(id: &str) -> Option<IpAddr> {
@@ -89,7 +104,7 @@ async fn ask_helper(
     password: &str,
     remember: bool,
     cards: &[HardwareAddress],
-) -> WakeOutcome {
+) -> WakeAnswer {
     let saved = PeerConfig::load(helper).map(|saved| saved.password_prs);
     let saved = String::from_utf8(saved.unwrap_or_default()).unwrap_or_default();
     let (credential, is_derived) = match password {
@@ -97,23 +112,39 @@ async fn ask_helper(
         typed => (typed.to_owned(), false),
     };
     let Ok(prs) = Client::prepare_initiator_credential(&credential, is_derived) else {
-        return WakeOutcome::PasswordNeeded;
+        return WakeOutcome::PasswordNeeded.into();
     };
-    match ask(helper, &prs, cards).await {
-        Ok(outcome) => {
+    let stream = match connect_tcp_local(helper, None, CONNECT_TIMEOUT).await {
+        Ok(stream) => stream,
+        Err(err) => {
+            log::warn!("The helper cannot be reached: {err}");
+            return WakeOutcome::HelperNotReached.into();
+        }
+    };
+    match ask(stream, helper, &prs, cards).await {
+        Ok(answer) => {
             if remember && !is_derived {
                 save_password(helper, &prs);
             }
-            outcome
+            answer
         }
         Err(err) => {
             log::warn!("The helper sent no packet: {err}");
-            match err.downcast_ref::<ViewerKeyingError>() {
-                Some(&WRONG) => WakeOutcome::PasswordNeeded,
-                Some(_) => WakeOutcome::Failed,
-                None => WakeOutcome::HelperNotReached,
-            }
+            what_went_wrong(&err)
         }
+    }
+}
+
+fn what_went_wrong(err: &Error) -> WakeAnswer {
+    match err.downcast_ref::<ViewerKeyingError>() {
+        // The dialog has words of its own for this one.
+        Some(&WRONG) => WakeOutcome::PasswordNeeded.into(),
+        Some(keying) if keying.requests_credential_entry() => WakeAnswer {
+            outcome: WakeOutcome::PasswordNeeded,
+            reason: keying.to_string(),
+        },
+        Some(keying) => WakeAnswer::failed(keying),
+        None => WakeAnswer::failed(NO_ANSWER),
     }
 }
 
@@ -127,10 +158,16 @@ fn save_password(helper: &str, prs: &str) {
     }
 }
 
-pub(crate) async fn ask(helper: &str, prs: &str, cards: &[HardwareAddress]) -> ResultType<WakeOutcome> {
+const NO_ANSWER: &str = "The connection ended before an answer came.";
+
+pub(crate) async fn ask(
+    mut stream: Stream,
+    helper: &str,
+    prs: &str,
+    cards: &[HardwareAddress],
+) -> ResultType<WakeAnswer> {
     /// See `LostProofs`. Nobody goes on asking a false helper by clicking.
     static PROOFS: Mutex<LostProofs> = Mutex::new(LostProofs::NONE);
-    let mut stream = connect_tcp_local(helper, None, CONNECT_TIMEOUT).await?;
     let Some(framed) = stream.as_framed_tcp_mut() else {
         return Err(ViewerKeyingError::UnsupportedTransport.into());
     };
@@ -142,33 +179,61 @@ pub(crate) async fn ask(helper: &str, prs: &str, cards: &[HardwareAddress]) -> R
     PROOFS.lock().unwrap().one_was_right(Instant::now());
     stream.set_session_keys(keys);
     if let Some(next) = next {
-        LocalConfig::set_ticket(helper, Some(next))?;
+        if let Err(err) = LocalConfig::set_ticket(helper, Some(next)) {
+            log::warn!("The next connection will be one of a stranger until it is keyed: {err}");
+        }
     }
     stream.send(&request(cards)).await?;
     answer(&mut stream, READ_TIMEOUT).await
 }
 
 /// Waits for the answer of the helper. It has so long for it, whatever else it sends.
-async fn answer(stream: &mut Stream, limit_ms: u64) -> ResultType<WakeOutcome> {
-    let response = timeout(limit_ms, async {
+async fn answer(stream: &mut Stream, limit_ms: u64) -> ResultType<WakeAnswer> {
+    let answer = timeout(limit_ms, async {
+        let mut reason = String::new();
         while let Some(bytes) = stream.next().await {
-            let message = Message::parse_from_bytes(&bytes?)?;
-            if let Some(message::Union::LoginResponse(response)) = message.union {
-                return Ok::<_, Error>(response.union);
+            match Message::parse_from_bytes(&bytes?)?.union {
+                Some(message::Union::LoginResponse(response)) => {
+                    return Ok::<_, Error>(meaning_of(response));
+                }
+                // A host that has to end the connection says why.
+                Some(message::Union::Misc(misc)) => {
+                    if let Some(misc::Union::CloseReason(text)) = misc.union {
+                        reason = bound_peer_login_error(text);
+                    }
+                }
+                _ => {}
             }
         }
-        Ok(None)
+        Ok(WakeAnswer::failed(if reason.is_empty() { NO_ANSWER } else { &reason }))
     });
-    Ok(match response.await?? {
+    answer.await?
+}
+
+fn meaning_of(response: LoginResponse) -> WakeAnswer {
+    match response.union {
         Some(login_response::Union::ComputerWoken(woken)) if woken.problem.is_empty() => {
-            WakeOutcome::Sent
+            WakeOutcome::Sent.into()
         }
         Some(login_response::Union::ComputerWoken(woken)) => {
             log::warn!("The helper: {}", hbb_common::log_field(&woken.problem));
-            WakeOutcome::NoNetwork
+            WakeOutcome::NoNetwork.into()
         }
-        _ => WakeOutcome::HelperTooOld,
-    })
+        Some(login_response::Union::Error(error)) if is_of_an_older_version(&error) => {
+            WakeOutcome::HelperTooOld.into()
+        }
+        Some(login_response::Union::Error(error)) => {
+            log::warn!("The helper: {}", hbb_common::log_field(&error));
+            WakeAnswer::failed(bound_peer_login_error(error))
+        }
+        _ => WakeAnswer::failed(NO_ANSWER),
+    }
+}
+
+/// How a version that does not know the request refuses it, see `request`. One that knows it never says
+/// this to it.
+fn is_of_an_older_version(error: &str) -> bool {
+    [LOGIN_MSG_OFFLINE, LOGIN_MSG_OTHER_VIDEO_PROTOCOL].contains(&error)
 }
 
 /// An older version takes this for the login of a session. It refuses it before anything begins there:
@@ -216,13 +281,72 @@ mod tests {
         }
         assert!(began.elapsed().as_millis() < 2_000);
         drop(helper);
-        let answer = answer(&mut viewer, 2_000).await;
-        assert!(matches!(answer, Ok(WakeOutcome::HelperTooOld) | Err(_)));
+        // Neither says that the helper is too old.
+        match answer(&mut viewer, 2_000).await {
+            Ok(answer) => assert_eq!(answer, WakeAnswer::failed(NO_ANSWER)),
+            Err(err) => assert_eq!(what_went_wrong(&err), WakeAnswer::failed(NO_ANSWER)),
+        }
+    }
+
+    #[test]
+    fn only_the_refusal_of_an_older_version_says_that_the_helper_is_too_old() {
+        let refused = |text: &str| {
+            let mut response = LoginResponse::new();
+            response.set_error(text.to_owned());
+            meaning_of(response)
+        };
+        for text in ["Offline", "Incompatible remote video protocol. Upgrade both RustDesk peers."] {
+            assert_eq!(refused(text), WakeOutcome::HelperTooOld.into(), "{text}");
+        }
+        for text in ["All places are taken. Try again later.", "Wrong Password", ""] {
+            assert_eq!(refused(text), WakeAnswer::failed(text));
+        }
+        let long = refused(&"x".repeat(1 << 20));
+        assert!(long.reason.len() <= crate::peer_text::MAX_PEER_LOGIN_ERROR_BYTES);
+        assert_eq!(meaning_of(LoginResponse::new()), WakeAnswer::failed(NO_ANSWER));
+    }
+
+    #[test]
+    fn what_goes_wrong_with_the_password_is_said() {
+        use hbb_common::cpace::HandshakeError;
+        let said = |error| what_went_wrong(&ViewerKeyingError::Handshake(error).into());
+        assert_eq!(said(HandshakeError::Confirmation), WakeOutcome::PasswordNeeded.into());
+        let unclear = said(HandshakeError::PeerConfirmationUnavailable);
+        assert_eq!(unclear.outcome, WakeOutcome::PasswordNeeded);
+        assert!(unclear.reason.contains("may have been changed"), "{unclear:?}");
+        let paused = said(HandshakeError::Paused(30));
+        assert_eq!(paused.outcome, WakeOutcome::Failed);
+        assert!(paused.reason.contains("30 seconds"), "{paused:?}");
+        assert!(said(HandshakeError::Io).reason.contains("lost"));
+    }
+
+    /// The ones that the window has not shown yet.
+    #[cfg(feature = "flutter")]
+    #[test]
+    fn the_helpers_come_from_the_files() {
+        let computers = ["192.168.77.5", "192.168.77.20", "198.51.100.77"];
+        for id in computers {
+            let mut config = PeerConfig::default();
+            config.info.platform = "Linux".to_owned();
+            config.info.hostname = format!("pc of {id}");
+            config.store(id).unwrap();
+        }
+        let ids = |computers: &[std::collections::HashMap<&str, String>]| -> Vec<String> {
+            computers.iter().map(|computer| computer["id"].clone()).collect()
+        };
+        let [near, others] = helpers(computers[0]);
+        assert_eq!(ids(&near), [computers[1]]);
+        assert_eq!(near[0]["hostname"], "pc of 192.168.77.20");
+        let others = ids(&others);
+        assert!(others.contains(&computers[2].to_owned()));
+        assert!(!others.contains(&computers[0].to_owned()), "a sleeping computer cannot help itself");
+        for id in computers {
+            PeerConfig::remove(id);
+        }
     }
 
     #[test]
     fn a_neighbour_is_behind_the_same_router_or_has_a_near_address() {
-        let others = |others: &[&str]| others.iter().map(|other| other.to_string()).collect();
         let all = [
             "home.example.org:4443",
             "HOME.example.org:21119",
@@ -242,8 +366,8 @@ mod tests {
             ("192.168.7.20", &[]),
             ("not an address", &[]),
         ] {
-            let expected: Vec<String> = others(near);
-            assert_eq!(neighbours(id, others(&all)), expected, "{id}");
+            let found: Vec<_> = all.into_iter().filter(|other| is_near(id, other)).collect();
+            assert_eq!(found, near, "{id}");
         }
     }
 }

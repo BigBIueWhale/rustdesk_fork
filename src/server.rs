@@ -1694,7 +1694,9 @@ mod stranger_tests {
     #[tokio::test]
     async fn a_helper_answers_only_to_its_password() {
         use crate::{client::wake::ask, wake_outcome::WakeOutcome};
-        use hbb_common::{sodiumoxide::base64, wake::HardwareAddress};
+        use hbb_common::{
+            socket_client::connect_tcp_local, sodiumoxide::base64, wake::HardwareAddress,
+        };
 
         let password = |byte| base64::encode([byte; 32], base64::Variant::Original);
         let _turn = crate::direct_service::guesses::tests::password_turn();
@@ -1715,12 +1717,16 @@ mod stranger_tests {
                 create_tcp_connection(server(), stream, peer, stranger, None, end).await
             };
             let prs = password(byte);
-            let (served, asked) = tokio::join!(host, ask(&helper, &prs, &cards));
+            let asked = async {
+                let stream = connect_tcp_local(&helper, None, 3000).await.unwrap();
+                ask(stream, &helper, &prs, &cards).await
+            };
+            let (served, asked) = tokio::join!(host, asked);
             assert_eq!(served.is_ok(), is_right);
             match asked {
-                Ok(outcome) if is_right => {
+                Ok(answer) if is_right => {
                     // The test computer may have no network.
-                    assert!(matches!(outcome, WakeOutcome::Sent | WakeOutcome::NoNetwork));
+                    assert!(matches!(answer.outcome, WakeOutcome::Sent | WakeOutcome::NoNetwork));
                 }
                 Err(_) if !is_right => {}
                 other => panic!("{other:?}"),

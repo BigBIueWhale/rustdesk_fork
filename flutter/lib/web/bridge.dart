@@ -1491,7 +1491,7 @@ class RustdeskImpl {
     throw UnimplementedError("mainSetPublicPort");
   }
 
-  Future<WakeOutcome> mainWakeComputer(
+  Future<WakeAnswer> mainWakeComputer(
       {required String id,
       required String helper,
       required String password,
@@ -1504,9 +1504,8 @@ class RustdeskImpl {
     throw UnimplementedError("mainComputerAnswers");
   }
 
-  List<String> mainNeighboursOf(
-      {required String id, required List<String> others, dynamic hint}) {
-    throw UnimplementedError("mainNeighboursOf");
+  Future<String> mainWakeHelpers({required String id, dynamic hint}) {
+    throw UnimplementedError("mainWakeHelpers");
   }
 
   Future<String> mainWakeReadiness({required String id, dynamic hint}) {

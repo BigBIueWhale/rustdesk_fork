@@ -99,15 +99,17 @@ internal object ServiceKeeper {
 
     /** Whether the service was running when the last process or the phone ended. */
     private fun comesBack(context: Context): Boolean {
+        // Whichever process was the last one, before or after the first unlocking, unless a person has
+        // started the service since.
+        val lastWasEnded = endedByPerson(context, ANY_PID, BeforeUnlock.changedAt(context))
         if (BeforeUnlock.isActive) {
-            // Whichever process was the last one, unless a person has started the service since.
-            if (endedByPerson(context, ANY_PID, BeforeUnlock.changedAt(context))) {
+            if (lastWasEnded) {
                 BeforeUnlock.serviceStopped(context)
             }
             return shouldRun(context)
         }
-        if (BeforeUnlock.wasStopped(context)) {
-            // Before the first unlocking, or the power failed before Android had stored it above.
+        if (lastWasEnded || BeforeUnlock.wasStopped(context)) {
+            // Also if the power failed before Android had stored it in the preferences.
             serviceStopped(context)
             return false
         }

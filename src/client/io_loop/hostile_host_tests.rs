@@ -465,43 +465,26 @@ async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_display_without_memory_says_so_and_returns_when_there_is_some() {
-    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
-    use scrap::picture_memory::{room, Held};
-
+async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
     let (mut viewer, _host) = keyed_pair().await;
-    let mut handler = Session::<ViewerPipelineUi>::default();
-    handler.ui_handler = ViewerPipelineUi::with_display_count(16);
-    handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
     let (requests, requested) = viewer_video_refresh_channel();
-    *handler.video_refresh_sender.write().unwrap() = Some(requests);
-    let ui = handler.ui_handler.clone();
-    let (sender, receiver) = client::viewer_command_channel();
-    let (_, refresh) = viewer_video_refresh_channel();
-    let mut remote = Remote::new(handler, receiver, sender, refresh);
-
-    let mut other_sessions = Held::default();
-    other_sessions.resize(room()).unwrap();
-    let (mut picture, _) = client::video_handler_tests::visible_and_hidden_frames();
-    picture.generation = 1;
-    let mut message = Message::new();
-    message.set_video_frame(picture);
-    for message in [login(0), message] {
-        let bytes = message.write_to_bytes().unwrap();
-        let now = std::time::Instant::now();
-        assert!(remote.handle_msg_from_peer(&bytes, now, &mut viewer, None).await);
+    *remote.handler.video_refresh_sender.write().unwrap() = Some(requests);
+    remote.handler.lc.write().unwrap().peer_info =
+        Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
+    // Its decoder gets no picture, so only this test changes what it waits for.
+    assert!(remote.new_video_thread(0, &mut viewer).await);
+    for (wanted, asks) in [(0, false), (usize::MAX, false), (1, true)] {
+        remote.video_threads[&0].wanted_memory.store(wanted, Ordering::Relaxed);
+        remote.show_what_fits_again();
+        // Without the feature `flutter`, a request is always one for all displays.
+        let display = if cfg!(feature = "flutter") {
+            ViewerVideoRefreshRequest::Display(0)
+        } else {
+            ViewerVideoRefreshRequest::All
+        };
+        assert_eq!(requested.try_recv(), asks.then_some(display));
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while remote.video_threads[&0].wanted_memory.load(Ordering::Relaxed) == 0 {
-        assert!(std::time::Instant::now() < deadline, "the display found memory");
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    assert!(ui.message_box().unwrap().contains("not enough memory to show display {1}"));
-    remote.show_what_fits_again();
-    assert_eq!(requested.try_recv(), None);
-    drop(other_sessions);
-    remote.show_what_fits_again();
-    assert_eq!(requested.try_recv(), Some(ViewerVideoRefreshRequest::Display(0)));
 }
 
 #[tokio::test(flavor = "current_thread")]

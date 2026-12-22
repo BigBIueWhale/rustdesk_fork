@@ -12332,47 +12332,26 @@ generations, sustained resources and installed/platform/release acceptance remai
 The separate mobile route's six Navigator regressions retain their named `8243b218` pass;
 they do not close those wider terminal obligations.
 
-**R-B13 — native libraries from pinned source — SOURCE CHANGED; rebuild, Windows build and native checks OPEN.**
-All four native libraries now come from ports in `res/vcpkg` and pinned captures:
+**R-B13 — native libraries from pinned source — SOURCE CHANGED; the first finished build, Windows and native checks OPEN.**
+`scripts/build-native-libraries.sh` builds libsodium 1.0.22, libvpx 1.17.0, libyuv 1857 and opus 1.5.2 from the pinned archives and the
+patches in `res/vcpkg`, for x64 Linux and Android, in the builder container and without network. The Debian, Android and Dart builds run
+it every time; Windows builds the same ports. [The codec watch](docs/NATIVE-CODEC-WATCH.md) holds versions, reasons and limits.
 
-- libvpx moves from 1.15.2 to 1.17.0 with five later upstream fixes. The release contains the fix for CVE-2026-1861 /
-  CVE-2026-2447 (Appendix C #129), which is in the VP9 encoder, not the viewer's decoder.
-- libsodium 1.0.22 is new. Until now, the Windows build linked a prebuilt libsodium 1.0.18 that came inside a crate, and
-  the other targets built that crate's own copy. `libs/libsodium-sys` replaces the crate, contains no library, and stops
-  a build that lacks ours. The development and Apple conformance images still use their system's libsodium and select
-  it with `SODIUM_USE_PKG_CONFIG`, which a release build refuses.
-- opus stays at 1.5.2 and libyuv at 1857. Windows now rebuilds opus too, instead of taking it from the golden image, and
-  the libyuv port no longer falls back to the network.
-- libjpeg-turbo, cpu-features and the vcpkg oboe port are gone. Nothing used the first two. The Android build linked the
-  third next to the complete oboe 1.8.1 that `oboe-sys` compiles itself, so audio now uses only that one.
+- *Changed for the user:* libvpx has five later upstream fixes and the fork's frame limit. Windows no longer links a prebuilt libsodium.
+  Android audio uses only the oboe that `oboe-sys` compiles.
+- *Ran, 2026-12-22, in the verifier VM:* all three targets, each built twice in different places with identical results. It takes about 30 seconds for x64 Linux
+  (GCC 8), one to two minutes for each Android target, and at most 345 MiB of memory.
+- *Ran earlier, with the development image's compiler:* the fixed results of libsodium and of the password derivation, and the frame limit.
+  Debian's libvpx 1.12 fails the limit test, as it must: 64 bytes made it allocate 319 MiB.
+- *OPEN:* capture the three new archives with `online-fetch.sh --vcpkg-distfiles`. Link a finished application; each builder then searches it for the
+  two texts of the frame limit. Build on Windows. Check picture quality and latency natively, because the new encoder
+  changes bytes and rate control. Let the Flutter peer build, `--windows-rust-check` and the emulator lane use the script too.
+- *Worth doing:* on Android, libvpx is built as plain C, as before. Its NEON code should make video on phones much faster.
 
-Android libraries are now built for API 21, the level the application links against, instead of vcpkg's 28.
-[The codec watch](docs/NATIVE-CODEC-WATCH.md) holds the versions, reasons and limits.
-
-*Evidence, x64 Linux in the verifier VM, 2026-12-22.* None of it covers a library that ships, because the trees have not been rebuilt.
-For the runs marked *archive*, a temporary commit that is not on `master` built the pinned source archive with the development
-image's compiler, not with the GCC 8 of the release.
-
-- libsodium 1.0.22 (*archive*): default and selected implementations give the fixed results of `vectors.rs`, and all six tests of
-  the production password derivation pass, with the fixed libargon2 results. The CPU has AVX2 and no AVX-512.
-- libvpx 1.17.0 with the eight port patches, 0003 to 0010 (*archive*): `frame_size_limit` passes. As a control, the same test ran with Debian's
-  libvpx 1.12. It failed as it must: a VP8 packet of 64 bytes made that library allocate 319 MiB before it refused the frame.
-- `libs/libsodium-sys` stops a build without the pinned library (`tests/pinned.rs`), and the changed libyuv port passes
-  `--libyuv-port-tests` with GCC 8.
-- The self-tests of the native output helper and of the Windows media manifest pass.
-
-OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests. Until
-then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`; the two Android
-ones also wait for the change to one new Flutter version. Then prove with a symbol check that the application links the new code.
-The new libvpx changes encoded bytes and rate control, so check picture quality and latency natively.
-
-**Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
-`verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked
-several Windows inputs, among them the WiX packages and the Flutter Windows engine archive, and the golden Windows image was
-missing as well. So these refuse to run even with new trees. The Pub cache there is also older than `flutter/pubspec.lock`: 32 locked packages are
-missing, and the lock needs Flutter 3.47 while `stage_pub_cache` uses 3.24.5. So `--android-build-inputs` fails, too, until the
-Flutter migration has replaced both. [The codec watch](docs/NATIVE-CODEC-WATCH.md) lists each of them and
-the order of the rebuild.
+**Release builds need more than the native libraries — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders, `verify.sh` and
+`dart-verify.sh` authenticate all of `online/inputs` with one digest, `SHA256_ONLINE_CLOSURE_V1`. That directory still lacks the WiX packages and
+the Flutter Windows engine archive, and the golden Windows image is missing, so these refuse to run. The Pub cache is older than
+`flutter/pubspec.lock`, until the Flutter migration has replaced both.
 
 **libsodium is initialized before use — SOURCE CHANGED, tested on x64 Linux; arm64, Windows and AVX-512 results OPEN.** Nothing called
 `sodium_init()`. So libsodium kept its default implementations, and the first use of its random numbers was not guarded
@@ -12560,10 +12539,8 @@ sandbox implementation and checker-repair history remain in Git.
   - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
-  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
-    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
-    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
-    select 3.24.5 and the older cache, which cannot resolve the current lock.
+  - *Builders that still select Flutter 3.24.5.* `build-debian.sh`, `build-android.sh`, `--android-rust-target-check` and
+    `--android-emulator-app` select 3.24.5 and the older cache, which cannot resolve the current lock.
 
 - **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
   `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by

@@ -19,7 +19,7 @@ trap 'rm -rf "$work"' EXIT
 sodium=() vpx_tools=() vpx=(--target=generic-gnu) opus=()
 case "$triplet" in
     x64-linux)
-        export CC=gcc-8 CXX=g++-8 AR=ar RANLIB=ranlib
+        export CC=${CC:-gcc-8} CXX=${CXX:-g++-8} AR=ar RANLIB=ranlib
         vpx=(--target=x86_64-linux-gcc --as=nasm)
         ;;
     arm64-android|x64-android)

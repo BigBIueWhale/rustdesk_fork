@@ -3322,7 +3322,7 @@ the macOS login window. **Open defects of this area:**
   can leave processes behind without them. The owner has no list of these terminals to end them by hand.
 
 **Microphone and system sound at the same time (R-S11bq, R-S11br, R-S11dy) — source corrected on Linux and
-Android; Linux unit tests pass; the Android compile and all device evidence OPEN.**
+Android; Linux unit tests and a run against PulseAudio pass; the Android compile and all device evidence OPEN.**
 
 - *Three recordings.* The system sound, the microphone for accepted calls and the microphone for calls that this
   computer makes each belong to one audio service. Its thread opens the recorder, reads it, sends the sound and
@@ -3354,8 +3354,12 @@ play the capture process and check who gets a frame, who gets none after joining
 does not interrupt the system sound, that two authorities stand side by side, that two captures are served at once and
 a third one waits, and that every end of a call gives up the microphone before it waits. One of them runs the recording
 loop of Android with a recorder made by the test. The commit that ran was a variant that also type-checks the JNI part on
-Linux; it never lands, and its difference is kept with the log. No Kotlin was compiled. Two sources of a real PulseAudio
-at once are covered by `real_system_sound_and_microphone_are_recorded_at_once_and_end_apart`, which has not run yet.
+Linux; it never lands, and its difference is kept with the log. No Kotlin was compiled.
+
+At `a0963d35` all 18 tests of `--linux-pa-authority-tests` passed against PulseAudio 16.1. The new one plays 440 Hz on
+the default output and 880 Hz on another device, and records both at once through the `_pa` listener. Each stream
+contained only its own tone. After the authority of the second one was withdrawn, its recording ended within 0.75
+seconds and the first one went on. That shows two captures of one process, not an installed service or a call.
 Logs: `evidence/audio-two-sources/` on the SSD.
 
 **Still required:** an Android compile, also with R8, since Rust finds the Kotlin methods by name; and a call next to a

@@ -155639,8 +155639,8 @@ machine and is never locked during a call into Java. The recorders are called wi
 exactly this recording, and the check every 100 ms. The limit of two is a bound on resources, not an authority. Both
 share one thread, and every wait in `capture` is asynchronous, so a reader that stalls holds up only its own capture.
 
-**What Android allows at the same time.** Read in AOSP 11, 12, 13, 14, 15 and 16
-(`AudioPolicyService::updateUidStates_l` and its callees); nothing ran on a device.
+**What Android allows at the same time.** `AudioPolicyService::updateUidStates_l`, read whole in AOSP 11 and 16 and at
+the deciding lines in 12 to 15; nothing ran on a device.
 
 - Playback capture records from `REMOTE_SUBMIX`. That counts as a virtual source and is never silenced for the sake
   of another recorder. It needs the consent for the screen, and both recorders need `RECORD_AUDIO`.
@@ -155659,6 +155659,7 @@ share one thread, and every wait in `capture` is asynchronous, so a reader that 
 loop, somebody who hears the system sound would have to send sound. A host takes sound only from a peer with a
 lease (`connection.rs:10648`), and `hears_system_sound` excludes exactly that peer.
 
-**Support.** Reasoning over the source, and 20 Linux unit tests at `dcca806b`; the ledger says what they cover. The
+**Support.** Reasoning over the source, 20 Linux unit tests at `dcca806b`, and at `a0963d35` two captures at once from a
+real PulseAudio, each with only its own tone. The ledger says what the tests cover. The
 Rust part for Android was type-checked on Linux in a variant that does not land. Not compiled: Kotlin, Windows, macOS
 and the Android target. Nothing ran on a device or with an installed service.

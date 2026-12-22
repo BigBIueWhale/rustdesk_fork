@@ -3086,7 +3086,7 @@ maintenance_discover_gradle_dependencies() {
     online_docker run --rm --pull=never --network=bridge --read-only \
         --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
         --cap-drop=ALL --security-opt=no-new-privileges \
-        --pids-limit=2048 --memory=5g --memory-swap=5g --cpus=4 \
+        --pids-limit=2048 --memory=7g --memory-swap=7g --cpus=4 \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$pub,target=/online/pub-cache,bind-recursive=disabled" \

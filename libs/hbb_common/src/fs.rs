@@ -4271,6 +4271,9 @@ pub fn new_list(list: FileDirectory) -> Message {
     message
 }
 
+pub const NOT_READ_ON: &str = "the file cannot be read on";
+
+/// Does one step of a job that can go on. It makes a message, unless no job can go on.
 pub async fn handle_read_jobs(
     jobs: &mut Vec<TransferJob>,
     stream: &mut crate::Stream,
@@ -4324,26 +4327,31 @@ pub async fn handle_read_jobs(
             let reason = job.skip_failed_file(&err);
             let err = explain(&err, Task::Read);
             if let Some(reason) = reason {
-                (String::new(), Some(new_file_error(id, reason, file_num)), false)
+                (String::new(), new_file_error(id, reason, file_num), false)
             } else {
                 (serialize_transfer_job(job, false, false, &err),
-                    Some(new_error(id, err, file_num)), true)
+                    new_error(id, err, file_num), true)
             }
         }
-        Ok(Some(block)) => (String::new(), Some(new_block(block)), false),
+        Ok(Some(block)) => (String::new(), new_block(block), false),
         Ok(None) if job.job_completed() => match job.job_error() {
             Some(err) => (
                 serialize_transfer_job(job, false, false, &err),
-                Some(new_error(job.id(), err, job.file_num())),
+                new_error(job.id(), err, job.file_num()),
                 true,
             ),
             None => (
                 serialize_transfer_job(job, true, false, ""),
-                Some(new_done(job.id(), job.file_num())),
+                new_done(job.id(), job.file_num()),
                 true,
             ),
         },
-        Ok(None) => (String::new(), None, false),
+        // It said that it can go on. Without a message it would say so for ever.
+        Ok(None) => (
+            serialize_transfer_job(job, false, false, NOT_READ_ON),
+            new_error(job.id(), NOT_READ_ON, job.file_num()),
+            true,
+        ),
     };
     if finished && job.keeps_until_answer && job.list_is_sent() {
         // If the connection is lost before the receiver answers, the last files may be missing.
@@ -4351,15 +4359,12 @@ pub async fn handle_read_jobs(
     } else if finished {
         jobs.remove(index);
     }
-    let receipt = match message {
-        Some(message) => Some(stream.send_with_receipt(&message).await?),
-        None => None,
-    };
-    if !finished && receipt.is_some() {
+    let receipt = stream.send_with_receipt(&message).await?;
+    if !finished {
         // One admitted frame is one turn; preserve every other job's relative order.
         jobs[index..].rotate_left(1);
     }
-    Ok((job_log, receipt))
+    Ok((job_log, Some(receipt)))
 }
 
 /// Remove a tree containing only directories and link leaves without following any link or
@@ -5738,6 +5743,28 @@ mod tests {
             ).await.expect("owned TCP writer");
             assert!(result.is_ok() || result.as_ref().is_err_and(|error| error.is_cancelled()));
         }
+    }
+
+    /// The loops of both computers do one step after the other while a job can go on, so a step that does nothing would
+    /// never end.
+    #[tokio::test]
+    async fn a_read_job_that_does_not_go_on_ends_with_an_error() {
+        let tmp = TestTempDir::new("rustdesk_read_no_step");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        std::fs::write(tmp.join("source.zip"), b"content").unwrap();
+        let mut job = TransferJob::new_read(41, JobType::Generic, String::new(), tmp.join("source.zip"), 0, false, false, true)
+            .unwrap();
+        // Nothing in the program leads to this: there is no file any more, and it is confirmed.
+        job.file_num = 1;
+        job.file_confirmed = true;
+        assert!(job.is_read_step_ready());
+        let mut jobs = vec![job];
+        let (mut sender, mut receiver) = keyed_read_job_tcp_pair(8 * 1024).await;
+        let (log, response) = read_job_tcp_step(&mut jobs, &mut sender, &mut receiver).await;
+        assert!(matches!(response.union, Some(file_response::Union::Error(error))
+            if (error.id, error.error.as_str(), error.transfer_continues) == (41, NOT_READ_ON, false)));
+        assert!(log.contains(NOT_READ_ON) && jobs.is_empty());
+        join_read_job_tcp_pair(&mut sender, &mut receiver).await;
     }
 
     #[tokio::test]

@@ -1,0 +1,522 @@
+//! The rule on a simulated line, with these limits:
+//!
+//! - *Healthy line*, which carries what the encoder makes and two thirds more: the picture that the viewer shows is never
+//!   older than the round trip and 150 ms, and at least 27 of 30 frames per second arrive.
+//! - *After a disturbance* these limits hold again within 2.5 seconds.
+//! - *Jitter, and key frames of 500 KB on a line of 10 Mbit/s*: what the jitter, or the key frame, takes is allowed on top.
+//! - *Lost packets*, 0.6 per second, delay a frame and all behind it by one and a quarter round trips. No more frames than one
+//!   round trip holds are under way, so the next one waits until then, and it can be lost as well. Both delays are allowed on
+//!   top. On average over the sequences, at least 24 frames per second arrive.
+//! - *A line that carries only half of what the encoder makes*: at least 80 % of it is used, and the picture is not older than
+//!   the round trip, 150 ms and three times what the line needs for a large frame.
+//!
+//! No more than eight frames of a display are under way. Where that is less than the limits ask for, it is the limit.
+//!
+//! The simulation has the capture and encoder of each display, the mailbox with one waiting frame per display, a line that
+//! carries one byte after the other in order, and a viewer that answers at once. It does not have the rate control
+//! (`VideoQoS`), which makes the encoder follow a slow line within seconds.
+
+use super::*;
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+const A_FRAME: Duration = Duration::from_micros(33_333);
+const ENCODING: Duration = Duration::from_millis(8);
+/// The capture goes on after this time, whatever the viewer does (`video_service`).
+const PATIENCE: Duration = Duration::from_secs(3);
+const MESSAGE: usize = 40;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rule {
+    Pacer,
+    /// What this program did before: the receipt of one frame, whatever its display, lets the next one go.
+    OneFrame,
+    /// What RustDesk 1.4.7 does: a frame goes as soon as the one before was handed to the system.
+    Unlimited,
+}
+
+/// The line from a point in time on.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    from: f64,
+    round_trip_ms: f64,
+    /// Zero while there is no network.
+    mbits: f64,
+}
+
+struct Scene<'a> {
+    rule: Rule,
+    lines: &'a [Line],
+    /// What the encoder of each display makes.
+    encoder_mbits: f64,
+    displays: usize,
+    /// One frame in so many loses a packet.
+    loss: Option<usize>,
+    /// Each frame takes up to this much longer, as over a radio.
+    jitter_ms: f64,
+    /// A key frame of so many bytes, every five seconds.
+    key_frame: Option<usize>,
+    frames_per_second: u32,
+    seed: u64,
+    seconds: f64,
+}
+
+impl Default for Scene<'_> {
+    fn default() -> Self {
+        Self {
+            rule: Rule::Pacer,
+            lines: &[],
+            encoder_mbits: 4.0,
+            displays: 1,
+            loss: None,
+            jitter_ms: 0.0,
+            key_frame: None,
+            frames_per_second: 30,
+            seed: 0x2545_f491_4f6c_dd1d,
+            seconds: 20.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Frame {
+    display: usize,
+    generation: u64,
+    captured: f64,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    Capture(usize),
+    Encoded(Frame),
+    /// The capture has waited for long enough.
+    Impatient(usize, u64),
+    Look(u64),
+    Arrives(Frame),
+    Receipt(Frame),
+    Answer(i64),
+}
+
+/// One picture that the viewer got: when, from which display, and when it was captured.
+type Shown = (f64, usize, f64);
+
+fn simulate(scene: &Scene) -> Vec<Shown> {
+    let epoch = Instant::now();
+    let at = |time: f64| epoch + Duration::from_secs_f64(time);
+    let line = |time: f64| *scene.lines.iter().rev().find(|line| line.from <= time).unwrap();
+    let up = |mut time: f64| {
+        while line(time).mbits == 0.0 {
+            time += 0.001;
+        }
+        time
+    };
+    // Carries bytes from `time` on and returns when the last one has left.
+    let carry = |mut time: f64, bytes: usize| {
+        let mut bits = bytes as f64 * 8.0;
+        loop {
+            let carried = line(time).mbits * 1e6 * 0.001;
+            if carried > 0.0 && bits <= carried {
+                return time + 0.001 * bits / carried;
+            }
+            bits -= carried;
+            time += 0.001;
+        }
+    };
+    let interval = Duration::from_secs(1) / scene.frames_per_second;
+    let mut seed = scene.seed;
+    let mut random = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed >> 11
+    };
+
+    let mut pacer = FramePacer::default();
+    let mut events = BinaryHeap::new();
+    let mut order = 0u64;
+    let mut push = |events: &mut BinaryHeap<_>, time: f64, event: Event| {
+        order += 1;
+        events.push((Reverse((time * 1e6).round() as u64), Reverse(order), Boxed(event)));
+    };
+    let mut generation = vec![0u64; scene.displays];
+    let mut captured = vec![f64::MIN; scene.displays];
+    let mut waits = vec![false; scene.displays];
+    let mut mailbox: VecDeque<Frame> = VecDeque::new();
+    let mut under_way = 0;
+    let (mut forth, mut arrival, mut back) = (0.0f64, 0.0f64, 0.0f64);
+    let mut shown = Vec::new();
+    // One alarm, as in the program. It is set anew after each event.
+    let mut alarm = 0u64;
+    for display in 0..scene.displays {
+        push(&mut events, 0.0, Event::Capture(display));
+    }
+    while let Some((Reverse(micros), _, Boxed(event))) = events.pop() {
+        let now = micros as f64 / 1e6;
+        if now > scene.seconds {
+            break;
+        }
+        match event {
+            Event::Capture(display) => {
+                generation[display] += 1;
+                captured[display] = now;
+                let usual = scene.encoder_mbits * 1e6 / 8.0 * interval.as_secs_f64();
+                let part = if generation[display] == 1 { 8.0 } else { 0.5 + (random() % 1000) as f64 / 1000.0 };
+                let mut bytes = (usual * part) as usize;
+                if let Some(key) = scene.key_frame {
+                    if generation[display] % (scene.frames_per_second as u64 * 5) == 0 {
+                        bytes = key;
+                    }
+                }
+                let frame = Frame { display, generation: generation[display], captured: now, bytes };
+                push(&mut events, now + ENCODING.as_secs_f64(), Event::Encoded(frame));
+            }
+            Event::Encoded(frame) => {
+                // A second one would break the sequence. That needs a new key frame, and only happens after `PATIENCE`.
+                mailbox.retain(|waiting| waiting.display != frame.display);
+                mailbox.push_back(frame);
+                waits[frame.display] = true;
+                push(&mut events, now + PATIENCE.as_secs_f64(), Event::Impatient(frame.display, frame.generation));
+            }
+            Event::Impatient(display, since) if waits[display] && generation[display] == since => {
+                waits[display] = false;
+                push(&mut events, now, Event::Capture(display));
+            }
+            Event::Look(set) if set != alarm => continue,
+            Event::Impatient(..) | Event::Look(_) => {}
+            Event::Arrives(frame) => {
+                shown.push((now, frame.display, frame.captured));
+                back = back.max(up(now) + line(now).round_trip_ms / 2000.0);
+                push(&mut events, back, Event::Receipt(frame));
+            }
+            Event::Receipt(frame) => {
+                under_way -= 1;
+                assert!(pacer.receipt(frame.display, frame.generation, at(now)));
+            }
+            Event::Answer(number) => assert!(pacer.answer(number, at(now))),
+        }
+
+        let mut look: Option<Instant> = None;
+        let opening = |pacer: &FramePacer, under_way: usize, display| match scene.rule {
+            Rule::Pacer => pacer.opening(display, interval, at(now)),
+            Rule::OneFrame if under_way > 0 => Opening::WithReceipt,
+            _ => Opening::Now,
+        };
+        // Each display in its turn, and none waits for another one that may not send.
+        let mut turn = 0;
+        while turn < mailbox.len() {
+            match opening(&pacer, under_way, mailbox[turn].display) {
+                Opening::Now => {
+                    let frame = mailbox.remove(turn).unwrap();
+                    let question = pacer.send(frame.display, frame.generation, frame.bytes, at(now));
+                    pacer.written();
+                    under_way += 1;
+                    if let Some(number) = question {
+                        forth = carry(forth.max(now), MESSAGE);
+                        arrival = arrival.max(forth + line(forth).round_trip_ms / 2000.0);
+                        back = back.max(up(arrival) + line(arrival).round_trip_ms / 2000.0);
+                        push(&mut events, back, Event::Answer(number));
+                    }
+                    forth = carry(forth.max(now), frame.bytes);
+                    let mut way = line(forth).round_trip_ms / 1000.0;
+                    if scene.loss.map_or(false, |one_in| random() % one_in as u64 == 0) {
+                        way += way * 2.5;
+                    }
+                    way += scene.jitter_ms * (random() % 1000) as f64 / 500_000.0;
+                    arrival = arrival.max(up(forth + way / 2.0));
+                    push(&mut events, arrival, Event::Arrives(frame));
+                    turn = 0;
+                }
+                Opening::At(time) => {
+                    look = Some(look.map_or(time, |look| look.min(time)));
+                    turn += 1;
+                }
+                Opening::WithReceipt => turn += 1,
+            }
+        }
+        // The capture of a display goes on when its next frame could be sent.
+        for display in 0..scene.displays {
+            if !waits[display] || mailbox.iter().any(|frame| frame.display == display) {
+                continue;
+            }
+            match opening(&pacer, under_way, display) {
+                Opening::Now => {
+                    waits[display] = false;
+                    let next = now.max(captured[display] + interval.as_secs_f64());
+                    push(&mut events, next, Event::Capture(display));
+                }
+                Opening::At(time) => look = Some(look.map_or(time, |look| look.min(time))),
+                Opening::WithReceipt => {}
+            }
+        }
+        alarm += 1;
+        if let Some(time) = look {
+            push(&mut events, time.saturating_duration_since(epoch).as_secs_f64() + 1e-6, Event::Look(alarm));
+        }
+    }
+    shown
+}
+
+/// Keeps events out of the order of the heap.
+struct Boxed(Event);
+impl PartialEq for Boxed {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Boxed {}
+impl PartialOrd for Boxed {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Boxed {
+    fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+        std::cmp::Ordering::Equal
+    }
+}
+
+/// For the worst display: the greatest age in milliseconds of the picture that the viewer shows, just before the next one
+/// arrives, and the frames per second.
+fn worst(shown: &[Shown], displays: usize, from: f64, to: f64) -> (f64, f64) {
+    (0..displays).fold((0.0f64, f64::MAX), |(age, rate), display| {
+        let of_display = || shown.iter().filter(move |shown| shown.1 == display);
+        let mut last = of_display().filter(|shown| shown.0 <= from).last().map_or(0.0, |shown| shown.2);
+        let (mut oldest, mut count) = (0.0f64, 0);
+        for &(time, _, captured) in of_display().filter(|shown| shown.0 > from && shown.0 <= to) {
+            oldest = oldest.max(time - last);
+            last = captured;
+            count += 1;
+        }
+        (age.max(oldest.max(to - last) * 1000.0), rate.min(count as f64 / (to - from)))
+    })
+}
+
+const ROUND_TRIPS: [f64; 4] = [1.0, 20.0, 80.0, 250.0];
+const SPEEDS: [f64; 4] = [100.0, 10.0, 1.0, 0.3];
+const RECOVERY: f64 = 2.5;
+const SEQUENCES: std::ops::RangeInclusive<u64> = 1..=10;
+
+/// What the encoders make together on a healthy line, or 4 Mbit/s each.
+fn encoder(mbits: f64, displays: usize) -> f64 {
+    (mbits * 0.6 / displays as f64).min(4.0)
+}
+
+/// The most frames per second of a display that can be under way at once, less a tenth, if that is not enough for `wanted`.
+fn possible(wanted: f64, frame_takes_ms: f64) -> f64 {
+    wanted.min(0.9 * MOST_FRAMES as f64 * 1000.0 / frame_takes_ms)
+}
+
+struct Verdict(Vec<String>);
+
+impl Verdict {
+    fn check(&mut self, scene: &str, measured: (f64, f64), most_age: f64, least_rate: f64) {
+        let good = measured.0 <= most_age && measured.1 >= least_rate;
+        let line = format!(
+            "{scene}: age {:.0} of {most_age:.0} ms, {:.1} of {least_rate:.1} frames/s",
+            measured.0, measured.1
+        );
+        if !good {
+            self.0.push(line);
+        }
+    }
+}
+
+impl Drop for Verdict {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            assert!(self.0.is_empty(), "\n{}", self.0.join("\n"));
+        }
+    }
+}
+
+/// The worst of all sequences on a line that stays as it is. With lost packets, the rate is the mean.
+fn steady(rule: Rule, round_trip_ms: f64, mbits: f64, displays: usize, loss: Option<usize>, encoder_mbits: f64) -> (f64, f64) {
+    let lines = [Line { from: 0.0, round_trip_ms, mbits }];
+    let scene = Scene { rule, lines: &lines, encoder_mbits, displays, loss, ..Default::default() };
+    worst_of_all(&scene, RECOVERY)
+}
+
+fn worst_of_all(scene: &Scene, from: f64) -> (f64, f64) {
+    let all: Vec<_> = SEQUENCES
+        .map(|seed| worst(&simulate(&Scene { seed, ..*scene }), scene.displays, from, scene.seconds))
+        .collect();
+    let rates = || all.iter().map(|measured| measured.1);
+    let rate = match scene.loss {
+        Some(_) => rates().sum::<f64>() / all.len() as f64,
+        None => rates().fold(f64::MAX, f64::min),
+    };
+    (all.iter().map(|measured| measured.0).fold(0.0, f64::max), rate)
+}
+
+#[test]
+fn a_healthy_line_shows_fresh_pictures_at_the_rate_of_the_encoder() {
+    let mut verdict = Verdict(Vec::new());
+    for round_trip in ROUND_TRIPS {
+        for mbits in SPEEDS {
+            for displays in [1, 3] {
+                let made = encoder(mbits, displays);
+                let name = format!("{round_trip} ms {mbits} Mbit/s {displays} displays");
+                let measured = steady(Rule::Pacer, round_trip, mbits, displays, None, made);
+                verdict.check(&name, measured, round_trip + 150.0, 27.0);
+                // Three displays send as many packets as one, in smaller frames. So as many are lost, 0.6 in a second.
+                let measured = steady(Rule::Pacer, round_trip, mbits, displays, Some(50 * displays), made);
+                verdict.check(&format!("{name}, loss"), measured, round_trip * 3.5 + 150.0, 24.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_overloaded_line_builds_no_queue() {
+    let mut verdict = Verdict(Vec::new());
+    for round_trip in ROUND_TRIPS {
+        for mbits in SPEEDS {
+            for displays in [1, 3] {
+                let made = mbits * 2.0 / displays as f64;
+                let measured = steady(Rule::Pacer, round_trip, mbits, displays, None, made);
+                let frame_ms = 1.5 * made / mbits * 1000.0 / 30.0;
+                let name = format!("{round_trip} ms {mbits} Mbit/s {displays} displays, twice too much");
+                let most_age = round_trip + 150.0 + 3.0 * frame_ms * displays as f64;
+                verdict.check(&name, measured, most_age, 0.8 * 30.0 / 2.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn after_a_disturbance_the_picture_is_fresh_again() {
+    let mut verdict = Verdict(Vec::new());
+    for displays in [1, 3] {
+        let mut run = |name: &str, lines: &[(f64, f64, f64)], end: f64| {
+            let lines: Vec<_> = lines.iter()
+                .map(|&(from, round_trip_ms, mbits)| Line { from, round_trip_ms, mbits })
+                .collect();
+            let slowest = lines.last().unwrap();
+            let encoder_mbits = encoder(slowest.mbits, displays);
+            let scene = Scene { lines: &lines, encoder_mbits, displays, seconds: 25.0, ..Default::default() };
+            let measured = worst_of_all(&scene, end + RECOVERY);
+            verdict.check(&format!("{name}, {displays} displays"), measured, slowest.round_trip_ms + 150.0, 27.0);
+        };
+        for (before, after) in [(20.0, 250.0), (250.0, 20.0), (1.0, 80.0), (80.0, 150.0), (80.0, 1.0)] {
+            for mbits in SPEEDS {
+                let lines = [(0.0, before, mbits), (10.0, after, mbits)];
+                run(&format!("{before} to {after} ms at {mbits} Mbit/s"), &lines, 10.0);
+            }
+        }
+        for round_trip in ROUND_TRIPS {
+            for (before, after) in [(100.0, 10.0), (10.0, 1.0), (1.0, 0.3), (0.3, 10.0)] {
+                let lines = [(0.0, round_trip, before), (10.0, round_trip, after)];
+                run(&format!("{before} to {after} Mbit/s at {round_trip} ms"), &lines, 10.0);
+            }
+            // The rate of the encoder stays, so the line is far too slow for five seconds.
+            let lines = [(0.0, round_trip, 10.0), (8.0, round_trip, 0.3), (13.0, round_trip, 10.0)];
+            run(&format!("0.3 Mbit/s for five seconds at {round_trip} ms"), &lines, 13.0);
+            let lines = [(0.0, round_trip, 10.0), (8.0, round_trip, 0.0), (13.0, round_trip, 10.0)];
+            run(&format!("no network for five seconds at {round_trip} ms"), &lines, 13.0);
+        }
+    }
+}
+
+#[test]
+fn jitter_large_frames_and_hours_do_not_make_the_picture_old() {
+    let mut verdict = Verdict(Vec::new());
+    for round_trip in ROUND_TRIPS {
+        for displays in [1, 3] {
+            let of = |mbits: f64| [Line { from: 0.0, round_trip_ms: round_trip, mbits }];
+            let name = format!("{round_trip} ms, {displays} displays");
+
+            let lines = of(10.0);
+            let encoder_mbits = encoder(10.0, displays);
+            let scene = Scene { lines: &lines, encoder_mbits, displays, jitter_ms: 40.0, ..Default::default() };
+            let measured = worst_of_all(&scene, RECOVERY);
+            verdict.check(&format!("{name}, jitter"), measured, round_trip + 190.0, possible(27.0, round_trip + 40.0));
+
+            let encoder_mbits = 2.0 / displays as f64;
+            let scene = Scene { encoder_mbits, jitter_ms: 0.0, key_frame: Some(500_000 / displays), ..scene };
+            let measured = worst_of_all(&scene, RECOVERY);
+            verdict.check(&format!("{name}, key frames"), measured, round_trip + 550.0, 24.0);
+
+            for (frames_per_second, least) in [(10, 9.0), (60, possible(54.0, round_trip))] {
+                let scene = Scene { encoder_mbits, frames_per_second, key_frame: None, ..scene };
+                let measured = worst_of_all(&scene, RECOVERY);
+                verdict.check(&format!("{name}, {frames_per_second} frames"), measured, round_trip + 150.0, least);
+            }
+        }
+    }
+    let lines = [Line { from: 0.0, round_trip_ms: 80.0, mbits: 10.0 }];
+    let scene = Scene { lines: &lines, displays: 3, encoder_mbits: 2.0, jitter_ms: 40.0, loss: Some(150), seconds: 1800.0, ..Default::default() };
+    let shown = simulate(&scene);
+    let (first, last) = (worst(&shown, 3, RECOVERY, 300.0), worst(&shown, 3, 1500.0, 1800.0));
+    verdict.check("half an hour", last, first.0 + 50.0, first.1 - 1.0);
+}
+
+/// The simulated line shows what the rule is for: the slow picture of one frame per round trip, and the picture that falls
+/// behind without a limit.
+#[test]
+fn the_former_rules_fail_on_the_same_line() {
+    let (_, rate) = steady(Rule::OneFrame, 80.0, 10.0, 1, None, 4.0);
+    assert!(rate < 13.0, "{rate}");
+    let (_, rate) = steady(Rule::OneFrame, 80.0, 10.0, 3, None, 2.0);
+    assert!(rate < 5.0, "{rate}");
+    let (age, _) = steady(Rule::Unlimited, 80.0, 1.0, 1, None, 2.0);
+    assert!(age > 5_000.0, "{age}");
+}
+
+#[test]
+fn another_connection_begins_with_one_frame_and_ignores_the_former_answers() {
+    let now = Instant::now();
+    let mut pacer = FramePacer::default();
+    let former = pacer.send(0, 1, 1000, now).unwrap();
+    pacer.begin_anew();
+    assert_eq!(pacer.opening(0, A_FRAME, now), Opening::Now, "a former frame never gets a receipt");
+    let question = pacer.send(0, 2, 1000, now).unwrap();
+    pacer.written();
+    let later = now + Duration::from_millis(250);
+    assert!(!pacer.answer(former, later) && !pacer.receipt(0, 1, later));
+    assert_eq!(pacer.opening(0, A_FRAME, later), Opening::WithReceipt);
+    assert!(pacer.answer(question, later));
+    assert_eq!(pacer.opening(0, A_FRAME, later), Opening::Now, "the way holds more than one");
+}
+
+#[test]
+fn a_viewer_that_lies_gains_nothing() {
+    let now = Instant::now();
+    let mut pacer = FramePacer::default();
+    let question = pacer.send(0, 1, 1000, now).unwrap();
+    assert!(!pacer.answer(question - 1, now), "another number");
+    // It says that it has what is still in our memory.
+    assert!(pacer.answer(question, now));
+    for generation in 1..=20 {
+        assert!(!pacer.receipt(0, generation + 1, now), "a frame that was not sent");
+        assert!(!pacer.receipt(1, generation, now), "another display");
+        assert!(pacer.receipt(0, generation, now));
+        assert!(!pacer.receipt(0, generation, now), "twice");
+        assert_eq!(pacer.opening(0, A_FRAME, now), Opening::WithReceipt);
+        assert_eq!(pacer.under_way.len(), 1);
+        pacer.written();
+        assert_eq!(pacer.opening(0, A_FRAME, now), Opening::Now);
+        pacer.send(0, generation + 1, 1000, now);
+    }
+    // It never answers.
+    let mut pacer = FramePacer::default();
+    pacer.send(0, 1, 1000, now);
+    pacer.written();
+    for seconds in 0..100 {
+        let later = now + Duration::from_secs(seconds);
+        assert_eq!(pacer.opening(0, A_FRAME, later), Opening::WithReceipt);
+    }
+    // Large frames for many displays: so many bytes, and then no more.
+    let mut pacer = FramePacer::default();
+    let question = pacer.send(0, 1, 10, now).unwrap();
+    pacer.written();
+    let later = now + Duration::from_millis(250);
+    assert!(pacer.answer(question, later) && pacer.receipt(0, 1, later));
+    let sent = (0..32).filter(|&display| {
+        let opens = pacer.opening(display, A_FRAME, later) == Opening::Now;
+        if opens {
+            pacer.send(display, 2, 1024 * 1024, later);
+        }
+        opens
+    });
+    assert_eq!(sent.count(), MOST_BYTES / (1024 * 1024));
+}

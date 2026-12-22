@@ -80,7 +80,7 @@ def main():
     for path in ("scripts/test-linux-service-uid-policy.rs", "scripts/test-trusted-executable.rs",
                  "scripts/run-trusted-executable-tests.py", "src/ipc/uid_policy.rs",
                  "scripts/test-linux-process-identity.rs", "scripts/test-linux-process-peer.c",
-                 "src/ipc/auth.rs", "src/common.rs", "src/platform/linux/service_child_process.rs"):
+                 "src/ipc/auth.rs", "src/common.rs"):
         inputs[path] = (repo / path).read_bytes()
     identity_source = inputs["src/ipc/auth.rs"].decode("utf-8")
     structure_start = identity_source.index("pub struct LinuxProcessIdentity {")
@@ -96,7 +96,7 @@ def main():
     for name in ("linux_proc_stat_start_time", "linux_proc_start_time", "linux_proc_parent_pid", "linux_proc_uid",
                  "linux_kernel_process_identity_by_pid", "linux_process_identity_is_live",
                  "linux_proc_cmdline_args", "user_owned_main_server_argv_is_expected",
-                 "linux_service_owned_server_argv_is_expected", "process_argv_is_exact",
+                 "process_argv_is_exact",
                  "linux_service_owned_password_client_argv_is_expected",
                  "cm_process_argv_is_expected", "helper_server_argv_is_expected",
                  "main_server_cmdline_args", "linux_proc_environ_value",
@@ -105,8 +105,7 @@ def main():
     common = inputs["src/common.rs"].decode("utf-8")
     constants = [next(line for line in common.splitlines()
                       if line.startswith("pub const " + name + ": &str = "))
-                 for name in ("SERVICE_OWNED_SERVER_ARG", "CM_LAUNCH_TOKEN_ENV", "CM_LAUNCH_PARENT_ENV",
-                              "SERVICE_OWNED_SERVER_GENERATION_ENV")]
+                 for name in ("SERVICE_OWNED_SERVER_ARG", "CM_LAUNCH_TOKEN_ENV", "CM_LAUNCH_PARENT_ENV")]
     generated += "mod common { " + "\n".join(constants) + " }\n"
     # The exact metadata bodies use the error and kernel ABI adapters below. Serialization and anyhow's
     # error representation are outside this component; Result/refusal behavior is retained.
@@ -123,14 +122,6 @@ def main():
                   '#[derive(Clone, Debug, Eq, PartialEq)]\n' + identity_body)
     print(f"LINUX_KERNEL_IDENTITY_SOURCE=sha256={digest(inputs['src/ipc/auth.rs'])} "
           f"fragment_sha256={digest(identity_body.encode())} error_context=std-boxed libc_abi=linux-x86_64 serialization=unexecuted", flush=True)
-    child_role = function(inputs["src/platform/linux.rs"].decode("utf-8"), "service_child_cmdline_has_exact_role")
-    generated += child_role
-    print(f"LINUX_KERNEL_CHILD_ROLE_SOURCE=sha256={digest(inputs['src/platform/linux.rs'])} "
-          f"fragment_sha256={digest(child_role.encode())}", flush=True)
-    child_environment = function(inputs["src/platform/linux.rs"].decode("utf-8"), "service_child_environment_has_generation")
-    generated += child_environment
-    print(f"LINUX_KERNEL_CHILD_ENV_SOURCE=sha256={digest(inputs['src/platform/linux.rs'])} "
-          f"fragment_sha256={digest(child_environment.encode())}", flush=True)
     generated += f'include!("{repo}/scripts/test-linux-service-uid-policy.rs");\n'
     generated += f'include!("{repo}/scripts/test-trusted-executable.rs");\n'
     generated += f'include!("{repo}/scripts/test-linux-process-identity.rs");\n'

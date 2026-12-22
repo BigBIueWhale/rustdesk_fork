@@ -1,6 +1,6 @@
 use super::{CursorData, ResultType};
 mod native_context;
-mod service_child_process;
+mod service_child;
 mod systemd;
 mod wallpaper;
 mod xrandr_query;
@@ -9,7 +9,9 @@ mod window_focus;
 mod x11_context;
 mod x11_cursor;
 use desktop::Desktop;
-use service_child_process::{ServiceChildProcess, ServiceChildProcesses};
+use service_child::ServiceChild;
+pub use service_child::take_supervisor_link;
+pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
 pub use hbb_common::platform::linux::*;
 use hbb_common::{
@@ -58,14 +60,8 @@ struct ActiveUserLookupCache {
 const SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_CHILD_FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_IPC_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
-const SERVICE_CHILD_RECORD_MAX_BYTES: usize = 1024;
-const SERVICE_CHILD_RECORD_ROLE: &str = "--server+--service-owned-server";
 const SERVICE_RUNTIME_DIR: &[u8] = b"/run/rustdesk\0";
 const SERVICE_RUNTIME_LOCK: &[u8] = b"service-supervisor.lock\0";
-const SERVICE_CHILD_RECORD: &[u8] = b"service-child.record\0";
-const SERVICE_CHILD_RECORD_TMP: &[u8] = b"service-child.record.tmp\0";
-const SERVICE_CHILD_BOOTSTRAP_READY: u8 = 0xa7;
-const SERVICE_CHILD_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(10);
 const XRANDR_PATHS: [&str; 2] = ["/usr/bin/xrandr", "/bin/xrandr"];
 const LINUX_INSTALLED_EXECUTABLE_PATHS: [&str; 2] =
     ["/usr/share/rustdesk/rustdesk", "/usr/bin/rustdesk"];
@@ -87,11 +83,6 @@ const X11_SOCKET_CONNECT_TIMEOUT_MS: c_int = 25;
 const X11_SOCKET_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);
 // Linux UAPI asm-generic/socket.h, since Linux 6.5.
 const LINUX_SO_PEERPIDFD: c_int = 77;
-
-static SERVICE_RUNTIME_GENERATION: OnceLock<String> = OnceLock::new();
-static SERVICE_CHILD_PROCESSES: OnceLock<ServiceChildProcesses> = OnceLock::new();
-static SERVICE_CHILD_EXECUTABLE_IDENTITY: OnceLock<std::sync::RwLock<Option<(u64, u64)>>> =
-    OnceLock::new();
 
 // Terminal type constants
 const DEFAULT_SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -362,500 +353,66 @@ impl ServiceChildCredentials {
     }
 }
 
-// Linux service-child authority has two deliberately separate paths:
-//
-// * While the supervisor is alive, `OwnedServiceChild` retains the direct `Child`; routine
-//   restart and shutdown never rediscover a PID.
-// * After a supervisor crash, a new supervisor first takes the close-on-exec `flock` lease,
-//   consumes one bounded root-only record, opens a pidfd, and
-//   revalidates every recorded field immediately before each signal. `pidfd_send_signal(2)`
-//   then binds the signal to that opened process rather than to a recyclable integer PID.
-//
-// Publication is temp-file fsync -> renameat2(RENAME_NOREPLACE) -> directory fsync. A malformed
-// or ambiguous record is preserved and stops service startup; it is never replaced by a new child.
-// If pidfd_open(2) is unavailable, an already-exited or absent child record may be removed without
-// signaling. A live or unverifiable record is preserved and startup fails closed: process metadata
-// cannot turn a recyclable integer PID into stable signaling authority.
-#[cfg(debug_assertions)]
-const SERVICE_CHILD_FORCE_PIDFD_UNAVAILABLE_FOR_SMOKE_ENV: &str =
-    "RD_SERVICE_SMOKE_FORCE_PIDFD_UNAVAILABLE";
-#[cfg(debug_assertions)]
-const SERVICE_CHILD_UNSUPERVISED_RECOVERY_FIXTURE_ENV: &str =
-    "RD_SERVICE_SMOKE_UNSUPERVISED_RECOVERY_FIXTURE";
+/// Only one supervisor runs at a time. The package scripts look at this lock as well.
+fn acquire_service_lease() -> ResultType<File> {
+    let owner_uid = unsafe { hbb_common::libc::geteuid() as u32 };
+    if owner_uid != 0 {
+        bail!("Linux --service requires root for its lifecycle authority directory");
+    }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ServiceChildRecord {
-    pid: u32,
-    start_time: u64,
-    boot_id: String,
-    executable_device: u64,
-    executable_inode: u64,
-    uid: u32,
-    generation: String,
-}
-
-impl ServiceChildRecord {
-    fn encode(&self) -> Vec<u8> {
-        format!(
-            "version=1\npid={}\nstart_time={}\nboot_id={}\nexe_dev={}\nexe_ino={}\nuid={}\ngeneration={}\nrole={}\n",
-            self.pid,
-            self.start_time,
-            self.boot_id,
-            self.executable_device,
-            self.executable_inode,
-            self.uid,
-            self.generation,
-            SERVICE_CHILD_RECORD_ROLE,
+    let mkdir_rc = unsafe {
+        hbb_common::libc::mkdir(
+            SERVICE_RUNTIME_DIR.as_ptr() as *const c_char,
+            0o700 as hbb_common::libc::mode_t,
         )
-        .into_bytes()
+    };
+    let created_directory = mkdir_rc == 0;
+    if mkdir_rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(hbb_common::libc::EEXIST) {
+            return Err(anyhow!("Failed to create /run/rustdesk: {err}"));
+        }
     }
 
-    fn decode(bytes: &[u8]) -> ResultType<Self> {
-        if bytes.is_empty() || bytes.len() > SERVICE_CHILD_RECORD_MAX_BYTES {
-            bail!("Service child record has an invalid length");
-        }
-        let text = std::str::from_utf8(bytes)
-            .map_err(|err| anyhow!("Service child record is not UTF-8: {err}"))?;
-        if !text.ends_with('\n') {
-            bail!("Service child record is not newline terminated");
-        }
-        let mut lines = text.lines();
-        let version = service_child_record_field(&mut lines, "version")?;
-        if version != "1" {
-            bail!("Unsupported service child record version");
-        }
-        let pid = parse_service_child_record_number::<u32>(
-            service_child_record_field(&mut lines, "pid")?,
-            "pid",
-        )?;
-        if pid == 0 || pid > hbb_common::libc::pid_t::MAX as u32 {
-            bail!("Service child record pid is outside pid_t range");
-        }
-        let start_time = parse_service_child_record_number::<u64>(
-            service_child_record_field(&mut lines, "start_time")?,
-            "start_time",
-        )?;
-        if start_time == 0 {
-            bail!("Service child record start time is zero");
-        }
-        let boot_id = service_child_record_field(&mut lines, "boot_id")?.to_owned();
-        validate_canonical_uuid(&boot_id, "boot id")?;
-        let executable_device = parse_service_child_record_number::<u64>(
-            service_child_record_field(&mut lines, "exe_dev")?,
-            "executable device",
-        )?;
-        let executable_inode = parse_service_child_record_number::<u64>(
-            service_child_record_field(&mut lines, "exe_ino")?,
-            "executable inode",
-        )?;
-        if executable_inode == 0 {
-            bail!("Service child record executable inode is zero");
-        }
-        let uid = parse_service_child_record_number::<u32>(
-            service_child_record_field(&mut lines, "uid")?,
-            "uid",
-        )?;
-        let generation = service_child_record_field(&mut lines, "generation")?.to_owned();
-        validate_canonical_uuid(&generation, "service generation")?;
-        if service_child_record_field(&mut lines, "role")? != SERVICE_CHILD_RECORD_ROLE {
-            bail!("Service child record role marker is invalid");
-        }
-        if lines.next().is_some() {
-            bail!("Service child record has trailing fields");
-        }
-        Ok(Self {
-            pid,
-            start_time,
-            boot_id,
-            executable_device,
-            executable_inode,
-            uid,
-            generation,
-        })
-    }
-}
-
-fn service_child_record_field<'a>(
-    lines: &mut std::str::Lines<'a>,
-    expected_name: &str,
-) -> ResultType<&'a str> {
-    let line = lines
-        .next()
-        .ok_or_else(|| anyhow!("Service child record is missing '{expected_name}'"))?;
-    let expected_prefix = format!("{expected_name}=");
-    line.strip_prefix(&expected_prefix)
-        .ok_or_else(|| anyhow!("Service child record field order is invalid at '{expected_name}'"))
-}
-
-fn parse_service_child_record_number<T>(value: &str, label: &str) -> ResultType<T>
-where
-    T: std::str::FromStr,
-    T::Err: std::fmt::Display,
-{
-    if value.is_empty() || value.len() > 20 || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        bail!("Service child record {label} is not canonical decimal");
-    }
-    if value.len() > 1 && value.starts_with('0') {
-        bail!("Service child record {label} has a leading zero");
-    }
-    value
-        .parse::<T>()
-        .map_err(|err| anyhow!("Service child record {label} is invalid: {err}"))
-}
-
-fn validate_canonical_uuid(value: &str, label: &str) -> ResultType<()> {
-    let parsed = hbb_common::uuid::Uuid::parse_str(value)
-        .map_err(|err| anyhow!("Linux service child {label} is invalid: {err}"))?;
-    if parsed.to_string() != value {
-        bail!("Linux service child {label} is not canonical");
-    }
-    Ok(())
-}
-
-struct ServiceRuntime {
-    directory: File,
-    _lease: File,
-    generation: String,
-    owner_uid: u32,
-}
-
-impl ServiceRuntime {
-    fn acquire() -> ResultType<Self> {
-        let owner_uid = unsafe { hbb_common::libc::geteuid() as u32 };
-        if owner_uid != 0 {
-            bail!("Linux --service requires root for its lifecycle authority directory");
-        }
-
-        let mkdir_rc = unsafe {
-            hbb_common::libc::mkdir(
-                SERVICE_RUNTIME_DIR.as_ptr() as *const c_char,
-                0o700 as hbb_common::libc::mode_t,
-            )
-        };
-        let created_directory = mkdir_rc == 0;
-        if mkdir_rc != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() != Some(hbb_common::libc::EEXIST) {
-                return Err(anyhow!("Failed to create /run/rustdesk: {err}"));
-            }
-        }
-
-        let directory_fd = unsafe {
-            hbb_common::libc::open(
-                SERVICE_RUNTIME_DIR.as_ptr() as *const c_char,
-                hbb_common::libc::O_RDONLY
-                    | hbb_common::libc::O_DIRECTORY
-                    | hbb_common::libc::O_NOFOLLOW
-                    | hbb_common::libc::O_CLOEXEC,
-            )
-        };
-        if directory_fd < 0 {
-            return Err(anyhow!(
-                "Failed to open /run/rustdesk without following links: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let directory = unsafe { File::from_raw_fd(directory_fd) };
-        if created_directory {
-            set_service_runtime_mode(&directory, 0o700, "new service runtime directory")?;
-        }
-        validate_service_runtime_directory(&directory, owner_uid)?;
-
-        let lease = open_service_runtime_file(
-            &directory,
-            SERVICE_RUNTIME_LOCK,
-            hbb_common::libc::O_RDWR
-                | hbb_common::libc::O_CREAT
+    let directory_fd = unsafe {
+        hbb_common::libc::open(
+            SERVICE_RUNTIME_DIR.as_ptr() as *const c_char,
+            hbb_common::libc::O_RDONLY
+                | hbb_common::libc::O_DIRECTORY
                 | hbb_common::libc::O_NOFOLLOW
-                | hbb_common::libc::O_CLOEXEC
-                | hbb_common::libc::O_NONBLOCK,
-            0o600,
-            "service supervisor lease",
-        )?;
-        set_service_runtime_mode(&lease, 0o600, "service supervisor lease")?;
-        validate_service_runtime_regular_file(&lease, owner_uid, "service supervisor lease")?;
-        acquire_service_runtime_lease(&lease, "service supervisor lease")?;
-
-        let runtime = Self {
-            directory,
-            _lease: lease,
-            generation: read_kernel_uuid("/proc/sys/kernel/random/uuid", "service generation")?,
-            owner_uid,
-        };
-        runtime.remove_incomplete_record()?;
-        SERVICE_RUNTIME_GENERATION
-            .set(runtime.generation.clone())
-            .map_err(|_| anyhow!("Linux service runtime generation was initialized twice"))?;
-        Ok(runtime)
-    }
-
-    fn publish_record(&self, record: &ServiceChildRecord) -> ResultType<()> {
-        if self.read_record()?.is_some() {
-            bail!("Refusing to overwrite an existing service child record");
-        }
-        self.remove_incomplete_record()?;
-
-        let mut temporary = open_service_runtime_file(
-            &self.directory,
-            SERVICE_CHILD_RECORD_TMP,
-            hbb_common::libc::O_WRONLY
-                | hbb_common::libc::O_CREAT
-                | hbb_common::libc::O_EXCL
-                | hbb_common::libc::O_NOFOLLOW
-                | hbb_common::libc::O_CLOEXEC
-                | hbb_common::libc::O_NONBLOCK,
-            0o600,
-            "temporary service child record",
-        )?;
-        if let Err(err) =
-            set_service_runtime_mode(&temporary, 0o600, "temporary service child record").and_then(
-                |_| {
-                    validate_service_runtime_regular_file(
-                        &temporary,
-                        self.owner_uid,
-                        "temporary service child record",
-                    )
-                },
-            )
-        {
-            drop(temporary);
-            let _ = self.remove_runtime_entry(SERVICE_CHILD_RECORD_TMP, "temporary record");
-            return Err(err);
-        }
-        let encoded = record.encode();
-        if encoded.len() > SERVICE_CHILD_RECORD_MAX_BYTES {
-            bail!("Encoded service child record exceeds its bound");
-        }
-        if let Err(err) = temporary
-            .write_all(&encoded)
-            .and_then(|_| temporary.sync_all())
-        {
-            drop(temporary);
-            let _ = self.remove_runtime_entry(SERVICE_CHILD_RECORD_TMP, "temporary record");
-            return Err(anyhow!("Failed to persist service child record: {err}"));
-        }
-        drop(temporary);
-
-        let rename_rc = unsafe {
-            hbb_common::libc::syscall(
-                hbb_common::libc::SYS_renameat2,
-                self.directory.as_raw_fd(),
-                SERVICE_CHILD_RECORD_TMP.as_ptr() as *const c_char,
-                self.directory.as_raw_fd(),
-                SERVICE_CHILD_RECORD.as_ptr() as *const c_char,
-                hbb_common::libc::RENAME_NOREPLACE,
-            )
-        };
-        if rename_rc != 0 {
-            let err = std::io::Error::last_os_error();
-            if matches!(
-                err.raw_os_error(),
-                Some(hbb_common::libc::ENOSYS) | Some(hbb_common::libc::EINVAL)
-            ) {
-                if self.read_record()?.is_some() {
-                    let _ = self.remove_runtime_entry(SERVICE_CHILD_RECORD_TMP, "temporary record");
-                    bail!("Refusing to replace a service child record during rename fallback");
-                }
-                if unsafe {
-                    hbb_common::libc::renameat(
-                        self.directory.as_raw_fd(),
-                        SERVICE_CHILD_RECORD_TMP.as_ptr() as *const c_char,
-                        self.directory.as_raw_fd(),
-                        SERVICE_CHILD_RECORD.as_ptr() as *const c_char,
-                    )
-                } != 0
-                {
-                    let fallback_err = std::io::Error::last_os_error();
-                    let _ = self.remove_runtime_entry(SERVICE_CHILD_RECORD_TMP, "temporary record");
-                    return Err(anyhow!(
-                        "Failed to atomically publish service child record: {fallback_err}"
-                    ));
-                }
-            } else {
-                let _ = self.remove_runtime_entry(SERVICE_CHILD_RECORD_TMP, "temporary record");
-                return Err(anyhow!(
-                    "Failed to atomically publish service child record: {err}"
-                ));
-            }
-        }
-        self.directory
-            .sync_all()
-            .map_err(|err| anyhow!("Failed to sync service runtime directory: {err}"))?;
-        Ok(())
-    }
-
-    fn read_record(&self) -> ResultType<Option<ServiceChildRecord>> {
-        let fd = unsafe {
-            hbb_common::libc::openat(
-                self.directory.as_raw_fd(),
-                SERVICE_CHILD_RECORD.as_ptr() as *const c_char,
-                hbb_common::libc::O_RDONLY
-                    | hbb_common::libc::O_NOFOLLOW
-                    | hbb_common::libc::O_CLOEXEC
-                    | hbb_common::libc::O_NONBLOCK,
-            )
-        };
-        if fd < 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(hbb_common::libc::ENOENT) {
-                return Ok(None);
-            }
-            return Err(anyhow!("Failed to open service child record: {err}"));
-        }
-        let file = unsafe { File::from_raw_fd(fd) };
-        validate_service_runtime_regular_file(&file, self.owner_uid, "service child record")?;
-        let metadata = file
-            .metadata()
-            .map_err(|err| anyhow!("Failed to inspect service child record size: {err}"))?;
-        if metadata.len() == 0 || metadata.len() > SERVICE_CHILD_RECORD_MAX_BYTES as u64 {
-            bail!("Service child record has an invalid on-disk length");
-        }
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        file.take((SERVICE_CHILD_RECORD_MAX_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|err| anyhow!("Failed to read service child record: {err}"))?;
-        if bytes.len() > SERVICE_CHILD_RECORD_MAX_BYTES {
-            bail!("Service child record exceeds its read bound");
-        }
-        ServiceChildRecord::decode(&bytes).map(Some)
-    }
-
-    fn remove_record(&self, expected: &ServiceChildRecord) -> ResultType<()> {
-        let Some(actual) = self.read_record()? else {
-            bail!("Service child record disappeared before exact removal");
-        };
-        if actual != *expected {
-            bail!("Refusing to remove a service child record for a different identity");
-        }
-        self.remove_runtime_entry(SERVICE_CHILD_RECORD, "service child record")?;
-        self.directory
-            .sync_all()
-            .map_err(|err| anyhow!("Failed to sync removal of service child record: {err}"))
-    }
-
-    fn remove_incomplete_record(&self) -> ResultType<()> {
-        self.remove_runtime_entry_if_present(
-            SERVICE_CHILD_RECORD_TMP,
-            "incomplete temporary service child record",
+                | hbb_common::libc::O_CLOEXEC,
         )
+    };
+    if directory_fd < 0 {
+        return Err(anyhow!(
+            "Failed to open /run/rustdesk without following links: {}",
+            std::io::Error::last_os_error()
+        ));
     }
-
-    fn remove_runtime_entry_if_present(&self, name: &[u8], label: &str) -> ResultType<()> {
-        let mut stat: hbb_common::libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe {
-            hbb_common::libc::fstatat(
-                self.directory.as_raw_fd(),
-                name.as_ptr() as *const c_char,
-                &mut stat,
-                hbb_common::libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-        {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(hbb_common::libc::ENOENT) {
-                return Ok(());
-            }
-            return Err(anyhow!("Failed to inspect {label}: {err}"));
-        }
-        let file_type = stat.st_mode & hbb_common::libc::S_IFMT;
-        if file_type != hbb_common::libc::S_IFREG
-            || stat.st_uid as u32 != self.owner_uid
-            || stat.st_mode & 0o7777 != 0o600
-            || stat.st_nlink != 1
-        {
-            bail!("Refusing to remove an untrusted {label}");
-        }
-        self.remove_runtime_entry(name, label)
+    let directory = unsafe { File::from_raw_fd(directory_fd) };
+    if created_directory {
+        set_service_runtime_mode(&directory, 0o700, "new service runtime directory")?;
     }
-
-    fn remove_runtime_entry(&self, name: &[u8], label: &str) -> ResultType<()> {
-        if unsafe {
-            hbb_common::libc::unlinkat(
-                self.directory.as_raw_fd(),
-                name.as_ptr() as *const c_char,
-                0,
-            )
-        } != 0
-        {
-            return Err(anyhow!(
-                "Failed to remove {label}: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        Ok(())
-    }
+    validate_service_runtime_directory(&directory, owner_uid)?;
+    lock_service_lease(&directory, owner_uid)
 }
 
-pub(crate) fn service_runtime_generation_matches(candidate: &str) -> bool {
-    SERVICE_RUNTIME_GENERATION
-        .get()
-        .is_some_and(|generation| generation == candidate)
-}
-
-pub(crate) fn service_owned_children_are_absent() -> ResultType<bool> {
-    Ok(SERVICE_CHILD_PROCESSES
-        .get()
-        .ok_or_else(|| anyhow!("Linux service child ownership is unavailable"))?
-        .is_empty()?)
-}
-
-fn set_service_child_executable_identity(metadata: &fs::Metadata) -> ResultType<()> {
-    let identity = (metadata.dev(), metadata.ino());
-    let mut expected = SERVICE_CHILD_EXECUTABLE_IDENTITY
-        .get_or_init(|| std::sync::RwLock::new(None))
-        .write()
-        .map_err(|_| anyhow!("Linux service-child executable identity lock was poisoned"))?;
-    *expected = Some(identity);
-    Ok(())
-}
-
-pub(crate) fn service_child_executable_identity_matches(pid: u32) -> ResultType<bool> {
-    let expected = SERVICE_CHILD_EXECUTABLE_IDENTITY
-        .get()
-        .ok_or_else(|| anyhow!("Linux service-child executable identity is unavailable"))?
-        .read()
-        .map_err(|_| anyhow!("Linux service-child executable identity lock was poisoned"))?
-        .ok_or_else(|| anyhow!("Linux service-child executable identity is unavailable"))?;
-    let executable = fs::metadata(format!("/proc/{pid}/exe"))
-        .map_err(|err| anyhow!("Failed to inspect Linux service-child executable: {err}"))?;
-    Ok((executable.dev(), executable.ino()) == expected)
-}
-
-#[cfg(test)]
-impl ServiceRuntime {
-    fn for_test(directory_path: &Path, generation: &str) -> ResultType<Self> {
-        validate_canonical_uuid(generation, "test service generation")?;
-        let owner_uid = unsafe { hbb_common::libc::geteuid() as u32 };
-        let directory = File::open(directory_path).map_err(|err| {
-            anyhow!(
-                "Failed to open test service runtime directory '{}': {err}",
-                directory_path.display()
-            )
-        })?;
-        validate_service_runtime_directory(&directory, owner_uid)?;
-        let lease = open_service_runtime_file(
-            &directory,
-            SERVICE_RUNTIME_LOCK,
-            hbb_common::libc::O_RDWR
-                | hbb_common::libc::O_CREAT
-                | hbb_common::libc::O_NOFOLLOW
-                | hbb_common::libc::O_CLOEXEC
-                | hbb_common::libc::O_NONBLOCK,
-            0o600,
-            "test service supervisor lease",
-        )?;
-        set_service_runtime_mode(&lease, 0o600, "test service supervisor lease")?;
-        validate_service_runtime_regular_file(&lease, owner_uid, "test service supervisor lease")?;
-        acquire_service_runtime_lease(&lease, "test service supervisor lease")?;
-        let runtime = Self {
-            directory,
-            _lease: lease,
-            generation: generation.to_owned(),
-            owner_uid,
-        };
-        runtime.remove_incomplete_record()?;
-        Ok(runtime)
-    }
+fn lock_service_lease(directory: &File, owner_uid: u32) -> ResultType<File> {
+    let lease = open_service_runtime_file(
+        directory,
+        SERVICE_RUNTIME_LOCK,
+        hbb_common::libc::O_RDWR
+            | hbb_common::libc::O_CREAT
+            | hbb_common::libc::O_NOFOLLOW
+            | hbb_common::libc::O_CLOEXEC
+            | hbb_common::libc::O_NONBLOCK,
+        0o600,
+        "service supervisor lease",
+    )?;
+    set_service_runtime_mode(&lease, 0o600, "service supervisor lease")?;
+    validate_service_runtime_regular_file(&lease, owner_uid, "service supervisor lease")?;
+    acquire_service_runtime_lease(&lease, "service supervisor lease")?;
+    Ok(lease)
 }
 
 fn open_service_runtime_file(
@@ -944,581 +501,11 @@ fn validate_service_runtime_regular_file(
     Ok(())
 }
 
-fn read_kernel_uuid(path: &str, label: &str) -> ResultType<String> {
-    let value = fs::read_to_string(path)
-        .map_err(|err| anyhow!("Failed to read Linux {label} from {path}: {err}"))?;
-    let value = value.trim();
-    validate_canonical_uuid(value, label)?;
-    Ok(value.to_owned())
-}
-
-struct OwnedServiceChild {
-    process: ServiceChildProcess,
-    record: ServiceChildRecord,
-}
-
-enum ServiceChildIdentityState {
-    Match,
-    Exited,
-    Absent,
-    Mismatch(String),
-    Unavailable(String),
-}
-
-enum PidFdOpen {
-    Available(File),
-    Unsupported,
-    Absent,
-}
-
-impl ServiceRuntime {
-    fn recover_previous_child(&self) -> ResultType<()> {
-        let Some(record) = self.read_record()? else {
-            log::info!("No prior Linux service child record; recovery signals nothing");
-            return Ok(());
-        };
-        let current_boot_id = read_kernel_uuid("/proc/sys/kernel/random/boot_id", "boot id")?;
-        if record.boot_id != current_boot_id {
-            log::warn!(
-                "Discarding stale Linux service child record from boot {} without signaling pid {}",
-                record.boot_id,
-                record.pid
-            );
-            return self.remove_record(&record);
-        }
-
-        match open_service_child_pidfd(record.pid)? {
-            PidFdOpen::Available(pidfd) => self.recover_previous_child_with_pidfd(&record, &pidfd),
-            PidFdOpen::Unsupported => self.handle_previous_child_without_pidfd(&record),
-            PidFdOpen::Absent => {
-                log::warn!(
-                    "Discarding stale Linux service child record for absent pid {} without signaling",
-                    record.pid
-                );
-                self.remove_record(&record)
-            }
-        }
-    }
-
-    fn recover_previous_child_with_pidfd(
-        &self,
-        record: &ServiceChildRecord,
-        pidfd: &File,
-    ) -> ResultType<()> {
-        if service_child_pidfd_exited(pidfd, Duration::ZERO)? {
-            log::warn!(
-                "Discarding exited Linux service child record for pid {} without signaling",
-                record.pid
-            );
-            return self.remove_record(record);
-        }
-        require_service_child_identity_match(record, "pidfd recovery before SIGTERM")?;
-        if send_service_child_pidfd_signal(pidfd, hbb_common::libc::SIGTERM)? {
-            log::warn!(
-                "Prior Linux service child pid {} exited before recovery SIGTERM",
-                record.pid
-            );
-            return self.remove_record(record);
-        }
-        if service_child_pidfd_exited(pidfd, SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT)? {
-            log::info!(
-                "Recovered prior Linux service child pid {} with bounded SIGTERM",
-                record.pid
-            );
-            return self.remove_record(record);
-        }
-
-        require_service_child_identity_match(record, "pidfd recovery before SIGKILL")?;
-        log::warn!(
-            "Prior Linux service child pid {} did not exit after SIGTERM; sending pidfd-bound SIGKILL",
-            record.pid
-        );
-        if !send_service_child_pidfd_signal(pidfd, hbb_common::libc::SIGKILL)?
-            && !service_child_pidfd_exited(pidfd, SERVICE_CHILD_FORCED_STOP_TIMEOUT)?
-        {
-            bail!(
-                "Prior Linux service child pid {} remained live after pidfd-bound SIGKILL",
-                record.pid
-            );
-        }
-        self.remove_record(record)
-    }
-
-    fn handle_previous_child_without_pidfd(&self, record: &ServiceChildRecord) -> ResultType<()> {
-        match inspect_service_child_identity(record) {
-            ServiceChildIdentityState::Exited | ServiceChildIdentityState::Absent => {
-                log::warn!(
-                    "Discarding stale Linux service child record for pid {} without signaling because pidfd_open is unavailable",
-                    record.pid
-                );
-                self.remove_record(record)
-            }
-            ServiceChildIdentityState::Match => {
-                bail!(
-                    "Kernel lacks required pidfd_open for live Linux service child pid {}; preserving the record and refusing recovery without signaling",
-                    record.pid
-                );
-            }
-            ServiceChildIdentityState::Mismatch(reason) => {
-                bail!(
-                    "Refusing ambiguous Linux service child recovery without pidfd for pid {}; preserving the record and signaling nothing: {reason}",
-                    record.pid
-                );
-            }
-            ServiceChildIdentityState::Unavailable(reason) => {
-                bail!(
-                    "Refusing unverifiable Linux service child recovery without pidfd for pid {}; preserving the record and signaling nothing: {reason}",
-                    record.pid
-                );
-            }
-        }
-    }
-}
-
-fn service_child_record_for_process(
-    pid: u32,
-    uid: u32,
-    generation: &str,
-) -> ResultType<ServiceChildRecord> {
-    let (start_time, state) = read_service_child_proc_stat(pid)?;
-    if matches!(state, 'Z' | 'X' | 'x') {
-        bail!("Service child pid {pid} exited before record publication");
-    }
-    let proc_dir = PathBuf::from(format!("/proc/{pid}"));
-    let proc_metadata = fs::metadata(&proc_dir)
-        .map_err(|err| anyhow!("Failed to inspect service child pid {pid}: {err}"))?;
-    if proc_metadata.uid() != uid {
-        bail!(
-            "Service child uid mismatch before record publication: expected {uid}, got {}",
-            proc_metadata.uid()
-        );
-    }
-    let executable = fs::metadata(proc_dir.join("exe"))
-        .map_err(|err| anyhow!("Failed to inspect service child executable pid {pid}: {err}"))?;
-    let record = ServiceChildRecord {
-        pid,
-        start_time,
-        boot_id: read_kernel_uuid("/proc/sys/kernel/random/boot_id", "boot id")?,
-        executable_device: executable.dev(),
-        executable_inode: executable.ino(),
-        uid,
-        generation: generation.to_owned(),
-    };
-    require_service_child_identity_match(&record, "record publication")?;
-    Ok(record)
-}
-
-fn inspect_service_child_identity(record: &ServiceChildRecord) -> ServiceChildIdentityState {
-    let current_boot_id = match read_kernel_uuid("/proc/sys/kernel/random/boot_id", "boot id") {
-        Ok(value) => value,
-        Err(err) => {
-            return ServiceChildIdentityState::Unavailable(format!(
-                "boot identity unavailable: {err}"
-            ));
-        }
-    };
-    if current_boot_id != record.boot_id {
-        return ServiceChildIdentityState::Mismatch("boot identity changed".to_owned());
-    }
-
-    let (first_start_time, state) = match read_service_child_proc_stat(record.pid) {
-        Ok(identity) => identity,
-        Err(err) => return classify_service_child_proc_error(record.pid, "stat", err),
-    };
-    if matches!(state, 'Z' | 'X' | 'x') {
-        return ServiceChildIdentityState::Exited;
-    }
-    if first_start_time != record.start_time {
-        return ServiceChildIdentityState::Mismatch(format!(
-            "start time changed from {} to {first_start_time}",
-            record.start_time
-        ));
-    }
-
-    let proc_dir = PathBuf::from(format!("/proc/{}", record.pid));
-    let proc_metadata = match fs::metadata(&proc_dir) {
-        Ok(metadata) => metadata,
-        Err(err) => return classify_service_child_proc_error(record.pid, "directory", err.into()),
-    };
-    if proc_metadata.uid() != record.uid {
-        return ServiceChildIdentityState::Mismatch(format!(
-            "uid changed from {} to {}",
-            record.uid,
-            proc_metadata.uid()
-        ));
-    }
-
-    let executable = match fs::metadata(proc_dir.join("exe")) {
-        Ok(metadata) => metadata,
-        Err(err) => {
-            return classify_service_child_proc_error(record.pid, "executable", err.into());
-        }
-    };
-    if executable.dev() != record.executable_device || executable.ino() != record.executable_inode {
-        return ServiceChildIdentityState::Mismatch(format!(
-            "executable identity changed from {}:{} to {}:{}",
-            record.executable_device,
-            record.executable_inode,
-            executable.dev(),
-            executable.ino()
-        ));
-    }
-
-    let cmdline = match read_bounded_service_proc_file(&proc_dir.join("cmdline"), 64 * 1024) {
-        Ok(bytes) => bytes,
-        Err(err) => return classify_service_child_proc_error(record.pid, "cmdline", err),
-    };
-    if !service_child_cmdline_has_exact_role(&cmdline) {
-        return ServiceChildIdentityState::Mismatch(
-            "exact service-owned role marker is absent".to_owned(),
-        );
-    }
-
-    let environ = match read_bounded_service_proc_file(&proc_dir.join("environ"), 64 * 1024) {
-        Ok(bytes) => bytes,
-        Err(err) => return classify_service_child_proc_error(record.pid, "environment", err),
-    };
-    if !service_child_environment_has_generation(&environ, &record.generation) {
-        return ServiceChildIdentityState::Mismatch(
-            "service generation is absent or duplicated".to_owned(),
-        );
-    }
-
-    let (last_start_time, last_state) = match read_service_child_proc_stat(record.pid) {
-        Ok(identity) => identity,
-        Err(err) => return classify_service_child_proc_error(record.pid, "final stat", err),
-    };
-    if matches!(last_state, 'Z' | 'X' | 'x') {
-        return ServiceChildIdentityState::Exited;
-    }
-    if last_start_time != record.start_time || last_start_time != first_start_time {
-        return ServiceChildIdentityState::Mismatch(
-            "process identity changed during revalidation".to_owned(),
-        );
-    }
-    ServiceChildIdentityState::Match
-}
-
-fn require_service_child_identity_match(
-    record: &ServiceChildRecord,
-    operation: &str,
-) -> ResultType<()> {
-    match inspect_service_child_identity(record) {
-        ServiceChildIdentityState::Match => Ok(()),
-        ServiceChildIdentityState::Exited | ServiceChildIdentityState::Absent => bail!(
-            "Service child pid {} exited during {operation}; signaling nothing",
-            record.pid
-        ),
-        ServiceChildIdentityState::Mismatch(reason) => bail!(
-            "Service child pid {} identity mismatch during {operation}: {reason}; signaling nothing",
-            record.pid
-        ),
-        ServiceChildIdentityState::Unavailable(reason) => bail!(
-            "Service child pid {} identity unavailable during {operation}: {reason}; signaling nothing",
-            record.pid
-        ),
-    }
-}
-
-fn read_service_child_proc_stat(pid: u32) -> ResultType<(u64, char)> {
-    let path = PathBuf::from(format!("/proc/{pid}/stat"));
-    let bytes = read_bounded_service_proc_file(&path, 4096)?;
-    let stat = std::str::from_utf8(&bytes)
-        .map_err(|err| anyhow!("Failed to parse /proc/{pid}/stat as UTF-8: {err}"))?;
-    let Some((_, after_comm)) = stat.rsplit_once(") ") else {
-        bail!("Failed to parse /proc/{pid}/stat: missing command terminator");
-    };
-    let fields: Vec<_> = after_comm.split_whitespace().collect();
-    let state = fields
-        .first()
-        .and_then(|field| field.chars().next())
-        .ok_or_else(|| anyhow!("Failed to parse /proc/{pid}/stat state"))?;
-    let start_time = fields
-        .get(19)
-        .ok_or_else(|| anyhow!("Failed to parse /proc/{pid}/stat start time"))?
-        .parse::<u64>()
-        .map_err(|err| anyhow!("Failed to parse /proc/{pid}/stat start time: {err}"))?;
-    Ok((start_time, state))
-}
-
-fn read_bounded_service_proc_file(path: &Path, max_bytes: usize) -> ResultType<Vec<u8>> {
-    let file =
-        File::open(path).map_err(|err| anyhow!("Failed to open '{}': {err}", path.display()))?;
-    let mut bytes = Vec::new();
-    file.take((max_bytes + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|err| anyhow!("Failed to read '{}': {err}", path.display()))?;
-    if bytes.len() > max_bytes {
-        bail!("Bounded proc file '{}' is too large", path.display());
-    }
-    Ok(bytes)
-}
-
-fn service_child_cmdline_has_exact_role(cmdline: &[u8]) -> bool {
-    let mut args = cmdline
-        .strip_suffix(&[0])
-        .unwrap_or(cmdline)
-        .split(|byte| *byte == 0);
-    args.next().is_some()
-        && args.next() == Some(b"--server".as_slice())
-        && args.next() == Some(crate::common::SERVICE_OWNED_SERVER_ARG.as_bytes())
-        && args.next().is_none()
-}
-
-fn service_child_environment_has_generation(environ: &[u8], generation: &str) -> bool {
-    let prefix = format!("{}=", crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV);
-    let mut matches = environ
-        .split(|byte| *byte == 0)
-        .filter(|entry| entry.starts_with(prefix.as_bytes()))
-        .map(|entry| &entry[prefix.len()..]);
-    matches.next() == Some(generation.as_bytes()) && matches.next().is_none()
-}
-
-fn classify_service_child_proc_error(
-    pid: u32,
-    label: &str,
-    err: hbb_common::anyhow::Error,
-) -> ServiceChildIdentityState {
-    if !service_child_pid_exists(pid) {
-        ServiceChildIdentityState::Absent
-    } else {
-        ServiceChildIdentityState::Unavailable(format!("{label} unavailable: {err}"))
-    }
-}
-
-fn service_child_pid_exists(pid: u32) -> bool {
-    let Ok(pid) = hbb_common::libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    if unsafe { hbb_common::libc::kill(pid, 0) } == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() != Some(hbb_common::libc::ESRCH)
-}
-
-fn service_child_pidfd_open_is_forced_unavailable_for_smoke() -> bool {
-    #[cfg(debug_assertions)]
-    {
-        std::env::var_os(SERVICE_CHILD_FORCE_PIDFD_UNAVAILABLE_FOR_SMOKE_ENV).as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        false
-    }
-}
-
-pub(crate) fn service_child_is_unsupervised_recovery_fixture() -> bool {
-    #[cfg(debug_assertions)]
-    {
-        std::env::var_os(SERVICE_CHILD_UNSUPERVISED_RECOVERY_FIXTURE_ENV).as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        false
-    }
-}
-
-fn open_service_child_pidfd(pid: u32) -> ResultType<PidFdOpen> {
-    let pid = hbb_common::libc::pid_t::try_from(pid)
-        .map_err(|_| anyhow!("Service child pid does not fit pid_t"))?;
-    if service_child_pidfd_open_is_forced_unavailable_for_smoke() {
-        log::warn!(
-            "Smoke forced pidfd_open unavailable for service child pid {pid}; exercising fail-closed recovery refusal"
-        );
-        return Ok(PidFdOpen::Unsupported);
-    }
-    let fd = unsafe { hbb_common::libc::syscall(hbb_common::libc::SYS_pidfd_open, pid, 0) };
-    if fd >= 0 {
-        let fd = c_int::try_from(fd).map_err(|_| anyhow!("pidfd does not fit c_int"))?;
-        return Ok(PidFdOpen::Available(unsafe { File::from_raw_fd(fd) }));
-    }
-    let err = std::io::Error::last_os_error();
-    match err.raw_os_error() {
-        Some(hbb_common::libc::ENOSYS) => Ok(PidFdOpen::Unsupported),
-        Some(hbb_common::libc::ESRCH) => Ok(PidFdOpen::Absent),
-        _ => Err(anyhow!(
-            "Failed to open pidfd for service child pid {pid}: {err}"
-        )),
-    }
-}
-
-fn service_child_pidfd_exited(pidfd: &File, timeout: Duration) -> ResultType<bool> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let timeout_ms = if timeout.is_zero() {
-            0
-        } else {
-            i32::try_from(remaining.as_millis().min(i32::MAX as u128)).unwrap_or(i32::MAX)
-        };
-        let mut pollfd = hbb_common::libc::pollfd {
-            fd: pidfd.as_raw_fd(),
-            events: hbb_common::libc::POLLIN,
-            revents: 0,
-        };
-        let rc = unsafe { hbb_common::libc::poll(&mut pollfd, 1, timeout_ms) };
-        if rc > 0 {
-            if pollfd.revents & (hbb_common::libc::POLLIN | hbb_common::libc::POLLHUP) != 0 {
-                return Ok(true);
-            }
-            bail!("Unexpected pidfd poll events: {}", pollfd.revents);
-        }
-        if rc == 0 {
-            return Ok(false);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() != Some(hbb_common::libc::EINTR) {
-            return Err(anyhow!("Failed to poll service child pidfd: {err}"));
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-    }
-}
-
-fn send_service_child_pidfd_signal(pidfd: &File, signal: c_int) -> ResultType<bool> {
-    let rc = unsafe {
-        hbb_common::libc::syscall(
-            hbb_common::libc::SYS_pidfd_send_signal,
-            pidfd.as_raw_fd(),
-            signal,
-            std::ptr::null::<hbb_common::libc::siginfo_t>(),
-            0,
-        )
-    };
-    if rc == 0 {
-        return Ok(false);
-    }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(hbb_common::libc::ESRCH) {
-        return Ok(true);
-    }
-    Err(anyhow!(
-        "Failed to signal service child through pidfd: {err}"
-    ))
-}
-
 fn syscall_succeeded(result: hbb_common::libc::c_long) -> std::io::Result<()> {
     if result == -1 {
         Err(std::io::Error::last_os_error())
     } else {
         Ok(())
-    }
-}
-
-struct ServiceChildBootstrap {
-    ready: File,
-}
-
-impl ServiceChildBootstrap {
-    fn create() -> ResultType<(Self, File)> {
-        let mut descriptors = [-1; 2];
-        let rc = unsafe {
-            hbb_common::libc::pipe2(
-                descriptors.as_mut_ptr(),
-                hbb_common::libc::O_CLOEXEC | hbb_common::libc::O_NONBLOCK,
-            )
-        };
-        if rc != 0 {
-            return Err(anyhow!(
-                "Failed to create the Linux service-child bootstrap pipe: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let ready = unsafe { File::from_raw_fd(descriptors[0]) };
-        let child = unsafe { File::from_raw_fd(descriptors[1]) };
-        Ok((Self { ready }, child))
-    }
-
-    fn wait_for_stop(
-        pid: hbb_common::libc::pid_t,
-        expected_signal: c_int,
-        deadline: Instant,
-        label: &str,
-    ) -> ResultType<()> {
-        loop {
-            let mut status = 0;
-            let observed = unsafe {
-                hbb_common::libc::waitpid(
-                    pid,
-                    &mut status,
-                    hbb_common::libc::WNOHANG | hbb_common::libc::WUNTRACED,
-                )
-            };
-            if observed == pid {
-                if hbb_common::libc::WIFSTOPPED(status)
-                    && hbb_common::libc::WSTOPSIG(status) == expected_signal
-                {
-                    return Ok(());
-                }
-                if hbb_common::libc::WIFEXITED(status) {
-                    bail!(
-                        "Linux service child exited during {label}: status={}",
-                        hbb_common::libc::WEXITSTATUS(status)
-                    );
-                }
-                if hbb_common::libc::WIFSIGNALED(status) {
-                    bail!(
-                        "Linux service child was killed during {label}: signal={}",
-                        hbb_common::libc::WTERMSIG(status)
-                    );
-                }
-                bail!("Linux service child stopped unexpectedly during {label}");
-            }
-            if observed == -1 {
-                return Err(anyhow!(
-                    "Failed waiting for the Linux service child during {label}: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            if Instant::now() >= deadline {
-                bail!("Timed out waiting for the Linux service child during {label}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn wait_for_ready_marker(&mut self, deadline: Instant) -> ResultType<()> {
-        let mut marker = [0u8; 1];
-        loop {
-            match self.ready.read(&mut marker) {
-                Ok(1) if marker[0] == SERVICE_CHILD_BOOTSTRAP_READY => return Ok(()),
-                Ok(1) => bail!("Linux service child returned an invalid bootstrap marker"),
-                Ok(0) => bail!("Linux service child closed its bootstrap pipe before readiness"),
-                Ok(_) => bail!("Linux service child returned an invalid bootstrap marker length"),
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(err) => {
-                    return Err(anyhow!(
-                        "Failed reading the Linux service-child bootstrap marker: {err}"
-                    ))
-                }
-            }
-            if Instant::now() >= deadline {
-                bail!("Timed out waiting for the Linux service-child bootstrap marker");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn prepare_stopped(&mut self, pid: hbb_common::libc::pid_t) -> ResultType<()> {
-        let deadline = Instant::now() + SERVICE_CHILD_BOOTSTRAP_TIMEOUT;
-        self.wait_for_ready_marker(deadline)?;
-        Self::wait_for_stop(
-            pid,
-            hbb_common::libc::SIGSTOP,
-            deadline,
-            "nondumpable readiness stop",
-        )
-    }
-
-    fn resume(self, pid: hbb_common::libc::pid_t) -> ResultType<()> {
-        drop(self.ready);
-        syscall_succeeded(unsafe {
-            hbb_common::libc::syscall(hbb_common::libc::SYS_kill, pid, hbb_common::libc::SIGCONT)
-        })
-        .map_err(|err| anyhow!("Failed to continue the protected service child: {err}"))
     }
 }
 
@@ -1585,7 +572,6 @@ fn disable_process_dumps() -> std::io::Result<()> {
 fn make_service_owned_process_nondumpable() -> ResultType<()> {
     let started_dumpable = service_owned_process_dumpability();
     if hbb_common::users::get_current_uid() != 0
-        && !service_child_is_unsupervised_recovery_fixture()
         && !suid_dumpable_is_private(started_dumpable)
     {
         bail!("Active-user service child entered its final image open to its user");
@@ -1597,44 +583,6 @@ fn make_service_owned_process_nondumpable() -> ResultType<()> {
         bail!("Linux service child remained dumpable after hardening");
     }
     Ok(())
-}
-
-fn publish_service_child_bootstrap_ready(bootstrap_fd: c_int) -> ResultType<()> {
-    let marker = [SERVICE_CHILD_BOOTSTRAP_READY];
-    let written = unsafe {
-        hbb_common::libc::syscall(
-            hbb_common::libc::SYS_write,
-            bootstrap_fd,
-            marker.as_ptr(),
-            marker.len(),
-        )
-    };
-    let write_result = if written == marker.len() as c_long {
-        Ok(())
-    } else if written == -1 {
-        Err(anyhow!(
-            "Failed to publish Linux service-child bootstrap readiness: {}",
-            std::io::Error::last_os_error()
-        ))
-    } else {
-        Err(anyhow!(
-            "Linux service-child bootstrap readiness write was incomplete"
-        ))
-    };
-    let close_result = syscall_succeeded(unsafe {
-        hbb_common::libc::syscall(hbb_common::libc::SYS_close, bootstrap_fd)
-    })
-    .map_err(|err| anyhow!("Failed to close the service-child bootstrap descriptor: {err}"));
-    write_result?;
-    close_result?;
-    syscall_succeeded(unsafe {
-        hbb_common::libc::syscall(
-            hbb_common::libc::SYS_kill,
-            hbb_common::libc::syscall(hbb_common::libc::SYS_getpid),
-            hbb_common::libc::SIGSTOP,
-        )
-    })
-    .map_err(|err| anyhow!("Failed to enter the service-child readiness stop: {err}"))
 }
 
 #[derive(Clone, Copy)]
@@ -1815,7 +763,6 @@ fn configure_service_child_pre_exec(
     expected_parent: hbb_common::libc::pid_t,
     credentials: Option<ServiceChildCredentials>,
     executable_fd: Option<c_int>,
-    bootstrap_fd: Option<c_int>,
 ) -> ResultType<()> {
     let descriptor_upper_bound = linux_service_descriptor_upper_bound()?;
     // The closure performs only raw Linux syscalls and reads already-owned memory. It does
@@ -1824,6 +771,9 @@ fn configure_service_child_pre_exec(
     unsafe {
         command.pre_exec(move || {
             without_signals(|| {
+                // Whoever started this service in a terminal must not share it with the programs of
+                // the desktop: they could type into it.
+                syscall_succeeded(hbb_common::libc::syscall(hbb_common::libc::SYS_setsid))?;
                 constrain_service_owned_nonstdio_descriptors(
                     descriptor_upper_bound,
                     ServiceDescriptorDisposition::CloseOnExec,
@@ -1853,9 +803,6 @@ fn configure_service_child_pre_exec(
                     // the flag only in this forked child. /proc/self/fd/N cannot be executed
                     // while N is close-on-exec; the final image closes N immediately at entry.
                     clear_descriptor_close_on_exec(executable_fd)?;
-                }
-                if let Some(bootstrap_fd) = bootstrap_fd {
-                    clear_descriptor_close_on_exec(bootstrap_fd)?;
                 }
                 // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
                 // children of this process, and it would break `sudo` and `fusermount3` for good.
@@ -1968,7 +915,7 @@ fn open_active_user_service_child_executable() -> ResultType<File> {
     Ok(child)
 }
 
-fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<OwnedServiceChild> {
+fn try_start_server_(desktop: &Desktop) -> ResultType<Arc<ServiceChild>> {
     let principal = selected_service_child_principal(desktop)?
         .ok_or_else(|| anyhow!("Cannot start a service child without a selected desktop"))?;
     let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id())
@@ -1980,11 +927,6 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
             &desktop.username,
         )?),
     };
-    let expected_child_uid = credentials
-        .as_ref()
-        .map(|credentials| credentials.uid as u32)
-        .unwrap_or_else(|| unsafe { hbb_common::libc::geteuid() as u32 });
-
     // A credential-changing pre_exec hook makes /proc/self/exe inaccessible before Command
     // performs execve: procfs guards that symlink with a ptrace credential check and the UID
     // transition resets dumpability. Open the selected execute-only object while still privileged
@@ -2000,21 +942,11 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
     } else {
         None
     };
-    let child_executable_metadata = match child_executable.as_ref() {
-        Some(executable) => executable
-            .metadata()
-            .map_err(|err| anyhow!("Failed to inspect the selected service-child image: {err}"))?,
-        None => fs::metadata("/proc/self/exe")
-            .map_err(|err| anyhow!("Failed to inspect the root service-child image: {err}"))?,
-    };
-    set_service_child_executable_identity(&child_executable_metadata)?;
     let executable_path = child_executable
         .as_ref()
         .map(|executable| format!("/proc/self/fd/{}", executable.as_raw_fd()))
         .unwrap_or_else(|| "/proc/self/exe".to_owned());
     let mut command = Command::new(executable_path);
-    let (mut bootstrap, bootstrap_child) = ServiceChildBootstrap::create()?;
-    let bootstrap_fd = bootstrap_child.as_raw_fd();
     command
         .arg("--server")
         .arg(crate::common::SERVICE_OWNED_SERVER_ARG)
@@ -2028,14 +960,6 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
         .env(
             crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
             parent_pid.to_string(),
-        )
-        .env(
-            crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-            &runtime.generation,
-        )
-        .env(
-            crate::common::SERVICE_OWNED_SERVER_BOOTSTRAP_FD_ENV,
-            bootstrap_fd.to_string(),
         );
     if let Some(executable) = child_executable.as_ref() {
         command.env(
@@ -2067,71 +991,9 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
     let executable_fd = child_executable
         .as_ref()
         .map(|executable| executable.as_raw_fd());
-    configure_service_child_pre_exec(
-        &mut command,
-        parent_pid,
-        credentials,
-        executable_fd,
-        Some(bootstrap_fd),
-    )?;
-    let spawn_result = SERVICE_CHILD_PROCESSES
-        .get()
-        .ok_or_else(|| anyhow!("Linux service child ownership is unavailable"))?
-        .spawn(&mut command);
-    drop(child_executable);
-    drop(bootstrap_child);
-    let mut process = spawn_result?;
-    let pid = process.id();
-    let child_pid = hbb_common::libc::pid_t::try_from(pid)
-        .map_err(|_| anyhow!("Service child pid does not fit pid_t"))?;
-    if let Err(err) = bootstrap.prepare_stopped(child_pid) {
-        stop_unregistered_service_child(&mut process, pid);
-        return Err(err);
-    }
-    let record =
-        match service_child_record_for_process(pid, expected_child_uid, &runtime.generation) {
-            Ok(record) => record,
-            Err(err) => {
-                stop_unregistered_service_child(&mut process, pid);
-                return Err(err);
-            }
-        };
-    if let Err(err) = runtime.publish_record(&record) {
-        stop_unregistered_service_child(&mut process, pid);
-        match runtime.read_record() {
-            Ok(Some(actual)) if actual == record => {
-                if let Err(remove_err) = runtime.remove_record(&record) {
-                    log::error!(
-                        "Failed to remove the exact record after child registration failed: {remove_err}"
-                    );
-                }
-            }
-            Ok(_) => {}
-            Err(read_err) => log::error!(
-                "Failed to inspect the record after child registration failed: {read_err}"
-            ),
-        }
-        return Err(err);
-    }
-    if let Err(err) = bootstrap.resume(child_pid) {
-        stop_unregistered_service_child(&mut process, pid);
-        if let Err(remove_err) = runtime.remove_record(&record) {
-            log::error!(
-                "Failed to remove the exact record after child bootstrap failed: {remove_err}"
-            );
-        }
-        return Err(err);
-    }
-    Ok(OwnedServiceChild { process, record })
-}
-
-fn stop_unregistered_service_child(process: &mut ServiceChildProcess, pid: u32) {
-    if let Err(err) = process.kill() {
-        log::error!("Failed to force-stop unregistered Linux service child pid {pid}: {err}");
-    }
-    if let Err(err) = process.wait() {
-        log::error!("Failed to reap unregistered Linux service child pid {pid}: {err}");
-    }
+    configure_service_child_pre_exec(&mut command, parent_pid, credentials, executable_fd)?;
+    // The kernel kills the child when the thread that starts it ends. This is the main thread.
+    ServiceChild::launch(&mut command, crate::ipc::read_linux_service_child_state)
 }
 
 pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
@@ -2149,17 +1011,6 @@ pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
     if expected_parent <= 0 {
         bail!("Service-owned server launch parent is invalid");
     }
-    let generation = std::env::var(crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV)
-        .map_err(|_| anyhow!("Service-owned server generation is unavailable"))?;
-    validate_canonical_uuid(&generation, "service generation")?;
-    if service_child_is_unsupervised_recovery_fixture() {
-        // A debug-only lifecycle fixture needs one exact live service-role process whose parent
-        // intentionally remains alive while a second supervisor exercises stale-record refusal
-        // and numeric-PID reuse. Production builds compile this branch to false. Real supervisor
-        // launches clear the ambient environment and always use the bootstrap descriptor below.
-        arm_linux_child_parent_death(expected_parent)?;
-        return Ok(());
-    }
     let executable_fd = match std::env::var(crate::common::SERVICE_OWNED_SERVER_EXECUTABLE_FD_ENV) {
         Ok(value) => Some(
             value
@@ -2171,13 +1022,6 @@ pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
             bail!("Service executable descriptor is not valid Unicode")
         }
     };
-    let bootstrap_fd = std::env::var(crate::common::SERVICE_OWNED_SERVER_BOOTSTRAP_FD_ENV)
-        .map_err(|_| anyhow!("Service-owned server bootstrap descriptor is unavailable"))?
-        .parse::<c_int>()
-        .map_err(|err| anyhow!("Service-owned server bootstrap descriptor is invalid: {err}"))?;
-    if bootstrap_fd <= hbb_common::libc::STDERR_FILENO || Some(bootstrap_fd) == executable_fd {
-        bail!("Service-owned server bootstrap descriptor is invalid");
-    }
     if hbb_common::users::get_current_uid() == 0 {
         if executable_fd.is_some() {
             bail!("Root service child unexpectedly inherited an executable descriptor");
@@ -2191,160 +1035,55 @@ pub fn require_service_owned_server_parent_liveness() -> ResultType<()> {
         nix::unistd::close(executable_fd)
             .map_err(|err| anyhow!("Failed to close the service executable descriptor: {err}"))?;
     }
-    arm_linux_child_parent_death(expected_parent)?;
-    publish_service_child_bootstrap_ready(bootstrap_fd)
+    Ok(arm_linux_child_parent_death(expected_parent)?)
 }
 
-#[inline]
-fn start_server(
-    desktop: &Desktop,
-    server: &mut Option<OwnedServiceChild>,
-    runtime: &ServiceRuntime,
-) {
-    match try_start_server_(desktop, runtime) {
-        Ok(ps) => *server = Some(ps),
+fn start_server(desktop: &Desktop, server: &mut Option<Arc<ServiceChild>>) {
+    match try_start_server_(desktop) {
+        Ok(child) => *server = Some(child),
         Err(err) => {
             log::error!("Failed to start server: {}", err);
         }
     }
 }
 
-fn child_pid(child: &OwnedServiceChild, label: &str) -> Option<hbb_common::libc::pid_t> {
-    match hbb_common::libc::pid_t::try_from(child.process.id()) {
-        Ok(pid) if pid > 0 => Some(pid),
-        _ => {
-            log::warn!(
-                "Refusing to signal {label} child with invalid pid {}",
-                child.process.id()
-            );
-            None
-        }
-    }
-}
-
-fn signal_child(child: &OwnedServiceChild, signal: c_int, label: &str) -> bool {
-    let Some(pid) = child_pid(child, label) else {
-        return false;
-    };
-    let rc = unsafe { hbb_common::libc::kill(pid, signal) };
-    if rc == 0 {
-        return true;
-    }
-    let err = std::io::Error::last_os_error();
-    if err.raw_os_error() == Some(hbb_common::libc::ESRCH) {
-        return true;
-    }
-    log::warn!("Failed to signal {label} child pid={pid}: {err}");
-    false
-}
-
-fn wait_child_exit(
-    child: &mut OwnedServiceChild,
-    timeout: Duration,
-    label: &str,
-) -> ResultType<bool> {
+fn wait_child_exit(child: &ServiceChild, timeout: Duration) -> ResultType<bool> {
     let started = Instant::now();
     loop {
-        match child.process.try_wait() {
-            Ok(Some(status)) => {
-                log::info!("{label} child exited with {status}");
-                return Ok(true);
-            }
-            Ok(None) if started.elapsed() < timeout => sleep_millis(50),
-            Ok(None) => return Ok(false),
-            Err(err) => return Err(anyhow!("Failed waiting for {label} child: {err}")),
+        if let Some(status) = child.try_wait()? {
+            log::info!("--server child {} exited with {status}", child.id());
+            return Ok(true);
+        }
+        if started.elapsed() >= timeout {
+            return Ok(false);
+        }
+        sleep_millis(50);
+    }
+}
+
+fn stop_server(server: &mut Option<Arc<ServiceChild>>) -> ResultType<()> {
+    stop_server_within(server, SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT)
+}
+
+/// End the child and wait for its exit. Without that exit it stays in `server`, and no other child
+/// is started beside it.
+fn stop_server_within(
+    server: &mut Option<Arc<ServiceChild>>,
+    graceful: Duration,
+) -> ResultType<()> {
+    let Some(child) = server.as_ref() else {
+        return Ok(());
+    };
+    child.signal(hbb_common::libc::SIGTERM)?;
+    if !wait_child_exit(child, graceful)? {
+        log::warn!("--server child {} did not exit after SIGTERM", child.id());
+        child.signal(hbb_common::libc::SIGKILL)?;
+        if !wait_child_exit(child, SERVICE_CHILD_FORCED_STOP_TIMEOUT)? {
+            bail!("--server child {} did not exit after SIGKILL", child.id());
         }
     }
-}
-
-fn remove_reaped_service_child_record(
-    runtime: &ServiceRuntime,
-    child: &OwnedServiceChild,
-    label: &str,
-) -> ResultType<()> {
-    runtime.remove_record(&child.record).map_err(|err| {
-        anyhow!(
-            "Failed to remove exact {label} child record for pid {}: {err}",
-            child.record.pid
-        )
-    })
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ServiceChildTermination {
-    Absent,
-    Reaped,
-    Graceful,
-    Forced,
-}
-
-fn terminate_child_with_timeouts(
-    child: &mut Option<OwnedServiceChild>,
-    label: &str,
-    runtime: &ServiceRuntime,
-    graceful_timeout: Duration,
-    forced_timeout: Duration,
-) -> ResultType<ServiceChildTermination> {
-    let Some(owned_child) = child.as_mut() else {
-        return Ok(ServiceChildTermination::Absent);
-    };
-    let pid = owned_child.record.pid;
-    if let Some(status) = owned_child.process.try_wait().map_err(|err| {
-        anyhow!(
-            "Failed to inspect exact {label} child pid {pid} before signaling: {err}; preserving ownership and recovery record"
-        )
-    })? {
-        log::info!("{label} child already exited with {status}");
-        remove_reaped_service_child_record(runtime, owned_child, label)?;
-        drop(child.take());
-        return Ok(ServiceChildTermination::Reaped);
-    }
-    if signal_child(owned_child, hbb_common::libc::SIGTERM, label)
-        && wait_child_exit(owned_child, graceful_timeout, label).map_err(|err| {
-            anyhow!("{err}; preserving exact {label} child pid {pid} ownership and recovery record")
-        })?
-    {
-        remove_reaped_service_child_record(runtime, owned_child, label)?;
-        drop(child.take());
-        return Ok(ServiceChildTermination::Graceful);
-    }
-
-    log::warn!("{label} child did not exit after SIGTERM; forcing stop");
-    let forced_kill_error = owned_child.process.kill().err();
-    if wait_child_exit(owned_child, forced_timeout, label).map_err(|err| {
-        anyhow!("{err}; preserving exact {label} child pid {pid} ownership and recovery record")
-    })? {
-        remove_reaped_service_child_record(runtime, owned_child, label)?;
-        drop(child.take());
-        return Ok(ServiceChildTermination::Forced);
-    }
-
-    if let Some(err) = forced_kill_error {
-        bail!(
-            "Failed to SIGKILL exact {label} child pid {pid}: {err}; bounded forced wait also expired, preserving direct child ownership and recovery record"
-        );
-    }
-    bail!(
-        "Exact {label} child pid {pid} remained unreaped after bounded SIGKILL wait; preserving direct child ownership and recovery record"
-    )
-}
-
-fn terminate_child(
-    child: &mut Option<OwnedServiceChild>,
-    label: &str,
-    runtime: &ServiceRuntime,
-) -> ResultType<ServiceChildTermination> {
-    terminate_child_with_timeouts(
-        child,
-        label,
-        runtime,
-        SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT,
-        SERVICE_CHILD_FORCED_STOP_TIMEOUT,
-    )
-}
-
-fn stop_server(server: &mut Option<OwnedServiceChild>, runtime: &ServiceRuntime) -> ResultType<()> {
-    terminate_child(server, "--server", runtime).map(|_| ())
+    *server = None;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2408,45 +1147,19 @@ fn should_start_server(
     desktop_identity_changed: bool,
     uid: &mut String,
     desktop: &Desktop,
-    server: &mut Option<OwnedServiceChild>,
-    runtime: &ServiceRuntime,
+    server: &mut Option<Arc<ServiceChild>>,
 ) -> ResultType<bool> {
-    let mut start_new = false;
-    let should_kill =
-        service_child_needs_replacement(desktop_identity_changed, uid, desktop);
-
-    if should_kill {
-        if server.is_some() {
-            terminate_child(server, "--server", runtime)?;
-        }
+    if service_child_needs_replacement(desktop_identity_changed, uid, desktop) {
+        stop_server(server)?;
     }
-
-    let exited = if let Some(ps) = server.as_mut() {
-        match ps.process.try_wait() {
-            Ok(Some(status)) => {
-                log::info!("--server child exited with {status}");
-                true
-            }
-            Ok(None) => false,
-            Err(err) => {
-                log::error!(
-                    "Failed to inspect owned --server child pid {}; preserving ownership: {err}",
-                    ps.record.pid
-                );
-                false
-            }
-        }
-    } else {
-        start_new = true;
-        false
-    };
-    if exited {
-        if let Some(ps) = server.take() {
-            remove_reaped_service_child_record(runtime, &ps, "--server")?;
-        }
-        start_new = true;
+    if let Some(child) = server.as_ref() {
+        let Some(status) = child.try_wait()? else {
+            return Ok(false);
+        };
+        log::info!("--server child {} exited with {status}", child.id());
+        *server = None;
     }
-    Ok(start_new)
+    Ok(true)
 }
 
 type LinuxServiceIpcThread = std::thread::JoinHandle<ResultType<()>>;
@@ -2543,11 +1256,7 @@ pub fn start_os_service() -> ResultType<()> {
     })
     .map_err(|err| anyhow!("Failed to install Linux service shutdown handlers: {err}"))?;
 
-    let runtime = ServiceRuntime::acquire()?;
-    runtime.recover_previous_child()?;
-    SERVICE_CHILD_PROCESSES
-        .set(ServiceChildProcesses::default())
-        .map_err(|_| anyhow!("Linux service child ownership was initialized twice"))?;
+    let _lease = acquire_service_lease()?;
     // R-X13: the dormant uinput IPC listener is NOT stood up — on the pinned-X11
     // fork XTEST/enigo is the sole injection backend, so the world-mode _uinput_*
     // cross-uid sockets the X11 --server never connects to are absent (shrinking
@@ -2585,8 +1294,8 @@ pub fn start_os_service() -> ResultType<()> {
     let mut desktop = Desktop::default();
     let mut sid = "".to_owned();
     let mut uid = "".to_owned();
-    let mut server: Option<OwnedServiceChild> = None;
-    let mut user_server: Option<OwnedServiceChild> = None;
+    let mut server: Option<Arc<ServiceChild>> = None;
+    let mut user_server: Option<Arc<ServiceChild>> = None;
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut result = (|| -> ResultType<()> {
@@ -2606,7 +1315,7 @@ pub fn start_os_service() -> ResultType<()> {
                 // Login wayland will try to start a headless root --server.
                 Some(ServiceChildPrincipal::RootService) => {
                     // try kill subprocess "--server"
-                    stop_server(&mut user_server, &runtime)?;
+                    stop_server(&mut user_server)?;
                     // try start subprocess "--server"
                     let desktop_identity_changed =
                         update_service_child_desktop_identity(&mut root_server_desktop, &desktop);
@@ -2615,14 +1324,13 @@ pub fn start_os_service() -> ResultType<()> {
                         &mut uid,
                         &desktop,
                         &mut server,
-                        &runtime,
                     )? {
-                        start_server(&desktop, &mut server, &runtime);
+                        start_server(&desktop, &mut server);
                     }
                 }
                 Some(ServiceChildPrincipal::ActiveDesktopUser) => {
                     // try kill subprocess "--server"
-                    stop_server(&mut server, &runtime)?;
+                    stop_server(&mut server)?;
 
                     let desktop_identity_changed =
                         update_service_child_desktop_identity(&mut user_server_desktop, &desktop);
@@ -2633,14 +1341,13 @@ pub fn start_os_service() -> ResultType<()> {
                         &mut uid,
                         &desktop,
                         &mut user_server,
-                        &runtime,
                     )? {
-                        start_server(&desktop, &mut user_server, &runtime);
+                        start_server(&desktop, &mut user_server);
                     }
                 }
                 None => {
-                    stop_server(&mut user_server, &runtime)?;
-                    stop_server(&mut server, &runtime)?;
+                    stop_server(&mut user_server)?;
+                    stop_server(&mut server)?;
                 }
             }
 
@@ -2679,7 +1386,7 @@ pub fn start_os_service() -> ResultType<()> {
     );
     merge_linux_service_result(
         &mut result,
-        terminate_child(&mut user_server, "--server", &runtime).map(|_| ()),
+        stop_server(&mut user_server),
         "active-user service-child termination",
     );
     merge_linux_service_result(
@@ -2689,7 +1396,7 @@ pub fn start_os_service() -> ResultType<()> {
     );
     merge_linux_service_result(
         &mut result,
-        terminate_child(&mut server, "--server", &runtime).map(|_| ()),
+        stop_server(&mut server),
         "root service-child termination",
     );
     log::info!("Exit");
@@ -3761,665 +2468,19 @@ mod process_cleanup_tests {
         }
     }
 
-    struct ServiceChildTerminationTestOwner {
-        child: Option<OwnedServiceChild>,
-    }
-
-    impl Drop for ServiceChildTerminationTestOwner {
-        fn drop(&mut self) {
-            if let Some(child) = self.child.as_mut() {
-                let _ = child.process.kill();
-                let _ = child.process.wait();
-            }
-        }
-    }
-
-    fn sample_service_child_record() -> ServiceChildRecord {
-        ServiceChildRecord {
-            pid: 4242,
-            start_time: 991_337,
-            boot_id: "11111111-2222-4333-8444-555555555555".to_owned(),
-            executable_device: 2049,
-            executable_inode: 123_456,
-            uid: 1000,
-            generation: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".to_owned(),
-        }
-    }
-
     #[test]
-    fn r_s11c27b_service_child_record_is_strict_and_canonical() {
-        let record = sample_service_child_record();
-        assert_eq!(
-            ServiceChildRecord::decode(&record.encode()).unwrap(),
-            record
-        );
+    fn only_one_supervisor_holds_the_lease() {
+        use std::os::unix::fs::DirBuilderExt as _;
 
-        let valid = String::from_utf8(record.encode()).unwrap();
-        for malformed in [
-            valid.trim_end().to_owned(),
-            valid.replace("version=1", "version=2"),
-            valid.replace("pid=4242", "pid=04242"),
-            valid.replace(
-                "boot_id=11111111-2222-4333-8444-555555555555",
-                "boot_id=11111111-2222-4333-8444-555555555555\nunknown=x",
-            ),
-            valid.replace(
-                "generation=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-                "generation=AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
-            ),
-            valid.replace("role=--server+--service-owned-server", "role=--server"),
-        ] {
-            assert!(
-                ServiceChildRecord::decode(malformed.as_bytes()).is_err(),
-                "malformed record was accepted: {malformed:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn r_s11c27b_service_child_record_publication_is_atomic_and_exact() {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "rustdesk-service-runtime-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        let _guard = ServiceRuntimeTestDir(root.clone());
-        let runtime =
-            ServiceRuntime::for_test(&root, "01234567-89ab-4cde-8fab-0123456789ab").unwrap();
-        let record = sample_service_child_record();
-
-        runtime.publish_record(&record).unwrap();
-        assert_eq!(runtime.read_record().unwrap(), Some(record.clone()));
-        let metadata = fs::symlink_metadata(root.join("service-child.record")).unwrap();
-        assert!(metadata.file_type().is_file());
-        assert_eq!(metadata.mode() & 0o7777, 0o600);
-        assert_eq!(metadata.nlink(), 1);
-        assert!(!root.join("service-child.record.tmp").exists());
-
-        let mut other = record.clone();
-        other.start_time += 1;
-        assert!(runtime.publish_record(&other).is_err());
-        assert!(runtime.remove_record(&other).is_err());
-        assert_eq!(runtime.read_record().unwrap(), Some(record.clone()));
-
-        runtime.remove_record(&record).unwrap();
-        assert!(runtime.read_record().unwrap().is_none());
-        fs::write(root.join("service-child.record"), b"version=1\n").unwrap();
-        fs::set_permissions(
-            root.join("service-child.record"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-        assert!(runtime.read_record().is_err());
-        assert!(runtime.publish_record(&record).is_err());
-        assert_eq!(
-            fs::read(root.join("service-child.record")).unwrap(),
-            b"version=1\n"
-        );
-    }
-
-    #[test]
-    fn r_s11c27b_service_child_role_and_generation_are_exact() {
-        let exact_cmdline = b"/proc/self/exe\0--server\0--service-owned-server\0";
-        assert!(service_child_cmdline_has_exact_role(exact_cmdline));
-        assert!(!service_child_cmdline_has_exact_role(
-            b"/proc/self/exe\0--server\0--service-owned-server-extra\0"
-        ));
-        assert!(!service_child_cmdline_has_exact_role(
-            b"/proc/self/exe\0--server\0--service-owned-server\0extra\0"
-        ));
-
-        let generation = "01234567-89ab-4cde-8fab-0123456789ab";
-        let exact_environment = format!(
-            "PATH=/usr/bin:/bin\0{}={}\0",
-            crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-            generation
-        );
-        assert!(service_child_environment_has_generation(
-            exact_environment.as_bytes(),
-            generation
-        ));
-        let duplicate = format!(
-            "{}{}={}\0",
-            exact_environment,
-            crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-            generation
-        );
-        assert!(!service_child_environment_has_generation(
-            duplicate.as_bytes(),
-            generation
-        ));
-        assert!(!service_child_environment_has_generation(
-            exact_environment.as_bytes(),
-            "fedcba98-7654-4cba-8fed-fedcba987654"
-        ));
-    }
-
-    #[test]
-    fn r_s11c27c_linux_service_child_term_then_bounded_kill() {
-        use std::{
-            io::ErrorKind,
-            os::unix::{fs::DirBuilderExt as _, net::UnixListener},
-        };
-
-        const TEST_NAME: &str = "platform::linux::process_cleanup_tests::r_s11c27c_linux_service_child_term_then_bounded_kill";
-        const ROLE_ENV: &str = "RUSTDESK_TEST_SERVICE_CHILD_TERMINATION_ROLE";
-        const SOCKET_ENV: &str = "RUSTDESK_TEST_SERVICE_CHILD_TERMINATION_SOCKET";
-
-        match std::env::var(ROLE_ENV).as_deref() {
-            Ok("worker") => {
-                let _ready =
-                    std::os::unix::net::UnixStream::connect(std::env::var_os(SOCKET_ENV).unwrap())
-                        .unwrap();
-                loop {
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-            }
-            Ok(role) => panic!("unexpected service-child termination test role: {role}"),
-            Err(_) => {}
-        }
-
-        let run_case = |case: &str, stop_before_term: bool, expected| {
-            let nonce = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let root = std::env::temp_dir().join(format!(
-                "rustdesk-service-termination-{}-{case}-{nonce}",
-                std::process::id()
-            ));
-            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-            let _runtime_guard = ServiceRuntimeTestDir(root.clone());
-            let runtime =
-                ServiceRuntime::for_test(&root, "01234567-89ab-4cde-8fab-0123456789ab").unwrap();
-            let socket_path = root.join("ready.sock");
-            let listener = UnixListener::bind(&socket_path).unwrap();
-            listener.set_nonblocking(true).unwrap();
-
-            let process = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST_NAME, "--nocapture"])
-                .env(ROLE_ENV, "worker")
-                .env(SOCKET_ENV, &socket_path)
-                .spawn()
-                .unwrap();
-            let pid = process.id();
-            let mut record = sample_service_child_record();
-            record.pid = pid;
-            let mut owner = ServiceChildTerminationTestOwner {
-                child: Some(OwnedServiceChild {
-                    process: ServiceChildProcess::for_test(process),
-                    record: record.clone(),
-                }),
-            };
-            runtime.publish_record(&record).unwrap();
-
-            let ready_deadline = Instant::now() + Duration::from_secs(5);
-            let _worker_stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(err)
-                        if err.kind() == ErrorKind::WouldBlock
-                            && Instant::now() < ready_deadline =>
-                    {
-                        if let Some(status) =
-                            owner.child.as_mut().unwrap().process.try_wait().unwrap()
-                        {
-                            panic!("service-child termination worker exited early: {status}");
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(err) => panic!("service-child termination worker did not connect: {err}"),
-                }
-            };
-
-            if stop_before_term {
-                assert!(signal_child(
-                    owner.child.as_ref().unwrap(),
-                    hbb_common::libc::SIGSTOP,
-                    "test --server"
-                ));
-                let stop_deadline = Instant::now() + Duration::from_secs(2);
-                loop {
-                    let (_, state) = read_service_child_proc_stat(pid).unwrap();
-                    if matches!(state, 'T' | 't') {
-                        break;
-                    }
-                    assert!(
-                        Instant::now() < stop_deadline,
-                        "service-child termination worker did not enter stopped state"
-                    );
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-
-            let started = Instant::now();
-            let outcome = terminate_child_with_timeouts(
-                &mut owner.child,
-                "test --server",
-                &runtime,
-                Duration::from_millis(150),
-                Duration::from_secs(2),
-            )
-            .unwrap();
-            assert_eq!(outcome, expected);
-            assert!(
-                started.elapsed() < Duration::from_secs(3),
-                "service-child termination exceeded its bounded waits"
-            );
-            assert!(owner.child.is_none());
-            assert!(runtime.read_record().unwrap().is_none());
-        };
-
-        run_case("graceful", false, ServiceChildTermination::Graceful);
-        run_case("forced", true, ServiceChildTermination::Forced);
-    }
-
-    fn busybox_executable_for_test() -> &'static Path {
-        ["/usr/bin/busybox", "/bin/busybox"]
-            .into_iter()
-            .map(Path::new)
-            .find(|path| path.is_file())
-            .unwrap()
-    }
-
-    fn spawn_exact_role_service_child_from_executable_for_test(
-        executable: &Path,
-        generation: &str,
-        bind_to_parent: bool,
-    ) -> Child {
-        use std::process::Stdio;
-
-        let parent_pid = hbb_common::libc::pid_t::try_from(std::process::id()).unwrap();
-        let mut command = Command::new(executable);
-        command
-            .arg0("yes")
-            .arg("--server")
-            .arg(crate::common::SERVICE_OWNED_SERVER_ARG)
-            .env_clear()
-            .env(
-                crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
-                parent_pid.to_string(),
-            )
-            .env(
-                crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-                generation,
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if bind_to_parent {
-            configure_service_child_pre_exec(&mut command, parent_pid, None, None, None).unwrap();
-        }
-        let mut child = command.spawn().unwrap();
-        let proc_dir = PathBuf::from(format!("/proc/{}/", child.id()));
-        let readiness_deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let role_is_ready =
-                read_bounded_service_proc_file(&proc_dir.join("cmdline"), 64 * 1024)
-                    .map(|cmdline| service_child_cmdline_has_exact_role(&cmdline))
-                    .unwrap_or(false);
-            let generation_is_ready =
-                read_bounded_service_proc_file(&proc_dir.join("environ"), 64 * 1024)
-                    .map(|environ| service_child_environment_has_generation(&environ, generation))
-                    .unwrap_or(false);
-            if role_is_ready && generation_is_ready {
-                return child;
-            }
-            if let Some(status) = child.try_wait().unwrap() {
-                panic!("service-child test fixture exited before identity readiness: {status}");
-            }
-            assert!(
-                Instant::now() < readiness_deadline,
-                "service-child test fixture did not publish its exact role and generation"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
-    fn spawn_exact_role_service_child_for_test(generation: &str, bind_to_parent: bool) -> Child {
-        spawn_exact_role_service_child_from_executable_for_test(
-            busybox_executable_for_test(),
-            generation,
-            bind_to_parent,
-        )
-    }
-
-    #[test]
-    fn r_s11c27d_linux_service_child_crash_restart_recovery_is_exact() {
-        use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-
-        const TEST_NAME: &str = "platform::linux::process_cleanup_tests::r_s11c27d_linux_service_child_crash_restart_recovery_is_exact";
-        const ROLE_ENV: &str = "RUSTDESK_TEST_SERVICE_CHILD_RECOVERY_ROLE";
-        const RUNTIME_ENV: &str = "RUSTDESK_TEST_SERVICE_CHILD_RECOVERY_RUNTIME";
-        const GENERATION: &str = "01234567-89ab-4cde-8fab-0123456789ab";
-
-        match std::env::var(ROLE_ENV).as_deref() {
-            Ok("supervisor") => {
-                let root = PathBuf::from(std::env::var_os(RUNTIME_ENV).unwrap());
-                let runtime = ServiceRuntime::for_test(&root, GENERATION).unwrap();
-                let process = spawn_exact_role_service_child_for_test(GENERATION, true);
-                let record = service_child_record_for_process(
-                    process.id(),
-                    runtime.owner_uid,
-                    GENERATION,
-                )
-                .unwrap();
-                runtime.publish_record(&record).unwrap();
-                let _owner = ServiceChildTerminationTestOwner {
-                    child: Some(OwnedServiceChild {
-                        process: ServiceChildProcess::for_test(process),
-                        record,
-                    }),
-                };
-                loop {
-                    std::thread::sleep(Duration::from_secs(60));
-                }
-            }
-            Ok("contender") => {
-                let root = PathBuf::from(std::env::var_os(RUNTIME_ENV).unwrap());
-                assert!(
-                    ServiceRuntime::for_test(&root, GENERATION).is_err(),
-                    "a second supervisor acquired the live lifecycle lease"
-                );
-                return;
-            }
-            Ok("recoverer") => {
-                let root = PathBuf::from(std::env::var_os(RUNTIME_ENV).unwrap());
-                let runtime = ServiceRuntime::for_test(&root, GENERATION).unwrap();
-                runtime.recover_previous_child().unwrap();
-                assert!(runtime.read_record().unwrap().is_none());
-                return;
-            }
-            Ok(role) => panic!("unexpected service-child recovery test role: {role}"),
-            Err(_) => {}
-        }
-
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "rustdesk-service-recovery-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        let _runtime_guard = ServiceRuntimeTestDir(root.clone());
-        let current_test = std::env::current_exe().unwrap();
-        let mut supervisor = ServiceChildTestSupervisor(
-            Command::new(&current_test)
-                .args(["--exact", TEST_NAME, "--nocapture"])
-                .env(ROLE_ENV, "supervisor")
-                .env(RUNTIME_ENV, &root)
-                .spawn()
-                .unwrap(),
-        );
-
-        let record_path = root.join("service-child.record");
-        let ready_deadline = Instant::now() + Duration::from_secs(5);
-        let crashed_record = loop {
-            match fs::read(&record_path) {
-                Ok(bytes) => break ServiceChildRecord::decode(&bytes).unwrap(),
-                Err(err)
-                    if err.kind() == std::io::ErrorKind::NotFound
-                        && Instant::now() < ready_deadline =>
-                {
-                    if let Some(status) = supervisor.0.try_wait().unwrap() {
-                        panic!("service-child recovery supervisor exited early: {status}");
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(err) => panic!("service-child recovery record was not published: {err}"),
-            }
-        };
-
-        let contender = Command::new(&current_test)
-            .args(["--exact", TEST_NAME, "--nocapture"])
-            .env(ROLE_ENV, "contender")
-            .env(RUNTIME_ENV, &root)
-            .status()
-            .unwrap();
-        assert!(contender.success(), "live-lease contender test failed");
-
-        let PidFdOpen::Available(crashed_child_pidfd) =
-            open_service_child_pidfd(crashed_record.pid).unwrap()
-        else {
-            panic!("pidfd_open is required for the service-child recovery test");
-        };
-        supervisor.0.kill().unwrap();
-        supervisor.0.wait().unwrap();
-        assert!(
-            service_child_pidfd_exited(&crashed_child_pidfd, Duration::from_secs(5)).unwrap(),
-            "post-exec service child survived its supervisor crash"
-        );
-
-        let recoverer = Command::new(&current_test)
-            .args(["--exact", TEST_NAME, "--nocapture"])
-            .env(ROLE_ENV, "recoverer")
-            .env(RUNTIME_ENV, &root)
-            .status()
-            .unwrap();
-        assert!(recoverer.success(), "fresh-process crash recovery failed");
-        assert!(!record_path.exists());
-
-        let runtime = ServiceRuntime::for_test(&root, GENERATION).unwrap();
-        let exact_process = spawn_exact_role_service_child_for_test(GENERATION, false);
-        let exact_record = service_child_record_for_process(
-            exact_process.id(),
-            runtime.owner_uid,
-            GENERATION,
-        )
-        .unwrap();
-        let mut exact_owner = ServiceChildTestSupervisor(exact_process);
-
-        let mut reused_pid_record = exact_record.clone();
-        reused_pid_record.start_time += 1;
-        let mut different_executable_record = exact_record.clone();
-        different_executable_record.executable_inode = different_executable_record
-            .executable_inode
-            .checked_add(1)
-            .unwrap();
-        let mut wrong_generation_record = exact_record.clone();
-        wrong_generation_record.generation = "fedcba98-7654-4cba-8fed-fedcba987654".to_owned();
-
-        for (label, hostile_record, expected_error) in [
-            ("reused pid", reused_pid_record, "start time changed"),
-            (
-                "different executable with identical argv",
-                different_executable_record,
-                "executable identity changed",
-            ),
-            (
-                "wrong generation",
-                wrong_generation_record,
-                "service generation is absent or duplicated",
-            ),
-        ] {
-            runtime.publish_record(&hostile_record).unwrap();
-            let err = runtime.recover_previous_child().unwrap_err();
-            assert!(
-                err.to_string().contains(expected_error),
-                "{label} recovery failed for the wrong reason: {err}"
-            );
-            assert_eq!(
-                runtime.read_record().unwrap(),
-                Some(hostile_record.clone()),
-                "{label} record was not preserved"
-            );
-            assert!(
-                exact_owner.0.try_wait().unwrap().is_none(),
-                "{label} evidence signaled an unrelated live process"
-            );
-            runtime.remove_record(&hostile_record).unwrap();
-        }
-
-        let malformed = String::from_utf8(exact_record.encode())
-            .unwrap()
-            .replace("role=--server+--service-owned-server", "role=--server")
-            .into_bytes();
-        fs::write(&record_path, &malformed).unwrap();
-        fs::set_permissions(&record_path, fs::Permissions::from_mode(0o600)).unwrap();
-        let malformed_error = runtime.recover_previous_child().unwrap_err();
-        assert!(malformed_error
-            .to_string()
-            .contains("record role marker is invalid"));
-        assert_eq!(fs::read(&record_path).unwrap(), malformed);
-        assert!(exact_owner.0.try_wait().unwrap().is_none());
-        fs::remove_file(&record_path).unwrap();
-
-        runtime.publish_record(&exact_record).unwrap();
-        runtime.recover_previous_child().unwrap();
-        let status = exact_owner.0.wait().unwrap();
-        assert!(
-            !status.success(),
-            "recovered exact service child exited cleanly"
-        );
-        assert!(runtime.read_record().unwrap().is_none());
-    }
-
-    #[test]
-    fn r_s11c27e_linux_service_child_executable_object_recovery_is_exact() {
-        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
-
-        const GENERATION: &str = "01234567-89ab-4cde-8fab-0123456789ab";
-
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "rustdesk-service-executable-object-{}-{nonce}",
-            std::process::id()
-        ));
-        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        let _runtime_guard = ServiceRuntimeTestDir(root.clone());
-        let runtime = ServiceRuntime::for_test(&root, GENERATION).unwrap();
-
-        let owned_path = root.join("owned-service-child");
-        let replacement_path = root.join("replacement-service-child");
-        fs::copy(busybox_executable_for_test(), &owned_path).unwrap();
-        fs::copy(busybox_executable_for_test(), &replacement_path).unwrap();
-        fs::set_permissions(&owned_path, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::set_permissions(&replacement_path, fs::Permissions::from_mode(0o700)).unwrap();
-
-        let mut owned_owner = ServiceChildTestSupervisor(
-            spawn_exact_role_service_child_from_executable_for_test(
-                &owned_path,
-                GENERATION,
-                false,
-            ),
-        );
-        let owned_record = service_child_record_for_process(
-            owned_owner.0.id(),
-            runtime.owner_uid,
-            GENERATION,
-        )
-        .unwrap();
-
-        let replacement_metadata = fs::metadata(&replacement_path).unwrap();
-        assert_ne!(
-            (owned_record.executable_device, owned_record.executable_inode),
-            (replacement_metadata.dev(), replacement_metadata.ino())
-        );
-        fs::rename(&replacement_path, &owned_path).unwrap();
-        let owned_proc_exe = PathBuf::from(format!("/proc/{}/exe", owned_record.pid));
-        let owned_proc_metadata = fs::metadata(&owned_proc_exe).unwrap();
-        assert_eq!(owned_proc_metadata.dev(), owned_record.executable_device);
-        assert_eq!(owned_proc_metadata.ino(), owned_record.executable_inode);
-        assert!(fs::read_link(&owned_proc_exe)
-            .unwrap()
-            .as_os_str()
-            .as_encoded_bytes()
-            .ends_with(b" (deleted)"));
-
-        let mut replacement_owner = ServiceChildTestSupervisor(
-            spawn_exact_role_service_child_from_executable_for_test(
-                &owned_path,
-                GENERATION,
-                false,
-            ),
-        );
-        let replacement_record = service_child_record_for_process(
-            replacement_owner.0.id(),
-            runtime.owner_uid,
-            GENERATION,
-        )
-        .unwrap();
-        assert_ne!(
-            (
-                replacement_record.executable_device,
-                replacement_record.executable_inode,
-            ),
-            (owned_record.executable_device, owned_record.executable_inode)
-        );
-
-        let mut mismatched_replacement_record = replacement_record.clone();
-        mismatched_replacement_record.executable_device = owned_record.executable_device;
-        mismatched_replacement_record.executable_inode = owned_record.executable_inode;
-        runtime
-            .publish_record(&mismatched_replacement_record)
-            .unwrap();
-        let mismatch_error = runtime.recover_previous_child().unwrap_err();
-        assert!(mismatch_error
-            .to_string()
-            .contains("executable identity changed"));
-        assert_eq!(
-            runtime.read_record().unwrap(),
-            Some(mismatched_replacement_record.clone())
-        );
-        assert!(owned_owner.0.try_wait().unwrap().is_none());
-        assert!(replacement_owner.0.try_wait().unwrap().is_none());
-        runtime
-            .remove_record(&mismatched_replacement_record)
-            .unwrap();
-
-        runtime.publish_record(&owned_record).unwrap();
-        runtime.recover_previous_child().unwrap();
-        assert!(!owned_owner.0.wait().unwrap().success());
-        assert!(runtime.read_record().unwrap().is_none());
-        assert!(replacement_owner.0.try_wait().unwrap().is_none());
-
-        let unlinked_path = root.join("unlinked-service-child");
-        fs::copy(busybox_executable_for_test(), &unlinked_path).unwrap();
-        fs::set_permissions(&unlinked_path, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut unlinked_owner = ServiceChildTestSupervisor(
-            spawn_exact_role_service_child_from_executable_for_test(
-                &unlinked_path,
-                GENERATION,
-                false,
-            ),
-        );
-        let unlinked_record = service_child_record_for_process(
-            unlinked_owner.0.id(),
-            runtime.owner_uid,
-            GENERATION,
-        )
-        .unwrap();
-        fs::remove_file(&unlinked_path).unwrap();
-        assert!(!unlinked_path.exists());
-        let unlinked_proc_metadata =
-            fs::metadata(format!("/proc/{}/exe", unlinked_record.pid)).unwrap();
-        assert_eq!(
-            (
-                unlinked_proc_metadata.dev(),
-                unlinked_proc_metadata.ino(),
-            ),
-            (
-                unlinked_record.executable_device,
-                unlinked_record.executable_inode,
-            )
-        );
-
-        runtime.publish_record(&unlinked_record).unwrap();
-        runtime.recover_previous_child().unwrap();
-        assert!(!unlinked_owner.0.wait().unwrap().success());
-        assert!(runtime.read_record().unwrap().is_none());
-        assert!(replacement_owner.0.try_wait().unwrap().is_none());
+        let path = std::env::temp_dir().join(format!("rustdesk-lease-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let _cleanup = ServiceRuntimeTestDir(path.clone());
+        let directory = File::open(&path).unwrap();
+        let uid = unsafe { hbb_common::libc::geteuid() };
+        let lease = lock_service_lease(&directory, uid).unwrap();
+        assert!(lock_service_lease(&directory, uid).is_err());
+        drop(lease);
+        assert!(lock_service_lease(&directory, uid).is_ok());
     }
 
     #[test]
@@ -5580,8 +3641,9 @@ mod desktop {
             self.apply_environment(fallback);
         }
 
-        fn get_display_x11(&mut self) {
-            self.display = get_x11_session_authority(&self.sid)
+        fn get_display_x11(&mut self) -> ResultType<()> {
+            let authority = get_x11_session_authority(&self.sid)?;
+            self.display = authority
                 .and_then(|authority| {
                     authority.display.or_else(|| {
                         selected_session_x11_socket_display(&self.uid, &authority.scope)
@@ -5590,6 +3652,7 @@ mod desktop {
                 .unwrap_or_default();
             self.wl_display.clear();
             self.dbus.clear();
+            Ok(())
         }
 
         fn get_home(&mut self) {
@@ -5623,20 +3686,20 @@ mod desktop {
             self.dbus.clear();
         }
 
-        fn refresh_selected_environment(&mut self) -> Result<(), ProcSnapshotError> {
+        fn refresh_selected_environment(&mut self) -> ResultType<()> {
             if self.is_login_wayland() {
                 self.clear_session_environment();
                 return Ok(());
             }
             let is_wayland = self.is_wayland();
             if !is_wayland {
-                self.get_display_x11();
+                self.get_display_x11()?;
                 if self.display.is_empty() {
                     self.xauth.clear();
                     return Ok(());
                 }
             }
-            let snapshot = observe_desktop_processes(&self.uid)?;
+            let snapshot = observe_desktop_processes(&self.uid).map_err(|err| anyhow!("{err}"))?;
             if is_wayland {
                 if snapshot.xwayland_running {
                     self.get_display_xauth_xwayland(&snapshot);
@@ -5649,32 +3712,37 @@ mod desktop {
             Ok(())
         }
 
-        fn fail_closed_observation(&mut self, err: ProcSnapshotError) {
-            log::warn!("Refusing incomplete selected desktop observation: {err}");
-            *self = Self::default();
+        /// Look at the desktop again. An observation that fails proves nothing, for example on a
+        /// computer that is too busy to answer in time, so the owner stays connected.
+        pub fn refresh(&mut self) {
+            match self.observe() {
+                Ok(desktop) => *self = desktop,
+                Err(err) if self.is_headless() => log::debug!("No desktop is known: {err}"),
+                Err(err) => log::warn!("The desktop stays as it was, it cannot be observed: {err}"),
+            }
         }
 
-        pub fn refresh(&mut self) {
-            if !self.sid.is_empty() && is_active_and_seat0(&self.sid) {
-                if let Err(err) = self.refresh_selected_environment() {
-                    self.fail_closed_observation(err);
+        fn observe(&self) -> ResultType<Self> {
+            let mut desktop = self.clone();
+            if self.sid.is_empty() || !is_active_and_seat0(&self.sid) {
+                let [sid, uid, username, protocol] = controlled_session(&self.sid)?;
+                if sid.is_empty() {
+                    return Ok(Self::default());
                 }
-                return;
+                desktop.sid = sid;
+                desktop.uid = uid;
+                desktop.username = username;
+                desktop.protocol = protocol;
+                desktop.get_home();
             }
-
-            let seat0_values = get_values_of_seat0_with_gdm_wayland(&[0, 1, 2]);
-            if seat0_values[0].is_empty() {
-                *self = Self::default();
-                return;
-            }
-
-            self.sid = seat0_values[0].clone();
-            self.uid = seat0_values[1].clone();
-            self.username = seat0_values[2].clone();
-            self.protocol = get_display_server_of_session(&self.sid).into();
-            self.get_home();
-            if let Err(err) = self.refresh_selected_environment() {
-                self.fail_closed_observation(err);
+            match desktop.refresh_selected_environment() {
+                Ok(()) => Ok(desktop),
+                Err(err) if desktop.sid == self.sid => Err(err),
+                Err(err) => {
+                    // The former desktop is gone, and the new one is not known yet.
+                    log::warn!("Session {} cannot be observed yet: {err}", desktop.sid);
+                    Ok(Self::default())
+                }
             }
         }
     }

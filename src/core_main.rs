@@ -193,6 +193,13 @@ pub fn core_main() -> Option<Vec<String>> {
             std::process::exit(1);
         }
     }
+    #[cfg(target_os = "linux")]
+    if crate::common::is_service_owned_server_process() {
+        if let Err(err) = crate::platform::linux::take_supervisor_link() {
+            log::error!("The server child cannot take over the link to its service: {err}");
+            std::process::exit(1);
+        }
+    }
     if !crate::common::global_init() {
         return None;
     }

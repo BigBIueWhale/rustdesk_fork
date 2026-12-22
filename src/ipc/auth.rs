@@ -2375,23 +2375,7 @@ fn active_uid_strict() -> Option<u32> {
     console_owner_uid()
 }
 
-#[cfg(target_os = "linux")]
-#[inline]
-fn active_uid_strict() -> Option<u32> {
-    let reported_uid_raw = crate::platform::linux::get_active_userid();
-    let trimmed = reported_uid_raw.trim();
-    if let Ok(uid) = trimmed.parse::<u32>() {
-        return Some(uid);
-    }
-    if trimmed.is_empty() {
-        log::debug!("Failed to resolve active user uid on linux: active uid is empty");
-    } else {
-        log::warn!("Failed to parse active user uid on linux: '{}'", trimmed);
-    }
-    None
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "macos")]
 #[inline]
 pub(crate) fn active_uid() -> Option<u32> {
     active_uid_strict()
@@ -2667,6 +2651,15 @@ impl LinuxProcessIdentity {
 
     pub(crate) fn uid(&self) -> u32 {
         self.uid
+    }
+
+    /// The identity that root recorded for its own child.
+    pub(crate) fn recorded(pid: u32, uid: u32, start_time: u64) -> Self {
+        Self {
+            pid,
+            uid,
+            start_time: start_time.to_string(),
+        }
     }
 
     #[cfg(test)]
@@ -3192,24 +3185,6 @@ fn linux_process_identity_fields_by_pid(pid: u32) -> ResultType<PeerProcessIdent
 }
 
 #[cfg(target_os = "linux")]
-fn linux_service_child_process_identity_by_pid(
-    pid: u32,
-    postfix: &str,
-) -> ResultType<PeerProcessIdentity> {
-    if pid == 0 {
-        bail!("invalid service-child pid 0 on ipc channel '{}'", postfix);
-    }
-    if !crate::platform::linux::service_child_executable_identity_matches(pid)? {
-        bail!(
-            "Service-child executable identity mismatch on ipc channel '{}': pid={}",
-            postfix,
-            pid
-        );
-    }
-    linux_process_identity_fields_by_pid(pid)
-}
-
-#[cfg(target_os = "linux")]
 pub(crate) fn peer_process_identity<T>(
     stream: &ConnectionTmpl<T>,
     postfix: &str,
@@ -3290,200 +3265,6 @@ where
 }
 
 #[cfg(target_os = "linux")]
-fn service_child_peer_process_identity<T>(
-    stream: &ConnectionTmpl<T>,
-    postfix: &str,
-) -> ResultType<PeerProcessIdentity>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
-{
-    let peer_pid = stream.peer_pid().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Failed to resolve service-child pid on ipc channel '{}'",
-            postfix
-        )
-    })?;
-    let peer_uid = stream.peer_uid().ok_or_else(|| {
-        anyhow::anyhow!(
-            "Failed to resolve service-child uid on ipc channel '{}'",
-            postfix
-        )
-    })?;
-    let identity = linux_service_child_process_identity_by_pid(peer_pid, postfix)?;
-    if identity.uid != peer_uid {
-        bail!(
-            "Service-child uid changed on ipc channel '{}': pid={}, socket_uid={}, proc_uid={}",
-            postfix,
-            peer_pid,
-            peer_uid,
-            identity.uid
-        );
-    }
-    Ok(identity)
-}
-
-#[cfg(target_os = "linux")]
-fn service_child_peer_process_identity_from_stream<T>(
-    stream: &T,
-    postfix: &str,
-) -> ResultType<PeerProcessIdentity>
-where
-    T: std::os::unix::io::AsRawFd,
-{
-    let fd = stream.as_raw_fd();
-    let peer_pid = peer_pid_from_fd(fd).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Failed to resolve service-child pid on ipc channel '{}'",
-            postfix
-        )
-    })?;
-    let peer_uid = peer_uid_from_fd(fd).ok_or_else(|| {
-        anyhow::anyhow!(
-            "Failed to resolve service-child uid on ipc channel '{}'",
-            postfix
-        )
-    })?;
-    let identity = linux_service_child_process_identity_by_pid(peer_pid, postfix)?;
-    if identity.uid != peer_uid {
-        bail!(
-            "Service-child uid changed on ipc channel '{}': pid={}, socket_uid={}, proc_uid={}",
-            postfix,
-            peer_pid,
-            peer_uid,
-            identity.uid
-        );
-    }
-    Ok(identity)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_service_owned_server_argv_is_expected(args: &[impl AsRef<[u8]>]) -> bool {
-    process_argv_is_exact(args, &["--server", crate::common::SERVICE_OWNED_SERVER_ARG])
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn authenticate_linux_service_owned_main_server<T>(
-    stream: &ConnectionTmpl<T>,
-) -> ResultType<PeerProcessIdentity>
-where
-    T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
-{
-    let identity = service_child_peer_process_identity(stream, "")?;
-    let args = linux_proc_cmdline_args(identity.pid)?;
-    if !linux_service_owned_server_argv_is_expected(&args) {
-        bail!(
-            "service-owned main server argv mismatch: pid={}",
-            identity.pid
-        );
-    }
-    let expected_parent = std::process::id();
-    let launch_parent = linux_proc_u32_env(
-        identity.pid,
-        crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
-    )?;
-    let actual_parent = linux_proc_parent_pid(identity.pid)?;
-    let generation = linux_proc_environ_value(
-        identity.pid,
-        crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-    )?;
-    if launch_parent != expected_parent
-        || actual_parent != expected_parent
-        || !crate::platform::linux::service_runtime_generation_matches(&generation)
-    {
-        bail!(
-            "service-owned main server owner mismatch: pid={}, expected_parent={}, actual_parent={}, launch_parent={}",
-            identity.pid,
-            expected_parent,
-            actual_parent,
-            launch_parent
-        );
-    }
-    Ok(identity)
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn authenticate_linux_service_owned_password_parent<T>(
-    stream: &T,
-    postfix: &str,
-) -> ResultType<LinuxProcessIdentity>
-where
-    T: std::os::unix::io::AsRawFd,
-{
-    let fd = stream.as_raw_fd();
-    let peer_uid = peer_uid_from_fd(fd)
-        .ok_or_else(|| anyhow::anyhow!("service-owned parent uid is unavailable for {postfix}"))?;
-    if peer_uid != 0 {
-        bail!("service-owned password parent is not root");
-    }
-    let peer_pid = peer_pid_from_fd(fd)
-        .filter(|pid| *pid > 0)
-        .ok_or_else(|| anyhow::anyhow!("service-owned parent pid is unavailable for {postfix}"))?;
-    let identity = linux_kernel_process_identity_by_pid(peer_pid)?;
-    if identity.uid != peer_uid {
-        bail!(
-            "service-owned password parent uid changed: socket_uid={}, proc_uid={}",
-            peer_uid,
-            identity.uid
-        );
-    }
-    let expected_parent = std::env::var(crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV)
-        .map_err(|_| anyhow::anyhow!("service-owned server launch parent is unavailable"))?
-        .parse::<u32>()
-        .map_err(|err| anyhow::anyhow!("service-owned server launch parent is invalid: {err}"))?;
-    let actual_parent = linux_proc_parent_pid(std::process::id())?;
-    if peer_pid != expected_parent || actual_parent != expected_parent {
-        bail!(
-            "service-owned password parent identity mismatch: expected={}, actual={}, process_parent={}",
-            expected_parent,
-            peer_pid,
-            actual_parent
-        );
-    }
-    Ok(identity)
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn authenticate_linux_service_owned_password_replica_server<T>(
-    stream: &T,
-    postfix: &str,
-) -> ResultType<PeerProcessIdentity>
-where
-    T: std::os::unix::io::AsRawFd,
-{
-    let identity = service_child_peer_process_identity_from_stream(stream, postfix)?;
-    let args = linux_proc_cmdline_args(identity.pid)?;
-    if !linux_service_owned_server_argv_is_expected(&args) {
-        bail!(
-            "service-owned password replica argv mismatch: pid={}",
-            identity.pid
-        );
-    }
-    let expected_parent = std::process::id();
-    let launch_parent = linux_proc_u32_env(
-        identity.pid,
-        crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
-    )?;
-    let actual_parent = linux_proc_parent_pid(identity.pid)?;
-    let generation = linux_proc_environ_value(
-        identity.pid,
-        crate::common::SERVICE_OWNED_SERVER_GENERATION_ENV,
-    )?;
-    if launch_parent != expected_parent
-        || actual_parent != expected_parent
-        || !crate::platform::linux::service_runtime_generation_matches(&generation)
-    {
-        bail!(
-            "service-owned password replica owner mismatch: pid={}, expected_parent={}, actual_parent={}, launch_parent={}",
-            identity.pid,
-            expected_parent,
-            actual_parent,
-            launch_parent
-        );
-    }
-    Ok(identity)
-}
-
-#[cfg(target_os = "linux")]
 pub(crate) fn peer_process_identity_is_live(
     identity: &PeerProcessIdentity,
     postfix: &str,
@@ -3523,15 +3304,9 @@ pub(super) fn authorize_linux_service_connection(
     postfix: &str,
     lookup: &mut hbb_common::platform::linux::LoginctlLookup<'_>,
 ) -> bool {
-    let authorization = service_scoped_ipc_authorization_snapshot(stream, postfix, lookup);
-    if authorization.uid_authorized
-        && authenticate_linux_service_owned_password_replica_server(
-            stream.inner.get_ref(), postfix,
-        ).is_ok()
-    {
-        return true;
-    }
-    authorize_service_scoped_ipc_authorization_snapshot(authorization)
+    authorize_service_scoped_ipc_authorization_snapshot(service_scoped_ipc_authorization_snapshot(
+        stream, postfix, lookup,
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -5337,31 +5112,6 @@ mod tests {
         if parent > 1 {
             assert!(super::linux_process_has_ancestor(pid, parent));
         }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn test_linux_service_owned_server_argv_is_exact() {
-        assert!(super::linux_service_owned_server_argv_is_expected(&[
-            "/usr/bin/rustdesk".to_owned(),
-            "--server".to_owned(),
-            crate::common::SERVICE_OWNED_SERVER_ARG.to_owned(),
-        ]));
-        assert!(!super::linux_service_owned_server_argv_is_expected(&[
-            "/usr/bin/rustdesk".to_owned(),
-            "--server".to_owned(),
-        ]));
-        assert!(!super::linux_service_owned_server_argv_is_expected(&[
-            "/usr/bin/rustdesk".to_owned(),
-            "--server".to_owned(),
-            crate::common::SERVICE_OWNED_SERVER_ARG.to_owned(),
-            "--extra".to_owned(),
-        ]));
-        assert!(!super::linux_service_owned_server_argv_is_expected(&[
-            "/usr/bin/rustdesk".to_owned(),
-            "--cm".to_owned(),
-            crate::common::SERVICE_OWNED_SERVER_ARG.to_owned(),
-        ]));
     }
 
     #[test]

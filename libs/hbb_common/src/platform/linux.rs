@@ -17,6 +17,8 @@ lazy_static::lazy_static! {
 const LOGINCTL_PATHS: [&str; 2] = ["/usr/bin/loginctl", "/bin/loginctl"];
 const LOGINCTL_STDOUT_MAX_BYTES: usize = 1024 * 1024;
 const LOGINCTL_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+/// The service itself waits longer: a busy computer must not cost the owner his desktop.
+const CONTROLLED_SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub struct LoginctlLookup<'a> {
     deadline: std::time::Instant,
@@ -101,39 +103,57 @@ impl<'a> LoginctlLookup<'a> {
         indices: &[usize],
         ignore_gdm_wayland: bool,
     ) -> io::Result<Vec<String>> {
+        self.active_session_values_after(indices, ignore_gdm_wayland, "")
+    }
+
+    /// `current` is the session that is controlled now. Beside the physical screen, a computer can
+    /// have several desktops of xrdp or VNC, and another login must not take its place.
+    fn active_session_values_after(
+        &mut self,
+        indices: &[usize],
+        ignore_gdm_wayland: bool,
+        current: &str,
+    ) -> io::Result<Vec<String>> {
         let output = self.query(LoginctlQuery::ListSessions)?;
         let mut sessions = Vec::new();
         for id in parse_loginctl_session_ids(&output.stdout)? {
             let values = self.properties(&id, &LOGINCTL_SELECTION_PROPERTIES)?;
             sessions.push(LoginctlSession::from_properties(id, values)?);
         }
-        for seat0_only in [true, false] {
-            for session in &sessions {
-                self.check_pending()?;
-                if seat0_only && session.seat != "seat0" {
-                    continue;
-                }
-                if session.state != "active" {
-                    continue;
-                }
-                if ignore_gdm_wayland
-                    && is_gdm_user(&session.username)
-                    && session.display_server == DISPLAY_SERVER_WAYLAND
-                {
-                    continue;
-                }
-                if !seat0_only
-                    && matches!(session.display_server.as_str(), "tty" | "unspecified")
-                {
-                    continue;
-                }
-                self.check_pending()?;
-                return Ok(session_values(indices, Some(session)));
-            }
-        }
         self.check_pending()?;
-        Ok(session_values(indices, None))
+        let session = controlled_session_of(&sessions, ignore_gdm_wayland, current);
+        Ok(session_values(indices, session))
     }
+}
+
+fn controlled_session_of<'a>(
+    sessions: &'a [LoginctlSession],
+    ignore_gdm_wayland: bool,
+    current: &str,
+) -> Option<&'a LoginctlSession> {
+    let active = || {
+        sessions.iter().filter(|session| {
+            session.state == "active"
+                && !(ignore_gdm_wayland
+                    && is_gdm_user(&session.username)
+                    && session.display_server == DISPLAY_SERVER_WAYLAND)
+        })
+    };
+    active().find(|session| session.seat == "seat0").or_else(|| {
+        active()
+            .filter(|session| !matches!(session.display_server.as_str(), "tty" | "unspecified"))
+            .min_by_key(|session| session.id != current)
+    })
+}
+
+/// The id, UID, user name and display server of the session that is controlled, or empty texts
+/// without one. An error says nothing about the session.
+pub fn controlled_session(current: &str) -> io::Result<[String; 4]> {
+    let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
+    LoginctlLookup::new(deadline, &|| false)
+        .active_session_values_after(&[0, 1, 2, 4], false, current)?
+        .try_into()
+        .map_err(|_| invalid_loginctl_output("loginctl selection property count differs"))
 }
 
 pub struct OwnedAuthorizationChild {
@@ -623,13 +643,23 @@ fn exact_loginctl_session_scope(session: &str, scope: &str) -> Option<String> {
     (scope == expected).then_some(expected)
 }
 
-pub fn get_x11_session_authority(session: &str) -> Option<X11SessionAuthority> {
+/// An error means that logind gave no answer, and `None` that the session has no usable display.
+pub fn get_x11_session_authority(session: &str) -> io::Result<Option<X11SessionAuthority>> {
     let values = loginctl_session_properties(
         session,
         &[LoginctlProperty::Display, LoginctlProperty::Scope],
-    )
-    .ok()?;
-    let [display, scope]: [String; 2] = values.try_into().ok()?;
+    )?;
+    let [display, scope]: [String; 2] = values
+        .try_into()
+        .map_err(|_| invalid_loginctl_output("loginctl display property count differs"))?;
+    Ok(x11_session_authority(session, display, scope))
+}
+
+fn x11_session_authority(
+    session: &str,
+    display: String,
+    scope: String,
+) -> Option<X11SessionAuthority> {
     let display = if display.is_empty() {
         None
     } else {
@@ -654,6 +684,7 @@ fn session_values(indices: &[usize], session: Option<&LoginctlSession>) -> Vec<S
                 1 => session.uid.clone(),
                 2 => session.username.clone(),
                 3 => session.seat.clone(),
+                4 => normalize_session_display_server(Some(&session.display_server)),
                 _ => String::new(),
             }
         })
@@ -1632,6 +1663,31 @@ mod tests {
             values[index] = invalid.to_owned();
             assert!(LoginctlSession::from_properties("c1".to_owned(), values).is_err());
         }
+    }
+
+    #[test]
+    fn another_login_does_not_take_the_place_of_the_controlled_desktop() {
+        let session = |id: &str, seat: &str, state: &str, kind: &str| {
+            let values = ["1000", "alice", seat, state, kind].map(str::to_owned);
+            LoginctlSession::from_properties(id.to_owned(), values.to_vec()).unwrap()
+        };
+        let chosen = |sessions: &[LoginctlSession], current| {
+            controlled_session_of(sessions, false, current).map(|found| found.id.clone())
+        };
+        let mut sessions = vec![
+            session("1", "", "active", "tty"),
+            session("10", "", "active", "x11"),
+            session("9", "", "active", "x11"),
+            session("8", "", "closing", "x11"),
+        ];
+        assert_eq!(chosen(&sessions, "9").as_deref(), Some("9"));
+        for current in ["", "1", "8", "77"] {
+            assert_eq!(chosen(&sessions, current).as_deref(), Some("10"));
+        }
+        // The physical screen always comes first, a text console on it included.
+        sessions.push(session("11", "seat0", "active", "tty"));
+        assert_eq!(chosen(&sessions, "9").as_deref(), Some("11"));
+        assert!(chosen(&sessions[..1], "").is_none());
     }
 
     #[test]

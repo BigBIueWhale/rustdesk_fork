@@ -5920,11 +5920,11 @@ with Windows transport in `src/platform/windows.rs`, macOS authorization in
 | R-S11id / R-S11e-267 / #389 | `MacosServiceOwnedPasswordAdmission` owns exact requester and authorization proof through the typed `Prepared` transition; only the preparation owner retains the secret. | Authorization Services allow/deny/expiry/replay/cleanup, exact-role and last-owner races, secret-free status and admitted-operation finality. |
 | R-S11ie / R-S11e-268 / #390 | `LinuxServiceOwnedPasswordAdmission` retains the post-polkit requester through the exact `Authorizing` to `Committing` transition. Denial cancels only its matching pending claim; one commit permit spans durable persistence and child convergence. | Installed-layout `ea13742f` accepts post-commit requester exit, same-child convergence, restart persistence and subsequent grant/refusal. Installed app `74b64685` accepts GTK selection/password-entry cancellation, same-GUI/agent fresh PAM approval, overlapping GUI/root-CLI changes with truthful outcomes and final credential agreement, and no-agent refusal. Remaining identity/replay races, concurrency/drain schedules, other agents and final-package acceptance stay open; earlier timeout/shutdown evidence retains its named artifact scope. |
 | R-S11if / R-S11e-269 / #391 | Windows endpoint-derived typed requests retain user/service admissions through the bounded queue. User admission fixes its action; fresh service `Active` insertion consumes service admission. | Installed user and LocalSystem endpoints, UAC, wrong endpoint/token, queue lifetime, request races, retry and crash recovery. |
-| R-S11ig / R-S11e-270 / #392 | Linux credential response admission consumes the exact child requester and retains its UUID; only that owner reads and sends the runtime PRS. | Child identity/ancestry/runtime-generation and socket races, malformed/trailing requests, child exit and response failure. |
-| R-S11ih / R-S11e-271 / #393 | `LinuxServiceOwnedPasswordReplicaWriter` retains the exact child; only a typed PRS reread after durable commit selects convergence. The consuming send preserves `NotSent` versus `Uncertain`. | Installed `a3c017a6` on app `83fa8494` accepts same-child convergence after the real GUI uncertainty deadline, new/old credential outcomes and restart persistence. Final role/UID/ancestry replay, remaining connect/pre-send/send/response schedules and final-package acceptance stay open. |
-| R-S11ii / R-S11e-272 / #394 | The Linux child receiver retains the root launch/direct-parent generation through consuming runtime-PRS admission; a dedicated typed worker owns nonpersistent installation, separate from durable mutation. | Parent exit/PID reuse/UID/PPID/start-time/launch-parent races, replay, malformed input, shutdown and error finality before and after irreversible admission. |
+| R-S11ig / R-S11e-270 / #392 | See "Linux: the service and its server child". No local endpoint hands out the credential. | Installed launch on the changed source. |
+| R-S11ih / R-S11e-271 / #393 | See "Linux: the service and its server child". | Installed password change with a stopped child, removed sockets and a foreign `rustdesk --server`. |
+| R-S11ii / R-S11e-272 / #394 | See "Linux: the service and its server child". | Installed launch on the changed source. |
 | R-S11ij / R-S11e-273 / #395 | The macOS credential receiver retains the fixed stream and opaque helper authorization through one UUID exchange, final full-token replay and consuming runtime-only install. | Exact signed child/helper allow/refusal, helper exit/token/PID/descriptor changes, malformed or mismatched response, deadline and reconnect finality. |
-| R-S11ik / R-S11e-274 / #396 | The Linux initial credential receiver retains its stream and root-parent PID/UID/start time through response/deadline replay and consuming runtime-only install; the debug fixture is clear-only. | Installed root supervisor/active-user child across desktops/init systems; changed parent, UID/PPID/start time, descriptor handoff, malformed/replayed response and socket races. |
+| R-S11ik / R-S11e-274 / #396 | See "Linux: the service and its server child". | Installed launch under systemd, SysV, OpenRC, runit and the manual supervisor. |
 | R-S11il / R-S11e-275 / #397 | `MacosServiceOwnedCredentialReplicaAdmission` consumes the exact signed requester and retains it with the wire UUID through the PRS read and response. | LaunchAgent generation/last-owner races, response/timeout/shutdown finality and cleanup on the exact signed installed transaction. |
 | R-S11im / R-S11e-276 / #398 | `MacosServiceOwnedPasswordRightAdmission::ensure_ready` consumes exact administrative requester authority and owns the sole fixed policy-write action. | Installed authorized/refused roles and requester UID/PID/token/argv/descriptor/socket races; observe the policy write and prompt/failure outcome. |
 | R-S11in / R-S11e-277 / #399 | Native verification is read-only: exact policy reads bracket noninteractive evaluation and checked imported-right destruction. Only their conjunction permits admission. | Missing/malformed/denied/expired/drifted policy, cleanup failure and concurrent privileged policy changes; verify no repair or mutation on refusal. |
@@ -13033,95 +13033,32 @@ sandbox implementation and checker-repair history remain in Git.
     one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
     switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 
-- **Linux service-child lifecycle ownership — OPEN.** Source topology and release-gate
-  wiring are implemented; exact-current installed/cold-artifact acceptance remains OPEN.
-  The current source uses one init-independent ownership protocol:
-  the installed `--service` supervisor owns the exact `--server --service-owned-server` child
-  it launched; no process-name, path-text, argv-text, or current-image sweep is lifecycle
-  authority. This remains explicitly **not authorization to inspect, signal, stop, restart,
-  replace, upgrade, or otherwise use the deployed host RustDesk service or Haggai as a test
-  dependency**.
-
-  Current source contract:
-
-  - `OwnedServiceChild` retains the Rust `Child` and a strict durable identity. Routine
-    replacement and shutdown use only that retained child, bound both graceful and forced phases,
-    remove the record only after reap, and preserve authority plus the record on uncertainty.
-  - `ServiceRuntime` exclusively leases a root-owned mode-0700 runtime directory and publishes
-    a bounded mode-0600 no-follow record containing PID, start time, boot ID, executable
-    device/inode, UID, generation, and exact service role. Publication is durable and
-    no-replace; malformed, linked, mis-owned, mis-moded, or ambiguous state is not adopted.
-  - Crash recovery opens a pidfd and completely revalidates identity before each pidfd-bound
-    signal. When pidfds are unavailable, only an exited or absent record may be removed; a live,
-    mismatched, or unverifiable record is preserved and startup fails before IPC or replacement
-    authority. The historical numeric-PID fallback is deleted.
-  - Launch derives the principal from the selected numeric UID, opens the exact executable before
-    a non-root credential transition, clears ambient environment and descriptors, supplies only
-    the passwd-derived principal, selected-desktop state, `PATH` and the language, binds parent
-    death across exec, and publishes the record before the child is resumed.
-  - The package's systemd, SysV, OpenRC, runit, and manual integrations all start the same
-    foreground `/usr/bin/rustdesk --service` supervisor. Manager containment is additional;
-    child selection, crash recovery, and drain stay inside the Rust supervisor protocol.
-  - The final-debian-artifact lifecycle gate is wired after cold A==B comparison and before
-    publication. Wiring is not execution evidence.
-
-  **Evidence limit.** Older debug-binary and constructed-package runs establish only
-  their named source/fixture observations. They do not prove current master, the final
-  `.deb`, cold equality, independent reproduction, performance/resource bounds or release
-  readiness. Root or added-capability container runs are diagnostic history under the
-  current policy: root-required reruns use disposable networkless VMs; containers remain
-  unprivileged and capability-free. Git at `cb37144b` retains the former dated diary and
-  per-item narratives. `service-lifecycle-ledger-cb37144b.json` retains the classification
-  and exact comparison; no new product or installed execution is claimed.
-
-  Full installed/final-artifact acceptance remains OPEN; the focused installed-layout
-  checkpoints above establish only their named conditions. The index distinguishes source
-  disposition, historical observations, superseded behavior and missing execution:
-
-  | ID | Disposition and evidence boundary |
-  | --- | --- |
-  | R-S11c-27a | Retained-child ownership and supervisor-death binding pass manual `Q4fBwL1Fcy` without manager cleanup, plus systemd regression `UYXdauLLMZ`. Final-artifact acceptance remains OPEN. |
-  | R-S11c-27b | Source: root-only lease, durable identity record and pidfd-first recovery. Current installed-layout sessionless/active-desktop exclusivity, retained-connection login and automatic supervisor-crash recovery pass above; arbitrary live-record recovery and final artifacts remain OPEN. |
-  | R-S11c-27c | `e0c73321` fixes the reproduced post-reap TERM retry; native `AJQ8LuAUHy` passes the exact record-removal fault. Same-artifact `JO4qAZvARA` preserves stopped-child/record ownership, retires the tree in 8.265 seconds and completes fresh-start CPace. Other I/O/kernel failures, uncertain drain and final-artifact acceptance remain OPEN. |
-  | R-S11c-27d | Historical focused behavior: parent death, lease release, stale-record removal and exact live-record recovery. |
-  | R-S11c-27e | Historical focused behavior: executed-inode identity across rename/unlink, without pathname/argv authority. |
-  | R-S11c-27f | Current debug/headless VM `Q4fBwL1Fcy`: manual supervisor crash, exact child reap, dead-record recovery, preserved credential, two Remote logins and graceful stop pass; unrelated sibling survives. Other manager integrations/final artifacts remain OPEN. |
-  | R-S11c-27g | Systemd `kljRzPGxIE` and current-artifact `UYXdauLLMZ` pass child/connection retirement, one automatic fresh generation and both Remote logins. Independent manual parent death passes `Q4fBwL1Fcy`; final artifacts remain OPEN. |
-  | R-S11c-27h | `RhZmAHC40g` passes actual cross-user child replacement, UID/environment/capability/NNP checks and authenticated login under one stable supervisor. Physical seat/VT and final-artifact acceptance remain OPEN. |
-  | R-S11c-27i | Historical runtime: seven malformed/ambiguous record classes refused without signal or replacement authority. |
-  | R-S11c-27j | Historical separate-Docker behavior: the unrelated sibling survived until its own harness drained it. |
-  | R-S11c-27k | SUPERSEDED: the numeric-PID recovery fallback was deleted by R-S11c-27u/R-S11ca; it is unavailable. |
-  | R-S11c-27l | Source/package plus historical constructed-package SysV lifecycle; current package execution remains OPEN. |
-  | R-S11c-27m | Source/package plus historical no-NIC systemd VM: restart/stop/start, crash, non-root child/cgroup identity, portable survival, removal and purge. Current final-artifact execution remains OPEN. |
-  | R-S11c-27n | Historical runtime: identical path/bytes in distinct mount/PID namespaces retained distinct executable identity. |
-  | R-S11c-27o | Historical elevated-container behavior: actual kernel PID reuse refused the stale identity without signaling the replacement. |
-  | R-S11c-27p | Source/package: OpenRC/runit/manual templates own only the foreground supervisor, with no competing child or discovery authority. |
-  | R-S11c-27q | Installed-layout OpenRC lifecycle passes CTE `P8hEwAjHqz` at `899dcad5`: shipped script, complete pinned runtime, actual PAM/logind/X11, two CPace/Remote logins, restart/stop, preserved credential and exact process retirement. Retaining the tray Child for the existing reaper fixes the two zombies reproduced by `EUdQs4m2gv` with the earlier binary and same fixture. Capsules `openrc-tray-baseline-56d72321.json` and `openrc-tray-fixed-899dcad5.json` bind both outcomes. Debug/headless execution on a systemd-booted VM does not prove full OpenRC boot, healthy graphical tray or final-package acceptance; those remain OPEN. |
-  | R-S11c-27r | Historical runsvdir/runsv/supervisor/child ownership and recovery remain recorded. Current-source artifact `60e3fb0a` compiles and publishes all seven manifested files with `--linux-service-artifact-build`, using the existing bounded VM profile. Both wrappers require a distinct compile-only receipt; the file-transfer and limiter modes retain their scenarios. `runit-build-60e3fb0a.json` binds payload hashes, four zero listener deltas and exact process/private/RAM retirement. No product scenario runs in this producer. Actual runit start/stop/restart, current installed/final-artifact and independent acceptance remain OPEN. |
-  | R-S11c-27s | Release wiring only; execution OPEN. The gate binds cold A==B pass-A `.deb`, commit/package identity, authenticated devcheck archive, installed systemd lifecycle and stable post-run inputs before publication, through the common no-NIC VM after Docker is joined. No current final `.deb` has passed. |
-  | R-S11c-27t/R-T4 | Source/gate: owner loss remains selectable throughout headless CM bootstrap; post-bootstrap completion is bounded and terminal-first. Native/package/device lifecycle remains OPEN. |
-  | R-S11c-27u | Current debug exact-binary `Spe5rPjrqj` verifies live/no-pidfd and wrong-generation/ordinary-role native/unavailable-pidfd refusals, preserved records and live actors, with installed CPace positive control. Unverifiable records, kernel ENOSYS and final-artifact acceptance remain OPEN. |
-
-  The systemd installed lifecycle is a release-only common-VM scenario. Named real-VM
-  evidence for its numeric-nonroot library-staging profile covers staging only; it does
-  not establish the installed package transaction.
-
-  Required closure before this parent item may close:
-
-  - Build the exact clean release commit twice from authenticated pinned inputs, prove A==B, and
-    execute the resulting pass-A `.deb`—not a debug binary or reconstructed mini-package—in
-    disposable networkless Linux VMs under systemd, SysV, OpenRC, runit, and the documented manual
-    supervisor path.
-  - Exercise root and active-user children across X11/Xwayland/login transitions; normal restart
-    and stop; wedged-child escalation; supervisor crash; pidfd-unavailable refusal; stale,
-    malformed, linked, mis-owned, and ambiguous records; PID reuse; executable
-    replacement/deletion; and identical path/bytes/argv from a different executable identity.
-  - Use realistic unauthorized local principals and concurrent unrelated RustDesk instances,
-    prove they cannot acquire IPC/signal/lifecycle authority, and prove exact cleanup with bounded
-    CPU, memory, file descriptors, processes, handles, and elapsed latency.
-  - Bind all executed artifacts and VM bases to hashes, preserve compact reproducible evidence,
-    reproduce independently, and obtain external security review. Until then, the source topology
-    is implemented but installed current-release behavior and release readiness remain **OPEN**.
+- **Linux: the service and its server child (R-S11ca, R-S11ih).** The installed `--service` supervisor starts one
+  `--server --service-owned-server` child, as the user of the desktop, or as root at a login screen on Wayland. All
+  service managers and the manual supervisor start the same supervisor.
+  - The kernel ends the child with its supervisor (parent-death `SIGKILL`). A lock on
+    `/run/rustdesk/service-supervisor.lock` keeps a second supervisor out.
+  - The child gets the password and the recording setting on an inherited socket, its standard input, at its start and
+    after every change. If it does not answer within 4 seconds, it is killed and replaced. Before, the service delivered a
+    change through a socket in the folder of the desktop's user and tried for 600 seconds. An intruder who was
+    connected with the old password runs as that user and could remove the socket.
+  - An observation of the desktop that fails, as on a busy computer, changes nothing. Before, a `loginctl` that took
+    longer than a second ended the child and with it the owner's connection.
+  - Beside the physical screen, the desktop that is controlled stays selected when another account logs in through xrdp or
+    VNC. Before, the first session of the list won.
+  - The child has its own session, so programs of the desktop cannot type into the terminal in which somebody
+    started the supervisor by hand.
+  - *Removed:* the record `/run/rustdesk/service-child.record` with its recovery. The kernel had ended the recorded child
+    already, and when another process got its PID, the service refused to start until a reboot. Also removed: the
+    `_service_credential` endpoint on Linux, the child's `_password` endpoint, and the proofs of the child from
+    its arguments, environment, parent and image.
+  - *Tested:* unit tests of `platform::linux::` with real child processes: a child that answers, a stopped one, one that
+    ignores `SIGTERM`, unreadable state, the lock, and the death of the parent.
+  - *Not tested:* the installed service. `--linux-service-superseded-child-tests`, `--linux-service-parent-death-tests`,
+    `--linux-service-crash-tests` and the other profiles accept only builds of landed commits, and their new steps
+    have never run. SysV, runit and the manual supervisor have no test that can be started.
+  - *Open:* the supervisor still starts a child whose desktop has no display yet, and starts it again when the display
+    appears.
 
 - **Appendix C #2b decode sandbox** — accepted residual (above); SHOULD, not MUST.
 - **Desktop GPU texture-upload display** — #2b-adjacent native viewer surface
@@ -13515,11 +13452,6 @@ sandbox implementation and checker-repair history remain in Git.
   a failed upgrade or removal, which used to leave it stopped.
   - *Not recognized:* a supervisor from a release up to `hardened.6`, which holds no lease, and one whose lease
     file was deleted because an administrator replaced the unit without `RuntimeDirectoryPreserve=yes`.
-  - *Leftover child record:* the record now also survives a stop, for example after a forced kill. It names the
-    PID, start time and boot ID of the child, so a record from an earlier boot is discarded. If another process has
-    the PID in the same boot, the service refuses to start ("identity mismatch") until a reboot or until
-    `/run/rustdesk/service-child.record` is deleted. The `linux-service-child` slice removes this: it discards
-    a record whose start time differs.
   - *Tested* at `30931616` with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these scripts and a
     harmless unit): removal, also a second attempt, and upgrade are refused while another process holds the
     lease; so is a downgrade; the package stays installed; upgrade, removal and purge then work.
@@ -13667,48 +13599,13 @@ sandbox implementation and checker-repair history remain in Git.
   changed. The exact cold Debian release artifact and installed install/upgrade/removal/purge run remain R-B2.
   Current APK/device, native Apple/Windows installed-platform evidence, and external R-V3 review remain open; this
   slice is not overall completion.
-- **R-S11ca/R-S11e-93 — Linux crash recovery signals only through a stable pidfd — SOURCE
-  IMPLEMENTED; FIVE DEBUG EXACT-BINARY REFUSALS VERIFIED; FINAL-ARTIFACT EVIDENCE OPEN.** The root
-  `--service` supervisor recovers `/run/rustdesk/service-child.record` through an opened
-  pidfd and complete identity revalidation before each descriptor-bound signal. The
-  revalidate-then-numeric-PID signal and wait helpers are deleted: PID reuse can occur
-  after a path/start-time check and before `kill(2)`.
-
-  If pidfds are unavailable, only an exact record classified `Exited` or `Absent` may
-  be removed without signaling. A live `Match`, `Mismatch`, or `Unavailable` preserves
-  the record and refuses recovery before IPC, listener creation, or replacement launch.
-  No-record startup and shutdown through the supervisor's retained Rust `Child` remain
-  supported. The debug-only unsupported-pidfd fixture is inert in release; its required
-  outcome is service exit 1, unchanged record bytes/metadata, no temporary record, and
-  survival of the retained child and unrelated portable server. Current `Spe5rPjrqj`
-  verifies the five named cases and UID-4002 portable actor above, with genuine typed
-  responses, kernel namespace observation and installed CPace positive control.
-  Fixture cleanup is exact-record and pidfd-bound. Native ENOSYS injection,
-  unverifiable/other record cases and final installed artifacts remain OPEN.
-  See Appendix C #220 and the parent R-S11c-27 lifecycle matrix.
-
 - **R-S11cb/R-S11e-94 — Linux stable service credential ownership and nondumpable runtime
   replica — SOURCE IMPLEMENTED; NATIVE INSTALLED-SERVICE AND ARTIFACT EVIDENCE OPEN.**
-  The root supervisor is the sole durable machine-credential writer. After polkit
-  authorization it persists the password, reads root PRS state, and delivers only an
-  empty or canonical 32-byte PRS encoded as 44 base64 bytes to the exact child under the
-  same operation UUID. The child validates and installs a wiping, nonpersistent runtime
-  override through `set_permanent_password_prs_for_runtime`, advances its credential
-  generation, and suppresses stale user-profile storage even when root state is empty.
-  Undecryptable state, post-persistence read/delivery failure, a response other than
-  `Applied`, or uncertain convergence latches authority failure; owned IPC work drains
-  and the exact generation stops so a fresh child can pull root state.
-
-  Before startup invariants or any local/public listener, the child obtains its replica
-  through capacity-two raw `_service_credential`: bodyless kind 3, operation-bound kind 4,
-  canonical 36-byte header, one UUID, and an empty-or-44-byte body. Root admission
-  precedes process proof and body read; root proves exact child argv, direct parent,
-  launch-parent marker and current runtime generation, then reauthenticates before
-  reading credential state. The child proves a kernel UID-0 peer whose PID equals both
-  its launch-parent marker and actual direct parent, without ptrace-gated root procfs.
-  Wrong-peer/operation, unavailable, malformed or undecryptable startup state fails
-  before admission. Root-to-child updates retain the same parent/generation binding
-  and raw R-S11i secret-memory/framing contract.
+  The root supervisor is the sole durable machine-credential writer. After polkit authorization it persists the
+  password and gives its server child only the derived PRS, or its absence (see "Linux: the service and its server
+  child"). The child installs it as a wiping, nonpersistent runtime override through
+  `set_permanent_password_prs_for_runtime`, advances its credential generation, and ignores what the desktop's user
+  has stored, even when root has no password.
 
   The ordinary installed UI/service image remains root:root 0755; the dedicated
   `rustdesk-service-child` is a byte-identical root:root 0711 image. Before privilege
@@ -13716,13 +13613,9 @@ sandbox implementation and checker-repair history remain in Git.
   protected ancestry, owner/mode/length, streaming byte equality and selected child
   inode, and requires `fs.suid_dumpable` 0 or 2. A root-owned execute-only manual service
   may use its current inode. The final image verifies it began closed to its user, sets
-  and reads back `PR_SET_DUMPABLE(0)`, emits a bounded readiness marker and stops.
-  Root durably publishes its exact child record before resuming it; root-principal
-  children share this stop/publication boundary. Metadata, policy, marker, identity,
-  record, resume and cleanup failures refuse launch. The unsupervised fixture is debug-only,
-  false in release, and absent from the supervisor's cleared environment. Native
-  same-UID inspection denial and installed startup/change/restart convergence remain
-  unproved by the historical compiler and component tests.
+  and reads back `PR_SET_DUMPABLE(0)` before it uses the password. A failure of metadata, policy or identity refuses
+  the launch. Native same-UID inspection denial and installed startup/change/restart remain unproved by the
+  historical compiler and component tests.
 
 - **R-S11cc/R-S11e-95 — Linux nondumpable service child and connection-manager use kernel
   parent authority — SOURCE IMPLEMENTED; INSTALLED-SERVICE EVIDENCE OPEN.** CM and

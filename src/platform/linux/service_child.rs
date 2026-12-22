@@ -1,0 +1,318 @@
+//! The server child of the root service, and the one way between the two.
+//!
+//! The child inherits a socket as its standard input. Root writes there what the child needs: at
+//! its start, and again after every change. The child answers with one byte once that is in use.
+//! No path, no listener and no other process takes part, so nobody else can hold a change up.
+
+use crate::ipc::{zeroize_sensitive_bytes, SensitivePassword};
+use hbb_common::{anyhow::anyhow, bail, libc, log, ResultType};
+use std::{
+    fs::File,
+    io::{self, Read as _, Write as _},
+    os::{
+        fd::{AsFd as _, AsRawFd as _, OwnedFd},
+        unix::net::UnixStream,
+    },
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+/// A password that was changed can be used for this long at most.
+const ANSWER_LIMIT: Duration = Duration::from_secs(4);
+const FIRST_STATE_LIMIT: Duration = Duration::from_secs(10);
+/// Base64 of the 32 bytes that are derived from the password. No password is an empty text.
+const PRS_BYTES: usize = 44;
+/// The recording setting, the length of the text, and the text.
+const STATE_BYTES: usize = 2 + PRS_BYTES;
+
+/// Everything that the child takes from root. It is always sent whole.
+pub(crate) struct ServiceChildState {
+    pub(crate) prs: SensitivePassword,
+    pub(crate) record_incoming: bool,
+}
+
+struct StateBytes([u8; STATE_BYTES]);
+
+impl Drop for StateBytes {
+    fn drop(&mut self) {
+        zeroize_sensitive_bytes(&mut self.0);
+    }
+}
+
+fn write_state(socket: &mut UnixStream, state: &ServiceChildState) -> io::Result<()> {
+    let prs = state.prs.as_bytes();
+    if !matches!(prs.len(), 0 | PRS_BYTES) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut bytes = StateBytes([0; STATE_BYTES]);
+    bytes.0[0] = u8::from(state.record_incoming);
+    bytes.0[1] = prs.len() as u8;
+    bytes.0[2..2 + prs.len()].copy_from_slice(prs);
+    socket.write_all(&bytes.0)
+}
+
+fn read_state(socket: &mut UnixStream) -> io::Result<ServiceChildState> {
+    let mut bytes = StateBytes([0; STATE_BYTES]);
+    socket.read_exact(&mut bytes.0)?;
+    let prs = bytes.0[2..]
+        .get(..usize::from(bytes.0[1]))
+        .and_then(|prs| std::str::from_utf8(prs).ok())
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Ok(ServiceChildState {
+        prs: SensitivePassword::new(prs.to_owned()),
+        record_incoming: bytes.0[0] != 0,
+    })
+}
+
+struct Link {
+    socket: UnixStream,
+    /// States that the child has not answered yet.
+    unanswered: usize,
+}
+
+impl Link {
+    fn send(&mut self, state: &ServiceChildState) -> io::Result<()> {
+        write_state(&mut self.socket, state)?;
+        self.unanswered += 1;
+        Ok(())
+    }
+
+    fn wait_answered(&mut self, deadline: Instant) -> io::Result<()> {
+        while self.unanswered > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.socket.set_read_timeout(Some(left))?;
+            self.socket.read_exact(&mut [0])?;
+            self.unanswered -= 1;
+        }
+        Ok(())
+    }
+}
+
+/// The child that root started. Its exit is observed and its signals are sent under one lock, so a
+/// signal never reaches another process that got the same PID.
+pub(super) struct ServiceChild {
+    process: Mutex<Child>,
+    link: Mutex<Link>,
+}
+
+/// The child that is in use. A launch holds this lock while it reads root's state for the child, so
+/// a change is either read by the launch, or it finds the child here.
+static CURRENT: Mutex<Option<Arc<ServiceChild>>> = Mutex::new(None);
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl ServiceChild {
+    pub(super) fn launch(
+        command: &mut Command,
+        stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+    ) -> ResultType<Arc<Self>> {
+        let (socket, inherited) = UnixStream::pair()?;
+        let mut current = locked(&CURRENT);
+        let state = stored_state()?;
+        command.stdin(Stdio::from(OwnedFd::from(inherited)));
+        let mut process = command.spawn()?;
+        // Nobody but the child holds the other end now, so its exit closes the link.
+        command.stdin(Stdio::null());
+        let mut link = Link {
+            socket,
+            unanswered: 0,
+        };
+        if let Err(err) = link.send(&state) {
+            process.kill()?;
+            process.wait()?;
+            bail!("The new server child took no state: {err}");
+        }
+        let child = Arc::new(Self {
+            process: Mutex::new(process),
+            link: Mutex::new(link),
+        });
+        *current = Some(Arc::clone(&child));
+        Ok(child)
+    }
+
+    pub(super) fn id(&self) -> u32 {
+        locked(&self.process).id()
+    }
+
+    pub(super) fn try_wait(&self) -> io::Result<Option<ExitStatus>> {
+        locked(&self.process).try_wait()
+    }
+
+    pub(super) fn signal(&self, signal: libc::c_int) -> io::Result<()> {
+        let mut process = locked(&self.process);
+        if process.try_wait()?.is_none() && unsafe { libc::kill(process.id() as _, signal) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn update(&self, state: &ServiceChildState) -> io::Result<()> {
+        let mut link = locked(&self.link);
+        link.send(state)?;
+        // Another change may have held the link until now.
+        link.wait_answered(Instant::now() + ANSWER_LIMIT)
+    }
+}
+
+/// Bring the child in line with what root has stored. A child that does not answer is killed, and
+/// the service starts another one with the stored state.
+pub(crate) fn update_service_child(
+    stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
+) -> ResultType<()> {
+    let Some(child) = locked(&CURRENT).clone() else {
+        return Ok(());
+    };
+    let Err(err) = stored_state().and_then(|state| Ok(child.update(&state)?)) else {
+        return Ok(());
+    };
+    // After this signal, the child never runs its own code again.
+    child
+        .signal(libc::SIGKILL)
+        .map_err(|kill| anyhow!("The server child may still use the former state: {kill}"))?;
+    log::warn!("Killed service child pid {}, which did not take a change: {err}", child.id());
+    Ok(())
+}
+
+static SUPERVISOR: Mutex<Option<UnixStream>> = Mutex::new(None);
+
+/// In the child, before it starts anything: keep the link away from its own children.
+pub fn take_supervisor_link() -> io::Result<()> {
+    let input = io::stdin();
+    let link = input.as_fd().try_clone_to_owned()?;
+    let null = File::open("/dev/null")?;
+    if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    *locked(&SUPERVISOR) = Some(UnixStream::from(link));
+    Ok(())
+}
+
+/// In the child: use what root has stored, now and after every change.
+pub(crate) fn follow_supervisor(
+    install: impl Fn(ServiceChildState) -> ResultType<()> + Send + 'static,
+) -> ResultType<()> {
+    let mut link = locked(&SUPERVISOR)
+        .take()
+        .ok_or_else(|| anyhow!("The server child has no link to its service"))?;
+    let mut next = move |limit| -> ResultType<()> {
+        link.set_read_timeout(limit)?;
+        install(read_state(&mut link)?)?;
+        Ok(link.write_all(&[1])?)
+    };
+    next(Some(FIRST_STATE_LIMIT))?;
+    std::thread::Builder::new()
+        .name("rustdesk-service-link".to_owned())
+        .spawn(move || loop {
+            if let Err(err) = next(None) {
+                // Which password counts is unknown from here on.
+                log::error!("The server child lost its service: {err}");
+                unsafe { libc::_exit(1) };
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRS: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+    /// `CURRENT` belongs to the whole process.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn state(prs: &str, record_incoming: bool) -> ServiceChildState {
+        ServiceChildState {
+            prs: SensitivePassword::new(prs.to_owned()),
+            record_incoming,
+        }
+    }
+
+    /// A child that answers each state, like the real one, or that only holds the link.
+    fn launch(script: &str) -> Arc<ServiceChild> {
+        ServiceChild::launch(Command::new("/bin/sh").args(["-c", script]), || {
+            Ok(state(PRS, true))
+        })
+        .unwrap()
+    }
+
+    fn exits(child: &ServiceChild) -> bool {
+        for _ in 0..200 {
+            if child.try_wait().unwrap().is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn a_state_arrives_whole() {
+        let (mut root, mut child) = UnixStream::pair().unwrap();
+        for (prs, record_incoming) in [(PRS, true), (PRS, false), ("", true), ("", false)] {
+            write_state(&mut root, &state(prs, record_incoming)).unwrap();
+            let received = read_state(&mut child).unwrap();
+            assert_eq!(received.prs.as_str(), prs);
+            assert_eq!(received.record_incoming, record_incoming);
+        }
+        assert!(write_state(&mut root, &state("short", true)).is_err());
+        drop(root);
+        assert!(read_state(&mut child).is_err());
+    }
+
+    #[test]
+    fn a_child_that_answers_stays_and_a_silent_one_is_killed() {
+        let _one = locked(&ONE_AT_A_TIME);
+        // It takes 46 bytes from its standard input and writes one byte back, again and again.
+        let child = launch("while [ $(head -c 46 | wc -c) = 46 ]; do printf 1 >&0; done");
+        for _ in 0..3 {
+            update_service_child(|| Ok(state("", false))).unwrap();
+            assert!(child.try_wait().unwrap().is_none());
+        }
+        child.signal(libc::SIGKILL).unwrap();
+        assert!(exits(&child));
+
+        // The owner of the desktop can stop the child, and then it answers nothing.
+        let child = launch("exec sleep 60");
+        child.signal(libc::SIGSTOP).unwrap();
+        let began = Instant::now();
+        update_service_child(|| Ok(state("", false))).unwrap();
+        assert!(began.elapsed() < ANSWER_LIMIT + Duration::from_secs(1));
+        assert!(exits(&child));
+    }
+
+    #[test]
+    fn a_state_that_root_cannot_read_ends_the_child_with_the_former_one() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let child = launch("exec sleep 60");
+        update_service_child(|| bail!("damaged")).unwrap();
+        assert!(exits(&child));
+    }
+
+    #[test]
+    fn a_stop_ends_a_child_that_ignores_it() {
+        let _one = locked(&ONE_AT_A_TIME);
+        for script in ["exec sleep 60", "trap '' TERM; sleep 60; sleep 60"] {
+            let child = launch(script);
+            let mut server = Some(Arc::clone(&child));
+            std::thread::sleep(Duration::from_millis(200));
+            super::super::stop_server_within(&mut server, Duration::from_millis(500)).unwrap();
+            assert!(server.is_none());
+            assert!(child.try_wait().unwrap().is_some());
+        }
+    }
+
+    #[test]
+    fn a_signal_after_the_exit_reaches_nobody() {
+        let _one = locked(&ONE_AT_A_TIME);
+        let child = launch("exit 0");
+        assert!(exits(&child));
+        child.signal(libc::SIGKILL).unwrap();
+        update_service_child(|| Ok(state("", false))).unwrap();
+    }
+}

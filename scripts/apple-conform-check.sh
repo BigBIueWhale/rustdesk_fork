@@ -1087,17 +1087,6 @@ def analyze(sources):
             "next_service_response_timeout(", "ServiceIpcRequest::",
             "ServiceIpcResponse::", "storage", "salt",
         ]))
-        linux_snapshot_client = item(ipc, "pub async fn refresh_linux_service_owned_permanent_password_snapshot")
-        need("b1", "linux-service-snapshot-client-not-typed-receiver", all(token in linux_snapshot_client for token in [
-            "LinuxServiceOwnedCredentialReplicaReceiver::connect(deadline).await?",
-            "receiver.receive_and_admit(deadline).await?",
-            "admission.install()",
-        ]) and not any(token in linux_snapshot_client for token in [
-            "Endpoint::connect(", "authenticate_linux_service_owned_password_parent(",
-            "send_credential_snapshot_request_unix(", "receive_credential_replica_unix(",
-            "SensitivePassword", "connect_service(", "send_service_request_timeout(",
-            "next_service_response_timeout(", "ServiceIpcRequest::", "ServiceIpcResponse::",
-        ]) and linux_snapshot_client.count("Config::set_permanent_password_prs_for_runtime") == 1)
         readiness_client = item(ipc, "async fn macos_service_owned_password_authorization_right_ready")
         need("b1", "macos-service-readiness-client-not-typed", all(token in readiness_client for token in [
             "send_service_request_timeout(",
@@ -1228,29 +1217,12 @@ def analyze(sources):
         mac_runtime_prs_receiver = item(ipc, "impl MacosServiceOwnedCredentialReplicaReceiver")
         mac_runtime_prs_admission = item(ipc, "impl MacosServiceOwnedRuntimePrsAdmission")
         mac_runtime_prs_client = item(ipc, "pub async fn refresh_macos_service_owned_permanent_password_snapshot")
-        linux_credential_runtime_prs_receiver = item(ipc, "impl LinuxServiceOwnedCredentialReplicaReceiver")
-        linux_credential_runtime_prs_admission = item(ipc, "impl LinuxServiceOwnedCredentialRuntimePrsAdmission")
-        linux_credential_runtime_prs_client = item(ipc, "pub async fn refresh_linux_service_owned_permanent_password_snapshot")
         mac_service_server_authorization = item(auth, "pub(crate) struct MacosServiceServerAuthorization")
         mac_service_server_verify = item(auth, "pub(crate) fn authorize_macos_service_server_snapshot")
         mac_service_server_match = item(auth, "pub(crate) fn macos_service_server_authorizations_match")
         mac_service_server_task_proof = item(ipc, "async fn authorize_macos_service_server_snapshot_for_task")
         client = item(ipc, "async fn set_service_owned_unattended_password_with_ack")
         connect_sensitive = item(ipc, "async fn connect_sensitive_unix")
-        runtime_prs = item(ipc, "impl ServiceOwnedRuntimePrsReplica")
-        mutation_request = item(ipc, "enum MainPasswordMutationRequest")
-        mutation_request_impl = item(ipc, "impl MainPasswordMutationRequest")
-        linux_prs_writer = item(ipc, "impl LinuxServiceOwnedPasswordReplicaWriter")
-        linux_runtime_prs_receiver = item(ipc, "impl LinuxServiceOwnedPasswordReplicaReceiver")
-        sensitive_main_authority = item(ipc, "fn sensitive_main_ipc_authority")
-        sensitive_main_authority_kind = item(ipc, "impl SensitiveMainPasswordAuthority")
-        linux_runtime_prs_prepare = item(ipc, "fn prepare_linux_service_owned_runtime_prs")
-        linux_runtime_prs_begin = item(ipc, "fn begin_linux_service_owned_runtime_prs_mutation")
-        generic_password_worker = item(ipc, "fn spawn_password_mutation")
-        linux_runtime_prs_worker = item(ipc, "fn spawn_linux_service_owned_runtime_prs_mutation")
-        linux_runtime_prs_parent = item(auth, "fn authenticate_linux_service_owned_password_parent")
-        complete_password = item(ipc, "async fn complete_main_password_mutation")
-        linux_password_commit = item(ipc, "async fn commit_service_owned_unattended_password_change")
         connect_service = item(ipc, "async fn connect_with_path")
         coordinator = item(ipc, "impl PasswordMutationCoordinator")
         ledger = item(ipc, "impl PasswordMutationLedger")
@@ -1372,289 +1344,6 @@ def analyze(sources):
             and ipc_production.count("grant_linux_service_owned_password_admission(") == 2
             and ipc_production.count("admit_commit(") == 2
             and ipc_production.count("admit_authorized(") == 2)
-        linux_credential_requester = item(ipc, "impl LinuxServiceOwnedCredentialReplicaRequester")
-        linux_credential_admission = item(ipc, "impl LinuxServiceOwnedCredentialReplicaAdmission")
-        linux_credential_handler = item(ipc, "async fn handle_linux_service_credential_snapshot_transaction")
-        linux_credential_accept = item(run_service, "result = credential_incoming.next() => {")
-        need("b2", "linux-credential-authority-not-typed-through-operation-bound-response",
-            "struct LinuxServiceOwnedCredentialReplicaRequester {\n    identity: PeerProcessIdentity,\n}" in ipc
-            and "struct LinuxServiceOwnedCredentialReplicaAdmission {\n    _requester: LinuxServiceOwnedCredentialReplicaRequester,\n    operation_id: hbb_common::uuid::Uuid,\n}" in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialReplicaRequester" not in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialReplicaAdmission" not in ipc
-            and ipc_production.count("LinuxServiceOwnedCredentialReplicaAdmission {") == 3
-            and ordered(linux_credential_accept, [
-                "try_acquire_service_credential_ipc_transaction_slot()",
-                "LinuxServiceOwnedCredentialReplicaRequester::authenticate(",
-                "handle_linux_service_credential_snapshot_transaction(",
-            ])
-            and ordered(linux_credential_requester, [
-                "fn authenticate<T>(stream: &T)",
-                "authenticate_linux_service_owned_password_replica_server(",
-                "password::SERVICE_CREDENTIAL_IPC_POSTFIX",
-                "Ok(Self { identity })", "fn admit<T>(", "self,",
-                "operation_id: hbb_common::uuid::Uuid", "Self::authenticate(stream)?",
-                "refreshed.identity != self.identity",
-                "LinuxServiceOwnedCredentialReplicaAdmission {", "_requester: self", "operation_id",
-            ])
-            and "fn admit<T>(\n        self," in linux_credential_requester
-            and "fn admit<T>(\n        &self," not in linux_credential_requester
-            and "if refreshed.identity != self.identity {" in linux_credential_requester
-            and "if false && refreshed.identity != self.identity {" not in linux_credential_requester
-            and ordered(linux_credential_admission, [
-                "async fn respond(", "self,", 'service_owned_runtime_prs_replica("Linux")',
-                "password::send_credential_replica_unix(", "self.operation_id",
-            ])
-            and "async fn respond(\n        self," in linux_credential_admission
-            and "async fn respond(\n        &self," not in linux_credential_admission
-            and ordered(linux_credential_handler, [
-                "receive_credential_snapshot_request_unix(&mut stream, deadline)",
-                "requester.admit(&stream, operation_id)",
-                "admission.respond(&mut stream, deadline).await",
-            ])
-            and not any(token in linux_credential_handler for token in [
-                "authenticate_linux_service_owned_password_replica_server",
-                "service_owned_runtime_prs_replica", "send_credential_replica_unix",
-            ])
-            and "pub(super) fn authenticate_linux_service_owned_password_replica_server" in auth
-            and "pub(crate) fn authenticate_linux_service_owned_password_replica_server" not in auth
-            and ipc_production.count("LinuxServiceOwnedCredentialReplicaRequester::authenticate(") == 1
-            and ipc_production.count("requester.admit(&stream, operation_id)") == 2
-            and ipc_production.count("admission.respond(&mut stream, deadline).await") == 2)
-        need("b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction",
-            "struct ServiceOwnedRuntimePrsReplica {\n    value: SensitivePassword,\n}" in ipc
-            and "#[derive(Clone)]\nstruct ServiceOwnedRuntimePrsReplica" not in ipc
-            and ordered(runtime_prs, [
-                "fn as_sensitive_password(&self) -> &SensitivePassword", "&self.value",
-            ])
-            and ordered(mutation_request, [
-                "UserOwned(&'a MainPasswordMutationValue)",
-                "ServiceOwnedRuntimePrs(&'a ServiceOwnedRuntimePrsReplica)",
-            ])
-            and ordered(mutation_request_impl, [
-                "Self::UserOwned(value) => value",
-                "Self::ServiceOwnedRuntimePrs(replica) => replica.as_sensitive_password()",
-                "Self::UserOwned(_) => false", "Self::ServiceOwnedRuntimePrs(_) => true",
-            ])
-            and "struct LinuxServiceOwnedPasswordReplicaWriter {\n    stream: ConnClient,\n    server: PeerProcessIdentity,\n}" in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedPasswordReplicaWriter" not in ipc
-            and "#[derive(Copy)]\nstruct LinuxServiceOwnedPasswordReplicaWriter" not in ipc
-            and ordered(linux_prs_writer, [
-                "async fn connect(deadline: tokio::time::Instant) -> ResultType<Self>",
-                "!crate::platform::is_root() || !crate::common::is_service_supervisor_process()",
-                "user_main_ipc_server_uid()?",
-                "Config::ipc_path_for_uid(expected_uid, password::USER_PASSWORD_IPC_POSTFIX)",
-                "Endpoint::connect(path)",
-                "authenticate_linux_service_owned_password_replica_server(", "&stream",
-                "password::USER_PASSWORD_IPC_POSTFIX", "server.uid() != expected_uid",
-                "Ok(Self { stream, server })", "fn reauthenticate(&self) -> ResultType<()>",
-                "!crate::platform::is_root() || !crate::common::is_service_supervisor_process()",
-                "authenticate_linux_service_owned_password_replica_server(", "&self.stream",
-                "password::USER_PASSWORD_IPC_POSTFIX", "refreshed != self.server",
-                "async fn begin(", "mut self", "replica: &ServiceOwnedRuntimePrsReplica",
-                "self.reauthenticate()", "password::send_request_unix(", "&mut self.stream",
-                "operation_id", "replica.as_sensitive_password()", "password::receive_status_unix(",
-                "&mut self.stream", "operation_id", "LinuxServiceOwnedPasswordReplicaAttempt::Status(status)",
-                "LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err)",
-                "UnixSensitivePasswordSendError::NotSent(err)",
-                "LinuxServiceOwnedPasswordReplicaAttempt::NotSent(err)",
-                "UnixSensitivePasswordSendError::Uncertain(err)",
-                "LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err)",
-            ])
-            and "if server.uid() != expected_uid {" in linux_prs_writer
-            and "if false && server.uid() != expected_uid {" not in linux_prs_writer
-            and "if refreshed != self.server {" in linux_prs_writer
-            and "if false && refreshed != self.server {" not in linux_prs_writer
-            and "async fn begin(\n        mut self," in linux_prs_writer
-            and "async fn begin(\n        &mut self," not in linux_prs_writer
-            and "UserMainIpcScope" not in linux_prs_writer
-            and "connect_sensitive_unix" not in linux_prs_writer
-            and "Config::ipc_path(" not in linux_prs_writer
-            and "service_owned_replica" not in connect_sensitive
-            and "Config::ipc_path_for_uid" not in connect_sensitive
-            and "authenticate_linux_service_owned_password_replica_server" not in connect_sensitive
-            and ordered(complete_password, [
-                "mutation: MainPasswordMutationRequest<'_>",
-                "let service_owned = mutation.is_service_owned()", "let value = mutation.value()",
-                "LinuxServiceOwnedPasswordReplicaWriter::connect(deadline).await",
-                "MainPasswordMutationRequest::ServiceOwnedRuntimePrs(replica) => *replica",
-                "writer.begin(operation_uuid, replica, deadline).await",
-                "LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err) => {",
-                "recovery_required = true", "connect_user_owned_password_stream(deadline).await",
-                "password::send_request_unix(&mut stream, operation_uuid, value, None, deadline)",
-            ])
-            and "service_owned: bool" not in complete_password
-            and "connect_service_owned_password_replica_stream" not in ipc_production
-            and ordered(linux_password_commit, [
-                'service_owned_runtime_prs_replica("Linux")',
-                "MainPasswordMutationRequest::ServiceOwnedRuntimePrs(&replica)",
-            ])
-            and "MainPasswordMutationRequest::UserOwned(&value)" not in linux_password_commit
-            and "fn service_owned_runtime_prs_replica(platform: &str) -> ResultType<ServiceOwnedRuntimePrsReplica>" in ipc
-            and ipc_production.count("LinuxServiceOwnedPasswordReplicaWriter::connect(") == 1
-            and ipc_production.count("writer.begin(operation_uuid, replica, deadline).await") == 1)
-        need("b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install",
-            "struct LinuxServiceOwnedCredentialReplicaReceiver {\n    stream: ConnClient,\n    parent: LinuxProcessIdentity,\n}" in ipc
-            and "struct LinuxServiceOwnedCredentialRuntimePrsAdmission {\n    _receiver: LinuxServiceOwnedCredentialReplicaReceiver,\n    replica: ServiceOwnedRuntimePrsReplica,\n}" in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialReplicaReceiver" not in ipc
-            and "#[derive(Copy)]\nstruct LinuxServiceOwnedCredentialReplicaReceiver" not in ipc
-            and "pub struct LinuxServiceOwnedCredentialReplicaReceiver" not in ipc
-            and "pub(crate) struct LinuxServiceOwnedCredentialReplicaReceiver" not in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialRuntimePrsAdmission" not in ipc
-            and "#[derive(Copy)]\nstruct LinuxServiceOwnedCredentialRuntimePrsAdmission" not in ipc
-            and "pub struct LinuxServiceOwnedCredentialRuntimePrsAdmission" not in ipc
-            and "pub(crate) struct LinuxServiceOwnedCredentialRuntimePrsAdmission" not in ipc
-            and ordered(linux_credential_runtime_prs_receiver, [
-                "async fn connect(deadline: tokio::time::Instant) -> ResultType<Self>",
-                "!crate::common::is_service_owned_server_process()",
-                "Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX)",
-                "password::remaining_millis(deadline)?", "Endpoint::connect(path)",
-                "let parent = authenticate_linux_service_owned_password_parent(",
-                "&stream", "password::SERVICE_CREDENTIAL_IPC_POSTFIX",
-                "password::remaining_millis(deadline)?", "Ok(Self { stream, parent })",
-                "async fn receive_and_admit(", "mut self",
-                ") -> ResultType<LinuxServiceOwnedCredentialRuntimePrsAdmission>",
-                "!crate::common::is_service_owned_server_process()",
-                "hbb_common::uuid::Uuid::new_v4()",
-                "password::send_credential_snapshot_request_unix(&mut self.stream, operation_id, deadline)",
-                "password::receive_credential_replica_unix(&mut self.stream, operation_id, deadline)",
-                "let refreshed = authenticate_linux_service_owned_password_parent(",
-                "&self.stream", "password::SERVICE_CREDENTIAL_IPC_POSTFIX",
-                "password::remaining_millis(deadline)?", "if refreshed != self.parent",
-                "LinuxServiceOwnedCredentialRuntimePrsAdmission {", "_receiver: self",
-                "replica: ServiceOwnedRuntimePrsReplica { value }",
-            ])
-            and linux_credential_runtime_prs_receiver.count("!crate::common::is_service_owned_server_process()") == 2
-            and linux_credential_runtime_prs_receiver.count("password::SERVICE_CREDENTIAL_IPC_POSTFIX") == 3
-            and linux_credential_runtime_prs_receiver.count("password::remaining_millis(deadline)?") == 3
-            and "if false" not in linux_credential_runtime_prs_receiver
-            and "async fn receive_and_admit(\n        &mut self," not in linux_credential_runtime_prs_receiver
-            and "password::USER_PASSWORD_IPC_POSTFIX" not in linux_credential_runtime_prs_receiver
-            and "connect_sensitive_unix(" not in linux_credential_runtime_prs_receiver
-            and "connect_service(" not in linux_credential_runtime_prs_receiver
-            and "Config::set_permanent_password_prs_for_runtime" not in linux_credential_runtime_prs_receiver
-            and ordered(linux_credential_runtime_prs_admission, [
-                "fn install(self) -> ResultType<bool>", "self.replica.install_for_runtime()",
-            ])
-            and "Config::set_permanent_password_prs_for_runtime" not in linux_credential_runtime_prs_admission
-            and ordered(linux_credential_runtime_prs_client, [
-                "!crate::common::is_service_owned_server_process()",
-                "service_child_is_unsupervised_recovery_fixture()",
-                'Config::set_permanent_password_prs_for_runtime("")',
-                "LinuxServiceOwnedCredentialReplicaReceiver::connect(deadline).await?",
-                "let admission = receiver.receive_and_admit(deadline).await?", "admission.install()",
-            ])
-            and not any(token in linux_credential_runtime_prs_client for token in [
-                "Endpoint::connect(", "authenticate_linux_service_owned_password_parent(",
-                "send_credential_snapshot_request_unix(", "receive_credential_replica_unix(",
-                "SensitivePassword",
-            ])
-            and linux_credential_runtime_prs_client.count("Config::set_permanent_password_prs_for_runtime") == 1
-            and ipc_production.count("LinuxServiceOwnedCredentialReplicaReceiver::connect(") == 1
-            and ipc_production.count("receiver.receive_and_admit(deadline)") == 2
-            and ipc_production.count("admission.install()") == 2
-            and ipc_production.count("LinuxServiceOwnedCredentialRuntimePrsAdmission {") == 3
-            and ipc_production.count("Config::set_permanent_password_prs_for_runtime(self.value.as_str())") == 1
-            and ipc_production.count("replica.install_for_runtime()") == 3)
-        need("b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit",
-            ordered(runtime_prs, [
-                "fn install_for_runtime(self) -> ResultType<bool>",
-                "Config::set_permanent_password_prs_for_runtime(self.value.as_str())",
-            ])
-            and "fn install_for_runtime(&self)" not in runtime_prs
-            and "struct LinuxServiceOwnedPasswordReplicaReceiver {\n    parent: LinuxProcessIdentity,\n}" in ipc
-            and "struct LinuxServiceOwnedRuntimePrsAdmission {\n    _receiver: LinuxServiceOwnedPasswordReplicaReceiver,\n}" in ipc
-            and "ServiceOwnedRuntimePrs(LinuxServiceOwnedPasswordReplicaReceiver)" in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedPasswordReplicaReceiver" not in ipc
-            and "#[derive(Copy)]\nstruct LinuxServiceOwnedPasswordReplicaReceiver" not in ipc
-            and "pub struct LinuxServiceOwnedPasswordReplicaReceiver" not in ipc
-            and "pub(crate) struct LinuxServiceOwnedPasswordReplicaReceiver" not in ipc
-            and "#[derive(Clone)]\nstruct LinuxServiceOwnedRuntimePrsAdmission" not in ipc
-            and "#[derive(Copy)]\nstruct LinuxServiceOwnedRuntimePrsAdmission" not in ipc
-            and "pub struct LinuxServiceOwnedRuntimePrsAdmission" not in ipc
-            and "pub(crate) struct LinuxServiceOwnedRuntimePrsAdmission" not in ipc
-            and "#[derive(Clone)]\nenum SensitiveMainPasswordAuthority" not in ipc
-            and "#[derive(Copy)]\nenum SensitiveMainPasswordAuthority" not in ipc
-            and ordered(sensitive_main_authority_kind, [
-                "fn mutation_kind(&self) -> PasswordMutationKind",
-                "Self::UserOwned => PasswordMutationKind::UserOwned",
-                "Self::ServiceOwnedRuntimePrs(_) => PasswordMutationKind::ServiceOwned",
-            ])
-            and ordered(linux_runtime_prs_receiver, [
-                "fn authenticate<T>(stream: &T) -> ResultType<Self>",
-                "!crate::common::is_service_owned_server_process()",
-                "authenticate_linux_service_owned_password_parent(", "stream",
-                "password::USER_PASSWORD_IPC_POSTFIX", "Ok(Self { parent })",
-                "fn admit<T>(self, stream: &T) -> ResultType<LinuxServiceOwnedRuntimePrsAdmission>",
-                "!crate::common::is_service_owned_server_process()",
-                "authenticate_linux_service_owned_password_parent(", "stream",
-                "password::USER_PASSWORD_IPC_POSTFIX", "if refreshed != self.parent",
-                "LinuxServiceOwnedRuntimePrsAdmission { _receiver: self }",
-            ])
-            and linux_runtime_prs_receiver.count("!crate::common::is_service_owned_server_process()") == 2
-            and linux_runtime_prs_receiver.count("password::USER_PASSWORD_IPC_POSTFIX") == 2
-            and "if false && !crate::common::is_service_owned_server_process()" not in linux_runtime_prs_receiver
-            and "fn admit<T>(&self" not in linux_runtime_prs_receiver
-            and "if false && refreshed != self.parent" not in linux_runtime_prs_receiver
-            and ipc_production.count("LinuxServiceOwnedRuntimePrsAdmission {") == 2
-            and ordered(linux_runtime_prs_parent, [
-                "-> ResultType<LinuxProcessIdentity>", "peer_uid_from_fd(fd)", "peer_uid != 0",
-                "peer_pid_from_fd(fd)", "linux_kernel_process_identity_by_pid(peer_pid)?",
-                "identity.uid != peer_uid", "SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV",
-                "linux_proc_parent_pid(std::process::id())?",
-                "peer_pid != expected_parent || actual_parent != expected_parent", "Ok(identity)",
-            ])
-            and "pub(crate) fn authenticate_linux_service_owned_password_parent" not in auth
-            and ordered(linux_runtime_prs_prepare, [
-                "_admission: LinuxServiceOwnedRuntimePrsAdmission", "operation_id: &str",
-                "replica: &ServiceOwnedRuntimePrsReplica", "PasswordMutationKind::ServiceOwned",
-                "replica.as_sensitive_password().as_str()",
-                "replica.as_sensitive_password().as_str().len() <= UNATTENDED_PASSWORD_MAX_BYTES",
-            ])
-            and "_admission: &LinuxServiceOwnedRuntimePrsAdmission" not in linux_runtime_prs_prepare
-            and "admission_allowed: bool" not in linux_runtime_prs_prepare
-            and ordered(sensitive_main_authority, [
-                "-> Option<SensitiveMainPasswordAuthority>",
-                "LinuxServiceOwnedPasswordReplicaReceiver::authenticate(stream)",
-                "SensitiveMainPasswordAuthority::ServiceOwnedRuntimePrs(receiver)",
-                "SensitiveMainPasswordAuthority::UserOwned",
-            ])
-            and "authenticate_linux_service_owned_password_parent" not in sensitive_main_authority
-            and ordered(main_sensitive, [
-                "authority: SensitiveMainPasswordAuthority", "password::receive_request_unix(",
-                "request.into_password()", "match authority",
-                "SensitiveMainPasswordAuthority::UserOwned", "begin_user_owned_password_mutation(",
-                "SensitiveMainPasswordAuthority::ServiceOwnedRuntimePrs(receiver)",
-                "receiver.admit(&stream)", "begin_linux_service_owned_runtime_prs_mutation(",
-                "ServiceOwnedRuntimePrsReplica { value }", "password::send_status_unix(", "worker.await",
-            ])
-            and "begin_password_mutation(" not in main_sensitive
-            and "authenticate_linux_service_owned_password_parent" not in main_sensitive
-            and "set_permanent_password_prs_for_runtime" not in main_sensitive
-            and ordered(linux_runtime_prs_begin, [
-                "admission: LinuxServiceOwnedRuntimePrsAdmission", "operation_id: String",
-                "replica: ServiceOwnedRuntimePrsReplica", "PasswordMutationKind::ServiceOwned",
-                "prepare_linux_service_owned_runtime_prs(", "admission", "&operation_id", "&replica",
-                "try_acquire_main_ipc_blocking_mutation_slot()", "acknowledge(&operation_id, kind, value)",
-                "spawn_linux_service_owned_runtime_prs_mutation(operation_id.clone(), replica, permit)",
-            ])
-            and "authority_allowed" not in linux_runtime_prs_begin
-            and "spawn_password_mutation(" not in linux_runtime_prs_begin
-            and ordered(linux_runtime_prs_worker, [
-                "operation_id: String", "replica: ServiceOwnedRuntimePrsReplica",
-                "permit: OwnedSemaphorePermit", "tokio::task::spawn_blocking(move ||",
-                "PasswordMutationKind::ServiceOwned", "replica.install_for_runtime()",
-                "completion.result = result",
-            ])
-            and "SensitivePassword" not in linux_runtime_prs_worker
-            and "set_permanent_password_persisted" not in linux_runtime_prs_worker
-            and "set_permanent_password_prs_for_runtime" not in generic_password_worker
-            and "is_service_owned_server_process" not in generic_password_worker
-            and ipc_production.count("LinuxServiceOwnedPasswordReplicaReceiver::authenticate(stream)") == 1
-            and ipc_production.count("receiver.admit(&stream)") == 1
-            and ipc_production.count("begin_linux_service_owned_runtime_prs_mutation(") == 2
-            and ipc_production.count("spawn_linux_service_owned_runtime_prs_mutation(") == 2
-            and ipc_production.count("Config::set_permanent_password_prs_for_runtime(self.value.as_str())") == 1
-            and ipc_production.count("replica.install_for_runtime()") == 3)
         need("b2", "windows-password-authority-not-typed-through-queue-and-ledger-admission",
             "pub(crate) struct WindowsUserOwnedPasswordAdmission {\n    _requester: ipc_auth::WindowsSensitivePipeClientProof,\n}" in ipc
             and "pub(crate) struct WindowsServiceOwnedPasswordAdmission {\n    _requester: WindowsServiceOwnedPasswordRequester,\n}" in ipc
@@ -2105,8 +1794,8 @@ def analyze(sources):
         uuid = client.find("let operation_id = hbb_common::uuid::Uuid::new_v4();")
         retry_loop = client.find("loop {", uuid)
         need("b2", "password-client-retry-not-stable-finality", uuid >= 0 and retry_loop > uuid and client.count("Uuid::new_v4") == 1 and all(token in client for token in [
-            "recovery_required = true", "UnixSensitivePasswordSendError::Uncertain", "receive_status_unix(&mut stream, operation_id, deadline)",
-            "windows_credential_client_decision(status, recovery_required)", "Retrying service-owned password operation until its final state is known",
+            "recovery_required = true", "UnixSensitivePasswordSendError::Uncertain", "receive_status_unix(&mut stream, operation_id, status_deadline)",
+            "service_owned_password_outcome(status, recovery_required)", "Retrying service-owned password operation until its final state is known",
         ]))
         service_shutdown = [
             "password_mutations().begin_shutdown();", "while let Some(result) = transactions.join_next().await",
@@ -2199,8 +1888,8 @@ def analyze(sources):
                 'service_owned_runtime_prs_replica("macOS")',
                 "send_credential_replica_unix(", "&requester.identity", "authority_allowed",
             ]) and ipc_production.count("Ok(MacosServiceOwnedCredentialReplicaAdmission {") == 1
-            and ipc_production.count("requester.admit(&stream, operation_id)") == 2
-            and ipc_production.count("admission.respond(&mut stream, deadline)") == 2
+            and ipc_production.count("requester.admit(&stream, operation_id)") == 1
+            and ipc_production.count("admission.respond(&mut stream, deadline)") == 1
             and ordered(mac_credential_post_request, [
             "authorization.postfix != super::password::SERVICE_CREDENTIAL_IPC_POSTFIX",
             "|| !authorization.uid_authorized",
@@ -2279,7 +1968,6 @@ def analyze(sources):
             and ordered(mac_runtime_prs_admission, [
                 "fn install(self) -> ResultType<bool>", "self.replica.install_for_runtime()",
             ])
-            and "#[cfg(target_os = \"linux\")]\n    fn install_for_runtime" not in runtime_prs
             and ordered(mac_runtime_prs_client, [
                 "let receiver = MacosServiceOwnedCredentialReplicaReceiver::connect(deadline).await?",
                 "let admission = receiver.receive_and_admit(deadline).await?", "admission.install()",
@@ -2290,7 +1978,7 @@ def analyze(sources):
                 "Config::set_permanent_password_prs_for_runtime",
             ])
             and ipc_production.count("MacosServiceOwnedCredentialReplicaReceiver::connect(") == 1
-            and ipc_production.count("receiver.receive_and_admit(deadline)") == 2
+            and ipc_production.count("receiver.receive_and_admit(deadline)") == 1
             and ipc_production.count("MacosServiceOwnedRuntimePrsAdmission {") == 3
             and auth.count("pub(crate) fn macos_service_server_authorizations_match(") == 1)
         need("b2", "service-password-ordinary-fallback-present", not any(token in service_setter + service_client_wrapper for token in [
@@ -2418,7 +2106,6 @@ mutation("service-generic-dispatch", "ipc", ".next_service_request_timeout(SERVI
 mutation("windows-service-generic-dispatch", "windows", ".next_service_request_timeout(ipc::SERVICE_IPC_REQUEST_TIMEOUT_MS)", ".next_timeout(ipc::SERVICE_IPC_REQUEST_TIMEOUT_MS)", "b1", "windows-service-handler-not-typed")
 mutation("windows-service-sas-generic-dispatch", "windows", ".next_windows_service_sas_request_timeout(ipc::SERVICE_IPC_REQUEST_TIMEOUT_MS)", ".next_timeout(ipc::SERVICE_IPC_REQUEST_TIMEOUT_MS)", "b1", "windows-service-sas-handler-not-typed")
 mutation("macos-service-snapshot-typed-client", "ipc", "let receiver = MacosServiceOwnedCredentialReplicaReceiver::connect(deadline).await?;", "let receiver = connect_service(1_000).await?;", "b1", "macos-service-snapshot-client-not-typed-receiver")
-mutation("linux-service-snapshot-typed-client", "ipc", "let receiver = LinuxServiceOwnedCredentialReplicaReceiver::connect(deadline).await?;", "let receiver = connect_service(1_000).await?;", "b1", "linux-service-snapshot-client-not-typed-receiver")
 mutation("macos-service-readiness-generic-client", "ipc", "c.send_service_request_timeout(\n        &ServiceIpcRequest::EnsurePasswordRightReady {},", "c.send_json_timeout(\n        &ServiceIpcRequest::EnsurePasswordRightReady {},", "b1", "macos-service-readiness-client-not-typed")
 mutation("windows-service-share-rdp-generic-client", "ipc", "c.send_service_request_timeout(\n        &ServiceIpcRequest::SetShareRdp { enabled: enable },", "c.send_json_timeout(\n        &ServiceIpcRequest::SetShareRdp { enabled: enable },", "b1", "windows-service-share-rdp-client-not-typed")
 mutation("windows-service-sas-generic-client", "ipc", ".send_windows_service_sas_request_timeout(", ".send_json_timeout(", "b1", "windows-service-sas-client-not-typed")
@@ -2470,72 +2157,6 @@ scoped_mutation("linux-password-ledger-caller", "ipc", "impl LinuxPasswordAdmiss
 scoped_mutation("linux-password-ledger-state", "ipc", "impl LinuxPasswordAdmissionCoordinator", "|| entry.caller != caller\n            || entry.state != LinuxPasswordAdmissionState::Authorizing", "|| entry.caller != caller\n            || false", "b2", "linux-post-polkit-authority-not-typed-through-ledger-admission")
 scoped_mutation("linux-password-operation-direct-ledger-admission", "ipc", "async fn execute_linux_service_owned_password_operation", "if !admission.admit_commit(coordinator, operation_id, value)? {", "if !coordinator.admit_authorized(&admission, operation_id, value) {", "b2", "linux-post-polkit-authority-not-typed-through-ledger-admission")
 mutation("linux-password-operation-generic-authorizer", "ipc", "async fn execute_linux_service_owned_password_operation<Commit, CommitFuture>(", "async fn execute_linux_service_owned_password_operation<Authorize, Commit, CommitFuture>(", "b2", "linux-post-polkit-authority-not-typed-through-ledger-admission")
-mutation("linux-credential-requester-clone", "ipc", "struct LinuxServiceOwnedCredentialReplicaRequester {", "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialReplicaRequester {", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-fixed-endpoint", "ipc", "impl LinuxServiceOwnedCredentialReplicaRequester", "password::SERVICE_CREDENTIAL_IPC_POSTFIX,", "password::USER_PASSWORD_IPC_POSTFIX,", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-final-replay", "ipc", "impl LinuxServiceOwnedCredentialReplicaRequester", "let refreshed = Self::authenticate(stream)?;", "let refreshed = Self { identity: self.identity.clone() };", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-admission-consume", "ipc", "impl LinuxServiceOwnedCredentialReplicaRequester", "fn admit<T>(\n        self,", "fn admit<T>(\n        &self,", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-identity-continuity", "ipc", "impl LinuxServiceOwnedCredentialReplicaRequester", "if refreshed.identity != self.identity {", "if false && refreshed.identity != self.identity {", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-mutation("linux-credential-admission-requester", "ipc", "_requester: LinuxServiceOwnedCredentialReplicaRequester,", "_requester: bool,", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-response-consume", "ipc", "impl LinuxServiceOwnedCredentialReplicaAdmission", "async fn respond(\n        self,", "async fn respond(\n        &self,", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-operation-binding", "ipc", "impl LinuxServiceOwnedCredentialReplicaAdmission", "self.operation_id,", "hbb_common::uuid::Uuid::from_bytes([1; 16]),", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-scoped_mutation("linux-credential-handler-response", "ipc", "async fn handle_linux_service_credential_snapshot_transaction", "admission.respond(&mut stream, deadline).await", "send_linux_credential_replica_unchecked(&mut stream, admission, deadline).await", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-mutation("linux-credential-generic-proof-visibility", "auth", "pub(super) fn authenticate_linux_service_owned_password_replica_server<T>(", "pub(crate) fn authenticate_linux_service_owned_password_replica_server<T>(", "b2", "linux-credential-authority-not-typed-through-operation-bound-response")
-mutation("linux-runtime-prs-type", "ipc", "struct ServiceOwnedRuntimePrsReplica {\n    value: SensitivePassword,\n}", "struct ServiceOwnedRuntimePrsReplica {\n    value: String,\n}", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-mutation("linux-runtime-prs-variant", "ipc", "ServiceOwnedRuntimePrs(&'a ServiceOwnedRuntimePrsReplica),", "ServiceOwnedRuntimePrs(&'a MainPasswordMutationValue),", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-classification", "ipc", "impl MainPasswordMutationRequest", "Self::ServiceOwnedRuntimePrs(_) => true,", "Self::ServiceOwnedRuntimePrs(_) => false,", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-mutation("linux-runtime-prs-writer-clone", "ipc", "struct LinuxServiceOwnedPasswordReplicaWriter {", "#[derive(Clone)]\nstruct LinuxServiceOwnedPasswordReplicaWriter {", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-role", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "!crate::platform::is_root() || !crate::common::is_service_supervisor_process() {\n            bail!(\n                \"Linux service-owned password replica writer requires the exact root service supervisor role\"", "!crate::platform::is_root() && !crate::common::is_service_supervisor_process() {\n            bail!(\n                \"Linux service-owned password replica writer requires the exact root service supervisor role\"", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-path", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "Config::ipc_path_for_uid(expected_uid, password::USER_PASSWORD_IPC_POSTFIX)", "Config::ipc_path(password::USER_PASSWORD_IPC_POSTFIX)", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-uid", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "if server.uid() != expected_uid {", "if false && server.uid() != expected_uid {", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-continuity", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "if refreshed != self.server {", "if false && refreshed != self.server {", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-consume", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "async fn begin(\n        mut self,", "async fn begin(\n        &mut self,", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-type", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "replica: &ServiceOwnedRuntimePrsReplica,", "replica: &SensitivePassword,", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-writer-replay", "ipc", "impl LinuxServiceOwnedPasswordReplicaWriter", "if let Err(err) = self.reauthenticate() {", "if let Err(err) = Ok::<(), anyhow::Error>(()) {", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-scoped_mutation("linux-runtime-prs-install-consume", "ipc", "impl ServiceOwnedRuntimePrsReplica", "fn install_for_runtime(self) -> ResultType<bool>", "fn install_for_runtime(&self) -> ResultType<bool>", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-mutation("linux-runtime-prs-receiver-identity", "ipc", "struct LinuxServiceOwnedPasswordReplicaReceiver {\n    parent: LinuxProcessIdentity,\n}", "struct LinuxServiceOwnedPasswordReplicaReceiver {\n    parent_alive: bool,\n}", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-mutation("linux-runtime-prs-receiver-clone", "ipc", "struct LinuxServiceOwnedPasswordReplicaReceiver {", "#[derive(Clone)]\nstruct LinuxServiceOwnedPasswordReplicaReceiver {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-mutation("linux-runtime-prs-receiver-public", "ipc", "struct LinuxServiceOwnedPasswordReplicaReceiver {", "pub struct LinuxServiceOwnedPasswordReplicaReceiver {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-mutation("linux-runtime-prs-admission-clone", "ipc", "struct LinuxServiceOwnedRuntimePrsAdmission {", "#[derive(Clone)]\nstruct LinuxServiceOwnedRuntimePrsAdmission {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-mutation("linux-runtime-prs-action-payload", "ipc", "ServiceOwnedRuntimePrs(LinuxServiceOwnedPasswordReplicaReceiver),", "ServiceOwnedRuntimePrs(PasswordMutationKind),", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-action-kind", "ipc", "impl SensitiveMainPasswordAuthority", "Self::ServiceOwnedRuntimePrs(_) => PasswordMutationKind::ServiceOwned,", "Self::ServiceOwnedRuntimePrs(_) => PasswordMutationKind::UserOwned,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-receiver-role", "ipc", "impl LinuxServiceOwnedPasswordReplicaReceiver", "if !crate::common::is_service_owned_server_process() {\n            bail!(\n                \"Linux service-owned password replica receiver requires the exact service-owned server role\"", "if false && !crate::common::is_service_owned_server_process() {\n            bail!(\n                \"Linux service-owned password replica receiver requires the exact service-owned server role\"", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-receiver-endpoint", "ipc", "impl LinuxServiceOwnedPasswordReplicaReceiver", "let parent = authenticate_linux_service_owned_password_parent(\n            stream,\n            password::USER_PASSWORD_IPC_POSTFIX,", "let parent = authenticate_linux_service_owned_password_parent(\n            stream,\n            password::SERVICE_CREDENTIAL_IPC_POSTFIX,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-admission-consume", "ipc", "impl LinuxServiceOwnedPasswordReplicaReceiver", "fn admit<T>(self, stream: &T)", "fn admit<T>(&self, stream: &T)", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-admission-role", "ipc", "impl LinuxServiceOwnedPasswordReplicaReceiver", "if !crate::common::is_service_owned_server_process() {\n            bail!(\n                \"Linux service-owned password replica receiver lost its exact service-owned server role\"", "if false && !crate::common::is_service_owned_server_process() {\n            bail!(\n                \"Linux service-owned password replica receiver lost its exact service-owned server role\"", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-admission-endpoint", "ipc", "impl LinuxServiceOwnedPasswordReplicaReceiver", "let refreshed = authenticate_linux_service_owned_password_parent(\n            stream,\n            password::USER_PASSWORD_IPC_POSTFIX,", "let refreshed = authenticate_linux_service_owned_password_parent(\n            stream,\n            password::SERVICE_CREDENTIAL_IPC_POSTFIX,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-parent-continuity", "ipc", "impl LinuxServiceOwnedPasswordReplicaReceiver", "if refreshed != self.parent {", "if false && refreshed != self.parent {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-parent-generation", "auth", "pub(super) fn authenticate_linux_service_owned_password_parent", "let identity = linux_kernel_process_identity_by_pid(peer_pid)?;", "let identity = LinuxProcessIdentity { pid: peer_pid, uid: peer_uid, start_time: String::new() };", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-mutation("linux-runtime-prs-parent-visibility", "auth", "pub(super) fn authenticate_linux_service_owned_password_parent<T>(", "pub(crate) fn authenticate_linux_service_owned_password_parent<T>(", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-ledger-consume", "ipc", "fn prepare_linux_service_owned_runtime_prs", "_admission: LinuxServiceOwnedRuntimePrsAdmission,", "_admission: &LinuxServiceOwnedRuntimePrsAdmission,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-ledger-type", "ipc", "fn prepare_linux_service_owned_runtime_prs", "replica: &ServiceOwnedRuntimePrsReplica,", "replica: &SensitivePassword,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-ledger-kind", "ipc", "fn prepare_linux_service_owned_runtime_prs", "PasswordMutationKind::ServiceOwned,", "PasswordMutationKind::UserOwned,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-handler-admission", "ipc", "async fn handle_sensitive_main_ipc_transaction", "match receiver.admit(&stream) {", "match Ok(LinuxServiceOwnedRuntimePrsAdmission { _receiver: receiver }) {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-entry-boolean", "ipc", "fn begin_linux_service_owned_runtime_prs_mutation", "admission: LinuxServiceOwnedRuntimePrsAdmission,", "admission: bool,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-worker-type", "ipc", "fn spawn_linux_service_owned_runtime_prs_mutation", "replica: ServiceOwnedRuntimePrsReplica,", "replica: SensitivePassword,", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-worker-persistence", "ipc", "fn spawn_linux_service_owned_runtime_prs_mutation", "let result = match replica.install_for_runtime() {", "let result = match Config::set_permanent_password_persisted(replica.as_sensitive_password().as_str()) {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-generic-worker", "ipc", "fn spawn_password_mutation", "let result = match Config::set_permanent_password_persisted(value.as_str()) {", "let result = match if kind == PasswordMutationKind::ServiceOwned && crate::common::is_service_owned_server_process() { Config::set_permanent_password_prs_for_runtime(value.as_str()).map(|_| true) } else { Config::set_permanent_password_persisted(value.as_str()) } {", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-authority-collapse", "ipc", "fn sensitive_main_ipc_authority", "-> Option<SensitiveMainPasswordAuthority>", "-> Option<PasswordMutationKind>", "b2", "linux-runtime-prs-receiver-authority-not-typed-through-final-commit")
-scoped_mutation("linux-runtime-prs-recovery", "ipc", "async fn complete_main_password_mutation", "LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err) => {\n                        recovery_required = true;", "LinuxServiceOwnedPasswordReplicaAttempt::Uncertain(err) => {\n                        recovery_required = false;", "b2", "linux-runtime-prs-writer-authority-not-typed-through-consuming-transaction")
-mutation("linux-credential-runtime-prs-receiver-identity", "ipc", "struct LinuxServiceOwnedCredentialReplicaReceiver {\n    stream: ConnClient,\n    parent: LinuxProcessIdentity,\n}", "struct LinuxServiceOwnedCredentialReplicaReceiver {\n    parent_alive: bool,\n}", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-mutation("linux-credential-runtime-prs-receiver-clone", "ipc", "struct LinuxServiceOwnedCredentialReplicaReceiver {", "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialReplicaReceiver {", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-mutation("linux-credential-runtime-prs-receiver-public", "ipc", "struct LinuxServiceOwnedCredentialReplicaReceiver {", "pub struct LinuxServiceOwnedCredentialReplicaReceiver {", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-mutation("linux-credential-runtime-prs-admission-receiver", "ipc", "    _receiver: LinuxServiceOwnedCredentialReplicaReceiver,", "    receiver_authorized: bool,", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-mutation("linux-credential-runtime-prs-admission-type", "ipc", "struct LinuxServiceOwnedCredentialRuntimePrsAdmission {\n    _receiver: LinuxServiceOwnedCredentialReplicaReceiver,\n    replica: ServiceOwnedRuntimePrsReplica,\n}", "struct LinuxServiceOwnedCredentialRuntimePrsAdmission {\n    _receiver: LinuxServiceOwnedCredentialReplicaReceiver,\n    replica: SensitivePassword,\n}", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-mutation("linux-credential-runtime-prs-admission-clone", "ipc", "struct LinuxServiceOwnedCredentialRuntimePrsAdmission {", "#[derive(Clone)]\nstruct LinuxServiceOwnedCredentialRuntimePrsAdmission {", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-initial-role", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "if !crate::common::is_service_owned_server_process() {\n            bail!(\"Linux service credential snapshots require the exact service-owned server role\")", "if false && !crate::common::is_service_owned_server_process() {\n            bail!(\"Linux service credential snapshots require the exact service-owned server role\")", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-fixed-endpoint", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX)", "Config::ipc_path_for_uid(0, password::USER_PASSWORD_IPC_POSTFIX)", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-initial-proof", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "let parent = authenticate_linux_service_owned_password_parent(", "let _parent = authenticate_linux_service_owned_password_parent(", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-receiver-consume", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "async fn receive_and_admit(\n        mut self,", "async fn receive_and_admit(\n        &mut self,", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-final-role", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "if !crate::common::is_service_owned_server_process() {\n            bail!(\"Linux service credential receiver lost the exact service-owned server role\");", "if false && !crate::common::is_service_owned_server_process() {\n            bail!(\"Linux service credential receiver lost the exact service-owned server role\");", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-response-uuid", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "password::receive_credential_replica_unix(&mut self.stream, operation_id, deadline)", "password::receive_credential_replica_unix(&mut self.stream, hbb_common::uuid::Uuid::new_v4(), deadline)", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-raw-response", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "password::receive_credential_replica_unix(", "password::receive_request_unix(", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-final-endpoint", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "let refreshed = authenticate_linux_service_owned_password_parent(\n            &self.stream,\n            password::SERVICE_CREDENTIAL_IPC_POSTFIX,", "let refreshed = authenticate_linux_service_owned_password_parent(\n            &self.stream,\n            password::USER_PASSWORD_IPC_POSTFIX,", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-final-deadline", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "password::remaining_millis(deadline)?;\n        if refreshed != self.parent", "drop(deadline);\n        if refreshed != self.parent", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-final-continuity", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "if refreshed != self.parent {", "if false && refreshed != self.parent {", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-admission-construction", "ipc", "impl LinuxServiceOwnedCredentialReplicaReceiver", "Ok(LinuxServiceOwnedCredentialRuntimePrsAdmission {", "Ok(LinuxServiceOwnedCredentialRuntimePrsAdmissionDisabled {", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-install-consume", "ipc", "impl LinuxServiceOwnedCredentialRuntimePrsAdmission", "fn install(self) -> ResultType<bool>", "fn install(&self) -> ResultType<bool>", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-install-sink", "ipc", "impl LinuxServiceOwnedCredentialRuntimePrsAdmission", "self.replica.install_for_runtime()", "Config::set_permanent_password_prs_for_runtime(self.replica.as_sensitive_password().as_str())", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
-scoped_mutation("linux-credential-runtime-prs-client-bypass", "ipc", "pub async fn refresh_linux_service_owned_permanent_password_snapshot", "let receiver = LinuxServiceOwnedCredentialReplicaReceiver::connect(deadline).await?", "let receiver = connect_service(1_000).await?", "b2", "linux-credential-runtime-prs-receiver-authority-not-typed-through-final-install")
 scoped_mutation("windows-password-final-service-proof", "auth", "pub(crate) fn into_service_owned_password_admission", "self.revalidate(pipe, deadline)?;", "drop((pipe, deadline));", "b2", "windows-password-authority-not-typed-through-queue-and-ledger-admission")
 scoped_mutation("windows-password-service-mint-endpoint", "auth", "pub(crate) fn into_service_owned_password_admission", "self.postfix != super::password::SERVICE_PASSWORD_IPC_POSTFIX", "self.postfix != super::password::USER_PASSWORD_IPC_POSTFIX", "b2", "windows-password-authority-not-typed-through-queue-and-ledger-admission")
 mutation("windows-password-public-generic-listener", "windows", "fn start_windows_sensitive_password_listener(\n    requests: WindowsSensitivePasswordRequestSender,", "pub(crate) fn start_windows_sensitive_password_listener(\n    postfix: &'static str,\n    requests: WindowsSensitivePasswordRequestSender,", "b2", "windows-password-authority-not-typed-through-queue-and-ledger-admission")
@@ -3606,7 +3227,6 @@ messages = (
     "main password IPC listener ended unexpectedly",
     "main IPC listener ended unexpectedly",
     "protected service password IPC listener ended unexpectedly",
-    "protected service credential IPC listener ended unexpectedly",
     "protected macOS service credential IPC listener ended unexpectedly",
     "protected _service IPC listener ended unexpectedly",
     "Windows service-main control IPC listener ended unexpectedly",

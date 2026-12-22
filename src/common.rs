@@ -95,13 +95,8 @@ pub const SERVICE_OWNED_SERVER_ARG: &str = "--service-owned-server";
 pub const SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV: &str =
     "RUSTDESK_SERVICE_OWNED_SERVER_LAUNCH_PARENT";
 #[cfg(target_os = "linux")]
-pub const SERVICE_OWNED_SERVER_GENERATION_ENV: &str = "RUSTDESK_SERVICE_OWNED_SERVER_GENERATION";
-#[cfg(target_os = "linux")]
 pub const SERVICE_OWNED_SERVER_EXECUTABLE_FD_ENV: &str =
     "RUSTDESK_SERVICE_OWNED_SERVER_EXECUTABLE_FD";
-#[cfg(target_os = "linux")]
-pub const SERVICE_OWNED_SERVER_BOOTSTRAP_FD_ENV: &str =
-    "RUSTDESK_SERVICE_OWNED_SERVER_BOOTSTRAP_FD";
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub const CM_LAUNCH_TOKEN_ENV: &str = "RUSTDESK_CM_LAUNCH_TOKEN";
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -193,10 +188,6 @@ where
 
 pub(crate) fn current_service_supervisor_role() -> ServiceSupervisorRole {
     service_supervisor_role_from_args(std::env::args_os().skip(1))
-}
-
-pub(crate) fn is_service_supervisor_process() -> bool {
-    current_service_supervisor_role() == ServiceSupervisorRole::Exact
 }
 
 pub struct SimpleCallOnReturn {

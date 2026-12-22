@@ -3,8 +3,9 @@
 Everything runs on one Linux computer (x86-64) as an ordinary user, never as root.
 
 ```sh
-scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, Android, Dart
-scripts/fast rustdesk lib                        # the tests of the program; add a word to choose some
+scripts/fast check                               # does it compile? Linux, Flutter, Windows, macOS, iOS, Android, Dart
+scripts/fast test                                # all tests of the program, of its packages and of the windows
+scripts/fast rustdesk lib                        # only those of the program; add a word to choose some
 scripts/fast hbb_common lib                      # the tests of the shared library
 scripts/fast flutter test/NAME_test.dart         # the tests of the windows
 scripts/build deb                                # the package for Debian and Ubuntu, from the present commit
@@ -13,7 +14,9 @@ scripts/build apk                                # the app for Android phones an
 
 `scripts/fast` takes the worktree as it is and needs seconds to minutes. `scripts/build` takes the present commit out of Git, builds twice, and
 gives a package only if both are equal; `--once` leaves out the second time. Both run in a sandbox without a network. The result of a build is in
-`build/packages/`. One build takes 5 to 7 minutes and 5 GiB of memory, 6 GiB for Android.
+`build/packages/`. One build takes 5 to 7 minutes and 5 GiB of memory, 6 GiB for Android. Before a package for Debian counts as made, its files, owners,
+modes and scripts are compared with a list ([verify-debian-package-authority.py](./verify-debian-package-authority.py)), because its service runs
+as root.
 
 The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
 file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be

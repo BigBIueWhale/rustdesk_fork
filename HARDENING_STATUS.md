@@ -231,15 +231,16 @@ sessions take no keys.
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution, restarting the computer. All of them ran in component tests or older builds on Linux; none has been used in the
   current program.
+- Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
+  waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
+  less, git, htop, tmux and others)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 
 **Open.**
 
 - A terminal size of zero or above 65,535 is cut without a check (`src/server/terminal_service.rs`).
-- **First, viewer:** a prepared text file or a line in a log can hang or blank the window of the terminal. The parser in
-  `flutter/third_party/xterm` repeats, resizes and stores without a limit. One message may also expand to 64 MiB of text.
-- Output that a program produces faster than the network takes it is dropped, and a slow network can end the connection.
+- An older viewer cannot tell a new host how far its window is, so a slow network can still end its terminal connection.
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
 - Privacy mode on Windows is new and has never run, see "Windows".
 
@@ -385,8 +386,8 @@ This is where a mistake is most likely. In order of who can reach them:
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
-| A hostile host | our copy of xterm | nothing | **Open, first**, see "Terminal". |
-| A hostile host | the window system, by the shape of the pointer | the area, not each side | A pointer of 12 by 40,000 pixels ends the Linux viewer. **Open, first.** |
+| A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
+| A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
 No byte of a peer reaches the picture decoders of Flutter.
 

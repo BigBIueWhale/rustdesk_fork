@@ -1800,6 +1800,11 @@ class RustdeskImpl {
         ]));
   }
 
+  Future<void> sessionTerminalOutputShown(
+      {required UuidValue sessionId, required int cost, dynamic hint}) {
+    return Future.value();
+  }
+
   Future<void> sessionSendTerminalInput(
       {required UuidValue sessionId,
       required int terminalId,

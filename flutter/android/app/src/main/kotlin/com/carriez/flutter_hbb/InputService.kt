@@ -27,7 +27,6 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
 import android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
 import android.view.inputmethod.EditorInfo
-import androidx.annotation.RequiresApi
 import java.util.*
 import java.lang.Character
 import kotlin.math.abs
@@ -90,7 +89,7 @@ class InputService : AccessibilityService() {
 
     private val logTag = "input service"
     private var leftIsDown = false
-    private var touchPath = Path()
+    private val touchPath = Path()
     private var stroke: GestureDescription.StrokeDescription? = null
     private var lastTouchGestureStartTime = 0L
     private var mouseX = 0
@@ -166,7 +165,6 @@ class InputService : AccessibilityService() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     internal fun onMouseInput(
         owner: ControlledInputOwner,
@@ -307,7 +305,6 @@ class InputService : AccessibilityService() {
         return true
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     internal fun onTouchInput(
         owner: ControlledInputOwner,
@@ -358,7 +355,6 @@ class InputService : AccessibilityService() {
         mouseY = y.coerceIn(0, max(0, SCREEN_INFO.height * SCREEN_INFO.scale - 1))
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun enqueueWheelAction(
         owner: ControlledInputOwner,
         gesture: GestureDescription,
@@ -387,7 +383,6 @@ class InputService : AccessibilityService() {
         return false
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun drainWheelAction() {
         synchronized(this) {
             wheelDrainPosted = false
@@ -516,10 +511,9 @@ class InputService : AccessibilityService() {
         pendingRecentAction = null
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun finishAndResetPointerSequence() {
         cancelLongPress(pointerOwner)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && stroke != null) {
+        if (stroke != null) {
             endGesture(mouseX, mouseY)
         }
         leftIsDown = false
@@ -530,7 +524,6 @@ class InputService : AccessibilityService() {
         touchPath.reset()
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun performClick(x: Int, y: Int, duration: Long) {
         val path = Path()
         path.moveTo(x.toFloat(), y.toFloat())
@@ -545,24 +538,18 @@ class InputService : AccessibilityService() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun longPress(x: Int, y: Int) {
         performClick(x, y, longPressDuration)
     }
 
     private fun startGesture(x: Int, y: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            touchPath.reset()
-        } else {
-            touchPath = Path()
-        }
+        touchPath.reset()
         touchPath.moveTo(x.toFloat(), y.toFloat())
         lastTouchGestureStartTime = System.currentTimeMillis()
         lastX = x
         lastY = y
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun doDispatchGesture(x: Int, y: Int, willContinue: Boolean) {
         touchPath.lineTo(x.toFloat(), y.toFloat())
         var duration = System.currentTimeMillis() - lastTouchGestureStartTime
@@ -570,33 +557,8 @@ class InputService : AccessibilityService() {
             duration = 1
         }
         try {
-            if (stroke == null) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    stroke = GestureDescription.StrokeDescription(
-                        touchPath,
-                        0,
-                        duration,
-                        willContinue
-                    )
-                } else {
-                    stroke = GestureDescription.StrokeDescription(
-                        touchPath,
-                        0,
-                        duration
-                    )
-                }
-            } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    stroke = stroke?.continueStroke(touchPath, 0, duration, willContinue)
-                } else {
-                    stroke = null
-                    stroke = GestureDescription.StrokeDescription(
-                        touchPath,
-                        0,
-                        duration
-                    )
-                }
-            }
+            stroke = stroke?.continueStroke(touchPath, 0, duration, willContinue)
+                ?: GestureDescription.StrokeDescription(touchPath, 0, duration, willContinue)
             stroke?.let {
                 val builder = GestureDescription.Builder()
                 builder.addStroke(it)
@@ -608,54 +570,21 @@ class InputService : AccessibilityService() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun continueGesture(x: Int, y: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            doDispatchGesture(x, y, true)
-            touchPath.reset()
-            touchPath.moveTo(x.toFloat(), y.toFloat())
-            lastTouchGestureStartTime = System.currentTimeMillis()
-            lastX = x
-            lastY = y
-        } else {
-            touchPath.lineTo(x.toFloat(), y.toFloat())
-        }
+        doDispatchGesture(x, y, true)
+        touchPath.reset()
+        touchPath.moveTo(x.toFloat(), y.toFloat())
+        lastTouchGestureStartTime = System.currentTimeMillis()
+        lastX = x
+        lastY = y
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
-    private fun endGestureBelowO(x: Int, y: Int) {
-        try {
-            touchPath.lineTo(x.toFloat(), y.toFloat())
-            var duration = System.currentTimeMillis() - lastTouchGestureStartTime
-            if (duration <= 0) {
-                duration = 1
-            }
-            val stroke = GestureDescription.StrokeDescription(
-                touchPath,
-                0,
-                duration
-            )
-            val builder = GestureDescription.Builder()
-            builder.addStroke(stroke)
-            Log.d(logTag, "end gesture x:$x y:$y time:$duration")
-            dispatchGesture(builder.build(), null, null)
-        } catch (e: Exception) {
-            Log.e(logTag, "endGesture error:$e")
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun endGesture(x: Int, y: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            doDispatchGesture(x, y, false)
-            touchPath.reset()
-            stroke = null
-        } else {
-            endGestureBelowO(x, y)
-        }
+        doDispatchGesture(x, y, false)
+        touchPath.reset()
+        stroke = null
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     @Synchronized
     internal fun onKeyEvent(owner: ControlledInputOwner, data: ByteArray): Boolean {
         if (destroyed || owner !in activeInputOwners) {
@@ -691,7 +620,6 @@ class InputService : AccessibilityService() {
         return false
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun drainKeyAction() {
         synchronized(this) {
             keyDrainPosted = false
@@ -714,7 +642,6 @@ class InputService : AccessibilityService() {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.N)
     private fun processKeyEvent(keyEvent: KeyEvent) {
         val keyboardMode = keyEvent.getMode()
 
@@ -944,10 +871,7 @@ class InputService : AccessibilityService() {
 
         // Only the characters matter, not the styles that the app put on them.
         val text = node.getText()?.toString()
-        var isShowingHint = false
-        if (Build.VERSION.SDK_INT >= 26) {
-            isShowingHint = node.isShowingHintText()
-        }
+        val isShowingHint = node.isShowingHintText()
 
         var textSelectionStart = node.textSelectionStart
         var textSelectionEnd = node.textSelectionEnd

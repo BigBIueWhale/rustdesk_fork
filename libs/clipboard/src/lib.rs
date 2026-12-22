@@ -154,10 +154,13 @@ impl LeftOut {
         self.count += 1;
         if self.first.len() == SHOWN { return; }
         let length = name.chars().count();
-        // The end of a path says more than its beginning. A name can hold characters that rearrange the text.
-        let start = if length > 80 { "\u{2026}" } else { "" };
-        let name: String = name.chars().skip(length.saturating_sub(80)).flat_map(char::escape_debug).collect();
-        self.first.push(format!("{start}{name} ({reason})"));
+        // The end of a path says more than its beginning.
+        let mut shown = if length > 80 { "\u{2026}".to_owned() } else { String::new() };
+        for c in name.chars().skip(length.saturating_sub(80)) {
+            // A name can hold characters that rearrange the text. These do not.
+            if matches!(c, '\\' | '\'' | '"') { shown.push(c) } else { shown.extend(c.escape_debug()) }
+        }
+        self.first.push(format!("{shown} ({reason})"));
     }
 
     pub fn is_empty(&self) -> bool { self.count == 0 }

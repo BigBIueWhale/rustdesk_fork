@@ -532,6 +532,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
   process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
   of the user can)
+- In a container without a service, where an account runs `rustdesk --server` itself, the password, the port and the settings can be
+  changed as this account and as root, and in the window. (used, with the home folder of `hardened.1` in an imitation of Docker on Debian
+  12) If the container hides the real addresses, one stranger who keeps guessing keeps every viewer out that has not been connected
+  since the last change of the password. (used)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)

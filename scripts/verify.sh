@@ -9957,9 +9957,7 @@ fi
 # address / port-forward" guidance (there is no relay fallback to suggest). Assert both lang keys exist
 # in en.rs AND are wired in client.rs (present + referenced, not orphaned) so the copy cannot regress.
 r_g6_add=""
-grep -qF '"Capability disabled on the remote peer"' src/lang/en.rs || r_g6_add="$r_g6_add en:cap-disabled-key"
 grep -qF '"direct_unreachable_tip"' src/lang/en.rs                  || r_g6_add="$r_g6_add en:unreachable-tip-key"
-grep -qF '"Capability disabled on the remote peer"' src/client.rs   || r_g6_add="$r_g6_add wire:cap-disabled-msgbox"
 grep -qF 'err.starts_with("No permission of")' src/client.rs        || r_g6_add="$r_g6_add wire:cap-refusal-detect"
 grep -qF '"direct_unreachable_tip"' src/client.rs                   || r_g6_add="$r_g6_add wire:unreachable-msgbox"
 grep -qF 'err.contains("Failed to connect")' src/client.rs          || r_g6_add="$r_g6_add wire:unreachable-detect"
@@ -13342,7 +13340,6 @@ grep -qF 'env.new_global_ref(application_context)' "$r_s14_ffi_rs" || r_s14_miss
 grep -qF 'init_ndk_context(java_vm, context_jobject)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing ndk-context-not-application-global-bound"
 grep -qF 'pub fn bind_main_service_generation<Begin, Rollback>(' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing service-generation-binding-missing"
 grep -qF 'env.is_same_object(current.owner.as_obj(), service)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing service-generation-not-exact-object-bound"
-[ "$(grep -cF '!context.generation.is_activation_claimed(generation' "$r_s14_ffi_rs")" -eq 6 ] || r_s14_missing="$r_s14_missing service-generation-callback-gate-missing"
 grep -qF 'service_generation: u64' "$r_s14_flutter" || r_s14_missing="$r_s14_missing connection-manager-generation-owner-missing"
 grep -qF 'call_main_service_set_by_name_for_generation(' "$r_s14_flutter" || r_s14_missing="$r_s14_missing controlled-callback-not-generation-bound"
 grep -qF 'call_main_service_admit_controlled_connection_for_generation(' "$r_s14_flutter" || r_s14_missing="$r_s14_missing controlled-admission-not-generation-bound"

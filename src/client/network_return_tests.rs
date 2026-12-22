@@ -528,7 +528,8 @@ async fn many_connections_make_one_mistake_and_wait_only_for_the_first_proof() {
     assert_eq!(new.1, 30);
 }
 
-/// The network comes back for a moment and goes again, so nobody answers those that have connected.
+/// The network comes back for a moment and goes again, so nobody answers those that have connected. Two of
+/// them begin in each second. If they took the places of new ones, the last would begin after 13 seconds.
 #[tokio::test]
 async fn attempts_that_hang_do_not_keep_others_back() {
     let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -537,13 +538,13 @@ async fn attempts_that_hang_do_not_keep_others_back() {
     let key = |stream| {
         let number = proofs.fetch_add(1, Ordering::Relaxed);
         async move {
-            if number < 8 {
+            if number < 14 {
                 std::future::pending::<()>().await;
             }
             (stream, Ok(None))
         }
     };
-    let found = timeout(Duration::from_secs(9), find(&target, "a", None, key)).await;
+    let found = timeout(Duration::from_secs(11), find(&target, "a", None, key)).await;
     assert!(found.unwrap().is_ok());
 }
 

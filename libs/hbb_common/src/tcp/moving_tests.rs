@@ -482,6 +482,7 @@ fn only_what_nobody_needs_later_is_not_kept() {
 }
 
 /// What a tunnel pays for being able to move.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement"]
 async fn cost_of_a_healthy_tunnel() {
@@ -528,6 +529,7 @@ async fn cost_of_a_healthy_tunnel() {
     }
 }
 
+#[cfg(unix)]
 fn processor_time() -> Duration {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);

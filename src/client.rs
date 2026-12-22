@@ -5208,6 +5208,33 @@ mod tests {
         ));
     }
 
+    /// A clip larger than a message may be ended the session here.
+    #[tokio::test(flavor = "current_thread")]
+    async fn viewer_clip_of_any_size_waits_until_a_newer_one_replaces_it() {
+        let clip = |bytes| {
+            let mut message = Message::new();
+            message.set_multi_clipboards(MultiClipboards {
+                clipboards: vec![Clipboard {
+                    content: vec![0; bytes].into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            message
+        };
+        let (sender, mut receiver) = viewer_command_channel();
+        let new = clip(100 * 1024 * 1024);
+        sender.send(Data::Message(clip(40 * 1024 * 1024))).unwrap();
+        sender.send(Data::Message(new.clone())).unwrap();
+        sender.send(Data::Message(clip(10))).unwrap();
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::LargeClip))));
+        assert!(receiver.take_large_clip() == Some(new));
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::LargeClip))));
+        assert!(receiver.take_large_clip().is_none());
+        // A small one keeps its place among the input.
+        assert!(matches!(receiver.recv().await, Some(Ok(Data::Message(_)))));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn viewer_command_message_bytes_are_bounded_and_released_after_receive() {
         let mut key_event = KeyEvent::new();

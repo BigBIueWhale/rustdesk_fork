@@ -724,6 +724,7 @@ echo "== (3b-iii) bounded closed main IPC transactions (R-S11/R-S11g) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_option_mutation_is_single_key_and_receiver_effective --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::privileged_and_main_connections_use_bounded_frame_codecs --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::password::tests --color never
+"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::clipboard_non_file::tests --color never -- --test-threads=1
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_get_id_is_side_effect_free --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_set_permanent_password_persists_generated_storage_salt --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_hard_settings_password_does_not_create_credential --color never

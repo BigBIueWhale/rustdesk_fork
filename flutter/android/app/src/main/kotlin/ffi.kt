@@ -34,6 +34,6 @@ object FFI {
     external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean
     external fun setAudioFrameRawEnable(value: Boolean)
     external fun onClipboardUpdate(clips: ByteBuffer)
-    external fun admitViewerClip(copiedAt: Long): Long
-    external fun onViewerClip(session: Long, copiedAt: Long, clips: ByteBuffer)
+    external fun admitViewerClip(copiedAt: Long, peerClip: Long, returned: Boolean): Boolean
+    external fun onViewerClip(copiedAt: Long, clips: ByteBuffer?)
 }

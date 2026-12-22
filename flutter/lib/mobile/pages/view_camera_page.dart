@@ -12,6 +12,7 @@ import 'package:flutter_svg/svg.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
+import '../widgets/orientation_follower.dart';
 import '../../common.dart';
 import '../../common/mobile_connection_navigation.dart';
 import '../../common/widgets/overlay.dart';
@@ -53,7 +54,13 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;
-  Orientation? _currentOrientation;
+  late final _orientation = OrientationFollower(
+      fit: () => gFFI.canvasModel.updateViewStyle(
+          owner: gFFI.canvasModel
+              .captureUpdateOwner(expectedSessionId: sessionId)),
+      isWanted: () => mounted && gFFI.isCurrentSession(sessionId),
+      onFitted: () =>
+          gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI));
   double _viewInsetsBottom = 0;
   final _uniqueKey = UniqueKey();
   Timer? _timerDidChangeMetrics;
@@ -139,6 +146,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
 
   @override
   Future<void> dispose() async {
+    _orientation.dispose();
     final route = _routeOwner;
     if (route != null) _viewFfi.unbindMobileConnectionRoute(route);
     WidgetsBinding.instance.removeObserver(this);
@@ -297,19 +305,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                 color: kColorCanvas,
                 child: SafeArea(
                   child: OrientationBuilder(builder: (ctx, orientation) {
-                    if (_currentOrientation != orientation) {
-                      final canvas = gFFI.canvasModel;
-                      final owner = canvas.captureUpdateOwner(
-                          expectedSessionId: sessionId);
-                      Timer(const Duration(milliseconds: 200), () {
-                        if (!mounted || owner?.isCurrent != true) {
-                          return;
-                        }
-                        gFFI.dialogManager.resetMobileActionsOverlay(ffi: gFFI);
-                        _currentOrientation = orientation;
-                        canvas.updateViewStyle(owner: owner);
-                      });
-                    }
+                    _orientation.follow(orientation);
                     return Container(
                       color: MyTheme.canvasColor,
                       child: RawTouchGestureDetectorRegion(

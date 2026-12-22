@@ -26,7 +26,14 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION=\"${FLUTTER_V
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MAJOR=${FLUTTER_VERSION_MAJOR}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_MINOR=${FLUTTER_VERSION_MINOR}")
 target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_PATCH=${FLUTTER_VERSION_PATCH}")
-target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FLUTTER_VERSION_BUILD}")
+# Windows Installer does not replace a file that has the same version. So the last number contains the release of the
+# fork, like the version of the package.
+set(FORK_VERSION_FILE "${CMAKE_SOURCE_DIR}/../../FORK_VERSION")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${FORK_VERSION_FILE}")
+file(STRINGS "${FORK_VERSION_FILE}" FORK_VERSION)
+string(REGEX REPLACE "^.*-hardened\\." "" FORK_RELEASE "${FORK_VERSION}")
+math(EXPR FILE_VERSION_BUILD "${FLUTTER_VERSION_PATCH} * 1000 + ${FORK_RELEASE}")
+target_compile_definitions(${BINARY_NAME} PRIVATE "FLUTTER_VERSION_BUILD=${FILE_VERSION_BUILD}")
 
 # Disable Windows macros that collide with C++ standard library functions.
 target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")

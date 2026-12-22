@@ -45,6 +45,22 @@ pub fn compile(version: &str, resource_root: &Path, manifest: &str) -> Result<()
         return Err(invalid_data("Windows version is not canonical major.minor.patch").into());
     }
 
+    // Windows Installer does not replace a file that has the same version. So the last number contains the release of
+    // the fork, like the version of the package.
+    let fork_version_file = resource_root.join("FORK_VERSION");
+    println!("cargo:rerun-if-changed={}", fork_version_file.display());
+    let fork_version = fs::read_to_string(&fork_version_file)?;
+    let release = fork_version
+        .trim_end()
+        .strip_prefix(version)
+        .and_then(|rest| rest.strip_prefix("-hardened."))
+        .ok_or_else(|| invalid_data("FORK_VERSION does not belong to the Windows version"))?
+        .parse::<u16>()?;
+    let build = patch
+        .checked_mul(1000)
+        .and_then(|build| build.checked_add(release))
+        .ok_or_else(|| invalid_data("the Windows version has no room for the release of the fork"))?;
+
     let icon = resource_root.join("res/icon.ico");
     let manifest_source = resource_root.join(manifest);
     let shared_source = resource_root.join("res/windows_resource.rs");
@@ -63,8 +79,8 @@ pub fn compile(version: &str, resource_root: &Path, manifest: &str) -> Result<()
 
     let resource = format!(
         r#"1 VERSIONINFO
-FILEVERSION {major}, {minor}, {patch}, 0
-PRODUCTVERSION {major}, {minor}, {patch}, 0
+FILEVERSION {major}, {minor}, {patch}, {build}
+PRODUCTVERSION {major}, {minor}, {patch}, {build}
 FILEOS 0x40004
 FILETYPE 0x1
 FILESUBTYPE 0x0

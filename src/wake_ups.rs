@@ -15,6 +15,17 @@ pub(crate) fn threads() -> Threads {
     tasks.map(|task| task.unwrap().file_name().into_string().unwrap()).collect()
 }
 
+/// Those with this name, of which the system keeps 15 characters.
+pub(crate) fn named(name: &str) -> Threads {
+    let name = &name[..name.len().min(15)];
+    let has_name = |thread: &String| {
+        fs::read_to_string(format!("/proc/self/task/{thread}/comm")).is_ok_and(|comm| comm.trim_end() == name)
+    };
+    let found: Threads = threads().into_iter().filter(has_name).collect();
+    assert!(!found.is_empty(), "no thread is called {name}");
+    found
+}
+
 /// Each time that a thread goes to sleep, something has woken it before.
 fn sleeps(thread: &str) -> u64 {
     let status = fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();

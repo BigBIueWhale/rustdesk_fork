@@ -247,8 +247,9 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
-- With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
-  waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
+- With a version up to `hardened.6` at the other end there is a picture too, in both directions. An old host waits for a plain sign that
+  a picture has arrived, and sends one frame per round trip. An old viewer returns a small question that is sent behind each
+  picture, and gets as many as a new one.
   Everything that protects a viewer from a hostile host stays the same. (tested for the messages of both sides; not yet between the
   finished programs)
 
@@ -258,10 +259,21 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
   that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten
   seconds behind after losing the focus.
-- A part of a copied file or clip goes in one piece of up to 8 MiB through the same connection. On a slow line the picture stands
-  still for as long as that takes, 7 seconds at 10 Mbit/s, while input works. The parts have to be small and wait their turn.
-- A second, slower viewer makes the host start the shared encoder anew again and again, which disturbs the first one. It
-  should ask the running encoder for a key frame.
+- **Next: while files are copied, the picture can be up to 7 seconds old** on a line of 10 Mbit/s, although input works. A piece of a
+  file has up to 8 MiB (`src/clipboard_file.rs`) and uses the same connection, so every picture waits behind it. The pieces have to
+  be small and go through `FramePacer` (`src/server/frame_pacer.rs`) like pictures, each with a question behind it whose answer is
+  its receipt, as for an old viewer (`src/server/connection/old_viewer.rs`).
+- **Next: a slow second viewer spoils the picture of the first.**
+  - It misses frames, and each time the host starts the shared encoder anew (`OPTION_REFRESH` in `src/server/video_service.rs`). The
+    running encoder can make a key frame instead (`needs_keyframe` in `libs/scrap/src/common/vpxcodec.rs`). On a still screen the last
+    picture has to be encoded once more for that.
+  - The capture goes on when any viewer can take the next frame. It should wait a moment for the slower one, so that it misses fewer.
+  - The rate control takes the worst viewer for all (`pacing_users` in `src/server/video_qos.rs`), so the first one gets one to three
+    pictures a second. A viewer that lags behind must not decide for the others.
+- The limit for the memory of all pictures is a share of the whole memory and not of what is free, so a small computer can run out
+  of it before. It has to look at what the system says is available when a display is added (`MemAvailable` on Linux), and leave a
+  rest for other programs. What is shown already stays. (`libs/scrap/src/common/picture_memory.rs`)
+- What a host needs for four 4K displays has not been measured. One with 2 GB ran out of memory.
 - On macOS a display stream that the system ends looks like a screen that does not change
   (`libs/scrap/src/quartz/capturer.rs`).
 - Dart runs on the thread of the windows, so every slow call into Rust stops all of them. The worst are
@@ -269,7 +281,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   `session_set_connect_password` (waits for the former connection without a limit), and settings that are written with
   `fsync` (`main_set_peer_flutter_option_sync`, `session_add_sync`).
 - When the way through the network becomes longer for good, the host takes half of the difference for congestion and keeps the frame
-  rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh.
+  rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh. `FramePacer` measures the way
+  itself and could tell it.
 - No measurement of the time from capture to the visible picture exists for Windows, macOS, Android or iOS.
 - Only software VP8 and VP9 are used. See "Functions that are missing".
 

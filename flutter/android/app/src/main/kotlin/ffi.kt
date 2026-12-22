@@ -36,5 +36,7 @@ object FFI {
     external fun getLocalOption(key: String): String
     external fun getBuildinOption(key: String): String
     external fun onClipboardUpdate(clips: ByteBuffer)
+    external fun admitViewerClip(copiedAt: Long): Long
+    external fun onViewerClip(session: Long, copiedAt: Long, clips: ByteBuffer)
     external fun isServiceClipboardEnabled(): Boolean
 }

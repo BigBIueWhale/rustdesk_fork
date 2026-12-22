@@ -12671,8 +12671,9 @@ sandbox implementation and checker-repair history remain in Git.
 - **One Flutter version for every platform — 3.47.9; switched in source, no application built, OPEN.** Every builder,
   test mode, code generator and acquisition uses one block of pins, one SDK, one lock and `online/inputs/pub-cache`.
   Dart 3.13 writes into the root of the Pub cache, so each container gets a private root over read-only packages.
-  - *What has run with it* (`scripts/fast`, without a VM): the bridge generator; all 1,286 Dart tests, with the same
-    16 failures as 3.47.5 has on master; and the type checks for Linux, Flutter, Windows and Android.
+  - *What has run with it* (`scripts/fast`, without a VM): the bridge generator; 1,304 of 1,310 Dart tests, and the six
+    others also failed on master with 3.47.5; and the type checks for Linux, Flutter, Windows and Android. The
+    acquisition of the Gradle list built the arm64 application, without our native library.
   - *Inputs.* Both SDK archives and the engine's sources are acquired, in `online/candidates`. Pending, and refused
     until then: the Gradle list and the digest of all of `online/inputs`. The digests of the Pub cache, the Android
     SDK tree and the two Windows archives were computed from verified files with steps that also reproduce the former

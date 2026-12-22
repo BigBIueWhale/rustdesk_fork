@@ -2567,6 +2567,10 @@ impl InvokeUiSession for FlutterHandler {
         self.push_event("clipboard", &[("content", &content)], &[]);
     }
 
+    fn toast(&self, text: &str) {
+        self.push_event("toast", &[("text", text)], &[]);
+    }
+
     fn on_voice_call_started(&self) {
         self.push_event::<&str>("on_voice_call_started", &[], &[]);
     }
@@ -3166,6 +3170,15 @@ pub fn update_file_clipboard_required() {
         .iter()
         .any(|s| s.is_file_clipboard_required());
     Client::set_is_file_clipboard_required(is_required);
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn tell_about_copy(kind: clipboard_news::Kind, file_peers: bool) {
+    for session in sessions::get_sessions() {
+        if session.get_permission_config().waits_for_copy(file_peers) {
+            session.send(Data::Message(crate::clipboard::wire::news(kind)));
+        }
+    }
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

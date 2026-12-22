@@ -13162,10 +13162,8 @@ sandbox implementation and checker-repair history remain in Git.
     There one key event can still hold the main thread for about 12 seconds: the search and the sending may each run
     for one second and then wait up to 5 seconds for the one request in progress (`AccessibilityInteractionClient`).
     It no longer holds the monitor of `InputService`, so the other peers and the removal of a connection go on.
-  - *Desktop viewers, OPEN.* `send_clipboard_msg` (`src/flutter.rs`) also sends a clip to a session that is still
-    connecting, because its permission flags start as allowed, and `src/client/io_loop.rs` sends it as soon as the
-    connection is keyed, before the login is answered. The clip should wait for the login and then go out, not be
-    dropped. At the login a desktop sends its clip only if `sync-init-clipboard` is on.
+  - *Desktop viewers.* A clip that is copied while a session is still connecting is not sent before the login is
+    answered. Then the desktop sends what is on its clipboard.
 
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key
@@ -17071,9 +17069,17 @@ sandbox implementation and checker-repair history remain in Git.
 
   - **Size.** A clip can have 256 MiB, a list of files as much, and on Windows 90 MiB, which are about 159,000 files.
     Above 32 MiB a clip used to end the session on both sides, and more than 56,000 files too: a frame that is too
-    large closes the stream for good. Large ones now go in parts of 256 KiB between the other messages
+    large closes the stream for good. Large ones now go in parts of 64 KiB between the other messages
     (`src/clipboard/wire.rs`), outside the queues whose overflow ends the session. A peer of an earlier version gets
     what fits into one message. What cannot be sent is left out or refused, and the user is told.
+  - **A paste waits for the copy.** The viewer says at once that something was copied, before it has read it. The host
+    then holds the keys that paste, and what follows them, until the copy is on its clipboard
+    (`src/server/connection/paste_hold.rs`). Nothing else waits. After 10 seconds without news only the paste is
+    dropped, Escape drops it earlier, and the viewer shows why nothing happens. A paste from a menu cannot be
+    recognised: it brings the previous clip, and the viewer shows how far the new one is. The listener of X11 looked
+    every 500 ms, so that even a short text could be too late; now it waits for the change itself.
+  - **Several computers.** What was copied on one viewed computer is handed to the next one that the user enters, except
+    files. All sessions together hold the memory for one arriving clip and one list. Phones get only text.
   - **The newest copy wins**, whatever it is: at the listener, on the way, in the peer's inbox and in the thread that
     sets the clipboard. Before, a large picture could replace files or a text that had been copied after it, and of
     three quick copies the last one was lost. What is switched off stops, also a clip that is on its way.

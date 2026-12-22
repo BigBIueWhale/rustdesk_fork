@@ -134,6 +134,10 @@ mod linux {
     }
 
     pub(super) fn restart() -> ResultType<()> {
+        // Only root can restart the computer while a program holds that up.
+        if crate::platform::linux::ask_restart()? {
+            return Ok(());
+        }
         // logind ends the programs and unmounts the drives. `true` lets it ask for a password on the screen, which
         // the peer sees and can answer, when the rules of the system demand one.
         let logind = Connection::new_system()

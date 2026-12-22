@@ -2,22 +2,27 @@
 
 pub use crate::layout::Area;
 use crate::{
-    ask, layout::pointer_position, wire, Answer, Displays, Done, Picture, Request, MAX_DISPLAYS,
+    ask,
+    layout::pointer_position,
+    wire::{self, Slot},
+    Answer, Displays, Done, Picture, Request, MAX_DISPLAYS,
     NOT_SHOWN, OK, REFUSED,
 };
 use std::{
     fs::File,
-    io::{self, Write as _},
+    io::{self, Read as _, Write as _},
     os::fd::{AsFd as _, OwnedFd},
     sync::{Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The kernel answers in microseconds. A driver that hangs must not hang the sessions.
 const LIMIT: Duration = Duration::from_secs(2);
 
 struct Link {
-    socket: OwnedFd,
+    requests: Slot,
+    bell: File,
+    answers: OwnedFd,
     serial: u32,
 }
 
@@ -27,13 +32,17 @@ struct Typing {
     controls: usize,
     /// The keys that are down, by their code.
     down: [u64; 4],
-    /// The service learns here whether somebody controls this desktop: 1 or 0.
+    /// The service sees here whether somebody controls this desktop: a number that is raised meanwhile.
     watched: File,
 }
 
 impl Typing {
     fn tell(&mut self, watched: bool) -> io::Result<()> {
-        self.watched.write_all(&[watched.into()])
+        match watched {
+            true => self.watched.write_all(&1u64.to_ne_bytes()),
+            // Reading sets it back.
+            false => self.watched.read(&mut [0; 8]).map(drop),
+        }
     }
 }
 
@@ -46,15 +55,10 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The service has handed these over. At the other ends of the first two are the two processes of
-/// `rustdesk-screen`, at that of the last one is the service.
-pub fn connect([picture, input, watched]: [OwnedFd; 3]) -> io::Result<()> {
-    let typing = Typing {
-        link: Link::new(input)?,
-        controls: 0,
-        down: [0; 4],
-        watched: watched.into(),
-    };
+/// The service has handed these over: the ways to the two processes of `rustdesk-screen`, and one to
+/// itself.
+pub fn connect(picture: [OwnedFd; 3], input: [OwnedFd; 3], watched: OwnedFd) -> io::Result<()> {
+    let typing = Typing { link: Link::new(input)?, controls: 0, down: [0; 4], watched: watched.into() };
     *locked(&TYPING) = Some(typing);
     *locked(&PICTURES) = Some(Link::new(picture)?);
     Ok(())
@@ -66,18 +70,20 @@ pub fn is_connected() -> bool {
 }
 
 impl Link {
-    fn new(socket: OwnedFd) -> io::Result<Self> {
-        wire::limit(socket.as_fd(), LIMIT)?;
-        Ok(Self { socket, serial: 0 })
+    fn new([requests, bell, answers]: [OwnedFd; 3]) -> io::Result<Self> {
+        wire::limit(answers.as_fd(), LIMIT)?;
+        Ok(Self { requests: Slot::of_the_partner(requests)?, bell: bell.into(), answers, serial: 0 })
     }
 
     fn exchange<T: Answer>(&mut self, mut request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
-        self.serial = self.serial.wrapping_add(1);
+        // 0 is no serial.
+        self.serial = self.serial.checked_add(1).unwrap_or(1);
         request.serial = self.serial;
-        wire::send(self.socket.as_fd(), &request, &[], 0)?;
+        self.requests.put(&request);
+        self.bell.write_all(&1u64.to_ne_bytes())?;
         loop {
             // Another size or serial: an answer that came too late for an earlier request.
-            if let (Some(answer), descriptors) = wire::receive::<T>(self.socket.as_fd())? {
+            if let (Some(answer), descriptors) = wire::receive::<T>(self.answers.as_fd())? {
                 if answer.serial() == request.serial {
                     return Ok((answer, descriptors));
                 }
@@ -190,7 +196,10 @@ impl Input {
             if link.controls == 0 {
                 link.down = [0; 4];
                 link.tell(true)?;
-                link.input(ask::INPUT, 1, 0)?;
+                if let Err(err) = link.input(ask::INPUT, 1, 0) {
+                    link.tell(false)?;
+                    return Err(err);
+                }
             }
             link.controls += 1;
             Ok(Self(()))
@@ -254,20 +263,23 @@ pub fn set_layout(areas: Vec<Area>) {
     *locked(&LAYOUT) = areas;
 }
 
-pub fn origin(display: u32) -> Option<(i32, i32)> {
-    locked(&LAYOUT)
-        .iter()
-        .find(|area| area.id == display)
-        .map(|area| area.origin)
+static LAST_MOVE: Mutex<Option<((i32, i32), Instant)>> = Mutex::new(None);
+
+/// Where `move_to` has put the pointer last, and when, if nothing of ours has moved it since.
+pub fn last_move() -> Option<((i32, i32), Instant)> {
+    *locked(&LAST_MOVE)
 }
 
 /// In pixels of our desktop.
 pub fn move_to(x: i32, y: i32) -> io::Result<()> {
-    let (x, y) = pointer_position(&locked(&LAYOUT), x, y).ok_or(io::ErrorKind::NotFound)?;
-    typing(|link| link.input(ask::MOVE_TO, x, y)).map(drop)
+    let (across, down) = pointer_position(&locked(&LAYOUT), x, y).ok_or(io::ErrorKind::NotFound)?;
+    typing(|link| link.input(ask::MOVE_TO, across, down))?;
+    *locked(&LAST_MOVE) = Some(((x, y), Instant::now()));
+    Ok(())
 }
 
 pub fn move_by(x: i32, y: i32) -> io::Result<()> {
+    *locked(&LAST_MOVE) = None;
     typing(|link| link.input(ask::MOVE_BY, x as u32, y as u32)).map(drop)
 }
 

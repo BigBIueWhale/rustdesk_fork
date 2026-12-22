@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "დისტანციური მოწყობილობის გადატვირთვა"),
         ("Are you sure you want to restart", "დარწმუნებული ხართ, რომ გსურთ გადატვირთვა?"),
         ("Restarting remote device", "დისტანციური მოწყობილობის გადატვირთვა"),
-        ("remote_restarting_tip", "დისტანციური მოწყობილობა იტვირთება. დახურეთ ეს შეტყობინება და გარკვეული დროის შემდეგ ხელახლა დაუკავშირდით მუდმივი პაროლის გამოყენებით."),
         ("Copied", "დაკოპირებულია"),
         ("Exit Fullscreen", "სრული ეკრანიდან გასვლა"),
         ("Fullscreen", "სრული ეკრანი"),

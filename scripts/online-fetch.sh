@@ -250,6 +250,9 @@ readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
 readonly WINDOWS_ENGINE_OUTPUT_HELPER="$SCRIPT_DIR/online-windows-engine-output.py"
 readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
 readonly WIX_NUGET_RETIRE_HELPER="$SCRIPT_DIR/online-wix-nuget-retire.py"
+readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
+readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
+readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
 readonly VCPKG_NATIVE_PRODUCER="$SCRIPT_DIR/build-vcpkg-native-output.sh"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
@@ -642,6 +645,25 @@ readonly -a WINDOWS_CHECK_FIXED_ARCHIVE_ARGS=(
     "$SIZE_RUST_STD_WINDOWS_1_75"
     "$SHA256_RUST_STD_WINDOWS_1_75"
     "static.rust-lang.org"
+)
+# A golden Windows image needs this program and the Build Tools layout below.
+readonly -a WINDOWS_GOLDEN_FIXED_ARCHIVE_ARGS=(
+    --entry
+    "win/vcpkg.exe"
+    "https://github.com/microsoft/vcpkg-tool/releases/download/${VCPKG_TOOL_VERSION}/vcpkg.exe"
+    "$SIZE_VCPKG_TOOL_WINDOWS"
+    "$SHA256_VCPKG_TOOL_WINDOWS"
+    "github.com,release-assets.githubusercontent.com,objects.githubusercontent.com"
+)
+# windows-vs-layout.py makes this archive from the files that windows-vs-layout.tsv lists. The URL
+# only records where that list came from.
+readonly -a WINDOWS_VS_LAYOUT_ARGS=(
+    --entry
+    "vs-buildtools.layout.tar"
+    "$VS_BUILDTOOLS_CATALOG_URL"
+    "$SIZE_VS_BUILDTOOLS"
+    "$SHA256_VS_BUILDTOOLS"
+    "download.visualstudio.microsoft.com"
 )
 declare -a VCPKG_FIXED_ARCHIVE_ARGS=()
 declare -a FLUTTER_PEER_FIXED_ARCHIVE_ARGS=()
@@ -1945,7 +1967,8 @@ vendor_cargo() {
 # fourteen toolchain/installer archives, the exact seven-archive Android build
 # projection, the two Dart-audit rebuild inputs, the vcpkg/Xvfb/AT-SPI full-peer
 # projection, six signed WiX packages, 33 vcpkg source/tool distfiles, the
-# Windows target's standard library, and the one dated Debian systemd image.
+# Windows target's standard library, the vcpkg program and the Build Tools
+# layout for Windows, and the one dated Debian systemd image.
 load_flutter_peer_fixed_archive_manifest() {
     local name size digest url extra host manifest_sha256 count=0
     local atspi_manifest_sha256 atspi_count=0
@@ -2102,6 +2125,8 @@ archive_bundle_tool() {
         toolchain) archive_args=("${FIXED_ARCHIVE_ARGS[@]}") ;;
         vcpkg) archive_args=("${VCPKG_FIXED_ARCHIVE_ARGS[@]}") ;;
         windows-check) archive_args=("${WINDOWS_CHECK_FIXED_ARCHIVE_ARGS[@]}") ;;
+        windows-golden) archive_args=("${WINDOWS_GOLDEN_FIXED_ARCHIVE_ARGS[@]}") ;;
+        windows-vs-layout) archive_args=("${WINDOWS_VS_LAYOUT_ARGS[@]}") ;;
         wix) archive_args=("${WIX_NUGET_FIXED_ARCHIVE_ARGS[@]}") ;;
         *) die "unknown fixed-archive bundle kind: $kind" ;;
     esac
@@ -2197,6 +2222,16 @@ stage_archive_bundle() {
                     | /usr/bin/sha256sum -c -
                 /bin/chmod 0400 "$output"
             ' || producer_status=$?
+    elif [ "$kind" = windows-vs-layout ]; then
+        online_docker_run_archive_acquisition \
+            --mount "type=bind,source=$VS_LAYOUT_HELPER,target=/authority/windows-vs-layout.py,readonly" \
+            --mount "type=bind,source=$VS_LAYOUT_MANIFEST,target=/authority/windows-vs-layout.tsv,readonly" \
+            --mount "type=bind,source=$staging/output,target=/outputs" \
+            "$(online_fetch_builder_runtime_ref "$builder")" \
+            /usr/bin/python3 -I -S /authority/windows-vs-layout.py acquire \
+                --manifest /authority/windows-vs-layout.tsv \
+                --output /outputs/vs-buildtools.layout.tar \
+            || producer_status=$?
     else
         online_docker_run_archive_acquisition \
             --mount "type=bind,source=$FIXED_ARCHIVE_HELPER,target=/online-fixed-archive-output.py,readonly" \
@@ -2236,6 +2271,17 @@ stage_fixed_archives() {
 stage_windows_check_inputs() {
     stage_archive_bundle windows-check "$ONLINE_DIR" .rustdesk-windows-check-archive \
         "pinned Rust standard library for Windows"
+}
+
+stage_windows_golden_inputs() {
+    stage_archive_bundle windows-golden "$ONLINE_DIR" .rustdesk-windows-golden-archives \
+        "pinned vcpkg tool for Windows"
+    /usr/bin/python3 -I -S "$VS_LAYOUT_HELPER" self-test
+    verify_sha256 "$VS_LAYOUT_MANIFEST" "$SHA256_VS_LAYOUT_MANIFEST"
+    /usr/bin/grep -Fxq "# For windows-vs-layout.tsv with SHA-256 $SHA256_VS_LAYOUT_MANIFEST" "$VS_LAYOUT_RECORD" \
+        || die "the list of Build Tools files changed; run authenticate-windows-vs-layout.py on the new files"
+    stage_archive_bundle windows-vs-layout "$ONLINE_DIR" .rustdesk-windows-vs-layout \
+        "pinned Visual Studio Build Tools layout"
 }
 
 stage_rust_test_inputs() {
@@ -8978,6 +9024,11 @@ main() {
             stage_windows_check_inputs
             return 0
             ;;
+        --windows-golden-inputs)
+            [ "$#" -eq 1 ] || die "--windows-golden-inputs takes no arguments"
+            stage_windows_golden_inputs
+            return 0
+            ;;
         --wix-nuget-packages)
             [ "$#" -eq 1 ] || die "--wix-nuget-packages takes no arguments"
             stage_windows_wix_nuget
@@ -9325,7 +9376,7 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--windows-check-inputs|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-x64-android|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-x64-android|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
     load_builder_images
@@ -9347,6 +9398,7 @@ main() {
     stage_android_sdk
     stage_gradle
     stage_windows_check_inputs
+    stage_windows_golden_inputs
     stage_windows_engine
     stage_flutter_pub_cache
     stage_windows_wix_nuget

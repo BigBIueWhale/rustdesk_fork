@@ -2371,8 +2371,8 @@ compiler or runtime result. **OPEN:** exact Windows crate/app compilation and
 isolated native no-insertion/partial-click behavior, numeric-code retention
 across later formatting, zero/unknown-code refusal, thread-local error identity,
 real UIPI/desktop failures and installed/resource/release acceptance.
-`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso`,
-`online/inputs/win/vs_BuildTools.exe` and `online/inputs/win/rustup-init.exe`
+`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso` and
+`online/inputs/vs-buildtools.layout.tar`
 are absent; native execution and the full verification gate were not run.
 No Linux component result is Windows acceptance.
 
@@ -12362,6 +12362,71 @@ and `cpu-features`, whose ports download their sources from GitHub. The guest ha
 provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
 cannot be built until those archives are pinned and staged.
 
+The old Windows ISO, golden image and Build Tools layout are gone. The pins of the first two are unset, so
+everything that needs them refuses. The third is now a Build Tools 17.14.47 layout made from 647 listed files that
+anyone can fetch again. `online-fetch.sh --windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+library for a type check of the Windows code on Linux. A research download outside the acquisition VM
+matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects recommended components that the
+layout omits and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program
+did not write is untested.
+
+*Origin of the Build Tools files, checked 2026-12-22.* `scripts/authenticate-windows-vs-layout.py` accepted 645 of the
+647 files and wrote `scripts/windows-vs-layout-record.tsv`. `online-fetch.sh --windows-golden-inputs` refuses a list
+that has no such record. Microsoft's roots were compared with the certificate store on a Windows ISO, not taken from
+the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
+files, and it refused each. Both ran on the host; no gate runs them, because they need the 2.3 GB layout.
+
+- 640 files have a valid signature with a time stamp by one of three Microsoft names: 316 Authenticode and 324
+  packages. Only the Universal CRT MSI of 2015 rests on a SHA-1 of the file.
+- Three SDK MSIs (Application Verifier x64 and x86, WinAppDeploy) carry a valid signature that does not fit their
+  contents. Their size and SHA-1 are in the list inside the signed `winsdksetup.exe`, as for all 256 SDK payloads.
+- Two .NET archives are unsigned. Their SHA-512 is that of 10.0.16 in .NET's release metadata, which came over TLS.
+- A package signature does not cover the package's own `[Content_Types].xml` and signature file. The tool checks
+  that the content types equal the signed ones and that the signature file holds nothing else.
+- Each file is also the product, version and architecture that its place calls for, except where the record says that
+  the file does not name it: four scripts, the runtime inside the WebView2 installer, and the architecture of 15 packages.
+
+OPEN: the catalog and the channel manifest are not proven. The catalog says which of these files setup runs and how,
+so a false one could misuse genuine files. It is also what the packages and MSIs are compared with, so a false catalog
+with older files that fit it would pass. Only the programs, the installer, .NET and, through `winsdksetup.exe`, the
+SDK are compared with versions noted in the tool. Revocation was not checked.
+
+**Windows licence — DECIDED 2026-12-22, OPEN until the owner provides it.** The Windows guest is made from one Windows
+11 Pro full retail licence, activated offline once in the golden image, and never gets a network card. No Windows
+guest is installed before. Microsoft's evaluation copy is excluded: its licence allows use only when it is activated,
+for which our guest has no network, and not "for commercial, non-profit, or revenue-generating activities". A person
+fetches the multi-edition ISO, because Microsoft's links last 24 hours, and compares its SHA-256 with the list on
+Microsoft's page before it is pinned.
+
+The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
+is implemented, and `requirements.html` §12.2 still describes libvirt.
+
+**Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks, in the Linux
+verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select.
+`scripts/README.md` lists what it cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
+`clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
+build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
+
+- `--apple-conform` is the only existing mode that this correction changes: for macOS, `scrap` now selects its Quartz
+  code instead of X11. OPEN: no run has checked it. The mode stops at the first missing Apple header, so even a
+  passing run may not have reached that code.
+- `build.rs` still compiles `macos.mm` only on a Mac.
+
+**Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB
+on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows ISO about 8 GB.
+
+- *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
+  the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space
+  check). Take it from `vm-transient-storage.py`, which alone knows where the SSD is and refuses when it is not
+  mounted. Inside a guest it stays `online/` in the repository, so `lib.sh` and the builders do not change. The
+  free-space check must then count the scratch of active runs and the 64 GiB of headroom.
+- *Data.* Keep owner, modes, times and hard links; the launchers refuse symlinks, other modes and split
+  file systems. Both disks are ext4. `inputs` and `candidates` must stay on one file system.
+- *Proof.* Compare a complete list of paths, modes, links and SHA-256 of both copies before the old one goes.
+- *Moment.* No run active or queued: hold `locks/heavy.lock` exclusively from the copy until the change has
+  landed. Afterwards an older lane finds no inputs until it merges master.
+- *Texts.* `AGENTS.md`, `.gitignore`, `scripts/README.md` and `PROMPT.md` name the old place.
+
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on
 the peer-reachable **viewer** surface retain the general native-memory-safety
@@ -12411,10 +12476,10 @@ sandbox implementation and checker-repair history remain in Git.
   `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
   had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
   tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
-  source. `--control-egress-tests` passes its 94 tests at `8aaa863b`; the other three have not run since.
-  `run-fuse-response-tests.py` has the same protobuf fault, so
-  `--fusermount-process-tests` fails after its first 18 tests; the fix is in lane native-rebuild, where all
-  43 tests pass (`f7ad0626`), and lands with it. Most of these tests can be ordinary crate
+  source. `--control-egress-tests` passed its 94 tests at `8aaa863b`. `a19162ea` then let the host
+  end a controlled tunnel, which broke the program again; it is repaired and has not run since. Neither
+  have the other three. `run-fuse-response-tests.py` had the same protobuf fault; `200a56f0` corrects it, and
+  `--fusermount-process-tests` passes its 44 tests there. Most of these tests can be ordinary crate
   tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
   `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
   test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or
@@ -12809,6 +12874,52 @@ sandbox implementation and checker-repair history remain in Git.
 - **Desktop GPU texture-upload display** — #2b-adjacent native viewer surface
   (`texture_rgba_renderer`), restored 2026-06-28 (f0b9966 revert); accepted
   alongside #2b — already-validated pixels, no parser, viewer/desktop-only.
+- **Clip ownership in viewers, Java calls and controlled input on Android (R-S11ec, R-S11ei, R-S19) — Android
+  corrected in source, desktop viewers OPEN; Rust unit tests and a Linux type-check of the JNI code pass; not
+  compiled for Android, no Kotlin compiled, no device evidence.** Findings 1, 3, 5, 7 and 12 of the Android audit of
+  2026-12-22; the audit journal has the derivation.
+  - *Whose a clip is.* A host received text that was copied before its login, such as the password that was needed for
+    another host. `src/clipboard/viewer_clip.rs` now owns the decision. A session is one connection round that is
+    logged in and whose permissions allow text; `text_clipboard_allowed`, which the desktop uses too, refuses view-only
+    mode. It gets only
+    clips copied after it opened, through the command channel of that round, and a waiting clip is dropped when the
+    round or the permission ends. A clip that was read or refused for one session is old for all. Kotlin keeps no
+    clip and reads the content only when Rust asks for it. Clips marked sensitive, and clips that a peer put on the
+    phone, are never sent unasked; "Send clipboard keystrokes" still sends any clip, because there the user names
+    the session and the moment. What the user copies while a session is open belongs to that session, also an
+    unmarked password for another host.
+  - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` makes every call into Java. It frees
+    the local references of each call and turns an exception into an error. Before, an exception ended the process or
+    made every later call on that thread fail, including the removal of a connection, which left capture running.
+    A peer's clip above 512 KiB is refused, text and HTML together as Android writes them, and the user is told, at
+    most every 30 seconds.
+  - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
+    the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
+    each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event
+    that fails is dropped inside the queue. The search through another app's accessibility nodes is bounded in
+    requests, depth and time. No Kotlin code logs typed text or node contents any more.
+  - *Residual.* The copy time decides, so the system clock matters. If the clock is set back during a session, clips
+    are refused until it has passed the login time again or the session reconnects. If the user leaves the app while
+    it connects, the login completes meanwhile and the clock is set back in just these moments, a clip copied before
+    the login can pass for a newer one. A clip that was visible when the user started the connection, or on a return
+    before the login, is recognized without the clock.
+  - *Open here.* `--android-rust-target-check` once the native libraries are rebuilt; a Kotlin compile after the
+    Flutter migration; and on an emulator or device: the clip rules across failed login, reconnect, app switch,
+    view-only mode, permission change and process restart on Android 11 to 16, and with a second screen that has its
+    own clipboard (Android 14); a refused and a failing `setPrimaryClip` followed by a removed connection with
+    capture stopped; key, wheel and touch extremes; and typing into an app with hostile nodes on Android 11 and 12.
+    There one key event can still hold the main thread, and the monitor of `InputService`, for about 12 seconds: the
+    search and the sending may each run for one second and then wait up to 5 seconds for the one request in progress
+    (`AccessibilityInteractionClient`).
+  - *Open elsewhere, found here.* (1) Only `MainActivity` creates `RdClipboardManager`, so a phone whose service
+    started at boot cannot take a peer's clip until the app was opened. (2) A controlled phone never sends its
+    clipboard: `syncClipboard(false)` has had no caller since the floating window was removed. Restore an action
+    or delete the path, with `clipboard_service.rs` and `isServiceClipboardEnabled`.
+  - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
+    every session whose permission flags allow it. That includes a session that is still connecting, because its flags
+    start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login
+    is answered. The marks that password managers set on Windows, macOS and KDE are ignored.
+
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key
   creation, requires its existing AES wrapping key, and preserves occupied or incompatible aliases.
@@ -14908,7 +15019,7 @@ sandbox implementation and checker-repair history remain in Git.
   source hashes and the final ledger count. Earlier `88fcbcef` receipts remain historical
   in Git/audit; string-mutation counts are not native acceptance.
   **OPEN:** current cold all-fourteen response/redirect coverage, the complete canonical input closure,
-  moving operator-captured rustup-init, Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
+  Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
   maintenance publication, signing/golden/operator assets, exact cold R-B2/R-B10 artifacts,
   native/device/product behavior, independent reproduction and R-V3 review remain open.
   This acquisition is not a product correction, display-delay fix, installed-service proof

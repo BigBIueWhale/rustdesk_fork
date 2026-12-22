@@ -58,9 +58,15 @@ impl PeerStream {
         Ok(())
     }
 }
+// No host ends these sessions; the real watch has its own tests in the crate.
+struct HostEnd;
+impl HostEnd {
+    async fn wait(&mut self) { std::future::pending().await }
+}
 struct Connection {
     port_forward_socket: Option<Framed<ObservedSocket, BytesCodec>>,
     stream: PeerStream,
+    host_end: HostEnd,
 }
 include!(env!("CONTROLLED_TUNNEL_SOURCE"));
 
@@ -113,7 +119,7 @@ impl Fixture {
             if viewer {
                 viewer::run(forward, stream, &cancel).await
             } else {
-                let mut connection = Connection { port_forward_socket: Some(forward), stream };
+                let mut connection = Connection { port_forward_socket: Some(forward), stream, host_end: HostEnd };
                 connection.try_port_forward_loop(&mut receiver, &cancel).await
             }
         });

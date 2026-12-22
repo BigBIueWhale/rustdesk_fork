@@ -155,6 +155,36 @@ The whole `rustdesk` library takes about 4 minutes to build. The tests run one a
 time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
 root. Tests that need more have their own modes.
 
+### Type check of the Windows code
+
+```
+bash scripts/smoke-verifier-vm-authority.sh --windows-rust-check
+```
+
+runs `cargo check` for `x86_64-pc-windows-msvc` on the library with the `flutter` feature and the generated bridge,
+on the setup program and on the privacy cover. If they pass, it also checks the tests and probes that
+`build-windows.ps1` compiles. It sees the code that these features and this target select. It uses the release profile where the Windows
+build does, and one cargo call per package, so that a missing feature shows. It needs the input that
+`online-fetch.sh --windows-check-inputs` acquires, and 13 GiB of available RAM (a 6 GiB guest). The checks may take
+25 minutes and the VM 40; these limits are estimates until a run has been measured.
+
+The run fails if a step fails, or if the compiler did not read the Windows source files that
+[run-windows-rust-check.py](./run-windows-rust-check.py) names for it. On failure it ends with one
+`WINDOWS_CHECK_ERROR` line per compiler error. On success it lists every native source that was not compiled
+(`WINDOWS_CHECK_NOT_COMPILED`) and every Rust file that was not read (`WINDOWS_CHECK_NOT_READ`). Files outside that
+list may stay unread without failing the run, and code behind an inactive `cfg` in a file that was read is not reported.
+
+It is not a Windows build. It cannot see:
+
+- C and C++ code, such as `wf_cliprdr.c`, `windows.cc` and the Flutter runner, and whether the Rust declarations
+  of their functions are right;
+- resources and manifests, the MSI, and everything in `build-windows.ps1`;
+- linking: missing symbols, import libraries, DLL imports and linker flags;
+- how the program behaves.
+
+The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
+Windows target. They are right as long as both platforms build the same port versions.
+
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
@@ -176,6 +206,24 @@ and, for the verifier launcher, an empty marker of the same name in
 2. Move the diagnostics `run.*` that the refusal names to `evidence/`, and remove the
    marker of the same name with `rmdir`. Leave the entries of an active run alone.
    If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
+
+### Interrupted downloads
+
+A download that is interrupted starts again from the beginning. What it had written stays in a private directory
+`.rustdesk-*.XXXXXXXXXX` in `online/inputs`, or in the directory of its candidate below `online/candidates`, and the next
+run of the same request removes it.
+That run refuses instead if the pins or `online-fixed-archive-output.py` have changed in the meantime, because it
+cannot judge a directory that another version left. Then remove the directory by hand, from the main checkout and
+with no run active or queued:
+
+```
+directory=online/inputs/.rustdesk-NAME.XXXXXXXXXX
+python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$PWD/$directory" \
+    --expected-identity "$(stat -c '%d:%i' "$directory")"
+```
+
+Nothing is lost but the download. A finished file leaves that directory in one step, and the next run checks
+every file that is in place against its pin.
 
 ## Inputs and run order
 
@@ -238,4 +286,7 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
+| [run-windows-rust-check.py](./run-windows-rust-check.py) | Guest side of `--windows-rust-check`: runs the cargo checks, stands in for the C compiler and lists what was not compiled. |
+| [windows-vs-layout.py](./windows-vs-layout.py), [windows-vs-layout.tsv](./windows-vs-layout.tsv) | Pinned Visual Studio Build Tools files for the golden Windows image, and the program that lists and acquires them. |
+| [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py), [test-authenticate-windows-vs-layout.py](./test-authenticate-windows-vs-layout.py), [windows-vs-layout-record.tsv](./windows-vs-layout-record.tsv) | Checks the origin and identity of each of those files, a trial with altered files, and the record of the last check. Run both by hand when the list changes; `online-fetch.sh` refuses a list without its record. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

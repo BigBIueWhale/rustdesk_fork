@@ -10545,10 +10545,10 @@ impl Connection {
                                 && sessions.iter().any(|e| e.sid == sid)
                                 && self.is_authed_remote_conn()
                             {
-                                log::warn!(
-                                    "Rejected Windows session switch request: service-owned session switching requires a receiver-authorized capability"
-                                );
-                                return true;
+                                // The service ends this process to serve the other session, and the viewer
+                                // comes back by itself. Until then, and if that is not possible, it sees
+                                // this one.
+                                crate::platform::windows::ask_for_session(sid);
                             }
                             if self.file_transfer.is_some() {
                                 if let Some((dir, show_hidden)) = self.delayed_read_dir.take() {

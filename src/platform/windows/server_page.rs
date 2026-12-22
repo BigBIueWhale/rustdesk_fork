@@ -47,6 +47,8 @@ struct Content {
     sockets: UnsafeCell<Sockets>,
     /// The last port on which somebody has proved the password, or 0 if the service knows it.
     login: AtomicU32,
+    /// The Windows session that a viewer has chosen, plus one, or 0 if the service knows it.
+    session: AtomicU32,
 }
 
 #[repr(C)]
@@ -163,6 +165,11 @@ impl ServerPage {
         u16::try_from(port).ok().filter(|port| *port != 0)
     }
 
+    /// The Windows session that a viewer has chosen since the last call.
+    pub(super) fn take_session(&self) -> Option<u32> {
+        self.content().session.swap(0, Ordering::Relaxed).checked_sub(1)
+    }
+
     /// Tells a child without the port why it has none.
     pub(super) fn tell(&self, door: &Door) {
         let state = match door.state() {
@@ -234,6 +241,13 @@ pub(crate) fn note_network_turn(serves: bool) {
 pub(crate) fn note_login(port: u16) {
     if let Some(page) = page_from_service() {
         page.login.store(port.into(), Ordering::Relaxed);
+    }
+}
+
+/// Asks the service to serve another Windows session. It ends this process for that.
+pub(crate) fn ask_for_session(session_id: u32) {
+    if let Some(page) = page_from_service() {
+        page.session.store(session_id.wrapping_add(1), Ordering::Relaxed);
     }
 }
 

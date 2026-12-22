@@ -158,7 +158,7 @@ mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
 use server_page::ServerPage;
 pub(crate) use server_page::{
-    has_other_public_ports, note_login, note_network_turn, take_public_ports,
+    ask_for_session, has_other_public_ports, note_login, note_network_turn, take_public_ports,
 };
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
@@ -2590,6 +2590,8 @@ struct WindowsServerChild {
     door: Door,
     reserved: ReservedPorts,
     tree: Option<WindowsServiceProcessTree>,
+    /// The Windows session that a viewer has chosen.
+    chosen_session: Option<DWORD>,
     restarts: Restarts,
     next_question: Instant,
     next_heartbeat: Instant,
@@ -2601,10 +2603,26 @@ impl WindowsServerChild {
             door: Door::default(),
             reserved: ReservedPorts::default(),
             tree: None,
+            chosen_session: None,
             restarts: Restarts::default(),
             next_question: Instant::now(),
             next_heartbeat: Instant::now(),
         }
+    }
+
+    /// The session to serve: the one that a viewer has chosen, for as long as it could be chosen
+    /// again, or else the one of the desktop.
+    fn wanted_session(&mut self) -> Option<DWORD> {
+        if let Some(chosen) = self.tree.as_ref().and_then(|tree| tree.page.take_session()) {
+            self.chosen_session = Some(chosen);
+        }
+        let usual = current_service_session_id();
+        self.chosen_session = self.chosen_session.filter(|chosen| {
+            usual != Some(*chosen)
+                && is_share_rdp()
+                && get_available_sessions(false).iter().any(|session| session.sid == *chosen)
+        });
+        self.chosen_session.or(usual)
     }
 
     fn session_changed(&mut self) {
@@ -3069,7 +3087,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 server.retire(retired).await;
             }
             _ = service_tick.tick() => {
-                let current_session_id = current_service_session_id();
+                let current_session_id = server.wanted_session();
                 if current_session_id != desired_session_id {
                     log::info!(
                         "Windows service target session changed from {:?} to {:?}",

@@ -17,7 +17,6 @@
 //! Whoever steals one can use up its guesses, and the viewer counts for its address then. A change of
 //! the password makes the tickets worthless, so nobody who knew the former one is ahead of others.
 
-use super::prekey_admission::source_of;
 use hbb_common::{
     config::{Config, PermanentPasswordPrsRead},
     cpace::{HandshakeError, Ticket},
@@ -136,10 +135,9 @@ impl Guesses {
 
 static GUESSES: OnceLock<Mutex<Guesses>> = OnceLock::new();
 
-/// Who a connection counts for, or how long it has to wait.
-pub fn guesser(address: IpAddr, ticket: Option<&Ticket>) -> Result<Guesser, Duration> {
+/// Who a connection from `address` counts for, or how long it has to wait.
+pub fn guesser(address: Guesser, ticket: Option<&Ticket>) -> Result<Guesser, Duration> {
     let viewer = ticket.and_then(name_in).map(Guesser::Viewer);
-    let address = Guesser::Address(source_of(address));
     let guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
     let mut shortest = LONGEST_PAUSE;
     for guesser in viewer.into_iter().chain([address]) {
@@ -362,7 +360,7 @@ mod tests {
     #[test]
     fn a_viewer_with_a_ticket_does_not_pay_for_its_neighbours() {
         set_password(3);
-        let neighbour: IpAddr = Ipv4Addr::new(198, 51, 100, 9).into();
+        let neighbour = address(0x100_0009);
         let ticket = new_ticket().unwrap();
         assert_ne!(ticket, new_ticket().unwrap());
         let viewer = guesser(neighbour, Some(&ticket)).unwrap();
@@ -382,9 +380,8 @@ mod tests {
             assert_eq!(result, Ok(Err(HandshakeError::Confirmation)));
         }
         assert!(guesser(neighbour, Some(&ticket)).is_err());
-        let elsewhere = Ipv4Addr::new(198, 51, 100, 10).into();
-        let counted = guesser(elsewhere, Some(&ticket));
-        assert_eq!(counted, Ok(Guesser::Address(elsewhere)));
+        let elsewhere = address(0x100_000a);
+        assert_eq!(guesser(elsewhere, Some(&ticket)), Ok(elsewhere));
         clear_password();
     }
 

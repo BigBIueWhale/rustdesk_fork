@@ -69,7 +69,7 @@ impl Room {
 /// Who a connection counts for. An IPv4-mapped address is its IPv4 host, and one host can use every
 /// address of its IPv6 network. Any local process may use any loopback address, so all of them are
 /// one source.
-pub(super) fn source_of(address: IpAddr) -> IpAddr {
+fn source_of(address: IpAddr) -> IpAddr {
     match address.to_canonical() {
         host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 64 << 64).into(),
@@ -333,6 +333,11 @@ impl Stranger {
             done = work => Some(done),
             _ = &mut held.notice => None,
         }
+    }
+
+    /// Who the connection counts for: its address, until `turn` knows better.
+    pub fn source(&self) -> Guesser {
+        self.source
     }
 
     /// Waits in line until the connection may be answered. Returns false if it had to give way.

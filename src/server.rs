@@ -837,7 +837,7 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let greeting = greeting.map_err(refused_handshake)?;
-        let guesser = match guesses::guesser(addr.ip(), greeting.ticket.as_ref()) {
+        let guesser = match guesses::guesser(stranger.source(), greeting.ticket.as_ref()) {
             Ok(guesser) => guesser,
             Err(pause) => return refuse_guess(&mut stream, addr, &mut stranger, pause).await,
         };

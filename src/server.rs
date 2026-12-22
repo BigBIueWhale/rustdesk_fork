@@ -66,6 +66,7 @@ pub mod display_service;
 mod frame_pacer;
 mod service;
 mod video_qos;
+mod capture_memory;
 pub mod video_service;
 pub mod incoming_recording;
 

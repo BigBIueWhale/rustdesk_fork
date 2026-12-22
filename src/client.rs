@@ -3785,6 +3785,8 @@ where
                 break;
             }
         }
+        drop(video_handler.take());
+        scrap::picture_memory::give_back_to_the_system();
         log::info!("Video decoder loop exits");
     })
 }

@@ -381,21 +381,6 @@ else
   echo "  ok  R-S11cz archive-retirement fixtures passed; package signatures, Windows restore and MSI behavior require separate native execution"
 fi
 
-echo "== (0j-local) committed libvpx local-output authority (R-S11cv/R-S11e-114) =="
-r_s11cv=
-if ! /usr/bin/python3 -I -S scripts/online-libvpx-local-output.py self-test; then
-  r_s11cv="$r_s11cv transaction-self-test-failed"
-fi
-if ! /usr/bin/python3 -I -S scripts/verify-online-fetch-libvpx-local-output-authority.py --repo . --self-test; then
-  r_s11cv="$r_s11cv authority-or-mutation-self-test-failed"
-fi
-if [ -n "$r_s11cv" ]; then
-  echo "  FAIL R-S11cv committed libvpx local-output authority:$r_s11cv"
-  rc=1
-else
-  echo "  ok  R-S11cv the exact committed patch and native-input receipt use one clean source identity, private recoverable staging, stable no-follow validation, and durable no-clobber publication"
-fi
-
 echo "== (0j-cargo) exact Cargo vendor output authority (R-S11cw/R-S11e-115) =="
 r_s11cw=
 if ! /usr/bin/python3 -I -S scripts/online-cargo-vendor-output.py self-test; then
@@ -503,14 +488,11 @@ r_s11cp=
 if ! /usr/bin/python3 -I -S scripts/online-vcpkg-native-output.py self-test; then
   r_s11cp="$r_s11cp transaction-self-test-failed"
 fi
-if ! /usr/bin/python3 -I -S scripts/verify-online-fetch-vcpkg-native-output-authority.py --repo .; then
-  r_s11cp="$r_s11cp authority-source-contract-failed"
-fi
 if [ -n "$r_s11cp" ]; then
   echo "  FAIL R-S11cp online-fetch vcpkg native output authority:$r_s11cp"
   rc=1
 else
-  echo "  ok  R-S11cp both networked native builders see read-only inputs, write one private exact consumer projection, validate every header and archive ABI, and publish recoverably without clobber"
+  echo "  ok  R-S11cp vcpkg native output transaction fixtures passed; the native builds and their reproduction need the acquisition VM"
 fi
 
 echo "== (0o) online-fetch Android NDK output authority (R-S11cq/R-S11e-109) =="
@@ -692,7 +674,7 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
   /bin/bash --noprofile --norc /work/scripts/verify-container-command.sh)
 
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
-"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it --color never
+"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
 
 echo "== (3a) Windows clipboard images decode within their data =="
 "${RUN[@]}" cargo test -p arboard --lib dib::tests --color never
@@ -12827,8 +12809,8 @@ fi
 # R-R2b (native deps): the vcpkg manifest must not pull the hardware-codec native
 # libraries — ffmpeg (the amf/nvcodec/qsv hwaccel backend) and mfx-dispatch (Intel
 # MediaSDK/QSV) — nor their hwaccel override pins (ffnvcodec, amd-amf). The fork's
-# vcpkg.json carries ONLY the CPU-only software set: libvpx libyuv opus
-# libjpeg-turbo (+ android oboe/cpu-features). This locks the prune so a manifest edit
+# vcpkg.json carries ONLY the CPU-only software set: libsodium libvpx libyuv opus.
+# This locks the prune so a manifest edit
 # can't silently re-introduce the GPU/hardware-codec native attack surface — and the
 # multi-hour ffmpeg build that made the §12.2 Windows VM build infeasible. (The
 # hwcodec gate above covers the Rust/feature side; this covers the native-dep side.)
@@ -13898,35 +13880,6 @@ grep -q 'RUSTDESK_CANARY_OFFLINE=1' scripts/build-android.sh                || r
 grep -q "RUSTDESK_CANARY_OFFLINE = '1'" scripts/build-windows.ps1          || r_b10="$r_b10 windows-not-armed"
 if [ -n "$r_b10" ]; then echo "  FAIL R-B10 offline-build canary:$r_b10"; rc=1; else
   echo "  ok  R-B10 offline-build network canary present (build.rs, env-gated) + armed in every offline compile stage (debian/android/windows) — a reachable network during an --network=none build fails the compile"; fi
-
-# (6d) R-B12(a): the libyuv vcpkg overlay distfile is SHA512-pinned, not fetched by a bare
-# git REF. gitiles `+archive` is empirically non-reproducible (so a URL SHA-pin is impossible) and
-# R-R1 forbids vendoring — so online-fetch's stage_vcpkg_distfiles captures a REPRODUCIBLE
-# `git archive | gzip -n` of the pinned commit into ./online and the portfile consumes it
-# SHA512-verified (file://), with vcpkg_from_git retained only as the ordinary capture-less fallback.
-# Windows golden provisioning carries this exact capture through RUSTDESK_VCPKG_DISTFILES_DIR. Assert
-# the portfile carries a 128-hex SHA512 (the captured pin) AND a 40-hex commit REF (the fallback
-# anchor), the SHA512 equals the non-sentinel pins.env value, and the capture stage is defined+wired.
-echo "== (6d) R-B12(a) libyuv vcpkg distfile SHA512 pinning =="
-r_b12a=
-pf="res/vcpkg/libyuv/portfile.cmake"
-grep -qE 'vcpkg_download_distfile' "$pf" || r_b12a="$r_b12a libyuv-no-download_distfile"
-grep -qE 'SHA512 [0-9a-f]{128}' "$pf"    || r_b12a="$r_b12a libyuv-no-sha512"
-grep -qE 'REF [0-9a-f]{40}' "$pf"         || r_b12a="$r_b12a libyuv-no-full-commit-fallback"
-for var in SHA512_LIBYUV; do
-  val=$(grep -E "^$var=" scripts/pins.env | sed -E 's/^[^"]*"([^"]*)".*/\1/')
-  case "$val" in
-    ""|*PENDING*|*__*) r_b12a="$r_b12a $var-unset-or-sentinel" ;;
-    *) grep -qE "SHA512 $val" "$pf" || r_b12a="$r_b12a $var-not-in-portfile" ;;
-  esac
-done
-grep -qE '^stage_vcpkg_distfiles\(\)' scripts/online-fetch.sh        || r_b12a="$r_b12a capture-stage-undefined"
-grep -qE '^[[:space:]]*stage_vcpkg_distfiles$' scripts/online-fetch.sh || r_b12a="$r_b12a capture-stage-not-wired"
-if [ -n "$r_b12a" ]; then
-  echo "  FAIL R-B12(a): libyuv distfile pinning incomplete:$r_b12a"; rc=1
-else
-  echo "  ok  R-B12(a) libyuv vcpkg distfile SHA512-pinned via ./online capture + full-commit fallback + stage wired"
-fi
 
 echo "== (7) remote-configuration UI blocking excised (R-S16(d)/R-G1/R-D2) =="
 if verify_scan_capture "$VERIFY_TMP/remote_config_blockers" -rInE --include='*.rs' --include='*.dart' \

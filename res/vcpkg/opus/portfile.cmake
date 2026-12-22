@@ -1,9 +1,20 @@
-vcpkg_from_github(
-    OUT_SOURCE_PATH SOURCE_PATH
-    REPO xiph/opus
-    REF "v${VERSION}"
+vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
+
+if("$ENV{RUSTDESK_VCPKG_DISTFILES_DIR}" STREQUAL "")
+    message(FATAL_ERROR "RUSTDESK_VCPKG_DISTFILES_DIR is required: it holds the pinned source archive")
+endif()
+file(TO_CMAKE_PATH "$ENV{RUSTDESK_VCPKG_DISTFILES_DIR}" DISTFILES_DIR)
+if(CMAKE_HOST_WIN32)
+    set(DISTFILES_DIR "/${DISTFILES_DIR}")
+endif()
+
+vcpkg_download_distfile(ARCHIVE
+    URLS "file://${DISTFILES_DIR}/opus-v${VERSION}.tar.gz"
+    FILENAME "opus-v${VERSION}.tar.gz"
     SHA512 4ffefd9c035671024f9720c5129bfe395dea04f0d6b730041c2804e89b1db6e4d19633ad1ae58855afc355034233537361e707f26dc53adac916554830038fab
-    HEAD_REF main
+)
+vcpkg_extract_source_archive(SOURCE_PATH
+    ARCHIVE "${ARCHIVE}"
     PATCHES fix-pkgconfig-version.patch
 )
 

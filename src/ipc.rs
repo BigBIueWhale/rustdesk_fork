@@ -157,6 +157,8 @@ type ServiceIpcRequesterAuthorization = ipc_auth::ServiceScopedIpcAuthorization;
 type ServiceIpcRequesterAuthorization = ();
 #[cfg(target_os = "linux")]
 use ipc_fs::{prepare_ipc_listener_bind, probe_existing_listener};
+#[cfg(target_os = "linux")]
+pub(crate) use ipc_fs::let_user_connect_to_service;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ipc_fs::ensure_secure_ipc_parent_dir;
 #[cfg(target_os = "macos")]
@@ -164,7 +166,11 @@ use ipc_fs::{
     check_existing_listener, scrub_secure_ipc_parent_dir,
     should_scrub_parent_entries_after_listener_check,
 };
-use parity_tokio_ipc::{Connection as Conn, ConnectionClient as ConnClient};
+use parity_tokio_ipc::ConnectionClient as ConnClient;
+#[cfg(not(target_os = "linux"))]
+use parity_tokio_ipc::Connection as Conn;
+#[cfg(target_os = "linux")]
+use tokio::net::UnixStream as Conn;
 #[cfg(not(windows))]
 use parity_tokio_ipc::{Endpoint, Incoming, SecurityAttributes};
 use serde_derive::{Deserialize, Serialize};
@@ -2945,8 +2951,14 @@ async fn run_desktop_ipc(
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::main(flavor = "current_thread")]
-pub(crate) async fn start_linux_service_ipc_with_readiness(
+pub(crate) fn start_linux_service_ipc_with_readiness(
+    startup: std::sync::mpsc::SyncSender<Result<(), String>>,
+) -> ResultType<()> {
+    crate::platform::linux::block_on_without_waits(serve_linux_service_ipc(startup))?
+}
+
+#[cfg(target_os = "linux")]
+async fn serve_linux_service_ipc(
     startup: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) -> ResultType<()> {
     let listeners = match prepare_service_ipc(crate::POSTFIX_SERVICE).await {
@@ -3337,20 +3349,24 @@ async fn check_linux_service_peer<S: Send + 'static, T: Send + 'static>(
         + Send
         + 'static,
 ) -> Option<(S, T)> {
-    let checked = tokio::task::spawn_blocking(move || -> ResultType<(S, T)> {
+    let checked = tokio::task::spawn_blocking(move || {
         let shutdown = crate::server::shutdown_token();
         let cancelled = || shutdown.is_cancelled();
         let mut lookup =
             hbb_common::platform::linux::LoginctlLookup::new(deadline, &cancelled);
-        lookup.check_pending()?;
-        let peer = check(&stream, &mut lookup)?;
-        lookup.check_pending()?;
-        Ok((stream, peer))
+        let peer = (|| -> ResultType<T> {
+            lookup.check_pending()?;
+            let peer = check(&stream, &mut lookup)?;
+            lookup.check_pending()?;
+            Ok(peer)
+        })();
+        // It is closed on the other thread, which nobody can let wait.
+        (stream, peer)
     })
     .await;
     match checked {
-        Ok(Ok(checked)) => Some(checked),
-        Ok(Err(err)) => {
+        Ok((stream, Ok(peer))) => Some((stream, peer)),
+        Ok((_stream, Err(err))) => {
             log::warn!("Rejected Linux service IPC peer: {err}");
             None
         }
@@ -4496,7 +4512,9 @@ async fn handle_windows_service_control_transaction(
 pub struct IpcListener {
     #[cfg(windows)]
     incoming: crate::platform::windows::WindowsIpcListener,
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    incoming: tokio::net::UnixListener,
+    #[cfg(not(any(windows, target_os = "linux")))]
     incoming: Incoming,
     retry_after: Option<tokio::time::Instant>,
 }
@@ -4508,7 +4526,9 @@ impl IpcListener {
         }
         #[cfg(windows)]
         let result = Some(self.incoming.next().await);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        let result = Some(self.incoming.accept().await.map(|(stream, _)| stream));
+        #[cfg(not(any(windows, target_os = "linux")))]
         let result = self.incoming.next().await;
         // Preserve the deadline across select cancellation. Persistent accept
         // errors must not spin, and another listener must remain independently ready.
@@ -4569,18 +4589,24 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
         scrub_secure_ipc_parent_dir(&path, postfix)?;
     }
     #[cfg(target_os = "linux")]
-    let mut endpoint = Endpoint::new(bind.path().to_owned());
+    let bound = tokio::net::UnixListener::bind(bind.path());
     #[cfg(not(target_os = "linux"))]
-    let mut endpoint = Endpoint::new(path.clone());
-    let attr = SecurityAttributes::allow_everyone_create().map_err(|err| {
-        log::error!("Failed to set ipc{} security: {}", postfix, err);
-        hbb_common::anyhow::Error::from(err)
-    })?;
-    endpoint.set_security_attributes(attr);
-    match endpoint.incoming() {
+    let bound = {
+        let mut endpoint = Endpoint::new(path.clone());
+        let attr = SecurityAttributes::allow_everyone_create().map_err(|err| {
+            log::error!("Failed to set ipc{} security: {}", postfix, err);
+            hbb_common::anyhow::Error::from(err)
+        })?;
+        endpoint.set_security_attributes(attr);
+        endpoint.incoming()
+    };
+    match bound {
         Ok(incoming) => {
             #[cfg(target_os = "linux")]
-            bind.finish()?;
+            {
+                crate::platform::linux::refuse_descriptors(std::os::fd::AsFd::as_fd(&incoming));
+                bind.finish()?;
+            }
             #[cfg(target_os = "macos")]
             {
                 // Some IPC sockets are intentionally world-connectable
@@ -10142,6 +10168,9 @@ mod test {
         let original = std::fs::read(&file).unwrap();
         let parent = file.parent().unwrap();
         let socket_path = root.join("request.sock").to_str().unwrap().to_owned();
+        #[cfg(target_os = "linux")]
+        let mut incoming = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        #[cfg(not(target_os = "linux"))]
         let mut incoming = Endpoint::new(socket_path.clone()).incoming().unwrap();
 
         fn frame(payload: Vec<u8>) -> Bytes {
@@ -10153,15 +10182,19 @@ mod test {
         }
 
         async fn transact(
-            incoming: &mut Incoming,
+            #[cfg(target_os = "linux")] incoming: &mut tokio::net::UnixListener,
+            #[cfg(not(target_os = "linux"))] incoming: &mut Incoming,
             socket_path: &str,
             frame: Bytes,
         ) -> Option<MainIpcResponse> {
             use hbb_common::tokio::io::AsyncWriteExt;
             timeout(5_000, async {
-                let (accepted, client) = tokio::join!(
-                    incoming.next(), Endpoint::connect(socket_path.to_owned()),
-                );
+                #[cfg(target_os = "linux")]
+                let accept = async { Some(incoming.accept().await.map(|(stream, _)| stream)) };
+                #[cfg(not(target_os = "linux"))]
+                let accept = incoming.next();
+                let (accepted, client) =
+                    tokio::join!(accept, Endpoint::connect(socket_path.to_owned()));
                 let stream = Connection::new_main(accepted.unwrap().unwrap());
                 assert_eq!(stream.peer_uid(), Some(unsafe { libc::geteuid() }));
                 let permit = try_acquire_main_ipc_transaction_slot(&stream).unwrap();

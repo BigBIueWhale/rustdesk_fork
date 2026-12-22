@@ -94,6 +94,7 @@ static SERVICE_CHILD_EXECUTABLE_IDENTITY: OnceLock<std::sync::RwLock<Option<(u64
     OnceLock::new();
 
 // Terminal type constants
+const DEFAULT_SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const TERM_XTERM_256COLOR: &str = "xterm-256color";
 const TERM_XTERM: &str = "xterm";
 const SERVICE_XTERM_256COLOR_PATHS: [&str; 6] = [
@@ -1791,18 +1792,20 @@ fn configure_service_child_pre_exec(
             if let Some(bootstrap_fd) = bootstrap_fd {
                 clear_descriptor_close_on_exec(bootstrap_fd)?;
             }
-            syscall_succeeded(hbb_common::libc::syscall(
-                hbb_common::libc::SYS_prctl,
-                hbb_common::libc::PR_SET_NO_NEW_PRIVS,
-                1,
-                0,
-                0,
-                0,
-            ))?;
+            // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
+            // children of this process, and it would break `sudo` and `fusermount3` for good.
             arm_linux_child_parent_death(expected_parent)
         });
     }
     Ok(())
+}
+
+/// What the owner's terminal and the connection window need from the system: where programs are,
+/// and the language. The init system gives both to this root service; nothing else is passed on.
+fn is_system_environment(key: &OsStr) -> bool {
+    key.to_str().map_or(false, |key| {
+        key == "PATH" || key == "LANG" || key == "LANGUAGE" || key.starts_with("LC_")
+    })
 }
 
 fn insert_nonempty_env(command: &mut Command, key: &str, value: &str) {
@@ -1955,7 +1958,11 @@ fn try_start_server_(desktop: &Desktop, runtime: &ServiceRuntime) -> ResultType<
         .arg(crate::common::SERVICE_OWNED_SERVER_ARG)
         .current_dir("/")
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", DEFAULT_SYSTEM_PATH)
+        .envs(
+            std::env::vars_os()
+                .filter(|(key, value)| is_system_environment(key) && !value.is_empty()),
+        )
         .env(
             crate::common::SERVICE_OWNED_SERVER_LAUNCH_PARENT_ENV,
             parent_pid.to_string(),

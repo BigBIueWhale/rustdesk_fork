@@ -5848,6 +5848,21 @@ counts, per-run hashes, and superseded designs remain in Git history beginning w
 R-S11i, R-S16, R-S19, and Appendix C #25-#29 of `requirements.html`. The index below is retained for
 requirement and verifier traceability; it does not upgrade source evidence into native behavior.
 
+### Linux: the service neither limits nor locks out its owner (R-D3a, R-S11a); installed test OPEN
+
+- The server child sets no `no_new_privs`, and the unit has no capability, system-call, address-family, task or
+  memory limit and no mount namespace. Before, `sudo` failed in the terminal and pasted files never reached the
+  desktop. `PATH` and the language of the system reach the child.
+- A login no longer asks the root service for the recording setting. A child that cannot learn it at its start works
+  without recording and keeps asking. A saved change that does not reach the child is reported as uncertain; the
+  child then learns it at the next status query or at its next start.
+- The three sockets of the service refuse other accounts by the kernel's peer UID before a place is taken, and
+  clients wait while the queue is full. Before, any local account could stop logins and the start of the child.
+- Open: `--linux-service-owner-access-tests` on an installed service (logins under a flood by another account, `sudo`,
+  a mount that the desktop sees); a real paste into a desktop; the package does not ask for `fuse3`, without which
+  files cannot be pasted; a program that runs as the desktop's own account can still occupy the places of the
+  settings sockets, which no longer affects a login.
+
 ### Credential action authority — R-S11ia through R-S11io
 
 **Source implemented; complete installed/native acceptance remains OPEN for all fifteen actions.**
@@ -12901,7 +12916,7 @@ sandbox implementation and checker-repair history remain in Git.
     authority. The historical numeric-PID fallback is deleted.
   - Launch derives the principal from the selected numeric UID, opens the exact executable before
     a non-root credential transition, clears ambient environment and descriptors, supplies only
-    the passwd-derived principal plus selected-desktop state, sets no-new-privileges, binds parent
+    the passwd-derived principal, selected-desktop state, `PATH` and the language, binds parent
     death across exec, and publishes the record before the child is resumed.
   - The package's systemd, SysV, OpenRC, runit, and manual integrations all start the same
     foreground `/usr/bin/rustdesk --service` supervisor. Manager containment is additional;

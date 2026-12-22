@@ -746,7 +746,7 @@ def verify_raw_endpoint_separation(rust: Mapping[str, RustSource]) -> None:
                 (("bail", "!", "(", '"the service credential endpoint requires the raw transport"', ")"), "credential raw-only rejection"),
             )
         )[-1]
-        endpoint_positions = function.positions(("Endpoint", "::", "connect")) + function.positions(
+        endpoint_positions = function.positions(("connect_unix_endpoint", "(")) + function.positions(
             ("connect_windows_named_pipe",)
         )
         if endpoint_positions and reject >= min(endpoint_positions):
@@ -756,7 +756,7 @@ def verify_raw_endpoint_separation(rust: Mapping[str, RustSource]) -> None:
     connect_raw.require_order(
         (
             (("Config", "::", "ipc_path", "(", "postfix", ")"), "ordinary caller-owned raw endpoint path"),
-            (("timeout", "(", "password", "::", "remaining_millis", "(", "deadline", ")", "?", ",", "Endpoint", "::", "connect"), "raw bounded connect"),
+            (("timeout", "(", "password", "::", "remaining_millis", "(", "deadline", ")", "?", ",", "connect_unix_endpoint", "("), "raw bounded connect"),
             (("match", "postfix", "{"), "finite endpoint dispatch"),
             (("USER_PASSWORD_IPC_POSTFIX", "=>"), "user endpoint proof"),
             (("geteuid", "(", ")"), "user-owned caller UID"),
@@ -2342,7 +2342,6 @@ def verify_linux_credential_replica_bootstrap(rust: Mapping[str, RustSource]) ->
             (("SYS_setresuid",), "final active-user UID transition"),
             (("clear_descriptor_close_on_exec", "(", "executable_fd", ")"), "exact executable descriptor inheritance"),
             (("clear_descriptor_close_on_exec", "(", "bootstrap_fd", ")"), "bootstrap descriptor inheritance"),
-            (("PR_SET_NO_NEW_PRIVS",), "no-new-privileges inheritance"),
             (("arm_linux_child_parent_death", "(", "expected_parent", ")"), "parent-death binding"),
         )
     )

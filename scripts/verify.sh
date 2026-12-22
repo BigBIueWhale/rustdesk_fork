@@ -2665,7 +2665,7 @@ need(
         "!crate::common::is_service_owned_server_process()",
         "Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX)",
         "password::remaining_millis(deadline)?",
-        "Endpoint::connect(path)",
+        "connect_unix_endpoint(&path)",
         "let parent = authenticate_linux_service_owned_password_parent(",
         "&stream",
         "password::SERVICE_CREDENTIAL_IPC_POSTFIX",
@@ -4001,8 +4001,6 @@ grep -Fq 'suid_dumpable.trim() != "0"' src/platform/linux.rs ||
 if grep -Eq 'SYS_ptrace|PTRACE_TRACEME' src/platform/linux.rs; then
   r_s11b2="$r_s11b2 linux-service-ptrace-boundary-retained"
 fi
-grep -Fq 'SystemCallFilter=@system-service mount umount umount2 pidfd_open pidfd_send_signal renameat2' res/rustdesk.service ||
-  r_s11b2="$r_s11b2 linux-service-bootstrap-filter-drift"
 grep -q 'SERVICE_OWNED_SERVER_ARG' src/common.rs || r_s11b2="$r_s11b2 service-owned-role-marker-missing"
 grep -q -- '<string>--service-owned-server</string>' src/platform/privileges_scripts/agent.plist || r_s11b2="$r_s11b2 macos-service-owned-role-marker-missing"
 if grep -Eq 'BeginUserOwnedPermanentPassword|BeginServiceOwnedUnattendedPasswordChange|RequestServiceOwnedUnattendedPasswordChange|RequestMacosServiceOwnedUnattendedPasswordChange|ServiceOwnedUnattendedPasswordChangeResult' src/ipc.rs src/platform/windows.rs; then
@@ -4425,7 +4423,7 @@ if [ -n "$r_s11e25" ]; then echo "  FAIL R-S11e-25 Linux service-owned config-ro
 
 # (3b-iii-d5) R-S11l/R-S11fq/R-S11e-26/R-S11e-204: the root service child uses
 # the selected desktop snapshot as its session endpoint authority. Ambient supervisor
-# variables never re-enter the child after env_clear, and TERM is a service-owned
+# variables other than PATH and the locale never re-enter the child, and TERM is a service-owned
 # closed choice rather than active-user process state or an environment-selected parser.
 echo "== (3b-iii-d5) Linux service-child environment and terminal authority (R-S11l/R-S11fq/R-S11e-26/R-S11e-204) =="
 "${RUN[@]}" cargo test --offline --locked --lib --features linux-pkg-config r_s11e204_ --color never
@@ -5351,17 +5349,14 @@ done
 for binding in \
   'hbb_common::libc::SYS_setgroups' \
   'hbb_common::libc::SYS_setresgid' \
-  'hbb_common::libc::SYS_setresuid' \
-  'hbb_common::libc::PR_SET_NO_NEW_PRIVS'; do
+  'hbb_common::libc::SYS_setresuid'; do
   grep -qF "$binding" <<<"$linux_child_pre_exec" || r_s11e48="$r_s11e48 active-user-credential-drop-binding-missing"
 done
 setgroups_line=$(grep -nF 'hbb_common::libc::SYS_setgroups' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
 setresgid_line=$(grep -nF 'hbb_common::libc::SYS_setresgid' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
 setresuid_line=$(grep -nF 'hbb_common::libc::SYS_setresuid' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
-no_new_privs_line=$(grep -nF 'hbb_common::libc::PR_SET_NO_NEW_PRIVS' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
-if [ -z "$setgroups_line" ] || [ -z "$setresgid_line" ] || [ -z "$setresuid_line" ] || [ -z "$no_new_privs_line" ] \
-  || [ "$setgroups_line" -ge "$setresgid_line" ] || [ "$setresgid_line" -ge "$setresuid_line" ] \
-  || [ "$setresuid_line" -ge "$no_new_privs_line" ]; then
+if [ -z "$setgroups_line" ] || [ -z "$setresgid_line" ] || [ -z "$setresuid_line" ] \
+  || [ "$setgroups_line" -ge "$setresgid_line" ] || [ "$setresgid_line" -ge "$setresuid_line" ]; then
   r_s11e48="$r_s11e48 active-user-credential-drop-order-invalid"
 fi
 if [ -n "$r_s11e48" ]; then echo "  FAIL R-S11e-48 Linux numeric selected-session service-child authority:$r_s11e48"; rc=1; else
@@ -7752,15 +7747,13 @@ echo "$service_child_pre_exec_block" | grep -qF 'SYS_setresgid' || r_s11c27a="$r
 echo "$service_child_pre_exec_block" | grep -qF 'SYS_setresuid' || r_s11c27a="$r_s11c27a uid-drop-not-native"
 echo "$service_child_pre_exec_block" | grep -qF 'clear_descriptor_close_on_exec(executable_fd)' || r_s11c27a="$r_s11c27a forked-child-executable-descriptor-not-enabled"
 echo "$service_child_pre_exec_block" | grep -qF 'clear_descriptor_close_on_exec(bootstrap_fd)' || r_s11c27a="$r_s11c27a forked-child-bootstrap-descriptor-not-enabled"
-echo "$service_child_pre_exec_block" | grep -qF 'PR_SET_NO_NEW_PRIVS' || r_s11c27a="$r_s11c27a exec-privilege-regain-not-blocked"
 echo "$service_child_pre_exec_block" | grep -qF 'arm_linux_child_parent_death(expected_parent)' || r_s11c27a="$r_s11c27a pre-exec-parent-death-binding-missing"
 if ! echo "$service_child_pre_exec_block" | awk '
   /SYS_setgroups/ { groups = NR }
   /SYS_setresgid/ { gid = NR }
   /SYS_setresuid/ { uid = NR }
-  /PR_SET_NO_NEW_PRIVS/ { no_new_privs = NR }
   /arm_linux_child_parent_death\(expected_parent\)/ { death = NR }
-  END { exit !(groups && groups < gid && gid < uid && uid < no_new_privs && no_new_privs < death) }
+  END { exit !(groups && groups < gid && gid < uid && uid < death) }
 '; then
   r_s11c27a="$r_s11c27a credential-drop-or-parent-binding-order-regressed"
 fi
@@ -7843,7 +7836,6 @@ grep -qF 'Linux service lifecycle authority failed closed' src/core_main.rs || r
 grep -qE '^RuntimeDirectory=rustdesk$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-directory-missing"
 grep -qE '^RuntimeDirectoryMode=0700$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-mode-missing"
 grep -qE '^RuntimeDirectoryPreserve=yes$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lease-and-record-preservation-missing"
-grep -qE '^SystemCallFilter=.*pidfd_open.*pidfd_send_signal.*renameat2' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lifecycle-syscalls-not-allowed"
 if [ -n "$r_s11c27b" ]; then echo "  FAIL R-S11c-27b Linux durable service-child crash recovery:$r_s11c27b"; rc=1; else
   echo "  ok  R-S11c-27b root-only atomic records + singleton lease + pidfd-bound signaling + fail-closed pidfd-unavailable recovery"; fi
 
@@ -7978,10 +7970,6 @@ grep -qF 'set(parsed_environment) != set(expected_environment) | {b"TERM"}' scri
 grep -qF 'non-root service child leaked its executable descriptor' scripts/smoke-service-lifecycle.sh || r_s11c27h="$r_s11c27h executable-descriptor-leak-not-rejected"
 grep -qF 'setpriv --reuid="$expected_uid" --regid="$expected_gid" --groups="$expected_groups"' scripts/smoke-service-lifecycle.sh || r_s11c27h="$r_s11c27h typed-ipc-not-probed-as-active-user"
 grep -qF 'SERVICE_LIFECYCLE_PRIVILEGE_DROP=pass uid=4001' scripts/smoke-service-lifecycle.sh || r_s11c27h="$r_s11c27h runtime-result-marker-missing"
-grep -qF 'CAP_SYS_PTRACE is intentionally retained' res/rustdesk.service || r_s11c27h="$r_s11c27h installed-procfs-authority-undocumented"
-if grep '^CapabilityBoundingSet=' res/rustdesk.service | grep -qF 'CAP_SYS_PTRACE'; then
-  r_s11c27h="$r_s11c27h installed-procfs-authority-removed"
-fi
 if [ -n "$r_s11c27h" ]; then echo "  FAIL R-S11c-27h Linux non-root service child:$r_s11c27h"; rc=1; else
   echo "  ok  R-S11c-27h supplementary active-seat descriptor-exec, identity and capability source and fixture conformance; native VM acceptance remains OPEN"; fi
 
@@ -11700,8 +11688,7 @@ fi
 # present — the pre-key slot table (PREKEY_HANDSHAKE_SLOTS, claimed in the accept loop before the
 # task is spawned, direct_service/prekey_admission.rs) and the rate-limited AGGREGATED security log
 # (note_security_event), so an unauthenticated flood is shed before it can exhaust the host
-# WITHOUT the shed itself becoming a log-amplification DoS (R-T0 rule 1). The systemd cgroup caps
-# (res/rustdesk.service MemoryMax/TasksMax) bound the blast radius to the service, never the host.
+# WITHOUT the shed itself becoming a log-amplification DoS (R-T0 rule 1).
 r_t1_missing=
 grep -q 'static PREKEY_HANDSHAKE_SLOTS' src/direct_service/prekey_admission.rs || r_t1_missing="$r_t1_missing prekey_admission.rs:slot-table"
 grep -q 'fn note_security_event' src/server.rs                  || r_t1_missing="$r_t1_missing server.rs:agg-log"
@@ -11724,31 +11711,16 @@ fi
 # directions and a router-stalled send drops the permit fail-closed. Covers both roles (the responder
 # and initiator drivers share send_cpace), per the user's "both sides on a malicious router" model.
 grep -qE 'timeout\(HANDSHAKE_STEP_TIMEOUT_MS,[[:space:]]*stream\.send' libs/hbb_common/src/cpace.rs || r_t1_missing="$r_t1_missing cpace.rs:send_cpace-not-deadline-bounded"
-# R-T1(a): the memory ceilings MUST be host-RELATIVE percentages, NEVER an absolute byte count — an
-# absolute `4G` is a no-op on a 2 GiB box (the spec names this exact regression). Anchored `^…=NN%$`
-# fails on MemoryMax=4G / =2147483648 / =infinity; presence-only greps did not. TasksMax is a count.
-grep -qE '^MemoryMax=[0-9]+%$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:MemoryMax-not-percent"
-grep -qE '^MemoryHigh=[0-9]+%$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:MemoryHigh-not-percent"
-grep -qE '^TasksMax=[0-9]+$'    res/rustdesk.service            || r_t1_missing="$r_t1_missing service:TasksMax"
-# The fd bound + the auto-restart the R-T1 comment claims but did not check (gap-analysis-3). LimitNOFILE
-# is SECURITY-relevant: upstream's 100000 only serves an fd-exhaustion attacker; the fork pins the bounded
-# 8192 (single-user headroom). Restart=on-failure keeps the headless box up after a crash; RestartSec the delay.
-grep -qE '^LimitNOFILE=8192$'   res/rustdesk.service            || r_t1_missing="$r_t1_missing service:LimitNOFILE(bounded-8192-not-100000)"
+# Restart=on-failure keeps the headless box up after a crash; RestartSec the delay.
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
-# R-T1(a) self-enforced in the BINARY (launcher-independent — the new MUST; the unit ceilings above are
-# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup, so the §20
-# fd bound holds under supervisord / a bare container too, not only the cgroup.
+# R-T1(a) self-enforced in the BINARY: the --server self-applies RLIMIT_NOFILE at startup, so the §20
+# fd bound holds under every launcher.
 # These structural checks supplement the real kernel resource-limit cohort.
 grep -qF 'fn enforce_fd_ceiling() -> io::Result<libc::rlimit>' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:fallible-rlimit"
 grep -qF 'getrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-query"
 grep -qF 'setrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-apply"
 grep -qF 'match resource_limits::enforce_fd_ceiling()' src/direct_service.rs || r_t1_missing="$r_t1_missing self:rlimit-checked-at-entry"
-# R-D3a: the unit MUST NOT actively set NoNewPrivileges — it would break the owner's sudo in the
-# pinned-ON full-access terminal (R-F1) and the --service sudo -u drop. The launcher provides the
-# privilege sandbox WITHOUT this owner-breaking knob; the binary never self-applies one. (A comment
-# documenting the omission is fine — only an active `^NoNewPrivileges=` directive is the regression.)
-grep -qE '^NoNewPrivileges=' res/rustdesk.service && r_t1_missing="$r_t1_missing service:NoNewPrivileges-set(breaks-owner-sudo)"
 if [ -n "$r_t1_missing" ]; then
   echo "  FAIL R-T1: connection-flood bound / flood-safe observability absent:$r_t1_missing"; rc=1
 else
@@ -11873,30 +11845,12 @@ if [ -n "$r_sv10" ]; then
 else
   echo "  ok  R-SV10 LocalConfig funnel clean (enable-check-update excised; pre-elevate-service windows-gated)"
 fi
-# R-D3a (§17): the root service unit carries the launcher sandbox. The explicit
-# mount/umount allowance preserves authenticated owner terminal semantics; Linux
-# file clipboard uses fixed-helper fd passing and does not justify direct mount(2).
-r_d3a_missing=
-grep -qE '^CapabilityBoundingSet='      res/rustdesk.service || r_d3a_missing="$r_d3a_missing CapabilityBoundingSet"
-grep -qE '^RestrictAddressFamilies=AF_UNIX AF_INET$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing RestrictAddressFamilies-v4only"
-grep -qE '^SystemCallFilter=@system-service mount umount umount2 pidfd_open pidfd_send_signal renameat2$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing SystemCallFilter-owner-terminal-mounts-and-service-recovery-bootstrap"
-grep -qE '^SystemCallFilter=~@reboot @swap$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing SystemCallFilter-subtraction"
-grep -qF 'authenticated owner'\''s root terminal' res/rustdesk.service || r_d3a_missing="$r_d3a_missing unit-terminal-syscall-comment"
-grep -qF 'Linux file clipboard uses fixed-path fusermount fd passing' res/rustdesk.service || r_d3a_missing="$r_d3a_missing unit-fixed-fuse-helper-comment"
-grep -RInE 'legacy FUSE mount (path|calls|syscalls)' res/rustdesk.service scripts/verify.sh >"$VERIFY_TMP/rd_verify_r_d3a_fuse_legacy" &&
-  r_d3a_missing="$r_d3a_missing stale-legacy-fuse-mount-wording"
-grep -qE '^SystemCallErrorNumber=' res/rustdesk.service && r_d3a_missing="$r_d3a_missing SystemCallErrorNumber-fallback"
-grep -qE '^SystemCallFilter=.*@mount' res/rustdesk.service && r_d3a_missing="$r_d3a_missing broad-mount-group"
-grep -qE '^SystemCallFilter=.*\b(chroot|pivot_root|open_tree|move_mount|fsconfig|fsopen|fsmount|fspick|mount_setattr)\b' res/rustdesk.service && r_d3a_missing="$r_d3a_missing broad-mount-syscall"
-grep -qE '^ProtectKernelModules=yes$'       res/rustdesk.service || r_d3a_missing="$r_d3a_missing ProtectKernelModules"
-grep -qE '^ProtectKernelTunables=yes$'      res/rustdesk.service || r_d3a_missing="$r_d3a_missing ProtectKernelTunables"
-grep -qE '^RestrictRealtime=yes$'           res/rustdesk.service || r_d3a_missing="$r_d3a_missing RestrictRealtime"
-grep -qE '^LockPersonality=yes$'            res/rustdesk.service || r_d3a_missing="$r_d3a_missing LockPersonality"
-grep -qE '^SystemCallArchitectures=native$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing SystemCallArchitectures-native"
-if [ -n "$r_d3a_missing" ]; then
-  echo "  FAIL R-D3a: systemd sandbox incomplete:$r_d3a_missing"; rc=1
+# R-D3a: the owner's terminal and file clipboard are children of the service and inherit every
+# limit of the unit, and a mount namespace hides pasted files from the desktop.
+if grep -nE '^(NoNewPrivileges|CapabilityBoundingSet|AmbientCapabilities|SecureBits|SystemCall[A-Za-z]*|Restrict[A-Za-z]*|Protect[A-Za-z]*|Private[A-Za-z]*|ReadOnlyPaths|ReadWritePaths|InaccessiblePaths|TemporaryFileSystem|Bind[A-Za-z]*Paths|MountFlags|LockPersonality|MemoryDenyWriteExecute|DynamicUser|TasksMax|MemoryHigh|MemoryMax|LimitNPROC|LimitAS)=' res/rustdesk.service; then
+  echo "  FAIL R-D3a: the service unit limits the owner's terminal or file clipboard"; rc=1
 else
-  echo "  ok  R-D3a systemd sandbox keeps owner-terminal mount semantics; clipboard FUSE uses fixed-helper fd passing"
+  echo "  ok  R-D3a the service unit does not limit the owner's terminal and file clipboard"
 fi
 # R-T9 (§20): graceful shutdown on SIGTERM/SIGINT. A process-wide CancellationToken (server.rs) is
 # cancelled by the retained signal/listener lifecycle owner (direct_service.rs); the accept loop

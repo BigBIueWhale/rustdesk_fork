@@ -338,9 +338,13 @@ def main():
         if kind == "bridge" or not made.exists() or made.read_text() != digest.hexdigest():
             run(BRIDGE)
             made.write_text(digest.hexdigest())
+    failed = []
     for name in checks:
         print(f"fast: check {name}", flush=True)
-        run(CHECKS[name])
+        if sandbox(setup, mounts, "cd /source; " + CHECKS[name], show=show):
+            failed.append(name)
+    if failed:
+        sys.exit(f"fast: failed: {', '.join(failed)}")
     if kind == "flutter":
         run(PROJECT + 'flutter test --no-pub "$@"', *rest)
     if testing:

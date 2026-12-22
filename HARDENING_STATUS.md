@@ -357,9 +357,11 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
-  A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one until a
-  real one is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
-  list of system calls, and only while their session is on display. (used with GNOME 48 on Debian 13 in a virtual machine)
+  A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
+  viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
+  list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
+  GNOME 48 on Debian 13 in a virtual machine)
+- The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
 
@@ -367,11 +369,15 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
-  (`libs/scrap/src/common/wayland/gpu.rs`). That has only been compiled. If it fails, the viewer and the log say which card, driver and
-  format it was.
+  (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
+  the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
   through the clipboard, GNOME 46 and 50, KDE.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
+  minute after the viewer has left.
+- At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
+  has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
   as it runs, that process cannot start again. (read in the code, not tried)

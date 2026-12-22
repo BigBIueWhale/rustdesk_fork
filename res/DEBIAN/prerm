@@ -50,9 +50,7 @@ case "$1" in
                 esac
             done
         fi
-        if [ -d /run/systemd/system ]; then
-            deb-systemd-helper disable "$unit" >/dev/null
-        fi
+        # The service stays enabled for the case that the package comes back. A complete removal (postrm) ends that.
         ;;
 esac
 

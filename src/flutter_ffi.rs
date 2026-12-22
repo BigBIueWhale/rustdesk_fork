@@ -2445,7 +2445,7 @@ pub fn main_get_common(key: String) -> String {
         // atomic over the main "" IPC channel; a dead/wedged service (no IPC) honestly reads as
         // NOT bound, so the desktop status reflects a wedge instead of the old green lie.
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        return crate::ipc::get_direct_listener_bound().to_string();
+        return crate::ipc::get_direct_listener_state().to_owned();
         #[cfg(any(target_os = "android", target_os = "ios"))]
         return false.to_string();
     } else if key == "direct-listener-state" {

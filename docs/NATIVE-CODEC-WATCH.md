@@ -53,6 +53,7 @@ A hostile computer chooses what the decoder reads. The patches on 1.17.0:
 | `0008-vp9-encoder-reused-partition-mv` | upstream `61cd1343` | The encoder could read outside of a table at the speed that we use. |
 | `0009-decoder-pixel-limit` | ours | More than 41,943,040 pixels in a frame are refused before memory is taken. 7680x4320 and 15360x2160 fit. `libs/scrap/tests/frame_size_limit.rs` tests it. |
 | `0010-vp8-decoder-status` | ours | A failed allocation returned a value that is no error code, which is undefined in Rust. `VP9E_SET_ROI_MAP` can still do that; do not call it. |
+| `0011-vp9-no-scaled-references` | ours | A picture that is predicted from pictures of another size is refused. Our encoder never makes one: each new size starts a new encoder, and that starts with a key frame (`libs/scrap/tests/size_change.rs`). Only a hostile computer could reach the code that scales. |
 
 `0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder), `a6d2b2afa` (our
 two strides are equal) and `ac888d610` (a limit for each side; we limit the area).
@@ -61,6 +62,25 @@ two strides are equal) and `ac888d610` (a limit for each side; we limit the area
 for all decoders together therefore has to count what they hold and not the size of the present pictures. VP9 lets us count its buffers
 exactly (`vpx_codec_set_frame_buffer_functions`); motion vectors and the decoder itself, up to 125 MiB, come on top. VP8 has no such
 function, but allocates anew for each size.
+
+*On phones* libvpx uses its NEON code, which every arm64 phone has, and in the emulator its x86 code. Compared with plain C, which was used before,
+one processor core of a phone has to execute, in millions of instructions for each picture of a desktop that scrolls:
+
+| 1 thread, arm64 | VP8 decode | VP9 decode | VP8 encode | VP9 encode |
+| --- | --- | --- | --- | --- |
+| 1920x1080, C → NEON | 132 → 21 | 103 → 26 | 308 → 85 | 450 → 131 |
+| 2560x1440, C → NEON | 198 → 33 | 187 → 50 | 553 → 146 | 847 → 259 |
+
+These are counts from qemu, not times. How long a phone needs has not been measured. On a PC, the same step from C to instructions of 128 bits
+makes decoding 2.5 to 4.7 times faster and encoding 1.5 to 3 times. libvpx also has code for the newer instructions dotprod, i8mm and SVE. No
+phone is promised to have them, they save nothing in the decoder and at most 8 % in the encoder, so they are not built in.
+
+*Damaged streams.* An hour of processor time went into 180,000 sessions with damaged packets, made from recordings of real sessions by a fuzzer
+that follows the code coverage. AddressSanitizer and UndefinedBehaviorSanitizer found nothing, neither in the C code nor in that for PCs. All
+7,454 sessions that reached new code also passed the memory and thread sanitizers, and the NEON code with AddressSanitizer in qemu. This is weak
+evidence: the fuzzer found a check that had been removed on purpose after 93 sessions, but not the known faults of 1.15.2 in seven minutes. The
+assembler code for PCs is not checked by a sanitizer. NEON and C show the same picture for every undamaged stream and every damaged one of VP9;
+for 40 damaged ones of VP8 they differ, as SSE and C do for 23.
 
 *The encoder of 1.17.0* makes other bytes than 1.15: after a change of the scene it raises the quantizer only halfway if its buffer allows it.
 Such pictures look better and are larger. Whether that costs time has not been measured.
@@ -72,6 +92,8 @@ The newest version differs from ours in 761 commits, which replace most of the c
 `LIBYUV_API` in `libs/scrap/build.rs` lists the fourteen functions that the program can call. `0001-remove-uncalled-code.patch` removes everything
 else, above all the scalers, which crash with very high pictures. `0002-bound-called-conversions.patch` makes the fourteen free of integer
 overflow, and lets them report a failed allocation instead of writing to address 0. Our callers check the result, planes, strides and sizes.
+
+On phones it uses NEON, which does the conversions with a ninth of the instructions.
 
 `scripts/test-libyuv-port.py` compares the results with those of the original, for thousands of sizes. It has run on x86-64 without AVX-512 only.
 
@@ -95,4 +117,4 @@ The proof for the second patch, for anybody who changes it. W and H are the argu
 
 ## opus
 
-Without patches. We give it one or two channels, fixed rates and packets of at most 4 KiB.
+Without patches. On phones it uses NEON, which saves 6 to 7 % of its work. We give it one or two channels, fixed rates and packets of at most 4 KiB.

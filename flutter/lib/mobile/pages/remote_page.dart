@@ -648,6 +648,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
               right: 10,
               child: QualityMonitor(gFFI.qualityMonitorModel),
             ),
+            SilenceNotice(gFFI),
             KeyHelpTools(
                 sessionId: sessionId,
                 keyboardIsVisible: keyboardIsVisible,

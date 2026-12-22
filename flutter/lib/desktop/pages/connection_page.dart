@@ -38,6 +38,7 @@ class _DirectListenerStatusWidgetState
   // main IPC; only an unreachable listener needs the password fact to select its explanation.
   // Keep this asynchronous because the cross-process read can wait for the IPC timeout.
   bool _reachable = false;
+  bool _portInUse = false;
   bool _passwordConfigured = false;
   bool _polling = false;
   Timer? _updateTimer;
@@ -96,10 +97,12 @@ class _DirectListenerStatusWidgetState
     return Text(
       _reachable
           ? translate("Reachable on :21118")
-          : _passwordConfigured
-              ? translate("Not reachable — the service is not running")
-              : translate(
-                  "Not reachable — set a permanent password to open the port"),
+          : _portInUse
+              ? translate("Not reachable — another program uses port 21118")
+              : _passwordConfigured
+                  ? translate("Not reachable — the service is not running")
+                  : translate(
+                      "Not reachable — set a permanent password to open the port"),
       style: TextStyle(fontSize: em),
     );
   }
@@ -109,18 +112,22 @@ class _DirectListenerStatusWidgetState
     if (_polling || !mounted) return;
     _polling = true;
     try {
-      final reachable =
-          (await bind.mainGetCommon(key: 'direct-listener-bound')) == 'true';
+      final listener =
+          await bind.mainGetCommon(key: 'direct-listener-bound');
       if (!mounted) return;
+      final reachable = listener == 'true';
+      final portInUse = listener == 'port-in-use';
       // Without an answer it is the service that is missing, not the password.
       final passwordConfigured = !reachable &&
           (await bind.mainGetCommon(key: 'permanent-password-set')) !=
               'false';
       if (mounted &&
           (reachable != _reachable ||
+              portInUse != _portInUse ||
               passwordConfigured != _passwordConfigured)) {
         setState(() {
           _reachable = reachable;
+          _portInUse = portInUse;
           _passwordConfigured = passwordConfigured;
         });
       }

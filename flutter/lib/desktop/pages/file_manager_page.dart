@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
 import 'package:flutter_hbb/common/widgets/start_ellipsis_text.dart';
@@ -171,26 +172,29 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
-            children: [
-              if (!isWeb)
+          body: Stack(fit: StackFit.passthrough, children: [
+            Row(
+              children: [
+                if (!isWeb)
+                  Flexible(
+                      flex: 3,
+                      child: dropArea(FileManagerView(
+                          model.localController,
+                          _ffi,
+                          _mouseFocusScope,
+                          _sessionId))),
                 Flexible(
                     flex: 3,
                     child: dropArea(FileManagerView(
-                        model.localController,
+                        model.remoteController,
                         _ffi,
                         _mouseFocusScope,
                         _sessionId))),
-              Flexible(
-                  flex: 3,
-                  child: dropArea(FileManagerView(
-                      model.remoteController,
-                      _ffi,
-                      _mouseFocusScope,
-                      _sessionId))),
-              Flexible(flex: 2, child: statusList())
-            ],
-          ),
+                Flexible(flex: 2, child: statusList())
+              ],
+            ),
+            SilenceNotice(_ffi),
+          ]),
         ));
       })
     ]);

@@ -2524,6 +2524,11 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
+    fn show_silence(&self, seconds: Option<u32>) {
+        let seconds = seconds.unwrap_or_default().to_string();
+        self.push_event("silence", &[("seconds", &seconds)], &[]);
+    }
+
     fn cancel_msgbox(&self, tag: &str) {
         self.push_event("cancel_msgbox", &[("tag", tag)], &[]);
     }

@@ -14,6 +14,8 @@ readonly SCRIPT_DIR="$(cd "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")" && /usr/b
 # shellcheck source=scripts/lib.sh
 source "$SCRIPT_DIR/lib.sh"
 load_pins
+# Acquisitions write online/ and .harness-state/ on the SSD, whatever checkout they run from.
+readonly PROJECT_STORAGE
 
 REQUEST=__full__
 MODE=transaction
@@ -79,7 +81,7 @@ case "$#:${1:-}" in
 esac
 readonly REQUEST MODE
 
-readonly INPUT_ROOT="$REPO_ROOT/.harness-state/verifier-vm"
+readonly INPUT_ROOT="$PROJECT_STORAGE/.harness-state/verifier-vm"
 readonly RUN_ROOT="$INPUT_ROOT/online-fetch-runs"
 readonly RECEIPT_ROOT="$INPUT_ROOT/online-fetch-receipts"
 readonly IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
@@ -194,7 +196,7 @@ else
     readonly VM_MEMORY=20480
     if [ "$REQUEST" = __full__ ]; then
         # All inputs together stay below 26 GiB. Count what is not there yet.
-        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$REPO_ROOT/online/inputs" | /usr/bin/awk '{ print $1 }')"
+        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$PROJECT_STORAGE/online/inputs" | /usr/bin/awk '{ print $1 }')"
         [[ "$online_present_gib" =~ ^[0-9]+$ ]] \
             || { echo 'online-fetch VM: cannot measure online/inputs' >&2; exit 1; }
         ONLINE_GROWTH_GIB=$((online_present_gib < 25 ? 26 - online_present_gib : 1))
@@ -733,70 +735,70 @@ admit_source
 VM_WRITES_INPUTS=1
 vm_storage_preflight
 if [ "$ONLINE_GROWTH_GIB" -gt 0 ]; then
-    # Acquired files stay on this file system, which other work on this machine shares.
-    online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
-    [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 30))" ] \
+    # Acquired files stay on the SSD, which other projects share.
+    online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$PROJECT_STORAGE/online" | /usr/bin/awk 'NR == 2 {print $1}')"
+    [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 64))" ] \
         || {
-            printf 'this run adds up to %s GiB to online/ and must leave 30 GiB free; %s GiB are free\n' \
+            printf 'this run adds up to %s GiB to online/ and must leave 64 GiB free; %s GiB are free\n' \
                 "$ONLINE_GROWTH_GIB" "$online_free_gib" >&2
-            vm_refuse 75 'the root disk is too full'
+            vm_refuse 75 'the SSD is too full'
         }
 fi
 admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
-    candidate="$REPO_ROOT/online/candidates/verifier-media-kernel"
+    candidate="$PROJECT_STORAGE/online/candidates/verifier-media-kernel"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'media kernel candidate is occupied; review it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-discover-flutter-linux-engine-bootstrap ] \
    || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-bootstrap ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-bootstrap"
+    candidate="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-bootstrap"
     [ "$REQUEST" != --maintenance-stage-flutter-linux-engine-bootstrap ] \
         || candidate="${candidate}-tools"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'engine bootstrap discovery already exists; review or explicitly reconcile it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-graph ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-graph"
+    candidate="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-graph"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'engine source/package graph already exists; review or explicitly reconcile it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ]; then
-    candidate="$REPO_ROOT/online/candidates/ledger-tokenizer"
+    candidate="$PROJECT_STORAGE/online/candidates/ledger-tokenizer"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'ledger tokenizer candidate is occupied; inspect it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-debian-runtime-candidate ]; then
-    candidate="$REPO_ROOT/online/candidates/debian-runtime"
+    candidate="$PROJECT_STORAGE/online/candidates/debian-runtime"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'Debian runtime candidate is occupied; inspect it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-heaptrack-candidate ]; then
-    candidate="$REPO_ROOT/online/candidates/heaptrack"
+    candidate="$PROJECT_STORAGE/online/candidates/heaptrack"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'heaptrack candidate is occupied; inspect it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-xrandr-runtime-candidate ]; then
-    candidate="$REPO_ROOT/online/candidates/xrandr-runtime"
+    candidate="$PROJECT_STORAGE/online/candidates/xrandr-runtime"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'xrandr runtime candidate is occupied; inspect it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-window-manager-candidate ]; then
-    candidate="$REPO_ROOT/online/candidates/window-manager"
+    candidate="$PROJECT_STORAGE/online/candidates/window-manager"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'window-manager candidate is occupied; inspect it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-polkit-agent-candidate ]; then
-    candidate="$REPO_ROOT/online/candidates/polkit-agent"
+    candidate="$PROJECT_STORAGE/online/candidates/polkit-agent"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'polkit agent candidate is occupied; inspect it before another acquisition'
 fi
 if [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-git-metadata ] \
    || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-sysroots ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-${REQUEST##*engine-}"
+    candidate="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-${REQUEST##*engine-}"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail "engine ${REQUEST##*engine-} already exists; reuse or explicitly reconcile it before another acquisition"
-    graph="$REPO_ROOT/online/candidates/flutter-linux-engine-graph"
+    graph="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-graph"
     [ -d "$graph" ] && [ ! -L "$graph" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$graph")" = "$HOST_UID:$HOST_GID:700" ] \
         && [ -f "$graph/manifest.json" ] && [ ! -L "$graph/manifest.json" ] \
@@ -806,7 +808,7 @@ if [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-git-metadata ] \
 fi
 if [ "$REQUEST" = --maintenance-probe-flutter-linux-engine-bootstrap ] \
    || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-graph ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-bootstrap-tools"
+    candidate="$PROJECT_STORAGE/online/candidates/flutter-linux-engine-bootstrap-tools"
     [ -d "$candidate" ] && [ ! -L "$candidate" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$candidate")" = "$HOST_UID:$HOST_GID:700" ] \
         && [ -f "$candidate/manifest.json" ] && [ ! -L "$candidate/manifest.json" ] \
@@ -931,8 +933,8 @@ if [ "$MODE" = authority-smoke ]; then
     CACHE_EXPORT=$RUN/cache
     SYSTEMD_EXPORT=$RUN/systemd
 else
-    CACHE_EXPORT=$REPO_ROOT/online
-    SYSTEMD_EXPORT=$REPO_ROOT/.harness-state/debian-systemd-smoke
+    CACHE_EXPORT=$PROJECT_STORAGE/online
+    SYSTEMD_EXPORT=$PROJECT_STORAGE/.harness-state/debian-systemd-smoke
 fi
 for export_root in "$CACHE_EXPORT" "$SYSTEMD_EXPORT" "$RESULT_EXPORT"; do
     if [ -e "$export_root" ] || [ -L "$export_root" ]; then
@@ -943,6 +945,7 @@ for export_root in "$CACHE_EXPORT" "$SYSTEMD_EXPORT" "$RESULT_EXPORT"; do
         /usr/bin/install -d -m 0700 -- "$export_root"
     fi
 done
+vm_require_ssd "$INPUT_ROOT" "$RUN_ROOT" "$CACHE_EXPORT" "$SYSTEMD_EXPORT" "$RESULT_EXPORT"
 cache_child="$CACHE_EXPORT/inputs"
 if [ -e "$cache_child" ] || [ -L "$cache_child" ]; then
     [ -d "$cache_child" ] && [ ! -L "$cache_child" ] \

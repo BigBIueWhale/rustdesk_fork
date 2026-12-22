@@ -47,7 +47,7 @@ async fn serve_as(
         conn.enter_registry(raii::AuthedConnID::published_for_test(id, conn_type));
     }
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
-    let session = tokio::spawn(conn.serve(mailboxes, addr, true, CancellationToken::new()));
+    let session = tokio::spawn(conn.serve(mailboxes, addr, CancellationToken::new()));
     (peer, session)
 }
 
@@ -343,7 +343,7 @@ async fn nothing_is_sent_to_a_session_that_has_to_end() {
     tokio::task::yield_now().await;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], 1));
-    let session = tokio::spawn(conn.serve(mailboxes, addr, true, CancellationToken::new()));
+    let session = tokio::spawn(conn.serve(mailboxes, addr, CancellationToken::new()));
     let only = next_message(&mut peer).await.unwrap();
     assert!(only.misc().has_back_notification());
     assert!(next_message(&mut peer).await.is_none());

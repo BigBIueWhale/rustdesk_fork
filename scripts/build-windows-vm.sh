@@ -26,9 +26,9 @@ source "$SCRIPT_DIR/windows-helper-runtime.sh"
 # shellcheck source=scripts/windows-libvirt-storage-pools.sh
 source "$SCRIPT_DIR/windows-libvirt-storage-pools.sh"
 
-STATE_DIR="${HARNESS_STATE_DIR:-$REPO_ROOT/.harness-state}"
-GOLDEN="${WINDOWS_GOLDEN_IMAGE:-$REPO_ROOT/.harness-state/win11-golden.qcow2}"
-OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"
+STATE_DIR="${HARNESS_STATE_DIR:-$PROJECT_STORAGE/.harness-state}"
+GOLDEN="${WINDOWS_GOLDEN_IMAGE:-$PROJECT_STORAGE/.harness-state/win11-golden.qcow2}"
+OUT_DIR="${OUT_DIR:-$PROJECT_STORAGE/dist}"
 WINDOWS_BUILD_SOURCE="${WINDOWS_BUILD_SOURCE:-head}"
 RELEASE_SRC_COMMIT="${RELEASE_SRC_COMMIT:-$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || printf invalid)}"
 

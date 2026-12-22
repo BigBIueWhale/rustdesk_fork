@@ -69,7 +69,7 @@ def validate(repo: pathlib.Path) -> None:
             '/usr/bin/bash "$VERIFIER_VM_ENTRY_PREFLIGHT"',
             'source "$SCRIPT_DIR/lib.sh"',
             "load_pins",
-            'OUT_DIR="${OUT_DIR:-$REPO_ROOT/dist}"',
+            'OUT_DIR="${OUT_DIR:-$PROJECT_STORAGE/dist}"',
             'KEYSTORE="${ANDROID_KEYSTORE:-$DEFAULT_ANDROID_KEYSTORE}"',
             "SELF_TEST_VM_AUTHORITY=0",
             "2:--self-test-vm-authority)",

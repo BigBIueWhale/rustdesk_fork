@@ -22,7 +22,21 @@ set -euo pipefail
 # Resolve the repo root from this file's location (scripts/ is at repo top).
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$LIB_DIR/.." && pwd)"
-ONLINE_STATE_ROOT="$REPO_ROOT/online"
+# online/, .harness-state/ and dist/ belong to the project and not to a checkout. On the host they
+# are on the SSD: the storage helper names the place, and refuses if the SSD is not mounted. A
+# disposable guest has them in its own copy of the repository. Large temporary files go to
+# PROJECT_SCRATCH, which is never on the host's system disk either.
+case " $(</proc/cmdline) " in
+    *' rustdesk.verifier_vm=1 '*|*' rustdesk.online_fetch_vm=1 '*)
+        PROJECT_STORAGE=$REPO_ROOT
+        PROJECT_SCRATCH=/tmp
+        ;;
+    *)
+        PROJECT_STORAGE="$(/usr/bin/python3 -I -S "$LIB_DIR/vm-transient-storage.py" inputs)" || exit 1
+        PROJECT_SCRATCH=$PROJECT_STORAGE/scratch
+        ;;
+esac
+ONLINE_STATE_ROOT="$PROJECT_STORAGE/online"
 ONLINE_DIR="${ONLINE_DIR:-$ONLINE_STATE_ROOT/inputs}"
 PINS_FILE="$LIB_DIR/pins.env"
 
@@ -30,8 +44,8 @@ PINS_FILE="$LIB_DIR/pins.env"
 # generated ONCE by gen-android-keystore.sh, reused for every release). build-android.sh + build-release.sh
 # read these paths by default, so a bare `bash scripts/build-release.sh` needs NO env vars. Override with
 # ANDROID_KEYSTORE / ANDROID_KEYSTORE_PASS_FILE only to point at a key kept somewhere else.
-DEFAULT_ANDROID_KEYSTORE="$REPO_ROOT/.harness-state/android-keystore/rustdesk-fork.jks"
-DEFAULT_ANDROID_KEYSTORE_PASS_FILE="$REPO_ROOT/.harness-state/android-keystore/pass"
+DEFAULT_ANDROID_KEYSTORE="$PROJECT_STORAGE/.harness-state/android-keystore/rustdesk-fork.jks"
+DEFAULT_ANDROID_KEYSTORE_PASS_FILE="$PROJECT_STORAGE/.harness-state/android-keystore/pass"
 
 # ── Logging / failure ─────────────────────────────────────────────────────────
 log()  { printf '\033[0;36m[harness]\033[0m %s\n' "$*" >&2; }

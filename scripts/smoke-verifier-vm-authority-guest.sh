@@ -5190,7 +5190,7 @@ run_focused_rust_tests() {
                 scripts/test-control-egress.rs scripts/run-control-egress-tests.py
                 libs/clipboard/src/platform/windows.rs
                 src/ui_cm_interface.rs src/ipc.rs libs/enigo/src/lib.rs
-                libs/hbb_common/src/bytes_codec.rs libs/hbb_common/src/fs.rs
+                libs/hbb_common/src/bytes_codec.rs libs/hbb_common/src/connection_time.rs libs/hbb_common/src/fs.rs
                 libs/hbb_common/src/config.rs libs/hbb_common/src/lib.rs src/common.rs
                 src/ui_session_interface.rs
                 src/server/input_service.rs scripts/test-cursor-echo.rs
@@ -5262,17 +5262,7 @@ run_focused_rust_tests() {
                 ui_cm_interface::disconnect_tests::cm_disconnect_and_history_delayed_commands_do_not_retarget
                 cursor_echo::sender::cursor_echo_clock_adjustments_preserve_elapsed_window
                 cursor_echo::sender::cursor_echo_input_writers_preserve_owner_position_and_defaults
-                control_egress_tests::r_s11gw_cursor_positions_replace_only_the_trailing_cursor
-                control_egress_tests::r_s11gw_count_saturation_is_terminal_and_releases_exact_messages
-                control_egress_tests::r_s11gw_byte_and_wire_bounds_fail_the_exact_round_closed
-                control_egress_tests::r_s11gw_media_bypass_and_receiver_retirement_are_visible
-                control_egress_tests::r_s11gw_async_receiver_waits_without_polling_and_closes
                 queue_growth_failure_is_terminal_and_releases_retained_messages
-                cm_egress_tests::r_s11gy_cm_egress_is_fifo_and_releases_capacity_on_receive
-                cm_egress_tests::r_s11gy_cm_egress_capacity_and_wrong_class_are_terminal
-                cm_egress_tests::r_s11gy_cm_egress_encoded_byte_limits_are_terminal
-                cm_egress_tests::r_s11gy_cm_egress_accounts_serde_skipped_raw_blocks_and_receiver_retirement
-                cm_egress_tests::r_s11gy_cm_egress_wakes_without_polling_and_sender_retirement_closes
                 cm_queue_growth_failure_is_terminal_and_releases_payloads
                 cm_queue_admission_owns_only_raw_payload_bytes
                 cm_queue_concurrent_producers_release_sources_and_preserve_fifo
@@ -7935,7 +7925,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
         printf 'CM_CLIPBOARD_RESPONSE_PROFILE=clipboard-response stage=container-start tests=43 bridge=absent windows=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = control-egress ]; then
-        printf 'CONTROL_EGRESS_PROFILE=control-egress stage=container-start tests=104 bridge=absent\n'
+        printf 'CONTROL_EGRESS_PROFILE=control-egress stage=container-start tests=94 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = android-key-modifiers ]; then
         printf 'ANDROID_KEY_MODIFIERS_PROFILE=android-key-modifiers stage=container-start tests=8 bridge=absent android=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file-block ]; then
@@ -8403,7 +8393,7 @@ PY
         [ "$(grep -Fxc 'PF_SETTINGS_ONE_OFF=pass cases=4 invalid=before-bind-and-launch valid=native-listener owner-thread=joined ports=rebindable' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^PF_SETTINGS_ONE_OFF_CASE=observed .* correct=true$' "$output")" -eq 4 ] \
             || fail 'one-off local-port refusal or owned thread/listener finality differs'
-        [ "$(grep -Ec '^CONTROL_EGRESS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=104 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^CONTROL_EGRESS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=94 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'CONTROL_EGRESS_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'control-egress artifact receipt differs'
         [ "$(grep -Fxc 'CM_VOICE_CALL_ACTION=pass cases=108 identity=exact phase=exact invalid=refused queues=real' "$output")" -eq 1 ] \

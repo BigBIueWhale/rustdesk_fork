@@ -13488,7 +13488,8 @@ run_flutter_model_tests() {
                 if [ "$format_status" -ne 0 ]; then
                     cat /work/format.diff >&2
                     cat /work/format.err >&2
-                    exit 1
+                    # The complete profile reports its tests before it fails on this.
+                    [ "$FLUTTER_TEST_PROFILE" = models ] || exit 1
                 fi
                 if [ "$FLUTTER_BRIDGE_REQUIRED" -eq 1 ]; then
                     codegen_log=/work/codegen.log
@@ -13933,6 +13934,10 @@ run_flutter_model_tests() {
                 if ! /usr/bin/python3 -I -S /authority/result.py \
                         /work/test.json --profile "$FLUTTER_TEST_PROFILE"; then
                     tail -c 4194304 /work/test.json >&2
+                    exit 1
+                fi
+                if [ "$format_status" -ne 0 ]; then
+                    echo "FLUTTER_TEST_FORMAT=fail (the diff is above)" >&2
                     exit 1
                 fi
                 file_navigation_stage source-postconditions

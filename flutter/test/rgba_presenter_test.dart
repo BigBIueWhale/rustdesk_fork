@@ -143,9 +143,9 @@ class _Session implements FFI {
     imageModel.retirePresentation();
   }
 
-  Future<int> shade() async => (await imageModel.image!
-          .toByteData(format: ui.ImageByteFormat.rawRgba))!
-      .getUint8(0);
+  Future<int> shade() async =>
+      (await imageModel.image!.toByteData(format: ui.ImageByteFormat.rawRgba))!
+          .getUint8(0);
 
   Future<void> idle() =>
       _until(() => pool.activeDrains == 0, 'every frame operation to end');
@@ -429,8 +429,8 @@ void main() {
   _presenterTest('the session fails visibly after 3 failed replacements',
       (session) async {
     session.canvasModel.refuses = true;
-    session.onRequest = () => session.mailbox
-        .offer(_nativeFrame(20, requests: session.requests));
+    session.onRequest = () =>
+        session.mailbox.offer(_nativeFrame(20, requests: session.requests));
     session.mailbox.offer(_nativeFrame(10));
     await _until(() => session.failures.isNotEmpty, 'a visible failure');
     expect(session.requests, 3);

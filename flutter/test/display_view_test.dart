@@ -36,8 +36,8 @@ class _Native implements DisplayCommands {
   bool get presentsTextures => textureRender || selection.length > 1;
 
   @override
-  Future<bool> select(SessionID sessionId, SessionID clientOwnerId,
-      List<int> displays) async {
+  Future<bool> select(
+      SessionID sessionId, SessionID clientOwnerId, List<int> displays) async {
     await Future<void>.delayed(Duration.zero);
     if (!roundOpen || displays.any((display) => display >= inventory)) {
       return false;
@@ -258,8 +258,8 @@ void main() {
         ..setUint64(0, 2, Endian.little)
         ..setUint64(8, 2, Endian.little);
       session.frames[7] = bytes;
-      presented = session.presenter
-          .presentPublication(0, 7, ownsLane: () => true);
+      presented =
+          session.presenter.presentPublication(0, 7, ownsLane: () => true);
     };
     await session.announce(1);
     await presented;

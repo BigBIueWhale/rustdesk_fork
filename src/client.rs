@@ -1323,6 +1323,8 @@ impl VideoHandler {
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
+        // The next picture makes it anew. The display may have been left for good.
+        self.rgb.raw = Vec::new();
     }
 
 }
@@ -2371,7 +2373,6 @@ impl LoginConfigHandler {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let my_id = Config::get_id();
         let pure_id = self.id.clone();
-        let avatar = get_builtin_option(keys::OPTION_AVATAR).trim().to_owned();
         let mut display_name = get_builtin_option(keys::OPTION_DISPLAY_NAME)
             .trim()
             .to_owned();
@@ -2416,7 +2417,6 @@ impl LoginConfigHandler {
             // are gone; and the OSLogin field (12) + hwid (14) are now DELETED from LoginRequest
             // (message.proto) entirely, so neither can be encoded on the wire. R-S18's symmetric
             // removal is complete.
-            avatar,
             video_frame_receipt_version: if matches!(
                 self.conn_type,
                 ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA

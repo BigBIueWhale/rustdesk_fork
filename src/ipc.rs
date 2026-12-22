@@ -2646,7 +2646,6 @@ pub enum Data {
         is_terminal: bool,
         peer_id: String,
         name: String,
-        avatar: String,
         authorized: bool,
         connected_at: Option<hbb_common::connection_time::BootTime>,
         port_forward: String,

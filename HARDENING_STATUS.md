@@ -12494,10 +12494,11 @@ port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and
 - *Other sizes from the peer.* Shipped builds have no other video decoder: AV1 is refused, and `hwcodec`, `vram` and `mediacodec`
   are not compiled. Cursors, raw clipboard images and the Opus format are checked before they are allocated. PNG clipboard data is
   passed on without decoding on Linux and Windows.
-- *Avatar, OPEN.* The connection window shows the picture from a login request with Flutter's own image decoder
-  (`buildAvatarWidget`) and gives it no size limit, so a small file that declares a very large picture may cost much memory. This
-  is from reading our code; the decoder was not tested. The sender has passed CPace by then. Decode the picture at the size it is
-  shown, and refuse large dimensions.
+- *Pictures in the windows.* No bytes of a peer reach Flutter's image decoders. The picture that a login request could carry is
+  gone; video and cursors arrive there as pixels (`decodeImageFromPixels`), and every other picture is an asset of ours.
+- *Number of decoders.* The viewer decodes only the displays that its windows show, and frees what the decoder of a display holds
+  when the user leaves it. OPEN: a user who chooses the view of all displays asks for all of them, and a hostile computer may claim
+  sixteen of 40 megapixels each.
 
 **R-R3 libyuv arithmetic finding — SOURCE CORRECTED; release libraries and artifacts OPEN.**
 The port in `res/vcpkg/libyuv` now carries two in-tree patches on the unchanged 1857 pin.
@@ -16948,34 +16949,14 @@ sandbox implementation and checker-repair history remain in Git.
   R-S11b/R-S11c above. Any future IPC audit must distinguish transport admission from
   message authority and must treat the process that enforces a credential/action as
   the owner of that credential/action.
-- **Protobuf parser — length correction verified; full resource/release acceptance OPEN.**
-  Cargo patches runtime 3.7.2 to `libs/protobuf`; `UPSTREAM.md` records its
-  authenticated registry origin and two decoder changes. Physical EOF before a
-  declared boundary is an error; slices/shared `Bytes` carry their actual extent,
-  and byte/packed-field allocation follows length validation. Valid boundary EOF,
-  wire format and shared-byte slicing remain intact.
-  `recv_cpace` in `libs/hbb_common/src/cpace.rs` parses the bounded pre-key
-  `Cpace`; `src/server/connection.rs` and `src/client/io_loop.rs` use the static
-  `Message::parse_from_bytes` entry for post-key messages. Framing precedes those
-  calls. R-S7's 4 KiB pre-key and 32 MiB post-key frame limits remain mandatory.
-  At `d699b02a`, TUF `zU5o4rKTOn` passes eight generated-schema tests and all
-  62 upstream runtime unit tests. Coverage includes 24 truncated-region refusals
-  and 36 valid controls across slice/shared/reader/buffered input, plus 96 tiny
-  inflated-length cases requesting at most 4 KiB each. The baseline `sgbSMQjyjI`
-  accepted all 24 malformed regions; the EOF-only candidate additionally exposed
-  allocation before refusal. Recursion fixtures now reflect the existing first
-  unknown group's uncharged level; the configured budget remains 100.
-  `protobuf-length-accepted-d699b02a.json` binds exact artifacts, outcomes and
-  joined cleanup; the audit retains baseline/intermediate evidence. The same
-  source graph passes isolated dependency inventory in `6MO8DQqf2p` at `37bab9d1`.
-  `scripts/verify.sh` checks only the locked runtime version against 3.7.2;
-  fresh R-A7/R-R3 advisory checks remain required. These component results do not
-  establish transport/authentication authority or total decoded/process memory,
-  CPU and concurrent-peer bounds. Unbounded-reader resource behavior, dynamic
-  parsing (whose `merge_message_dyn` lacks the static recursion guard), complete
-  malformed-input coverage, final-artifact cross-platform integration and
-  independent reproduction remain OPEN. The 10,000,000-byte reserve threshold
-  is not a total memory bound; no complete DoS-defense or immunity claim follows.
+- **Protobuf parser.** `libs/protobuf` is our copy of runtime 3.7.2; its `UPSTREAM.md` lists the changes.
+  Frames are limited to 4 KiB before and 32 MiB after the key exchange (R-S7). A length beyond the end of
+  the input is refused before anything is allocated. Unknown fields are skipped, and all nested messages of
+  one parse may take 128 MiB in memory; the largest hostile frames tried held 313 MiB until they were
+  refused, against about 2 GiB before, and a listing of a million files, a 32 MiB picture and 16 MiB of
+  copied file names pass (`libs/protobuf_it/tests/message_memory.rs`). A refused message ends its session,
+  on both sides, and nothing else. OPEN: `merge_message_dyn` has no recursion guard (nothing here calls it),
+  and damaged input under a fuzzer.
 - **Apple artifacts** — macOS/iOS are source-conformed (R-R2 retain-and-check),
   not built; full artifacts need the Apple SDK/toolchain path.
 - **Apple R-R2 release gate integration — ✅ CLOSED 2026-07-11.** `scripts/apple-conform-check.sh`
@@ -17104,27 +17085,14 @@ sandbox implementation and checker-repair history remain in Git.
   `common` tests pass. The Flutter bridge generator succeeds on the same commit; the code behind the `flutter`
   feature was not compiled. Next: `--windows-rust-check` and `--apple-conform` on this code, then a copy between
   two programs on a real desktop.
-- **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
-  completion review found the sole open gap: a CPace-authenticated peer's
-  `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by
-  `buildAvatarWidget`, whose http(s) branch issued an unconditioned Flutter
-  `NetworkImage` GET to a peer-**named** host — a first-party, attacker-influenceable
-  outbound fetch at odds with "dial nobody / defensible with no firewall"
-  (deanonymization / SSRF-lite). Fixed at the sink (`common.dart:3941`): the network
-  branch is removed; only an inline `data:image/` (base64, no egress) renders,
-  non-inline avatars fall through to the initials fallback. New `verify.sh` gate pins
-  `NetworkImage` to **zero** across the whole flutter UI (R-SV1) plus a positive check
-  that inline-`data:` rendering is retained.
 - **Peer msgbox-text → tappable `launchUrl` egress — ✅ CLOSED 2026-07-01.** A
-  follow-up taint audit (looking for *siblings* of the avatar bug — any peer-controlled
-  wire field reaching a dangerous sink) found one: a peer's `MessageBox.text` /
+  taint audit (any peer-controlled wire field reaching a dangerous sink) found one: a peer's `MessageBox.text` /
   `LoginResponse.error` (`src/client/io_loop.rs` → `src/flutter.rs`) reached
   `createDialogContent` (`common.dart`), whose `RegExp(r'(https?://[^\s]+)')` linkifier
   wrapped any URL in a `TapGestureRecognizer` → `launchUrl(peer_url)`. A malicious peer
   (e.g. a server this box views — the fork is bidirectional) sends
   `MessageBox{text:"…http://evil/leak", link:""}`; one operator tap opens the box's
-  browser to an attacker-named host (deanonymization / phishing). Same "dial nobody"
-  class as the avatar, and a **bypass of the fork's own defense** — it deliberately
+  browser to an attacker-named host (deanonymization / phishing), and a **bypass of the fork's own defense** — it deliberately
   blanks `MessageBox.link` unless it is in the (empty, gated) `HELPER_URL` allowlist, but
   the text linkifier was an unguarded parallel path to the same `launchUrl` sink. Fixed:
   `createDialogContent` renders plain `SelectableText` (URLs stay visible + copyable,

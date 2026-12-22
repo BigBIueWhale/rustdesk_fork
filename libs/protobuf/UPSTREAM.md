@@ -19,7 +19,13 @@ byte-field allocation checks that limit first. In `coded_input_stream/mod.rs`,
 packed-field limits are established before reserving their vectors. These reject
 inflated lengths before allocation for finite inputs; unbounded reader resource
 limits remain a separate obligation.
-The original file SHA-256 is
+
+Two changes bound the memory that one message can take. `src/rt/unknown_or_group.rs` skips
+unknown fields instead of storing them. `src/coded_input_stream/mod.rs` counts the in-memory
+size of all nested messages of a parse and refuses more than 128 MiB with `OverMemoryLimit`
+(`src/error.rs`).
+
+The original SHA-256 of `buf_read_iter.rs` is
 `2cba31136e56dd63c9a17d1bf4627f430b2ed3ddb35abf4479f57bcb912cdb4e`.
 The original `coded_input_stream/mod.rs` SHA-256 is
 `9c9eef558aec08a5071303896703aae82a1fa1358d50784e836319e9dcdd2789`.
@@ -31,5 +37,6 @@ v3.7.2 commit `4cb84f305c05f0376ff51b555a2740c5251c1280`, SHA-256
 `src/lib.rs` uses this local test-only module instead of the upstream sibling path.
 
 The generated production-schema regressions live in `libs/protobuf_it`.
-Run them through `scripts/smoke-verifier-vm-authority.sh --protobuf-parser-tests`.
+Run them through `scripts/smoke-verifier-vm-authority.sh --protobuf-parser-tests`, and the memory
+tests in `libs/protobuf_it/tests` with `scripts/fast protobuf_it test:message_memory -`.
 Upstream source: <https://github.com/stepancheg/rust-protobuf/tree/v3.7.2/protobuf>.

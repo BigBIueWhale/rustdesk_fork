@@ -9,14 +9,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The most that one clip may take in a Binder transaction.
+/// More than this can never go to Android's clipboard.
 ///
-/// The clip crosses Binder whole, to the clipboard service and again to every app that pastes it.
-/// All transactions into one process share a buffer of 1 MiB less two pages, and a clip that does
-/// not fit makes `setPrimaryClip` throw. Half of the buffer leaves room for the others.
-const MAX_CLIP_BYTES: usize = 512 * 1024;
-/// More than the description, the MIME types, the mark of a peer's clip and the item take.
-const CLIP_OVERHEAD_BYTES: usize = 4 * 1024;
+/// The clip crosses Binder whole, and all transactions into one process share a buffer of 1 MiB less
+/// two pages. Whether a smaller clip fits depends on the others, so Android decides: a clip that does
+/// not fit makes `setPrimaryClip` throw, which the caller handles.
+const MAX_CLIP_BYTES: usize = 1024 * 1024;
 /// The user hears at most this often that a clip did not arrive, however often a peer sends one.
 const NOTICE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -37,16 +35,32 @@ impl std::fmt::Display for PeerClipRefusal {
     }
 }
 
-/// The text of a peer's clip and its HTML form, if both together fit on Android's clipboard.
-pub(crate) fn admit_peer_clip(
-    clipboards: &[Clipboard],
-) -> Result<(String, Option<String>), PeerClipRefusal> {
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct PeerClip {
+    pub text: String,
+    /// The same text with its formatting, if there is any and both fit.
+    pub html: Option<String>,
+    pub sensitive: bool,
+}
+
+/// The text of a peer's clip. It comes whole or not at all.
+pub(crate) fn admit_peer_clip(clipboards: &[Clipboard]) -> Result<PeerClip, PeerClipRefusal> {
     let text = first_part(clipboards, ClipboardFormat::Text)?.ok_or(PeerClipRefusal::NoText)?;
-    let html = first_part(clipboards, ClipboardFormat::Html)?;
-    if clip_bytes(&text, html.as_deref()) > MAX_CLIP_BYTES {
+    if clip_bytes(&text) > MAX_CLIP_BYTES {
         return Err(PeerClipRefusal::TooLarge);
     }
-    Ok((text, html))
+    // The formatting is an addition. The text must arrive without it if it does not fit or is broken.
+    let html = first_part(clipboards, ClipboardFormat::Html)
+        .unwrap_or_else(|refusal| {
+            hbb_common::log::warn!("leaving out the formatting of a peer's clip: {refusal}");
+            None
+        })
+        .filter(|html| clip_bytes(&text).saturating_add(clip_bytes(html)) <= MAX_CLIP_BYTES);
+    Ok(PeerClip {
+        text,
+        html,
+        sensitive: clipboards.iter().any(|clipboard| clipboard.sensitive),
+    })
 }
 
 /// The first non-empty item of `format`.
@@ -79,14 +93,10 @@ fn first_part(
     Ok((!value.is_empty()).then_some(value))
 }
 
-/// The size of a clip in a Binder transaction. Since Android 11 `ClipData` writes its strings with
+/// The size of a string in a Binder transaction. Since Android 11 `ClipData` writes its strings with
 /// `Parcel.writeString8`: as UTF-8, but with two bytes for a zero character.
-fn clip_bytes(text: &str, html: Option<&str>) -> usize {
-    [Some(text), html]
-        .into_iter()
-        .flatten()
-        .map(|part| part.len() + part.bytes().filter(|byte| *byte == 0).count())
-        .fold(CLIP_OVERHEAD_BYTES, usize::saturating_add)
+fn clip_bytes(part: &str) -> usize {
+    part.len() + part.bytes().filter(|byte| *byte == 0).count()
 }
 
 /// Whether the user should hear about a refusal at `now`. `last` is when that was last the case.
@@ -102,8 +112,6 @@ pub(crate) fn notice_is_due(last: &mut Option<Instant>, now: Instant) -> bool {
 mod tests {
     use super::*;
     use hbb_common::compress::compress;
-
-    const TEXT_LIMIT: usize = MAX_CLIP_BYTES - CLIP_OVERHEAD_BYTES;
 
     fn item(format: ClipboardFormat, value: &str) -> Clipboard {
         Clipboard {
@@ -121,63 +129,70 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_limit_counts_the_bytes_that_android_writes() {
-        use ClipboardFormat::Text;
-        assert!(admit_peer_clip(&[item(Text, &"a".repeat(TEXT_LIMIT))]).is_ok());
-        assert_eq!(
-            admit_peer_clip(&[item(Text, &"a".repeat(TEXT_LIMIT + 1))]),
-            Err(PeerClipRefusal::TooLarge)
-        );
-        // Three bytes each.
-        let limit = TEXT_LIMIT / 3;
-        assert!(admit_peer_clip(&[item(Text, &"\u{4e2d}".repeat(limit))]).is_ok());
-        assert_eq!(
-            admit_peer_clip(&[item(Text, &"\u{4e2d}".repeat(limit + 1))]),
-            Err(PeerClipRefusal::TooLarge)
-        );
-        assert_eq!(clip_bytes("\u{1f600}", None), CLIP_OVERHEAD_BYTES + 4);
-        assert_eq!(clip_bytes("a\0b", Some("\0")), CLIP_OVERHEAD_BYTES + 6);
+    fn admitted(text: &str, html: Option<&str>) -> Result<PeerClip, PeerClipRefusal> {
+        Ok(PeerClip {
+            text: text.to_owned(),
+            html: html.map(str::to_owned),
+            sensitive: false,
+        })
     }
 
     #[test]
-    fn text_and_html_share_the_limit() {
-        use ClipboardFormat::{Html, Text};
-        let half = "a".repeat(TEXT_LIMIT / 2);
-        let fits = [item(Text, &half), item(Html, &half)];
-        assert_eq!(
-            admit_peer_clip(&fits),
-            Ok((half.clone(), Some(half.clone())))
-        );
-        let exceeds = [item(Text, &half), item(Html, &(half.clone() + "a"))];
-        assert_eq!(admit_peer_clip(&exceeds), Err(PeerClipRefusal::TooLarge));
-        // Nothing is cut or left out to make a clip fit.
-        let text_fits = [item(Text, "a"), item(Html, &"a".repeat(TEXT_LIMIT))];
-        assert_eq!(admit_peer_clip(&text_fits), Err(PeerClipRefusal::TooLarge));
-    }
-
-    #[test]
-    fn a_compressed_clip_has_the_same_limit() {
+    fn only_text_that_can_never_fit_is_refused() {
         use ClipboardFormat::Text;
-        let fits = "a".repeat(TEXT_LIMIT);
-        assert_eq!(
-            admit_peer_clip(&[compressed(Text, &fits)]),
-            Ok((fits, None))
-        );
-        for length in [TEXT_LIMIT + 1, MAX_CLIP_BYTES + 1, 8 * MAX_CLIP_BYTES] {
-            assert_eq!(
-                admit_peer_clip(&[compressed(Text, &"a".repeat(length))]),
-                Err(PeerClipRefusal::TooLarge)
-            );
+        for form in [item, compressed] {
+            for (text, length) in [("a", MAX_CLIP_BYTES), ("\u{4e2d}", MAX_CLIP_BYTES / 3)] {
+                let fits = text.repeat(length);
+                assert_eq!(admit_peer_clip(&[form(Text, &fits)]), admitted(&fits, None));
+                let exceeds = text.repeat(length + 1);
+                assert_eq!(
+                    admit_peer_clip(&[form(Text, &exceeds)]),
+                    Err(PeerClipRefusal::TooLarge)
+                );
+            }
         }
+        assert_eq!(
+            admit_peer_clip(&[compressed(Text, &"a".repeat(8 * MAX_CLIP_BYTES))]),
+            Err(PeerClipRefusal::TooLarge)
+        );
+        assert_eq!(clip_bytes("\u{1f600}"), 4);
+        assert_eq!(clip_bytes("a\0b"), 4);
+    }
+
+    #[test]
+    fn the_text_arrives_whole_when_its_formatting_does_not_fit() {
+        use ClipboardFormat::{Html, Text};
+        let half = "a".repeat(MAX_CLIP_BYTES / 2);
+        assert_eq!(
+            admit_peer_clip(&[item(Text, &half), item(Html, &half)]),
+            admitted(&half, Some(&half))
+        );
         let malformed = Clipboard {
             compress: true,
-            ..item(Text, "not a zstd frame")
+            ..item(Html, "not a zstd frame")
         };
-        assert!(matches!(
-            admit_peer_clip(&[malformed]),
-            Err(PeerClipRefusal::Invalid(_))
-        ));
+        for html in [
+            item(Html, &(half.clone() + "a")),
+            item(Html, &"a".repeat(MAX_CLIP_BYTES + 1)),
+            compressed(Html, &"a".repeat(8 * MAX_CLIP_BYTES)),
+            malformed,
+        ] {
+            assert_eq!(
+                admit_peer_clip(&[item(Text, &half), html]),
+                admitted(&half, None)
+            );
+        }
+    }
+
+    #[test]
+    fn the_mark_of_a_sensitive_clip_is_kept() {
+        let marked = Clipboard {
+            sensitive: true,
+            ..item(ClipboardFormat::Text, "password")
+        };
+        let clip = admit_peer_clip(&[marked]).unwrap();
+        assert!(clip.sensitive);
+        assert_eq!(clip.text, "password");
     }
 
     #[test]
@@ -191,20 +206,27 @@ mod tests {
             item(Text, "second"),
             item(Html, ""),
         ];
-        assert_eq!(admit_peer_clip(&clip), Ok(("first".to_owned(), None)));
+        assert_eq!(admit_peer_clip(&clip), admitted("first", None));
         assert_eq!(
             admit_peer_clip(&[item(Html, "<b>")]),
             Err(PeerClipRefusal::NoText)
         );
         assert_eq!(admit_peer_clip(&[]), Err(PeerClipRefusal::NoText));
-        let invalid = Clipboard {
-            content: vec![0xff].into(),
-            ..item(Text, "")
-        };
-        assert!(matches!(
-            admit_peer_clip(&[invalid]),
-            Err(PeerClipRefusal::Invalid(_))
-        ));
+        for invalid in [
+            Clipboard {
+                content: vec![0xff].into(),
+                ..item(Text, "")
+            },
+            Clipboard {
+                compress: true,
+                ..item(Text, "not a zstd frame")
+            },
+        ] {
+            assert!(matches!(
+                admit_peer_clip(&[invalid]),
+                Err(PeerClipRefusal::Invalid(_))
+            ));
+        }
     }
 
     #[test]

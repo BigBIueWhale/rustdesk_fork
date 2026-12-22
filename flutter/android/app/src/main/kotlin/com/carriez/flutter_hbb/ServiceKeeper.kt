@@ -16,10 +16,11 @@ import android.util.Log
  * Brings the service back when it ended without Stop: after a crash, a kill for memory or an update of
  * the app. Nobody has to be at the phone (R-S0a).
  *
- * Android itself starts a crashed service again after a second, but after a second crash within two
- * minutes only after half an hour or more, and some phones never do. So an alarm asks for the service
- * all the time while it should run. From Android 12 on, an app in the background may start such a
- * service only if it is exempt from battery saving. Otherwise a notice asks a person to open the app.
+ * Android itself starts a crashed service again after some seconds, but after a second crash within two
+ * minutes only after half an hour or more, and some phones never do. So one alarm asks for the service
+ * a moment after each such end, and another one all the time while it should run. From Android 12 on, an
+ * app in the background may start such a service only if it is exempt from battery saving. Otherwise a
+ * notice asks a person to open the app.
  */
 internal object ServiceKeeper {
     private const val TAG = "ServiceKeeper"
@@ -28,6 +29,11 @@ internal object ServiceKeeper {
     private const val KEY_UPDATE_TIME = "update_time"
     private const val NOTIFY_ID = 2
     private const val INTERVAL_MILLIS = 10 * 60_000L
+
+    /** Android counts crashes for two minutes. An end during that time is the one that it punishes. */
+    private const val SECOND_START_MILLIS = 2 * 60_000L
+    private const val REPEATING_ALARM = 0
+    private const val SECOND_START_ALARM = 1
 
     /** Android ends the app at the start of an update and stamps the new version moments later. */
     private const val UPDATE_MILLIS = 60_000L
@@ -45,7 +51,7 @@ internal object ServiceKeeper {
             AlarmManager.ELAPSED_REALTIME_WAKEUP,
             SystemClock.elapsedRealtime() + INTERVAL_MILLIS,
             INTERVAL_MILLIS,
-            alarm(context),
+            alarm(context, REPEATING_ALARM),
         )
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFY_ID)
     }
@@ -53,7 +59,9 @@ internal object ServiceKeeper {
     /** A person has stopped the service. */
     fun serviceStopped(context: Context) {
         preferences(context).edit().clear().apply()
-        context.getSystemService(AlarmManager::class.java).cancel(alarm(context))
+        val alarms = context.getSystemService(AlarmManager::class.java)
+        alarms.cancel(alarm(context, REPEATING_ALARM))
+        alarms.cancel(alarm(context, SECOND_START_ALARM))
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFY_ID)
     }
 
@@ -68,6 +76,11 @@ internal object ServiceKeeper {
             if (endedByPerson(context, pid, preferences.getLong(KEY_UPDATE_TIME, 0L))) {
                 serviceStopped(context)
             } else {
+                context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
+                    AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                    SystemClock.elapsedRealtime() + SECOND_START_MILLIS,
+                    alarm(context, SECOND_START_ALARM),
+                )
                 start(context)
             }
         } catch (e: RuntimeException) {
@@ -119,9 +132,9 @@ internal object ServiceKeeper {
     private fun intent(context: Context, action: String) =
         Intent(context, MainService::class.java).setAction(action)
 
-    private fun alarm(context: Context): PendingIntent = PendingIntent.getForegroundService(
+    private fun alarm(context: Context, request: Int): PendingIntent = PendingIntent.getForegroundService(
         context,
-        0,
+        request,
         intent(context, ACT_KEEP_SERVICE),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )

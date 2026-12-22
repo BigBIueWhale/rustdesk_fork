@@ -3,6 +3,7 @@ package com.carriez.flutter_hbb
 import android.app.Application
 import android.content.ClipboardManager
 import android.os.Environment
+import android.os.Process
 import android.util.Log
 import ffi.FFI
 
@@ -21,6 +22,7 @@ class MainApplication : Application() {
             return
         }
         Log.d(TAG, "App start")
+        endAtOnceAfterCrash()
         val storageKey = MobileAtRestStorageKey.getOrCreate(applicationContext)
         if (storageKey == null || !FFI.setMobileAtRestStorageKey(storageKey)) {
             Log.e(TAG, "Mobile at-rest storage key was not installed; encrypted config reads fail closed")
@@ -31,5 +33,24 @@ class MainApplication : Application() {
         FFI.setSharedStorageDirectory(Environment.getExternalStorageDirectory().path)
         FFI.setClipboardManager(clipboard)
         ServiceKeeper.processStarted(this)
+    }
+
+    /**
+     * After an uncaught exception Android first shows a dialog, and the app hangs until somebody
+     * answers it or five minutes have passed. While others need this phone, the app ends at once, so
+     * that it can start again. Otherwise the person who uses the app sees the dialog.
+     */
+    private fun endAtOnceAfterCrash() {
+        val showDialog = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                Log.e(TAG, "Uncaught exception in thread ${thread.name}", error)
+                if (!ServiceKeeper.shouldRun(this)) {
+                    showDialog?.uncaughtException(thread, error)
+                }
+            } finally {
+                Process.killProcess(Process.myPid())
+            }
+        }
     }
 }

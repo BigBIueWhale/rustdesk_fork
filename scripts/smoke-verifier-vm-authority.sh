@@ -1419,6 +1419,9 @@ elif [ "$MODE" = hbb-common-fs ]; then
     elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
         readonly VM_TIMEOUT_SECONDS=300
         readonly VM_MEMORY=6144
+    elif [ "$RUST_TEST_PROFILE" = file-metadata ]; then
+        readonly VM_TIMEOUT_SECONDS=600
+        readonly VM_MEMORY=8192
     else
         # Accepted runs took up to 299 seconds.
         readonly VM_TIMEOUT_SECONDS=450
@@ -3570,6 +3573,10 @@ verify_sha256 "$GIT_PACKAGE" "$SHA256_VERIFIER_VM_GIT_PACKAGE"
     && [ "$(/usr/bin/dpkg-deb --field "$GIT_PACKAGE" Architecture)" = amd64 ] \
     || fail 'authenticated verifier-VM Git package identity differs'
 /usr/bin/qemu-img check -q "$BASE" || fail 'Debian verifier-VM base failed qcow2 validation'
+# Only this image has a libsodium to link; the image of the release build has none.
+hbb_uses_devcheck_image() {
+    [ "$HBB_LOGIND_NATIVE" -eq 1 ] || { [ "$MODE" = hbb-common-fs ] && [ "$RUST_TEST_PROFILE" = file-metadata ]; }
+}
 if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-pa-authority-tests ] || [ "$MODE" = linux-service-uid-tests ] \
    || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ]; then
@@ -3578,7 +3585,7 @@ if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
              "$HOST_UID:$HOST_GID:700" ] \
         || fail 'sealed focused-test input root metadata differs'
-    if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+    if hbb_uses_devcheck_image; then
         focused_input_files=(
             "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
             "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
@@ -4763,7 +4770,7 @@ elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-pa-authority-tests ]; then
     focused_inputs_before="$(
         /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT"
-        if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+        if hbb_uses_devcheck_image; then
             /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
                 "$CARGO_VENDOR_CONFIG" "$DEV_CHECK_IMAGE_ARCHIVE" "$VIRTIOFSD_PACKAGE"
             /usr/bin/sha256sum -- \
@@ -7661,7 +7668,7 @@ elif [ "$MODE" = hbb-common-fs ]; then
     elif [ "$RUST_TEST_PROFILE" = tcp-key-transition ]; then
         hbb_receipt_kind=TCP_KEY_TRANSITION_VM
     fi
-    if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+    if hbb_uses_devcheck_image; then
         hbb_image_index=$DEV_CHECK_IMAGE_ID
         hbb_image_config=$DEV_CHECK_IMAGE_CONFIG_ID
     fi
@@ -10385,7 +10392,7 @@ elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-pa-authority-tests ]; then
     focused_inputs_after="$(
         /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT"
-        if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+        if hbb_uses_devcheck_image; then
             /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
                 "$CARGO_VENDOR_CONFIG" "$DEV_CHECK_IMAGE_ARCHIVE" "$VIRTIOFSD_PACKAGE"
             /usr/bin/sha256sum -- \

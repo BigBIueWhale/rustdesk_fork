@@ -220,7 +220,18 @@ mod linux {
     }
 
     async fn on_volume(volume: &Path) -> ResultType<()> {
+        // What an earlier version left when this drive refused its layout.
+        fs::create_dir(volume.join(format!(".rustdesk-receive-{}", "a".repeat(32))))?;
         receive(volume, "file").await?;
+        ensure!(names(volume)? == ["file"]);
+        // As the owner copied it: an empty file, umlauts and a long name in a folder.
+        for name in ["Ümläute & spaces (1).txt".to_owned(), "n".repeat(240)] {
+            receive(&volume.join("Holiday 2026 – Österreich"), &name).await?;
+        }
+        Receive::start(volume, "empty", 0, 0).await?.finish().await?;
+        ensure!(fs::metadata(volume.join("empty"))?.len() == 0);
+        fs::remove_file(volume.join("empty"))?;
+        fs::remove_dir_all(volume.join("Holiday 2026 – Österreich"))?;
         receive(volume, "file").await?;
         // A lost connection, and the same file again.
         let mut interrupted = Receive::start(volume, "file", 6, 0).await?;

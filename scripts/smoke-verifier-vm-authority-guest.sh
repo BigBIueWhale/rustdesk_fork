@@ -4059,6 +4059,12 @@ run_focused_rust_tests() {
             )
         fi
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
+            # The image of the release build has no libsodium to link.
+            image_archive=$inputs/verifier-images/devcheck.docker.tar.gz
+            image_config=$DEV_CHECK_IMAGE_CONFIG_ID
+            image_index=$DEV_CHECK_IMAGE_ID
+            toolchain_mode=devcheck-image
+            toolchain_mount=()
             source_fingerprints+=(libs/surface_it/Cargo.toml libs/surface_it/src/lib.rs libs/surface_it/tests/surface.rs)
             source_fingerprints+=(libs/hbb_common/tests/descriptor_lifetime.rs)
             required_tests=(
@@ -4085,6 +4091,7 @@ run_focused_rust_tests() {
                 fs::receive::tests::a_long_part_continues_where_the_protocol_can_say_it
                 fs::receive::tests::an_exchanged_part_is_reported_and_an_opened_directory_is_kept
                 fs::receive::tests::an_interrupted_file_continues_only_as_the_same_file
+                fs::receive::tests::directories_of_earlier_versions_disappear_unless_they_hold_something_else
                 fs::receive::tests::links_are_followed_where_the_user_chose_the_path_and_nowhere_else
                 fs::receive::tests::nothing_that_has_the_name_of_the_part_is_written_or_removed
                 fs::receive::tests::old_parts_disappear_and_other_files_stay

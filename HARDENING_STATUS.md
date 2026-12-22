@@ -20047,7 +20047,14 @@ still refused, but in two steps. On Windows, removal and rename also work on FAT
 accounts can usually change these, because directories inherit that permission. On Unix, another
 user's link to a directory that is not his, or that he cannot reach. In both cases the real path works.
 
-*Evidence.* None yet: this source has not been compiled or run.
+*Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
+Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a
+folder of 10,101 files with 200 levels, a folder with nine kinds of failure, resume after a lost
+connection, exchanged and planted parts, and links. So do the viewer, connection-manager and server
+tests, except `cm_file_log_reports_native_operation_outcomes`, which fails on master as well.
+Not run yet: the root receiver against another account and the FAT volumes
+(`libs/hbb_common/tests/receive_authority.rs`, `--file-metadata-tests` in the VM), the replay between
+real processes (`--cm-file-replay`), and anything on NTFS, SMB, NFS, macOS, Android or Windows.
 **Folders of any size, and files that cannot be transferred — SOURCE; evidence as above.**
 A folder with more than 10,000 entries or 64 levels could not be listed, sent, received or emptied, and
 one file that was unreadable, locked, growing, or not allowed by its name ended the whole transfer. On

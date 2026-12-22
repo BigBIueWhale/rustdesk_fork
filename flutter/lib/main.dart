@@ -302,66 +302,57 @@ void runConnectionManagerScreen() async {
     const DesktopServerPage(),
     MyTheme.getThemeModePreference(),
   );
-  final hide = await bind.cmShouldHide();
-  gFFI.serverModel.hideCm = hide;
-  if (hide) {
-    await hideCmWindow(isStartup: true);
-  } else {
-    await showCmWindow(isStartup: true);
+  gFFI.serverModel.hideCm = await bind.cmShouldHide();
+  await _changeCmWindow(_prepareCmWindow);
+  if (!gFFI.serverModel.hideCm && gFFI.serverModel.clients.isNotEmpty) {
+    await showCmWindow();
   }
   setResizable(false);
   // Start the uni links handler and redirect links to Native, not for Flutter.
   listenUniLinks(handleByFlutter: false);
 }
 
-bool _isCmReadyToShow = false;
+// The window of the incoming sessions. It opens in the taskbar, because it must neither cover the
+// desktop nor take the keyboard, above all not from the one who has just connected. A message or a
+// call brings it to the front.
 
-showCmWindow({bool isStartup = false}) async {
-  if (isStartup) {
-    WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
-    await windowManager.waitUntilReadyToShow(windowOptions, null);
-    bind.mainHideDock();
-    await Future.wait([
-      windowManager.show(),
-      windowManager.focus(),
-      windowManager.setOpacity(1)
-    ]);
-    // ensure initial window size to be changed
-    await windowManager.setSizeAlignment(
-        kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
-    _isCmReadyToShow = true;
-  } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 1) {
-      await windowManager.setOpacity(1);
-      await windowManager.focus();
-      await windowManager.minimize(); //needed
-      await windowManager.setSizeAlignment(
-          kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
-      windowOnTop(null);
-    }
-  }
+/// Null until the window is prepared.
+bool? _isCmShown;
+Future<void> _cmWindowChange = Future.value();
+
+/// One change after the other. Each has several steps, and a session can begin while another ends.
+Future<void> _changeCmWindow(Future<void> Function() change) =>
+    _cmWindowChange = _cmWindowChange
+        .then((_) => change())
+        .catchError((Object e) => debugPrint('The connection window: $e'));
+
+Future<void> _prepareCmWindow() async {
+  await windowManager.setOpacity(0);
+  await windowManager.waitUntilReadyToShow(
+      getHiddenTitleBarWindowOptions(
+          size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true),
+      null);
+  bind.mainHideDock();
+  await windowManager.setSizeAlignment(
+      kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
+  _isCmShown = false;
 }
 
-hideCmWindow({bool isStartup = false}) async {
-  if (isStartup) {
-    WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
-        size: kConnectionManagerWindowSizeClosedChat);
-    windowManager.setOpacity(0);
-    await windowManager.waitUntilReadyToShow(windowOptions, null);
-    bind.mainHideDock();
-    await windowManager.minimize();
-    await windowManager.hide();
-    _isCmReadyToShow = true;
-  } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 0) {
+Future<void> showCmWindow() => _changeCmWindow(() async {
+      if (_isCmShown != false) return;
+      _isCmShown = true;
+      await windowManager.setOpacity(1);
+      await windowManager.showMinimized();
+    });
+
+Future<void> hideCmWindow() => _changeCmWindow(() async {
+      if (_isCmShown != true) return;
+      _isCmShown = false;
       await windowManager.setOpacity(0);
       bind.mainHideDock();
       await windowManager.minimize();
       await windowManager.hide();
-    }
-  }
-}
+    });
 
 void _runApp(
   String title,

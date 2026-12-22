@@ -126,6 +126,8 @@ control only. (tested on Linux; read elsewhere)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
+- The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
+  or a call brings it to the front.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
 
 **Open.**

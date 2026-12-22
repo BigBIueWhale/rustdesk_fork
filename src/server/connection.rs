@@ -9025,7 +9025,7 @@ impl Connection {
             let Some(cm_login_followup) = self.send_logon_response_and_keep_alive().await else {
                 return false;
             };
-            self.try_start_cm(lr.my_id, lr.my_name, self.authorized)
+            self.try_start_cm(self.ip.clone(), lr.my_name, self.authorized)
                 .await;
             if let CmLoginFollowup::ReadInitialDirectory {
                 path,

@@ -162,6 +162,14 @@ static FlMethodResponse* minimize(WindowManagerPlugin* self) {
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
+static FlMethodResponse* show_minimized(WindowManagerPlugin* self) {
+  // In this order GTK asks for the minimized state when it maps the window.
+  gtk_window_iconify(get_window(self));
+  gtk_widget_show(GTK_WIDGET(get_window(self)));
+  g_autoptr(FlValue) result = fl_value_new_bool(true);
+  return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
+}
+
 static FlMethodResponse* is_dockable(WindowManagerPlugin* self) {
   bool is_docked = false;
   g_autoptr(FlValue) result = fl_value_new_bool(is_docked);
@@ -874,6 +882,8 @@ static void window_manager_plugin_handle_method_call(
     response = is_minimized(self);
   } else if (g_strcmp0(method, "minimize") == 0) {
     response = minimize(self);
+  } else if (g_strcmp0(method, "showMinimized") == 0) {
+    response = show_minimized(self);
   } else if (g_strcmp0(method, "restore") == 0) {
     response = restore(self);
   } else if (g_strcmp0(method, "isDockable") == 0) {

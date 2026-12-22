@@ -8,7 +8,6 @@ import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../common.dart';
 import '../desktop/pages/server_page.dart' as desktop;
@@ -24,11 +23,6 @@ import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart' as native;
 
 const kLoginDialogTag = "LOGIN";
-
-// R-X7/R-A6: the `use-temporary-password` token is excised (the OTP path is gone; the permanent
-// password is the box's sole credential). Only the permanent/both methods survive.
-const kUsePermanentPassword = "use-permanent-password";
-const kUseBothPasswords = "use-both-passwords";
 
 class CmClientStateReconciliation {
   const CmClientStateReconciliation({
@@ -154,21 +148,11 @@ class ServerModel with ChangeNotifier {
   // pinned policy (enable-clipboard=Y, R-S16) it is always granted, so it carries no toggle/flag
   // here — it is shown READ-ONLY ("Set by policy") from the funnel, not driven by a model bool.
   bool hideCm = false;
-  String _verificationMethod = "";
-  // R-X7/R-G4: the rotating OTP credential is excised (no temporary-password backend) — its
-  // length / numeric-mode state and the OTP-refresh sync are removed from this model; the
-  // permanent password is the box's sole credential.
-  String _approveMode = "";
-
-  final _serverPasswd =
-      TextEditingController(text: translate("Generating ..."));
 
   final tabController = DesktopTabController(tabType: DesktopTabType.cm);
 
   final List<Client> _clients = [];
   int _clientStateRevision = 0;
-
-  Timer? cmHiddenTimer;
 
   late final ServerStatusRefreshLoop _statusRefreshLoop;
 
@@ -196,21 +180,6 @@ class ServerModel with ChangeNotifier {
 
   bool get fileOk => _fileOk;
 
-  String get verificationMethod {
-    final index = [
-      kUsePermanentPassword,
-      kUseBothPasswords
-    ].indexOf(_verificationMethod);
-    if (index < 0) {
-      return kUseBothPasswords;
-    }
-    return _verificationMethod;
-  }
-
-  String get approveMode => _approveMode;
-
-  TextEditingController get serverPasswd => _serverPasswd;
-
   List<Client> get clients => _clients;
 
   final controller = ScrollController();
@@ -218,19 +187,6 @@ class ServerModel with ChangeNotifier {
   WeakReference<FFI> parent;
 
   ServerModel(this.parent) {
-    /*
-    // initital _hideCm at startup
-    final verificationMethod =
-        bind.mainGetOptionSync(key: kOptionVerificationMethod);
-    final approveMode = bind.mainGetOptionSync(key: kOptionApproveMode);
-    _hideCm = option2bool(
-        'allow-hide-cm', bind.mainGetOptionSync(key: 'allow-hide-cm'));
-    if (!(approveMode == 'password' &&
-        verificationMethod == kUsePermanentPassword)) {
-      _hideCm = false;
-    }
-    */
-
     _statusRefreshLoop = ServerStatusRefreshLoop(
       interval: const Duration(milliseconds: 500),
       refresh: _refreshStatus,
@@ -271,8 +227,6 @@ class ServerModel with ChangeNotifier {
       final snapshot = await bind.cmGetClientsState();
       await updateClientState(snapshot, clientStateRevision);
     }
-
-    await updatePasswordModel();
   }
 
   void _refreshIncomingRecordingStatus() {
@@ -307,54 +261,6 @@ class ServerModel with ChangeNotifier {
     _fileOk = await AndroidPermissionManager.check(kManageExternalStorage);
 
     notifyListeners();
-  }
-
-  Future<void> updatePasswordModel() async {
-    var update = false;
-    final verificationMethod =
-        await bind.mainGetOption(key: kOptionVerificationMethod);
-    final approveMode = await bind.mainGetOption(key: kOptionApproveMode);
-    /*
-    var hideCm = option2bool(
-        'allow-hide-cm', await bind.mainGetOption(key: 'allow-hide-cm'));
-    if (!(approveMode == 'password' &&
-        verificationMethod == kUsePermanentPassword)) {
-      hideCm = false;
-    }
-    */
-    if (_approveMode != approveMode) {
-      _approveMode = approveMode;
-      update = true;
-    }
-    final oldPwdText = _serverPasswd.text;
-    // R-X7/R-G3: the permanent password is never shown here (it is set via the menu / Safety
-    // settings) — under the pinned use-permanent-password policy (R-S16) this field is always the
-    // hidden "-" placeholder; the temporary-password display path (and the stop-service gate it
-    // shared) is excised.
-    _serverPasswd.text = '-';
-    if (oldPwdText != _serverPasswd.text) {
-      update = true;
-    }
-    if (_verificationMethod != verificationMethod) {
-      _verificationMethod = verificationMethod;
-      update = true;
-    }
-    /*
-    if (_hideCm != hideCm) {
-      _hideCm = hideCm;
-      if (desktopType == DesktopType.cm) {
-        if (hideCm) {
-          await hideCmWindow();
-        } else {
-          await showCmWindow();
-        }
-      }
-      update = true;
-    }
-    */
-    if (update) {
-      notifyListeners();
-    }
   }
 
   /// M1 / R-G7 / R-S16: request the Android RECORD_AUDIO runtime permission. This is
@@ -737,16 +643,6 @@ class ServerModel with ChangeNotifier {
         closable: false,
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
-    Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
-    });
-    // Only do the hidden task when on Desktop.
-    if (client.authorized && isDesktop) {
-      cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
-        cmHiddenTimer = null;
-      });
-    }
     parent.target?.chatModel
         .updateConnIdOfKey(MessageKey(client.peerId, client.id));
   }

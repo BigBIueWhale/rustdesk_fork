@@ -145,7 +145,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Installation Successful!", "Installation successful!"),
         ("auto_disconnect_option_tip", "Automatically close incoming sessions on user inactivity"),
         ("Connection failed due to inactivity", "Automatically disconnected due to inactivity"),
-        ("display_is_plugged_out_msg", "The display is plugged out, switch to the first display."),
+        ("display_is_plugged_out_msg", "The display was disconnected. You now see the first one."),
         ("selinux_tip", "SELinux is enabled on your device, which may prevent RustDesk from running properly as controlled side."),
         ("id_input_tip", "Enter the host's direct address: an IP address (port optional, default 21118) or a domain name with a port. Examples: 192.168.1.50, 192.168.1.50:21118, host.example.com:21118.\nConnections are direct only. There is no ID, no relay, and no public server."),
         ("privacy_mode_impl_mag_tip", "Mode 1"),

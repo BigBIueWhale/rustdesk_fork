@@ -8814,22 +8814,10 @@ pub async fn refresh_linux_service_owned_permanent_password_snapshot(
     admission.install()
 }
 
+/// `None` if the server does not answer.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-pub fn is_permanent_password_set() -> bool {
-    match get_config("permanent-password-set") {
-        Ok(Some(v)) => {
-            let v = v.trim();
-            return v == "Y";
-        }
-        Ok(None) => {
-            // No response/value (timeout).
-        }
-        Err(_) => {
-            // Connection error.
-        }
-    }
-    log::warn!("Failed to query permanent password state from daemon");
-    false
+pub fn is_permanent_password_set() -> Option<bool> {
+    Some(get_config("permanent-password-set").ok()??.trim() == "Y")
 }
 
 /// `None` if the server does not answer.

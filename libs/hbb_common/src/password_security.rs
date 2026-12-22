@@ -161,17 +161,25 @@ pub fn symmetric_crypt(data: &[u8], encrypt: bool) -> Result<Vec<u8>, ()> {
         let storage_key = crate::at_rest_storage_key().map_err(|err| {
             log::error!("At-rest storage key unavailable for encryption: {err}");
         })?;
-        let key = secretbox_key_from_storage_key(storage_key)?;
-        let nonce = secretbox::gen_nonce();
-        let encrypted = secretbox::seal(data, &nonce, &key);
-        let mut output = Vec::with_capacity(1 + nonce.0.len() + encrypted.len());
-        output.push(FORMAT_V1);
-        output.extend(nonce.0);
-        output.extend(encrypted);
-        Ok(output)
+        seal(data, storage_key)
     } else {
         open_at_rest_payload(data).map(|decrypted| decrypted.value)
     }
+}
+
+pub(crate) fn seal(data: &[u8], storage_key: Vec<u8>) -> Result<Vec<u8>, ()> {
+    let key = secretbox_key_from_storage_key(storage_key)?;
+    let nonce = secretbox::gen_nonce();
+    let encrypted = secretbox::seal(data, &nonce, &key);
+    let mut output = Vec::with_capacity(1 + nonce.0.len() + encrypted.len());
+    output.push(FORMAT_V1);
+    output.extend(nonce.0);
+    output.extend(encrypted);
+    Ok(output)
+}
+
+pub(crate) fn open(data: &[u8], storage_key: Vec<u8>) -> Result<Vec<u8>, ()> {
+    open_secretbox_payload(data, &secretbox_key_from_storage_key(storage_key)?)
 }
 
 fn open_at_rest_payload(data: &[u8]) -> Result<DecryptedStorage, ()> {

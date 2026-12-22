@@ -48,10 +48,11 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 
 What was found there and is still wrong:
 
-- **First.** Every tab after the first in a session window stays black or grey.
 - **First.** A network loss during a file transfer ends the transfer with an error instead of continuing it. Started
   again, it asks for each file that is there already.
-- When a known address was typed in full, the list of suggestions covers the Connect button and takes the first click.
+
+Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
+covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -81,6 +82,10 @@ directions.
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
   dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
   recommends another one if it is among some 6,800 common ones. (tested)
+- A settings file that is empty, cut off, damaged or gone, or a new ID of the computer, does not lose the password. The last
+  one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
+  comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
+  power cut)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -88,12 +93,11 @@ directions.
 
 **Open.**
 
-- **First.** A damaged settings file or a password that cannot be decrypted keeps the port closed until somebody sets a
-  new password at the computer. A last good copy has to take over.
 - On Linux, a server process that does not confirm a changed password can accept the former one for up to ten minutes, and
   the change is reported as not finished meanwhile. The limit has to be a few seconds.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
+- If the disk is full when the second copy of a new password is written, there is none until the next start.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
@@ -242,15 +246,16 @@ sessions take no keys.
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution, restarting the computer. All of them ran in component tests or older builds on Linux; none has been used in the
   current program.
+- Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
+  waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
+  less, git, htop, tmux and others)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 
 **Open.**
 
 - A terminal size of zero or above 65,535 is cut without a check (`src/server/terminal_service.rs`).
-- **First, viewer:** a prepared text file or a line in a log can hang or blank the window of the terminal. The parser in
-  `flutter/third_party/xterm` repeats, resizes and stores without a limit. One message may also expand to 64 MiB of text.
-- Output that a program produces faster than the network takes it is dropped, and a slow network can end the connection.
+- An older viewer cannot tell a new host how far its window is, so a slow network can still end its terminal connection.
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
 - Privacy mode on Windows is new and has never run, see "Windows".
 
@@ -293,6 +298,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
+- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. This needs a
+  version that already has it, so it works from the second update on.
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
@@ -304,14 +311,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 1. Compile, link and install. Connect in both directions with Linux: picture, input, sound, clipboard with text, pictures and
    files, file manager, terminal.
 2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
-3. Update from `hardened.6` with an existing password; a refused older version; removal.
+3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
    beside the setup, a change of the password.
 5. Privacy mode with one and two screens.
 
 Known limits:
 
-- An update that is started in the RustDesk terminal ends with the service, because its programs belong to the same job.
+- A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
@@ -394,8 +401,8 @@ This is where a mistake is most likely. In order of who can reach them:
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
-| A hostile host | our copy of xterm | nothing | **Open, first**, see "Terminal". |
-| A hostile host | the window system, by the shape of the pointer | the area, not each side | A pointer of 12 by 40,000 pixels ends the Linux viewer. **Open, first.** |
+| A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
+| A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
 No byte of a peer reaches the picture decoders of Flutter.
 
@@ -446,6 +453,8 @@ measured.
   closed textures for ten seconds.
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
+- The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
+  places.
 - Many test modes of the VM launcher cut functions out of the source and compile them against stand-ins. Each of them should become
   an ordinary test in its crate. The launcher and its guest script are far larger than what they do.
 - [`docs/RELEASE-VERIFICATION.md`](docs/RELEASE-VERIFICATION.md) describes a complete set of packages with one manifest, which no
@@ -453,7 +462,8 @@ measured.
 
 ## Functions that are missing
 
-The original has them and this program does not. "Back" means that it is decided to bring it back.
+The original has them and this program does not. All of them are wanted; none is started. "Later, if small" means that it comes only
+if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
@@ -461,16 +471,18 @@ The original has them and this program does not. "Back" means that it is decided
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
-| Video coding by the graphics hardware | Back for encoding. Decoding with the decoders of the system is proposed. AV1 stays out. |
+| Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A terminal with administrator rights on Windows | Undecided. Proposed: with the user's own elevated token. |
-| Sending a stored system password by a click | Undecided. Proposed: only by a click, never by itself. |
+| A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
+| Sending a stored system password by a click | Later. Only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
-| Permissions per connection; "Stop service" in the window | Undecided |
-| Remote printing, switching sides, SOCKS proxy, other Linux packages | Undecided |
-| Finding computers in the local network | Stays out. |
-| Servers, relays and accounts of others, address books, automatic updates, host-key fingerprints, one-time passwords | Removed by the owner on purpose |
+| Permissions per connection | Later, if small |
+| Remote printing, switching sides, SOCKS proxy | Later, if small |
+| "Stop service" in the window; packages for other Linux systems | Undecided |
+
+Not missing but left out on purpose: finding computers in the local network, servers, relays and accounts of others, address books,
+automatic updates, host-key fingerprints and one-time passwords.
 
 ## Accepted risks
 

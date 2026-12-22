@@ -175,7 +175,7 @@ non-confirmation input can poison the owner's online-guess budget.
   `FramedStream::send_bytes`, `FramedStream::next`,
   `FramedStream::set_session_keys`, `WriterAdmission`,
   `WriterFrameReservation`, `writer_task`, and `FramedStream::drop`.
-- `requirements.html` Section 20: the transport contract against which the
+- `requirements.html` Section 6: the transport contract against which the
   implementation and behavioral evidence must be reviewed.
 
 Review HKDF-SHA512 extraction/expansion and labels, role-to-direction mapping,

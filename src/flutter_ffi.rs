@@ -915,6 +915,12 @@ pub fn session_open_terminal(session_id: SessionID, terminal_id: i32, rows: u32,
     }
 }
 
+pub fn session_terminal_output_shown(session_id: SessionID, cost: usize) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.terminal_output.mark_shown(cost as u64);
+    }
+}
+
 pub fn session_send_terminal_input(session_id: SessionID, terminal_id: i32, data: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.send_terminal_input(terminal_id, data);

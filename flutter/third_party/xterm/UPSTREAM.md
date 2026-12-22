@@ -9,18 +9,27 @@ The upstream project is <https://github.com/TerminalStudio/xterm.dart>.
 The 79 imported files total 344,565 bytes. Their complete path/size/SHA-256
 inventory before local changes is retained in
 `.harness-state/verifier-vm/xterm-source-import-baeef78c.json` at the repository
-root. The license and library files remain byte-identical apart from the
-parser-owner change in `lib/src/terminal.dart` and trailing whitespace removed
-from four key-table lines in `lib/src/core/input/keytab/keytab_default.dart` for the
-repository whitespace check. The key-table tokenizer trims each line before
-parsing, so those four line-end whitespace changes preserve every binding.
+root. Our changes since then:
 
-The local change gives `Terminal` one lazily created parser and a
-`resetOutputParser()` operation. Stream retirement discards unfinished escape
-state without replacing the terminal, clearing the presented screen or changing
-callbacks. `TerminalModel` retires that state and unpresented output with its
-UTF-8 decoder at open replacement, close and disposal. Parser memory/work bounds
-within one live stream remain a separate obligation; reset is not such a bound.
+- `Terminal` has one parser and `resetOutputParser()`, which discards an
+  unfinished sequence without touching the screen.
+- `core/escape/parser.dart` reads the output once, one character after the other,
+  in the states of a DEC terminal. Upstream kept an unfinished sequence and read
+  it again with every chunk. Numbers end at 65535, a title at 4096 characters.
+  Strings, prefixes and intermediates of sequences that this terminal does not
+  know are skipped. A program cannot resize the view.
+- Impossible colors are ignored, a restored cursor stays in the view, an erasure
+  or insertion of nothing does nothing, a repeat ends at one screen, and a reflow
+  keeps no more lines than the buffer can hold.
+- The line list keeps the owner and the place of a line when lines are copied,
+  trimmed or replaced. Upstream lost them, and then threw or mixed up the order.
+- Tab stops can be set, the cursor position is reported from 1, and a wide
+  character does not begin in the last column.
+- `utils/debugger*.dart` and `utils/byte_consumer.dart`, which nothing uses, are
+  gone. Four key-table lines lost their trailing whitespace.
+
+`flutter/test/terminal_foreign_output_test.dart` covers this, with random and
+mutated output; `FUZZ_SECONDS=60` makes a long run of it.
 
 The application's unconditional path dependency selects this reviewed source.
 Keep the license, provenance and parser-lifetime behavior when updating it, and

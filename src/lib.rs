@@ -78,6 +78,7 @@ mod ui_cm_interface;
 mod ui_interface;
 mod password_mutation;
 pub mod password_rules;
+mod terminal_flow;
 mod ui_session_interface;
 #[cfg(test)]
 mod receive_test;

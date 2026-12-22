@@ -3,7 +3,7 @@
 This crate is the cryptographic core of the hardened RustDesk fork: a balanced
 **CPace** PAKE (`draft-irtf-cfrg-cpace-21`, suite `CPACE-RISTR255-SHA512`) run
 unconditionally at the connection choke point, before any application byte is
-parsed (`requirements.html` §10, §20). A successful run is the *only* way a
+parsed (`requirements.html` §6, §10). A successful run is the *only* way a
 session is authorized, and it simultaneously yields the two per-direction
 secretbox keys that encrypt every subsequent frame. There is no password-hash
 challenge, no "secure flag", no plaintext fallback, and no key-override path —

@@ -1,35 +1,56 @@
-# Build harness (`scripts/`)
+# Build and test
 
-This guide describes the build and verification entrypoints for the hardened fork.
-[requirements.html](../requirements.html) defines their security and build contract;
-[HARDENING_STATUS.md](../HARDENING_STATUS.md) records current evidence and OPEN /
-STOP-SHIP obligations.
+Everything runs on one Linux computer (x86-64) as an ordinary user, never as root.
 
-## Execution boundary
+```sh
+scripts/fast check                               # does it compile? Linux, Flutter, Windows, Android, Dart
+scripts/fast rustdesk lib linux-pkg-config       # the tests of the program; add a word to choose some
+scripts/fast hbb_common lib -                    # the tests of the shared library
+scripts/fast flutter test/NAME_test.dart         # the tests of the windows
+scripts/build deb                                # the package for Debian and Ubuntu, from the present commit
+scripts/build apk                                # the app for Android phones and tablets
+```
 
-An ordinary-user Linux x86_64 host orchestrates authenticated disposable VMs.
-Build tools, Docker daemons, RustDesk programs and test executables run inside
-the guests. Acquisition uses an outbound-only guest network with no host port
-forwarding; verification uses a separate no-NIC guest. Builders authenticate
-their guest authority before execution and have no host-Docker fallback.
+`scripts/fast` takes the worktree as it is and needs seconds to minutes. `scripts/build` takes the present commit out of Git, builds twice, and
+gives a package only if both are equal; `--once` leaves out the second time. Both run in a sandbox without a network. The result of a build is in
+`build/packages/`. One build takes 5 to 7 minutes and 5 GiB of memory, 6 GiB for Android.
 
-The Linux VM launchers use the shared
-[transient-storage helpers](./vm-transient-storage.sh). Writable overlays,
-provisioning images, source archives, input/seed media and tool temporary files
-belong in one private, bounded, identity-checked workspace on the SSD.
-[vm-transient-storage.py](./vm-transient-storage.py) alone defines where that is.
-It refuses when the SSD itself is not mounted and never uses another filesystem.
+The app is signed after the comparison. Until there is a final key, that is a test key in `.harness-state/android-test-key/`, and the name of the
+file ends in `TEST-KEY.apk`. A phone updates an app only to one with the same key, so the test version has to be removed before the final one can be
+installed. `scripts/build apk-x86_64` makes the same app for the Android emulator, which starts in a VM of 6 GiB with nested KVM.
 
-The hard file ceilings and the live monitor remain active through exact process
-joins and workspace retirement. The monitor also bounds what a verification guest
-can write through its shares: 3 GiB for a published artifact and 1 GiB for the run
-diagnostics.
+Whatever opens a port, installs something or starts the program does not belong on your computer. It runs in a VM without a network:
 
-No process of a run outlives its launcher. The kernel kills the VM, its exporters
-and the capture processes when the launcher dies, the monitor kills whatever else
-still holds the run's lock, and a VM whose monitor or supervisor dies is stopped.
+```sh
+bash scripts/smoke-verifier-vm-authority.sh              # lists the modes
+bash scripts/smoke-verifier-vm-authority.sh --queue      # who is running, who is waiting
+```
 
-### The run queue
+## The first time
+
+1. *Tools.* QEMU with KVM, Docker's `rootlesskit`, `bubblewrap`, Python 3.
+2. *A place for large files*, about 150 GB on an ext4 disk of its own. It is written into
+   [vm-transient-storage.py](./vm-transient-storage.py) (`STORAGE_MOUNT`) and so far fits only the computer on which this fork is made. **Change it
+   for yours.** Everything else asks this program: `python3 -I -S scripts/vm-transient-storage.py inputs` prints where the downloads are.
+3. *Downloads.* `bash scripts/online-fetch.sh --verifier-vm-inputs`, then `bash scripts/online-fetch.sh`. It
+   runs in a VM of its own, and every file is compared with its SHA-256 in [pins.env](./pins.env). For the Android app also
+   `scripts/fetch-android-inputs`: it only stores files and runs none of them, so it needs no VM. These two are the only steps with a network.
+
+A build compares each input with its pin again and stops with its name if one is missing or different. After a change of the Flutter version,
+`online-fetch.sh --flutter-inputs` fetches only what that changes.
+
+### Android's libraries
+
+Gradle refuses every plugin, library and metadata file that
+[verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not list with its SHA-256. Never let Gradle write that file:
+it would record whatever it has downloaded. [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) makes it from an acquired
+cache, compares each file with its publisher and a second source, and refuses a signing key that
+[signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for its group. Check a new key before you add it, and read the diff.
+
+`scripts/fetch-android-inputs` downloads the files on that list, Gradle itself and the Android SDK. Gradle does not check what it made from its
+downloads in an earlier run, so each build begins with an empty Gradle home.
+
+## The queue of the VMs
 
 The launchers queue by themselves, for up to six hours. At most four runs overlap.
 `bash scripts/smoke-verifier-vm-authority.sh --queue` shows who runs, who waits and
@@ -66,7 +87,7 @@ hold that lock around a launcher**: it would wait for its own caller, so it refu
 once with status 2, as for other wrong usage; do not retry that. Do not take the lock
 to wait for a turn either, because that stops new runs until the active ones finish.
 
-#### Large runs
+### Large runs
 
 A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
 libraries, 23 GiB for the Flutter engine or `--apple-conform`.
@@ -91,7 +112,7 @@ So look at `--queue` first: `available`, plus what the active runs use, must be 
 number. If it is not, choose a quiet time or ask the owner of the machine for memory. Start the
 run detached, and do not withdraw it because small runs pass: a new launch goes to the end.
 
-#### Results
+### Results
 
 Status 75 means that there was no turn in time, that RAM or disk ran short before or during
 the run, or that a stopped process blocked the queue. Its results do not count, and a retry
@@ -107,50 +128,26 @@ VM paths require equivalent storage admission, limits, isolation and joined
 cleanup before execution. Existing names, PID files or directory prefixes do
 not authorize adopting or deleting leftovers.
 
-### Running a commit before it lands
+## Special runs
+
+### A commit that has not landed
 
 The main checkout runs only pushed master. A detached lane worktree runs its own
 clean commit, landed or not, through the same command. The inputs (`online/`,
-`.harness-state/`) are on the SSD, in `/media/user/EDK8/rustdesk_fork/`, for every
+`.harness-state/`) are at the place for large files, for every
 checkout; `python3 -I -S scripts/vm-transient-storage.py inputs` prints that place.
 Launchers and acquisitions refuse when the SSD is not mounted, and before they write
 bulk data to any other disk.
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
 on the SSD; replay workloads read that cache and accept only artifacts of landed
-commits. The Dart and Rust audits and release builds require pushed master. A lane
+commits. The Dart and Rust audits require pushed master. A lane
 never writes the shared boot cache; test a changed deriver with `--base-readonly-test`.
 
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
 launcher refuses to run from group-writable source.
 
-### Building the program
-
-`scripts/build deb` makes `rustdesk-VERSION.deb` from the current commit and `scripts/build apk` the application for phones,
-in the sandbox of `scripts/fast`: twice, and only two equal packages count. It takes the source from Git, compares every
-input that it uses with that input's own pin, and shows the build nothing else; there is no network. A build takes 5 to 7
-minutes and 5 GiB of memory, 6 GiB for Android, and puts the result into `build/packages/` on the SSD. Installing and
-running it belongs in a VM. `scripts/build apk-x86_64` makes the same application for the Android emulator, which starts in a
-VM of 6 GiB with nested KVM.
-
-The build of an .apk needs what [fetch-android-inputs](./fetch-android-inputs) has downloaded: every file that Gradle may
-use, Gradle itself and the Android SDK, each from its fixed public address and only with the right SHA-256. These files are
-stored and not run, so this needs no VM.
-
-The .apk is signed after both builds were compared. Until the final key exists, that is a test key in
-`.harness-state/android-test-key/` on the SSD, and the name of the file ends in `TEST-KEY.apk`. A phone updates an
-application only to one with the same key, so whoever has the test version must remove it before installing the final one.
-The build refuses an .apk that has another version than `FORK_VERSION`, exports more than the manifest check allows, lacks
-our libvpx, or in which Rust and Kotlin do not find each other's functions.
-
-### Compiling and testing in seconds
-
-`scripts/fast` compiles and runs unit tests in a sandbox on this machine, without a VM and without the queue: any
-worktree, committed or not. `fast hbb_common lib - fs::` runs tests, `fast check [linux] [flutter] [windows] [android] [dart]`
-checks the types, `fast bridge` runs the bridge generator and `fast flutter test/NAME_test.dart` Flutter tests.
-Use it first; `fast` alone prints its usage and limits.
-
-### Running chosen Rust tests
+### Chosen Rust tests
 
 `--named-tests` builds the test targets of one or more packages from the current commit and runs the
 tests that the filters match:
@@ -218,6 +215,8 @@ It is not a Windows build. It cannot see:
 The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
 Windows target. They are right as long as both platforms build the same port versions.
 
+## When something was interrupted
+
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
@@ -250,7 +249,7 @@ cannot judge a directory that another version left. Then remove the directory by
 queued:
 
 ```
-directory=/media/user/EDK8/rustdesk_fork/online/inputs/.rustdesk-NAME.XXXXXXXXXX
+directory="$(python3 -I -S scripts/vm-transient-storage.py inputs)/online/inputs/.rustdesk-NAME.XXXXXXXXXX"
 python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$directory" \
     --expected-identity "$(stat -c '%d:%i' "$directory")"
 ```
@@ -258,68 +257,23 @@ python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$dir
 Nothing is lost but the download. A finished file leaves that directory in one step, and the next run checks
 every file that is in place against its pin.
 
-## Inputs and run order
+## The other programs here
 
-Run the following entrypoints from the repository root:
-
-1. Authenticate inert bootstrap inputs with
-   `bash scripts/online-fetch.sh --verifier-vm-inputs`.
-2. Acquire the canonical `online/inputs` closure through
-   `bash scripts/online-fetch.sh` in its acquisition VM. Explicit maintenance
-   candidates remain outside that closure. After a change of `FLUTTER_VERSION`,
-   `--flutter-inputs` acquires only what that change replaces.
-3. Select the required workload through
-   `bash scripts/smoke-verifier-vm-authority.sh MODE`. Without a mode it lists them.
-
-Builds use the versions and digests in [pins.env](./pins.env), compare each input that
-they use with its own pin, and run without a network. Two independent builds have to
-give the same file.
-
-Gradle refuses every plugin, library and metadata file that
-[verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not
-list with its SHA-256. Never let Gradle write that file: it would record whatever it
-downloaded. Regenerate it from an acquired Gradle cache with
-[authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py), which checks
-each file against its publisher and a second, independent source and records both. It refuses a
-signing key that [signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for
-the group of the file; check a new key before you add it. Review the diff.
-
-`settings.gradle` refuses to build when verification is off or lenient, or when the file trusts
-anything without a SHA-256. Gradle does not verify what it derived from its downloads in an earlier
-run, such as transformed libraries, so every build of `scripts/build` begins with an empty Gradle home.
-
-Recover the existing Android signing identity using
-[ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).
-`gen-android-keystore.sh` creates a new identity; it cannot recover or replace
-the key required by the committed certificate pin. Verify artifacts using
-[RELEASE-VERIFICATION.md](../docs/RELEASE-VERIFICATION.md).
-
-## Entrypoints
-
-| File | Purpose |
+| File | What for |
 | --- | --- |
-| [pins.env](./pins.env) | Pinned versions, source identities, artifact digests and provenance. |
-| [lib.sh](./lib.sh) | Shared pin loading, input validation, offline guards and repository checks. |
-| [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | Bootstrap authentication and guest-only acquisition into the canonical offline inputs. |
-| [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) | Host orchestration for the authenticated no-NIC verifier VM and its focused workload modes. |
-| [smoke-verifier-vm-authority-guest.sh](./smoke-verifier-vm-authority-guest.sh) | Guest authority setup, workload execution, evidence and owned cleanup. |
-| [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, the run queue with its RAM and disk reservations, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
-| [run-named-tests.py](./run-named-tests.py) | Guest side of `--named-tests`: builds the chosen test targets and checks which tests matched and ran. |
-| [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
-| [build](./build) | Builds the finished Debian package or Android application from a commit, twice, and compares. |
-| [fetch-android-inputs](./fetch-android-inputs) | Downloads the files for Gradle and the Android SDK that `build` uses, by their SHA-256. |
-| [fast](./fast) | Compiles and tests a worktree in a sandbox, without a VM. |
-| [stage-debian-systemd-runtime-libs.sh](./stage-debian-systemd-runtime-libs.sh) | Runtime-library staging for the verifier's `--debian-systemd-lifecycle` workload. |
-| [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
-| [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
-| [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
-| [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
-| [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
-| [link-android-sdk.sh](./link-android-sdk.sh) | Joins the pinned NDK to the read-only Android SDK for Gradle. |
-| [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | Acquires every source of the patched Linux engine for the pinned Flutter in one run. |
-| [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
-| [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
-| [run-windows-rust-check.py](./run-windows-rust-check.py) | Guest side of `--windows-rust-check`: runs the cargo checks, stands in for the C compiler and lists what was not compiled. |
-| [windows-vs-layout.py](./windows-vs-layout.py), [windows-vs-layout.tsv](./windows-vs-layout.tsv) | Pinned Visual Studio Build Tools files for the golden Windows image, and the program that lists and acquires them. |
-| [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py), [test-authenticate-windows-vs-layout.py](./test-authenticate-windows-vs-layout.py), [windows-vs-layout-record.tsv](./windows-vs-layout-record.tsv) | Checks the origin and identity of each of those files, a trial with altered files, and the record of the last check. Run both by hand when the list changes; `online-fetch.sh` refuses a list without its record. |
-| [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |
+| [pins.env](./pins.env) | versions and SHA-256 of everything that is downloaded, and where each comes from |
+| [fast](./fast), [build](./build) | compile, test, build; see above |
+| [build-native-libraries.sh](./build-native-libraries.sh) | the four libraries in C ([more](../docs/NATIVE-CODEC-WATCH.md)) |
+| [fetch-android-inputs](./fetch-android-inputs) | the downloads for the Android app |
+| [build-windows.ps1](./build-windows.ps1), [build-windows-vm.sh](./build-windows-vm.sh) | the Windows installer, inside a Windows VM; not finished |
+| [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | all other downloads |
+| [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) and its [guest part](./smoke-verifier-vm-authority-guest.sh) | starts the test VMs and runs a mode in them |
+| [vm-transient-storage.py](./vm-transient-storage.py) | the place of all large files, the queue, memory and disk |
+| [run-named-tests.py](./run-named-tests.py), [run-windows-rust-check.py](./run-windows-rust-check.py) | the guest part of these two modes |
+| [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | two real programs, host and viewer, measured on the screen of the viewer |
+| [apple-conform-check.sh](./apple-conform-check.sh) | type check for macOS and iOS, as far as Linux can |
+| [audit.sh](./audit.sh), [dart-audit.sh](./dart-audit.sh), [native-codec-watch.sh](./native-codec-watch.sh) | known holes in Rust and Dart packages; pins of the libraries in C |
+| [package-identity.py](./package-identity.py), [fork-version.sh](./fork-version.sh) | [versions](../docs/VERSIONING.md) |
+| [gen-android-keystore.sh](./gen-android-keystore.sh) | a new [signing key](../docs/ANDROID-SIGNING-RECOVERY.md) for Android |
+| [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | the sources of the patched Flutter engine for Linux |
+| [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py) | checks the origin of Microsoft's Build Tools; run it by hand when their list changes |

@@ -190,7 +190,7 @@ else
     case "${MODE:-}" in
         android-emulator-boot|android-emulator-runtime|\
         android-execution-probe|android-owner-tests|android-peer-build|\
-        android-rust-lifecycle-tests|android-rust-target-check|\
+        android-rust-lifecycle-tests|\
         apple-conform|cm-file-replay|dart-audit|debian-elf-role-tests|\
         debian-polkit-tests|debian-systemd-lifecycle|\
         flutter-model-tests|flutter-peer-presentation|\

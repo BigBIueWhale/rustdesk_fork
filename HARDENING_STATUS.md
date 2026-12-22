@@ -48,10 +48,11 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 
 What was found there and is still wrong:
 
-- **First.** Every tab after the first in a session window stays black or grey.
 - **First.** A network loss during a file transfer ends the transfer with an error instead of continuing it. Started
   again, it asks for each file that is there already.
-- When a known address was typed in full, the list of suggestions covers the Connect button and takes the first click.
+
+Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
+covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -77,6 +78,14 @@ directions.
   more than twenty it grows, up to ten minutes, with the number of guessers. That is some 2,900 guesses a day from one
   address and 720,000 from 5,000 addresses. A viewer that has proved the password once has a ticket: it comes first in
   line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+- A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
+  year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
+  dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
+  recommends another one if it is among some 6,800 common ones. (tested)
+- A settings file that is empty, cut off, damaged or gone, or a new ID of the computer, does not lose the password. The last
+  one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
+  comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
+  power cut)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -84,13 +93,22 @@ directions.
 
 **Open.**
 
-- **First.** A damaged settings file or a password that cannot be decrypted keeps the port closed until somebody sets a
-  new password at the computer. A last good copy has to take over.
 - On Linux, a server process that does not confirm a changed password can accept the former one for up to ten minutes, and
   the change is reported as not finished meanwhile. The limit has to be a few seconds.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
+- If the disk is full when the second copy of a new password is written, there is none until the next start.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
+- No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
+  listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
+  `resource_limits.rs`) and `net.core.somaxconn`, which cuts the queue of 4,096.
+- On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
+  another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
+  port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
+  and the socket pair over which it reports to the service (`ServiceChildBootstrap` in `src/platform/linux.rs`); that pair can
+  carry the listener. Without a password nothing may listen, so the service has to open and close the port with the
+  password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
+  again.
 - `check_if_retry` in `src/client.rs` decides by the text of an error, and never retries one that contains "handshake". It
   should look at the kind of the error.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
@@ -105,6 +123,7 @@ control only. (tested on Linux; read elsewhere)
 
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
 - A viewer that lost its network gets its place back at once: its silent former session ends when it logs in again.
+- A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - Everything that a logged-in owner can do is switched on and cannot be switched off by a program on the computer.
@@ -112,7 +131,6 @@ control only. (tested on Linux; read elsewhere)
 **Open.**
 
 - A viewer that was restarted does not take over its dead sessions. They stay until 30 seconds have passed.
-- If the host loses a display while the viewer asks for it, the host ends the connection.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
 
 ## Picture
@@ -125,6 +143,8 @@ while input still worked is corrected: it needed a slow viewer without texture r
 (tested; not yet seen on a phone)
 
 - The viewer decodes only the displays that its windows show.
+- A computer that needs more than a second to decode a picture still shows it, and after a slow period the frame rate is
+  measured anew each second. (the measurement is tested, the rest read)
 - Android keeps the newest screen content, so a new viewer or a slow one also gets it when the screen no longer changes.
   (read)
 
@@ -141,12 +161,12 @@ while input still worked is corrected: it needed a slow viewer without texture r
   should ask the running encoder for a key frame.
 - On macOS a display stream that the system ends looks like a screen that does not change
   (`libs/scrap/src/quartz/capturer.rs`).
-- A viewer that needs more than a second to decode a key frame shows nothing, and after a slow period its frame rate
-  takes 10 to 30 seconds to recover (`src/client.rs`).
 - Dart runs on the thread of the windows, so every slow call into Rust stops all of them. The worst are
   `session_take_latest_rgba` (copies 8 MB for each software frame; phones draw all frames this way),
   `session_set_connect_password` (waits for the former connection without a limit), and settings that are written with
   `fsync` (`main_set_peer_flutter_option_sync`, `session_add_sync`).
+- When the way through the network becomes longer for good, the host takes half of the difference for congestion and keeps the frame
+  rate lower than necessary (`RttCalculator` in `src/server/video_qos.rs`). The picture stays fresh.
 - No measurement of the time from capture to the visible picture exists for Windows, macOS, Android or iOS.
 - Only software VP8 and VP9 are used. See "Functions that are missing".
 
@@ -161,6 +181,8 @@ sessions take no keys.
 - On Windows and macOS the same rule is written but only type-checked or read. If the new window reports first, keys that are
   held down are released on the wrong session.
 - A modifier that is held while the pointer changes between two sessions has to be pressed again.
+- Once, a test that created several input contexts at the same moment with Debian's `libxdo` ended with a double free. It was not
+  explained and did not come back in later runs.
 - On the MATE desktop the grab itself may cause a loop of leave and enter events, as reported upstream. A brake limits it to
   ten rounds per second. Not tried there.
 
@@ -203,16 +225,20 @@ sessions take no keys.
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
+- Any number of selected items. 32 run at a time in each direction, and the others wait, also over a lost connection. (tested,
+  not yet used)
+- A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
+  would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
+  folder ends the item. (tested on Linux for both systems, not yet used)
+- Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
 
-- More than 32 selected items fail from the 33rd on. The viewer has to let the rest wait (`src/client/io_loop.rs`).
-- A name that Windows does not allow (`aux.c`, `a:b`, a trailing dot) stops the whole folder, and in a paste the whole paste.
-  The character should be replaced. Only a name that leaves the chosen folder may end the item.
 - Folders with more than about 325,000 files do not fit into the one message that lists them.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
-- Sorting a folder by size or date searches the whole list for each comparison, so a large folder freezes the window, and
-  descending order is lost on refresh. Five tests in `flutter/test/file_navigation_sort_test.dart` fail for this reason.
+- File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
+  a name.
+- When the cancellation of a transfer fails, the button does nothing visible.
 - Never run: NTFS and shares on Windows, SMB and NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change. On Unix, root does not follow another user's link to a directory
@@ -228,17 +254,42 @@ sessions take no keys.
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution, restarting the computer. All of them ran in component tests or older builds on Linux; none has been used in the
   current program.
+- Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
+  waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
+  less, git, htop, tmux and others)
+- Every letter arrives once in the terminal, however fast it is typed, with input methods and with keyboards on a screen.
+  (tested)
 - During a voice call the other sessions keep the sound of the computer. The microphone goes only to the callers.
 - Whether incoming sessions are recorded is decided by an administrator.
 
 **Open.**
 
 - A terminal size of zero or above 65,535 is cut without a check (`src/server/terminal_service.rs`).
-- **First, viewer:** a prepared text file or a line in a log can hang or blank the window of the terminal. The parser in
-  `flutter/third_party/xterm` repeats, resizes and stores without a limit. One message may also expand to 64 MiB of text.
-- Output that a program produces faster than the network takes it is dropped, and a slow network can end the connection.
+- An older viewer cannot tell a new host how far its window is, so a slow network can still end its terminal connection.
+- **First, viewer on Linux:** when the sound server of the viewer's computer hangs, ending or reconnecting a session hangs with it,
+  because it waits for the thread that plays the sound (`shutdown_workers` in `src/client/io_loop.rs`). The thread writes and connects
+  without a time limit.
+- A tunnel ends as soon as the local program has finished sending, although the other side may still answer. Programs that close one
+  direction first lose the answer (`run_forward` in `src/port_forward.rs`).
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
 - Privacy mode on Windows is new and has never run, see "Windows".
+
+## Windows of the program
+
+**Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
+with errors that are shown and can be repeated, all languages, right to left as well, large texts.
+
+**Open.**
+
+- The start page says for a moment, or when it cannot ask the service, that no password is set. It should say that it does not know
+  yet (`DirectListenerStatusWidget` in `flutter/lib/desktop/pages/connection_page.dart`).
+- With the stock Flutter engine on Linux:
+  - A screen reader can wait for a second for the place of an element and then get a wrong one, can act on elements that are gone, and
+    inserts text with letters outside of ASCII incorrectly.
+  - The memory of a viewer grows by up to 150 MB while the network is gone, and is not given back.
+  - Closed textures have to be kept for ten seconds.
+  `res/flutter/linux-accessibility-retirement.patch` corrects all three. It was tested with the former Flutter version.
+- When several windows of the program run for a long time, the start of more than 31 others deletes their log files.
 
 ## Linux
 
@@ -279,6 +330,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
+- An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. This needs a
+  version that already has it, so it works from the second update on.
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
@@ -290,19 +343,21 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 1. Compile, link and install. Connect in both directions with Linux: picture, input, sound, clipboard with text, pictures and
    files, file manager, terminal.
 2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
-3. Update from `hardened.6` with an existing password; a refused older version; removal.
+3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
    beside the setup, a change of the password.
-5. Privacy mode with one and two screens.
+5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
+   rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
+   Magnifier and full-screen programs do to it.
 
 Known limits:
 
-- An update that is started in the RustDesk terminal ends with the service, because its programs belong to the same job.
+- A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
-- In privacy mode a new screen is bare for up to 0.1 seconds, screen readers still speak, and a Ctrl+P that the remote user
-  types ends it too.
+- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
+  the logged-in user can record the session, and a Ctrl+P that the remote user types ends it too.
 
 ## macOS and iOS
 
@@ -332,7 +387,8 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 **Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
 the network, restarting, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files.
+and files without the permission for all files. And the attacks: a peer that taps while Android's question is shown, broken data
+sent to the exported entry, a window of another app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
@@ -351,6 +407,16 @@ and files without the permission for all files.
 **Works.** The password itself is not stored. The host keeps a value derived from it with Argon2id (64 MiB, two passes), readable
 only by the service. (read, tested on Linux)
 
+- If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
+  name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
+- A saved password that this computer cannot decrypt is asked for again. (tested)
+- A record in the log is one line of at most 16 KiB, and a value from the other computer takes at most 256 bytes of it. The
+  logs of one program stay below about 130 MiB. (tested)
+- Other accounts cannot enter the directory of the logs on Linux and macOS, nor that of the settings on Linux. (the
+  function is tested, its call at the start is read)
+- Windows: settings of older releases or from a backup get the right permissions when they are first read, also if their owner
+  has moved the directory by a junction. (compiled)
+
 **Accepted.** Whoever reads that value can log in to this computer and to every other one with the same password. A symmetric
 password proof needs that. Use a different password for each computer.
 
@@ -358,12 +424,6 @@ password proof needs that. Use a different password for each computer.
 
 - The viewer encrypts remembered passwords with the ID of the computer, which every program on it can read. That is
   obfuscation. On Windows and macOS the system's own key store should hold the key.
-- If the saved settings of a host cannot be read, the viewer connects with defaults and overwrites them. A saved view-only is
-  lost without a word.
-- A hostile computer can fill the viewer's disk, and a peer that of the host, by messages that are written to the log in full.
-  Records have to name single fields and have a maximum length.
-- On Linux and macOS other accounts can list and read the logs, which contain addresses and names of files.
-- Windows: settings of releases up to `hardened.4` or from a backup have other permissions and are refused instead of repaired.
 - Passwords that releases up to `hardened.5` stored in the profiles of system accounts on Windows and macOS stay there. A new
   password makes them useless, unless it is the same.
 
@@ -380,8 +440,8 @@ This is where a mistake is most likely. In order of who can reach them:
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
-| A hostile host | our copy of xterm | nothing | **Open, first**, see "Terminal". |
-| A hostile host | the window system, by the shape of the pointer | the area, not each side | A pointer of 12 by 40,000 pixels ends the Linux viewer. **Open, first.** |
+| A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
+| A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
 No byte of a peer reaches the picture decoders of Flutter.
 
@@ -428,18 +488,23 @@ measured.
 **Open.**
 
 - **First.** The Android build stops in Gradle. The Windows build has not been started.
-- The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one and keeps
-  closed textures for ten seconds.
+- The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
+  are listed under "Windows of the program".
+- The programs can be built on one computer only, because the scripts expect their files at a fixed place
+  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
+- The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
+  places.
 - Many test modes of the VM launcher cut functions out of the source and compile them against stand-ins. Each of them should become
   an ordinary test in its crate. The launcher and its guest script are far larger than what they do.
-- [`docs/RELEASE-VERIFICATION.md`](docs/RELEASE-VERIFICATION.md) describes a complete set of packages with one manifest, which no
-  script produces at present.
+- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
+  packages that exist, with their checksums.
 
 ## Functions that are missing
 
-The original has them and this program does not. "Back" means that it is decided to bring it back.
+The original has them and this program does not. All of them are wanted; none is started. "Later, if small" means that it comes only
+if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
@@ -447,16 +512,18 @@ The original has them and this program does not. "Back" means that it is decided
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
-| Video coding by the graphics hardware | Back for encoding. Decoding with the decoders of the system is proposed. AV1 stays out. |
+| Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A terminal with administrator rights on Windows | Undecided. Proposed: with the user's own elevated token. |
-| Sending a stored system password by a click | Undecided. Proposed: only by a click, never by itself. |
+| A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
+| Sending a stored system password by a click | Later. Only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
-| Permissions per connection; "Stop service" in the window | Undecided |
-| Remote printing, switching sides, SOCKS proxy, other Linux packages | Undecided |
-| Finding computers in the local network | Stays out. |
-| Servers, relays and accounts of others, address books, automatic updates, host-key fingerprints, one-time passwords | Removed by the owner on purpose |
+| Permissions per connection | Later, if small |
+| Remote printing, switching sides, SOCKS proxy | Later, if small |
+| "Stop service" in the window; packages for other Linux systems | Undecided |
+
+Not missing but left out on purpose: finding computers in the local network, servers, relays and accounts of others, address books,
+automatic updates, host-key fingerprints and one-time passwords.
 
 ## Accepted risks
 

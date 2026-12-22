@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Repornește dispozitivul la distanță"),
         ("Are you sure you want to restart", "Sigur vrei să repornești dispozitivul?"),
         ("Restarting remote device", "Se repornește dispozitivul la distanță"),
-        ("remote_restarting_tip", "Dispozitivul este în curs de repornire. Închide acest mesaj și reconectează-te cu parola permanentă după un timp."),
         ("Copied", "Copiat"),
         ("Exit Fullscreen", "Ieși din modul ecran complet"),
         ("Fullscreen", "Ecran complet"),

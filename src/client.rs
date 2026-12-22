@@ -156,6 +156,8 @@ enum ViewerKeyingError {
     CredentialDerivation,
     UnsupportedTransport,
     Handshake(hbb_common::cpace::HandshakeError),
+    /// The session waits so long before it proves the password again (`LostProofs`).
+    Silent(Duration),
 }
 
 impl ViewerKeyingError {
@@ -196,6 +198,14 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // Here too.
+            Self::Silent(pause) => {
+                return write!(
+                    formatter,
+                    "The remote computer gave no answer after the password was proved to it, several times. Each proof lets a false computer try one password, so this window waits. It tries again in {} minutes. To try now, open a new connection.",
+                    pause.as_secs() / 60 + 1
+                );
             }
             // The viewer tries again by itself here too.
             Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
@@ -534,12 +544,20 @@ impl Client {
             }
         }
 
-        // to-do: remember the port for each peer, so that we can retry easier
+        if let Some(pause) = lch.read().unwrap().lost_proofs.pause(std::time::Instant::now()) {
+            return Err(ViewerKeyingError::Silent(pause).into());
+        }
+
         let mut stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
             .await
             .context(Unreachable)?;
         let ticket = LocalConfig::get_ticket(&id);
-        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        let mut has_proved = false;
+        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream, &mut has_proved).await;
+        if has_proved {
+            let lost_proofs = &mut lch.write().unwrap().lost_proofs;
+            lost_proofs.note(keyed.is_ok(), std::time::Instant::now());
+        }
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
@@ -601,6 +619,7 @@ impl Client {
         prs: &str,
         ticket: Option<hbb_common::cpace::Ticket>,
         conn: &mut Stream,
+        has_proved: &mut bool,
     ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
@@ -609,7 +628,7 @@ impl Client {
             let Some(fs) = conn.as_framed_tcp_mut() else {
                 return Err(ViewerKeyingError::UnsupportedTransport);
             };
-            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
+            hbb_common::cpace::run_viewer(fs, prs, ticket, has_proved)
                 .await
                 .map_err(ViewerKeyingError::Handshake)?
         };
@@ -1485,6 +1504,39 @@ pub(crate) enum ViewModeChange {
     ShowMyCursor(bool),
 }
 
+/// The proofs of the password that led to no connection, one after the other.
+///
+/// Each of them lets the other side try one password. A false computer that says nothing afterwards, or
+/// asks to come back later, would be asked again by a forgotten window all day.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LostProofs {
+    count: u32,
+    last: Option<std::time::Instant>,
+}
+
+impl LostProofs {
+    /// So many are what a bad network can cause.
+    const FEW: u32 = 5;
+    const PAUSE: Duration = Duration::from_secs(300);
+
+    fn note(&mut self, was_right: bool, now: std::time::Instant) {
+        *self = match was_right {
+            true => Self::default(),
+            false => Self {
+                count: self.count.saturating_add(1),
+                last: Some(now),
+            },
+        };
+    }
+
+    /// How long this session still waits before it proves the password again.
+    fn pause(&self, now: std::time::Instant) -> Option<Duration> {
+        let last = self.last.filter(|_| self.count >= Self::FEW)?;
+        let rest = Self::PAUSE.checked_sub(now.duration_since(last))?;
+        (!rest.is_zero()).then_some(rest)
+    }
+}
+
 /// Login config handler for [`Client`].
 #[derive(Default)]
 pub struct LoginConfigHandler {
@@ -1511,6 +1563,7 @@ pub struct LoginConfigHandler {
     /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
     /// answer, and a good password may be stored nowhere else.
     pub(crate) refused_prs: String,
+    pub(crate) lost_proofs: LostProofs,
     pub remember: bool,
     config: PeerConfig,
     /// Why the saved settings of this host could not be read. The session then starts with the
@@ -5073,6 +5126,7 @@ fn connection_error_passes(error: &hbb_common::anyhow::Error) -> bool {
     use hbb_common::cpace::HandshakeError;
     match error.downcast_ref::<ViewerKeyingError>() {
         Some(ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))) => true,
+        Some(ViewerKeyingError::Silent(_)) => true,
         Some(_) => false,
         None => !error.is::<NotPossible>(),
     }
@@ -5302,6 +5356,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Silent(Duration::from_secs(300)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -5313,6 +5371,7 @@ mod tests {
                 let passes = matches!(
                     error,
                     ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                        | ViewerKeyingError::Silent(_)
                 );
                 assert_eq!(connection_error_passes(&erased), passes, "{error:?}");
             }
@@ -5881,6 +5940,24 @@ mod tests {
             assert_eq!(PeerConfig::id_of(id), id);
         }
         assert_eq!(PeerConfig::id_of("no address"), "no address");
+    }
+
+    #[test]
+    fn a_computer_that_stays_silent_gets_a_few_proofs_and_then_one_at_a_time() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        let mut proofs = 0;
+        // The window tries again every 30 seconds, all day.
+        for round in 0..24 * 120 {
+            let now = start + Duration::from_secs(30) * round;
+            if lost.pause(now).is_none() {
+                proofs += 1;
+                lost.note(false, now);
+            }
+        }
+        assert!((280..=295).contains(&proofs), "{proofs}");
+        lost.note(true, start);
+        assert!(lost.pause(start).is_none());
     }
 
     #[test]

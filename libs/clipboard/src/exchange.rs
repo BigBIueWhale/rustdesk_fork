@@ -405,11 +405,11 @@ mod tests {
     };
 
     #[test]
-    fn a_late_list_is_not_taken_for_the_next_one() {
+    fn a_late_list_is_not_taken_for_newer_files() {
         let mut exchange = FileClipboardExchange::default();
         exchange.record_local(&REQUEST);
         assert!(exchange.retire(), "the first paste was waiting");
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err(), "it answers the first paste");
         assert!(exchange.admit(&LIST).is_ok());
 
@@ -422,17 +422,17 @@ mod tests {
         // Until then it takes the answer to the second paste, but not the one to the third.
         exchange.record_local(&REQUEST);
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err(), "it may be a late answer");
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_ok());
         assert!(exchange.admit(&LIST).is_err());
 
         // A peer that is only slow answers both, and neither answer is the third paste's.
         exchange.record_local(&REQUEST);
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
         run_out(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
@@ -442,10 +442,10 @@ mod tests {
         // A second paste that was cut short is no sign that the first will stay unanswered.
         exchange.record_local(&REQUEST);
         exchange.retire();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
         exchange.retire();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(
             exchange.admit(&LIST).is_err(),
             "it answers the second paste"
@@ -456,7 +456,7 @@ mod tests {
         exchange.record_local(&REQUEST);
         assert!(exchange.retire());
         exchange.forget_unsent_list_request();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_ok());
     }
 

@@ -115,6 +115,7 @@ void main() {
       'Reachable on port 21118. Port 443 does not open.',
       true
     ),
+    ('true', '', 'Reachable', true),
     (
       'port-in-use',
       '{"ports":[443],"open":[]}',

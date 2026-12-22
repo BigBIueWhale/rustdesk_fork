@@ -18,7 +18,7 @@ use super::{
         decrypt_permanent_password_prs_storage, encode_permanent_password_encrypted_storage_from_h1,
         encrypt_permanent_password_prs_storage, open_permanent_password_prs_storage_with,
     },
-    read_config_record, store_path, Config, CONFIG, PERMANENT_PASSWORD_CREDENTIAL_GENERATION,
+    read_config_record, read_config_view, store_path, Config, Config2, CONFIG, PERMANENT_PASSWORD_CREDENTIAL_GENERATION,
 };
 use anyhow::{anyhow, Result};
 use serde_derive::{Deserialize, Serialize};
@@ -187,6 +187,10 @@ impl Config {
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
+        // Nobody can store an option over a file that cannot be read. This moves it out of the way.
+        if read_config_view::<Config2>(&Config2::file()).is_err() {
+            Self::load_::<Config2>("2");
+        }
         // Excludes a change in this process. Another one may still change the password meanwhile, so
         // only the files count, and not what this process knows.
         let _generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.read().unwrap();
@@ -326,6 +330,26 @@ mod tests {
             store_path_bytes(settings, "damaged");
             assert_eq!(after_restart(), prs("another password"));
             assert_eq!(Config::public_ports(), [4443]);
+        });
+    }
+
+    #[test]
+    fn an_option_can_be_stored_again_after_damage() {
+        with_empty_settings(|settings| {
+            let _options = ConfigFileRestoreGuard::new(Config2::file());
+            let set = || Config::set_option("direct-access-port".to_owned(), "1".to_owned());
+            store_path_bytes(&Config2::file(), "\0\0\0");
+            assert!(set().is_err());
+            Config::repair_stored_password();
+            set().unwrap();
+            let kept = fs::read_dir(settings.parent().unwrap()).unwrap().flatten();
+            let is_damaged = |entry: &fs::DirEntry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with("config.corrupt.") && fs::read(entry.path()).unwrap() == b"\0\0\0"
+            };
+            assert!(kept.filter(is_damaged).count() > 0, "the damaged file is gone");
+            set().unwrap();
+            Config::set_option("direct-access-port".to_owned(), String::new()).unwrap();
         });
     }
 

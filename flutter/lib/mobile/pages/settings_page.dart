@@ -21,6 +21,7 @@ import '../../models/platform_model.dart';
 import '../widgets/default_option_switch.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
+import 'recordings_page.dart';
 
 class SettingsPage extends StatefulWidget implements PageShape {
   @override
@@ -357,8 +358,13 @@ class _SettingsState extends State<SettingsPage> {
                         },
                 ),
               SettingsTile(
-                title: Text(translate("Directory")),
-                description: Text(bind.mainVideoSaveDirectory(root: false)),
+                title: Text(translate('Recordings')),
+                description: Text(translate(
+                    'Save a copy of a recording, or delete it. Android deletes all of them together with RustDesk.')),
+                onPressed: (context) => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const RecordingsPage())),
               ),
             ],
           ),

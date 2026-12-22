@@ -2892,6 +2892,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         Config::initialize_windows_service_owned_root(&program_data, true)?;
         hbb_common::init_log(false, "service");
         // Before the child reads them. It cannot store anything.
+        take_former_settings()?;
         Config::repair_stored_password();
         crate::direct_service::guesses::server_secret();
         Ok(())
@@ -4374,6 +4375,27 @@ fn program_files_dir() -> ResultType<PathBuf> {
     let path = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }
         .map_err(|e| anyhow!("SHGetKnownFolderPath(Program Files) failed: {e}"))?;
     path_from_cotaskmem_pwstr(path, "SHGetKnownFolderPath(Program Files)")
+}
+
+/// rustdesk-setup.exe replaces a release up to hardened.5 and leaves a note where its settings are. The note counts
+/// once, whatever comes of it, so that an old password never replaces one that was set later. If the password cannot be
+/// taken over, the port stays closed, and setup brings the former release back.
+fn take_former_settings() -> ResultType<()> {
+    const NOTE: &str = "FormerSettings";
+    let access = KEY_READ | KEY_WRITE | KEY_WOW64_64KEY;
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(format!(r"SOFTWARE\{} Update", crate::get_app_name()), access);
+    let note = key.and_then(|key| Ok((key.get_value::<String, _>(NOTE)?, key)));
+    let (settings, key) = match note {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        note => note?,
+    };
+    match Config::take_former_settings(Path::new(&settings)) {
+        Ok(true) => log::info!("The password of the former release goes on"),
+        Ok(false) => log::info!("The former release had no password"),
+        Err(err) => log::error!("The password of the former release cannot be taken over: {err}"),
+    }
+    Ok(key.delete_value(NOTE)?)
 }
 
 pub(crate) fn program_data_dir() -> ResultType<PathBuf> {

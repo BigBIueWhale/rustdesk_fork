@@ -7401,6 +7401,16 @@ fn set_service_owned_unattended_password_sensitive(
     set_service_owned_unattended_password_with_ack(v)
 }
 
+/// Says at once what the service would refuse.
+#[cfg(target_os = "windows")]
+pub(crate) fn ensure_windows_service_password_rights() -> ResultType<()> {
+    crate::platform::windows::require_current_exe_is_fixed_service_runtime()?;
+    if !current_process_is_administrator()? {
+        bail!("Only an administrator may change this password. Start the program as administrator.");
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 fn set_windows_service_owned_unattended_password(
     v: SensitivePassword,
@@ -7411,7 +7421,7 @@ fn set_windows_service_owned_unattended_password(
     // otherwise a server-side pre-admission disconnect can become an
     // indeterminate buffered-pipe write and enter the admitted-operation
     // recovery loop even though this image can never be authorized.
-    crate::platform::windows::require_current_exe_is_fixed_service_runtime()?;
+    ensure_windows_service_password_rights()?;
     set_windows_service_owned_unattended_password_with_ack(v)
 }
 

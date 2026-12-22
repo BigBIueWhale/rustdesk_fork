@@ -1408,6 +1408,10 @@ class RustdeskImpl {
     return Future.value(false);
   }
 
+  Future<void> mainCopySecret({required String text, dynamic hint}) {
+    throw UnimplementedError("mainCopySecret");
+  }
+
   Future<bool> mainOpenAdministratorWindow({dynamic hint}) {
     throw UnimplementedError("mainOpenAdministratorWindow");
   }

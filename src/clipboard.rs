@@ -827,10 +827,33 @@ pub(crate) fn native_clipboard_data_from_multi_clipboards(
         add_pixels_of_png(&mut data);
     }
     if sensitive && !data.is_empty() {
-        let (format, value) = SENSITIVE_MARK;
-        data.push(ClipboardData::Special((format.to_owned(), value.to_vec())));
+        mark_as_sensitive(&mut data);
     }
     data
+}
+
+#[cfg(not(target_os = "android"))]
+fn mark_as_sensitive(data: &mut Vec<ClipboardData>) {
+    let mut mark = |(format, value): (&str, &[u8])| data.push(ClipboardData::Special((format.to_owned(), value.to_vec())));
+    mark(SENSITIVE_MARK);
+    #[cfg(target_os = "windows")]
+    for format in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+        mark((format, &[0; 4]));
+    }
+}
+
+/// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn copy_secret(text: String) -> ResultType<()> {
+    let mut data = vec![ClipboardData::Text(text)];
+    mark_as_sensitive(&mut data);
+    let mut ctx = CLIPBOARD_CTX.lock().unwrap();
+    let _lock = ARBOARD_MTX.lock().unwrap();
+    if ctx.is_none() {
+        *ctx = Some(ClipboardContext::new()?);
+    }
+    let ctx = ctx.as_mut().ok_or_else(|| anyhow!("there is no clipboard"))?;
+    Ok(ctx.inner.set_formats(&data)?)
 }
 
 /// A sender leaves out the pixels of a picture that it also has as a PNG. Many programs on Windows

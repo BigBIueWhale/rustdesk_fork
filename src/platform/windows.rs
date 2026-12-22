@@ -1679,7 +1679,7 @@ fn restore_windows_service_configuration(last_error: &mut Option<String>) {
 }
 
 /// Hands the request channel to the password listener once one exists. Until then the service keeps
-/// it, so that the next attempt can use it. Before somebody logs on, there is none.
+/// it, so that the next attempt can use it.
 fn bind_service_password_listener(
     requests: &mut Option<mpsc::Sender<WindowsServiceOwnedPasswordRequest>>,
     last_error: &mut Option<String>,

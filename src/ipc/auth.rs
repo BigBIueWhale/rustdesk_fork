@@ -308,8 +308,18 @@ impl WindowsTokenPrincipal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WindowsSensitivePipeSecurity {
     pub(crate) sddl: String,
-    pub(crate) expected_client_principal: Option<WindowsTokenPrincipal>,
-    pub(crate) expected_session_id: Option<u32>,
+    client: WindowsPasswordClient,
+}
+
+/// Who may set a password.
+#[cfg(windows)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum WindowsPasswordClient {
+    /// That of a server that a user has started: this user.
+    User(WindowsTokenPrincipal),
+    /// That of the service: every administrator, also over SSH, from a task, or when nobody is logged on. An
+    /// administrator could replace the service itself.
+    Administrators,
 }
 
 #[cfg(windows)]
@@ -1018,16 +1028,11 @@ pub(crate) fn windows_ipc_listener_sddl(postfix: &str) -> ResultType<String> {
 
 #[cfg(windows)]
 impl WindowsSensitivePipeSecurity {
-    /// The password of the service may come from any administrator in the session at the screen. When a standard
-    /// user is logged on there and somebody enters the name of an administrator, our program runs as that one.
-    fn admits(&self, client: &WindowsLiveTokenProof, require_administrator: bool) -> bool {
-        self.expected_client_principal.as_ref().map_or(false, |logged_on| {
-            if require_administrator {
-                client.authority.is_administrator && client.principal.session_id == logged_on.session_id
-            } else {
-                client.principal == *logged_on
-            }
-        })
+    fn admits(&self, client: &WindowsLiveTokenProof) -> bool {
+        match &self.client {
+            WindowsPasswordClient::User(user) => client.principal == *user,
+            WindowsPasswordClient::Administrators => client.authority.is_administrator,
+        }
     }
 }
 
@@ -1061,36 +1066,34 @@ fn windows_sensitive_pipe_security_inner(
         client_sids: Vec::new(),
     };
 
-    let (expected_client_principal, expected_session_id) = match postfix {
+    match postfix {
         super::password::USER_PASSWORD_IPC_POSTFIX => {
             if current.authority.is_local_system {
                 bail!("Windows user password endpoint cannot be owned by LocalSystem");
             }
             sids.server_sids
                 .push(current.principal.boundary_sid().to_owned());
-            (
-                Some(current.principal.clone()),
-                Some(current.principal.session_id),
-            )
+            Ok(WindowsSensitivePipeSecurity {
+                sddl: windows_restricted_ipc_sddl(&sids),
+                client: WindowsPasswordClient::User(current.principal),
+            })
         }
         super::password::SERVICE_PASSWORD_IPC_POSTFIX => {
             if !current.authority.is_local_system {
                 bail!("Windows service password endpoint must be owned by LocalSystem");
             }
+            // A program without the rights gets as far as the refusal, and can say so.
             sids.client_sids.push(INTERACTIVE_USERS_SID.to_owned());
-            match stable_active_session_principal(deadline)? {
-                Some((session_id, principal)) => (Some(principal), Some(session_id)),
-                None => (None, None),
-            }
+            // The others count as coming from the network when they work over SSH or WinRM. The pipe itself
+            // takes nobody from another computer.
+            let administrators = format!("D:P(A;;0x{WINDOWS_NAMED_PIPE_CLIENT_ACCESS_MASK:08x};;;{ADMINISTRATORS_SID})");
+            Ok(WindowsSensitivePipeSecurity {
+                sddl: windows_restricted_ipc_sddl(&sids).replacen("D:P", &administrators, 1),
+                client: WindowsPasswordClient::Administrators,
+            })
         }
         _ => bail!("Unsupported Windows sensitive IPC endpoint"),
-    };
-
-    Ok(WindowsSensitivePipeSecurity {
-        sddl: windows_restricted_ipc_sddl(&sids),
-        expected_client_principal,
-        expected_session_id,
-    })
+    }
 }
 
 /// Whether the logged-on user is a client of this endpoint when LocalSystem serves it.
@@ -1182,52 +1185,6 @@ fn active_session_user_token(session_id: u32) -> ResultType<WindowsHandle> {
         bail!("GetSessionUserTokenWin returned null");
     }
     Ok(WindowsHandle(HANDLE(token as *mut c_void)))
-}
-
-#[cfg(windows)]
-fn stable_active_session_principal(
-    deadline: Option<Instant>,
-) -> ResultType<Option<(u32, WindowsTokenPrincipal)>> {
-    let read_session = || {
-        crate::platform::windows::get_current_session_id(crate::platform::windows::is_share_rdp())
-    };
-    let check_deadline = || match deadline {
-        Some(deadline) => windows_sensitive_auth_deadline_live(
-            deadline,
-            "Windows active-session principal snapshot",
-        ),
-        None => Ok(()),
-    };
-
-    check_deadline()?;
-    let session_before = read_session();
-    if session_before == u32::MAX {
-        check_deadline()?;
-        if read_session() != u32::MAX {
-            bail!("Windows active session appeared while its absence was being sampled");
-        }
-        return Ok(None);
-    }
-
-    let first_token = active_session_user_token(session_before)?;
-    let first_principal = windows_token_principal(first_token.0)?;
-    check_deadline()?;
-    let session_between = read_session();
-    if session_between != session_before || first_principal.session_id != session_before {
-        bail!("Windows active session changed during its first principal sample");
-    }
-
-    let second_token = active_session_user_token(session_between)?;
-    let second_principal = windows_token_principal(second_token.0)?;
-    check_deadline()?;
-    let session_after = read_session();
-    if session_after != session_before
-        || second_principal.session_id != session_before
-        || second_principal != first_principal
-    {
-        bail!("Windows active session or principal changed while being sampled");
-    }
-    Ok(Some((session_after, second_principal)))
 }
 
 #[cfg(windows)]
@@ -1603,7 +1560,6 @@ pub(crate) struct WindowsSensitivePipeClientProof {
     process_token: WindowsLiveTokenProof,
     pipe_token: WindowsLiveTokenProof,
     security: WindowsSensitivePipeSecurity,
-    require_administrator: bool,
     postfix: &'static str,
 }
 
@@ -1631,7 +1587,7 @@ impl WindowsSensitivePipeClientProof {
             bail!("Windows sensitive IPC endpoint principal or session changed before admission");
         }
         let authority_allowed =
-            process_token == pipe_token && current_security.admits(&process_token, self.require_administrator);
+            process_token == pipe_token && current_security.admits(&process_token);
         if process_token != self.process_token
             || pipe_token != self.pipe_token
             || !authority_allowed
@@ -1680,11 +1636,6 @@ pub(crate) fn preauthorize_windows_sensitive_pipe_client(
         deadline,
         "Windows sensitive IPC client preauthorization",
     )?;
-    let require_administrator = match postfix {
-        super::password::USER_PASSWORD_IPC_POSTFIX => false,
-        super::password::SERVICE_PASSWORD_IPC_POSTFIX => true,
-        _ => bail!("Unsupported Windows sensitive IPC server endpoint"),
-    };
     if windows_sensitive_pipe_security_at_deadline(postfix, deadline)? != *security {
         bail!(
             "Windows sensitive IPC endpoint principal or session changed before preauthorization"
@@ -1693,7 +1644,7 @@ pub(crate) fn preauthorize_windows_sensitive_pipe_client(
     let process = WindowsPeerProcess::open(windows_named_pipe_client_pid(pipe)?)?;
     // First who asks. Only then the command line, which the process can keep in a file that hangs.
     let process_token = process.live_token_proof()?;
-    if !security.admits(&process_token, require_administrator) {
+    if !security.admits(&process_token) {
         bail!("Windows sensitive IPC client process token is not authorized for the endpoint");
     }
     let identity = process.fresh_identity()?;
@@ -1711,11 +1662,6 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
     deadline: Instant,
 ) -> ResultType<WindowsSensitivePipeClientProof> {
     windows_sensitive_auth_deadline_live(deadline, "Windows sensitive IPC client authorization")?;
-    let require_administrator = match postfix {
-        super::password::USER_PASSWORD_IPC_POSTFIX => false,
-        super::password::SERVICE_PASSWORD_IPC_POSTFIX => true,
-        _ => bail!("Unsupported Windows sensitive IPC server endpoint"),
-    };
     if windows_sensitive_pipe_security_at_deadline(postfix, deadline)? != *security {
         bail!("Windows sensitive IPC endpoint principal or session changed before authorization");
     }
@@ -1725,7 +1671,7 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
     require_windows_sensitive_password_client_role(&identity)?;
     let process_token = process.live_token_proof()?;
     let pipe_token = windows_named_pipe_client_token_proof(pipe, deadline)?;
-    let authority_allowed = process_token == pipe_token && security.admits(&process_token, require_administrator);
+    let authority_allowed = process_token == pipe_token && security.admits(&process_token);
     if !authority_allowed {
         bail!("Windows sensitive IPC client token does not match the endpoint DACL principal");
     }
@@ -1736,7 +1682,6 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
         process_token,
         pipe_token,
         security: security.clone(),
-        require_administrator,
         postfix,
     };
     proof.revalidate(pipe, deadline)?;
@@ -5195,25 +5140,19 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn windows_service_password_comes_from_any_administrator_at_the_screen() {
+    fn windows_service_password_comes_from_any_administrator() {
         let client = |user: &str, session_id, is_administrator| super::WindowsLiveTokenProof {
             authority: super::WindowsLiveTokenAuthority { is_local_system: false, is_administrator, session_id },
             principal: super::WindowsTokenPrincipal { user_sid: user.to_owned(), logon_sid: None, session_id },
         };
-        let mut security = super::WindowsSensitivePipeSecurity {
-            sddl: String::new(),
-            expected_client_principal: Some(client("logged on", 2, false).principal),
-            expected_session_id: Some(2),
-        };
-        assert!(security.admits(&client("logged on", 2, true), true));
-        assert!(security.admits(&client("administrator", 2, true), true));
-        assert!(!security.admits(&client("logged on", 2, false), true));
-        assert!(!security.admits(&client("administrator", 3, true), true));
-        // The password of a server that belongs to a user comes from this user only.
-        assert!(security.admits(&client("logged on", 2, false), false));
-        assert!(!security.admits(&client("administrator", 2, true), false));
-        security.expected_client_principal = None;
-        assert!(!security.admits(&client("administrator", 2, true), true));
+        let security = |client| super::WindowsSensitivePipeSecurity { sddl: String::new(), client };
+        let service = security(super::WindowsPasswordClient::Administrators);
+        assert!(service.admits(&client("somebody", 0, true)));
+        assert!(!service.admits(&client("somebody", 2, false)));
+        // The password of a server that a user has started comes from this user only.
+        let user = security(super::WindowsPasswordClient::User(client("user", 2, false).principal));
+        assert!(user.admits(&client("user", 2, false)));
+        assert!(!user.admits(&client("somebody", 2, true)));
     }
 
     #[test]

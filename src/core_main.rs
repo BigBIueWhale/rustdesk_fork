@@ -519,6 +519,13 @@ pub fn core_main() -> Option<Vec<String>> {
                 eprintln!("Changing permanent password is disabled!");
                 std::process::exit(1);
             }
+            #[cfg(windows)]
+            if crate::ipc::can_request_service_owned_unattended_password_change() {
+                if let Err(err) = crate::ipc::ensure_windows_service_password_rights() {
+                    eprintln!("{err}");
+                    std::process::exit(1);
+                }
+            }
             let password = match input {
                 PasswordCliInput::Terminal => prompt_unattended_password(),
                 PasswordCliInput::Stdin => read_unattended_password_from_stdin(),

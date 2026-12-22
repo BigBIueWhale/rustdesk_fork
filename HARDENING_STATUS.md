@@ -516,8 +516,9 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
 - *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
   Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. A
-  file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again. (compiled,
-  not used yet)
+  file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again by itself,
+  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop
+  and in the middle of a change of the password: the former password was never valid again, and a stopped phone stayed stopped)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -541,14 +542,16 @@ app over a dangerous button, and twenty crashes of the entry in a row.
   release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
   Without a screen lock it does not end. (read)
 - The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
-  without seeing them, which works. (used on 16) Whether typed digits reach it is not known. The viewer could draw the field.
+  without seeing them, which works. (used on 16) Typed digits do not reach it, because Android gives an accessibility service no
+  way to a window without a text field. (read) Its arrow keys do: the focus starts in the field and moves over the keys, the same
+  on 14 and 16. (tried by hand) So Input Control could enter typed digits that way and show how many there were.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
   Some makers end apps in ways of their own. (read)
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
-- Not tried yet: a consent that is used only hours later, and a restart, crashes and Stop on another version than Android 14.
+- Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.

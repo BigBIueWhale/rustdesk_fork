@@ -16922,6 +16922,32 @@ sandbox implementation and checker-repair history remain in Git.
   Linux service gives the servers at the login screen and at the desktop the same secret; on macOS
   each has its own. Still open: a new viewer, or any after a change of the password, has to share
   the pause with a guesser at its own address.
+  **R-S9, new passwords** (`src/password_rules.rs`): the dialog, `--password` and `--password-stdin`
+  refuse what strangers try first and offer a random one. Nothing else applies the rule, so a weak
+  password in use keeps working; the desktop only recommends another if it is among some 6,800 common
+  ones. After a change of the words, `write_common_in_use` makes that list again (ignored test).
+
+  **Next, for whoever continues with the listener:**
+
+  - *The installed service in a flood.* The floods (`src/direct_service/flood_tests.rs`) are strangers
+    from 5,000 loopback addresses against the listener in one test process: `scripts/fast rustdesk lib
+    linux-pkg-config direct_service::prekey_admission::flood_tests:: --nocapture` prints how long the
+    owner needed. The installed service has not met one. What the tests do not show there: its limit of
+    descriptors (`LimitNOFILE` in `res/rustdesk.service`, `resource_limits.rs`) and
+    `net.core.somaxconn` (the queue asks for 4,096). `--linux-service-artifact-build` makes the service for a commit, and the
+    `--linux-service-*-tests` modes start it in the VM.
+  - *The first start with the ticket secret.* The child now reads the secret from a socket pair instead
+    of writing into a pipe (`ServiceChildBootstrap` in `src/platform/linux.rs`). Only the exchange itself
+    has a test; a real service has not started a child that way yet. Run `--linux-service-receiver-tests`
+    or `--linux-service-owner-access-tests` first.
+  - *The listening socket held by the service.* Today each server child binds port 21118 itself
+    (`direct_server` in `src/direct_service.rs`). Between two children, for example at the change from the
+    login screen to the desktop, the port is free: viewers are refused, and any local account may take it.
+    The child closes every descriptor except its program and the bootstrap socket (`pre_exec` in
+    `linux.rs`), which could carry the listener as well (`SCM_RIGHTS`). Without a password no port may be
+    open (R-S9), so the service must open and close it with the password and not only once. The counts of
+    wrong passwords (`GUESSES`) are in the memory of the child too, so every new child gives each address
+    its five free ones again.
 - **Local IPC/CM authorization audit — ⚠️ SUPERSEDED 2026-07-08 by R-S11b/R-S11c.** The
   2026-07-01 pass remains useful only for its transport facts: owner-only channels are
   0600 socket + 0700 per-uid parent; the service parent-dir hardening uses

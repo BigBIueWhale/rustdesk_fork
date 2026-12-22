@@ -744,6 +744,8 @@ measured.
 - Each package has the licences of everything in it, in Rust, Dart, C, C++, Java and Kotlin, in one compressed file, and the About page
   shows them. The build collects them from the sources that it compiles, and stops when a library has none.
 - Package versions grow with each release, so updates install and older ones are refused.
+- `scripts/release` makes a draft on GitHub from the finished packages, with their checksums and an honest text. It refuses a package that
+  was not built from a commit on master, or not twice where that is promised. (tested with a stand-in for GitHub, never used)
 
 **Open.**
 
@@ -757,10 +759,8 @@ measured.
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two
-  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)).
+  other places ([how](docs/ANDROID-SIGNING-RECOVERY.md)). `scripts/release` leaves out an app that is signed with the test key.
 - The VM launcher is still larger than what it does.
-- `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
-  packages that exist, with their checksums.
 
 ## Functions that are missing
 

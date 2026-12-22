@@ -26,7 +26,8 @@ that read a pasted file in very large pieces work.
 Touch screens and viewers in virtual machines work.
 
 **Linux.** The service runs on ordinary Ubuntu and Debian desktops, no longer limits what you do in the terminal (`sudo`, network tools, mounts),
-and can be updated from its own terminal. Wayland works with GNOME, the login screen included.
+and can be updated from its own terminal. If nobody could log in after an update, the version before it comes back by itself. Wayland works with
+GNOME, the login screen included.
 
 **Windows.** The service comes back after every fault and keeps its port. Files and pipes of the service are protected against other users.
 Privacy mode is new, and nobody has tried it on a real computer yet.

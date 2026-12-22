@@ -8191,7 +8191,10 @@ impl Connection {
             );
             return None;
         }
-        self.name_network_cards();
+        // The viewer of a tunnel takes every byte from here on for one of its target.
+        if auth_conn_type != AuthConnType::PortForward {
+            self.name_network_cards();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if self.terminal {
             let Some(lease) = self.terminal_service_lease.as_mut() else {

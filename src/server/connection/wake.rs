@@ -8,10 +8,6 @@ impl Connection {
     /// Names the cards after the login and beside everything else: some systems take a moment for the
     /// list, and nobody waits for it.
     pub(super) fn name_network_cards(&self) {
-        // A tunnel carries nothing but the bytes of its target.
-        if self.port_forward_socket.is_some() {
-            return;
-        }
         let mut viewer = self.inner.clone();
         tokio::task::spawn_blocking(move || {
             let cards = wake::cards();

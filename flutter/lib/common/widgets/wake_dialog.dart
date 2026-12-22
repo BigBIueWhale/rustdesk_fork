@@ -346,7 +346,9 @@ class _WakeDialogState extends State<WakeDialog> {
 
 /// Says on the settings page whether this computer can be woken, if its system tells that.
 class WakeReadinessText extends StatefulWidget {
-  const WakeReadinessText({super.key});
+  const WakeReadinessText({super.key, required this.card});
+
+  final Widget Function(String text) card;
 
   @override
   State<WakeReadinessText> createState() => _WakeReadinessTextState();
@@ -364,7 +366,7 @@ class _WakeReadinessTextState extends State<WakeReadinessText> {
               encoded == null ? null : WakeReadiness.decode(encoded).isReady;
           return isReady == null
               ? const Offstage()
-              : Text(translate(isReady
+              : widget.card(translate(isReady
                   ? 'The network card is allowed to wake this computer. Whether it does also depends on the BIOS.'
                   : 'This computer cannot be woken through the network: its network card is not allowed to. The guide says how to change that.'));
         },

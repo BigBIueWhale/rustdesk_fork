@@ -71,22 +71,8 @@ other kinds of session.
 
 ## Wake it from afar
 
-A computer that sleeps, or is switched off but still on the mains, can be woken through its network. The packet for that has to start in the
-same network, so another of your computers that is awake there sends it: a small server, for example, or a phone that you control.
-
-1. Connect to the computer once while it is awake. The viewer remembers its network cards.
-2. Later, choose "Wake up" in its menu, and the computer that sends the packet. The next time one click is enough. At home, "This computer"
-   does it.
-
-The computer has to be ready for it. "Port" on the page "Security" of its settings says whether its network card is allowed to wake it,
-if the system tells that.
-
-- *BIOS or UEFI:* switch on "Wake on LAN", "Power on by PCI-E" or something like that, and switch off "ErP" or "Deep Sleep".
-- *Linux:* `sudo ethtool eth0 | grep Wake-on` should say `g`. `sudo ethtool -s eth0 wol g` switches it on until the next start. For good, with
-  NetworkManager: `sudo nmcli connection modify NAME 802-3-ethernet.wake-on-lan magic`.
-- *Windows:* in the device manager, in the properties of the network card: "Wake on Magic Packet" under "Advanced", and "Allow this device to
-  wake the computer" under "Power Management". After a shutdown it often works only without "Fast Startup".
-- Use a cable. Few cards wake a computer through Wi-Fi.
+A computer that sleeps can be woken with "Wake up" in its menu. Another of your computers that is awake in the same network sends the
+packet for you. The computer has to be set up for it: [WAKE-ON-LAN.md](WAKE-ON-LAN.md).
 
 ## Does it run?
 

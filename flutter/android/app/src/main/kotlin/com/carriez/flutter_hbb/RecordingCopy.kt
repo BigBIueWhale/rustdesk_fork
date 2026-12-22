@@ -35,6 +35,62 @@ internal enum class CopyOutcome(val text: String) {
     LEFTOVER("The copy was not saved. Check the file that you chose: it can be incomplete, or its name can end in \".part\"."),
 }
 
+/** A recording that nobody writes to any more. */
+internal class FinishedRecording(val size: Long, val open: () -> InputStream)
+
+/** The folder that a person chose for all recordings. A step that fails throws. */
+internal interface CopyFolder {
+    /** The names of the files in it, with their sizes. A file whose size its place does not tell is left out. */
+    fun sizes(): Map<String, Long>
+
+    /** Makes a new empty file. If the folder has one with this [name], the new one gets another name. */
+    fun create(name: String): CopyTarget
+}
+
+/**
+ * Copies the recordings [names] into [folder], except those that it holds already. One that fails does
+ * not keep the others back. The answer is what a person hears: a sentence for the translation in each line.
+ */
+internal fun copyAllRecordings(
+    names: List<String>,
+    finished: (String) -> FinishedRecording?,
+    folder: CopyFolder,
+): String {
+    val there = try {
+        folder.sizes()
+    } catch (e: Exception) {
+        return "No copy was saved, because the folder cannot be read."
+    }
+    var alreadyThere = 0
+    var leftOut = 0
+    val outcomes = mutableListOf<CopyOutcome>()
+    for (name in names) {
+        val recording = finished(name)
+        when {
+            recording == null -> leftOut++
+            there[name] == recording.size -> alreadyThere++
+            else -> outcomes.add(
+                try {
+                    copyRecording(recording.open, recording.size, folder.create(name))
+                } catch (e: Exception) {
+                    CopyOutcome.FAILED
+                },
+            )
+        }
+    }
+    val saved = outcomes.count { it == CopyOutcome.WRITTEN }
+    val failed = outcomes.size - saved
+    return listOfNotNull(
+        "Copies saved: {$saved}.",
+        "Already in the folder: {$alreadyThere}.".takeIf { alreadyThere > 0 },
+        "Not copied, in use or deleted: {$leftOut}.".takeIf { leftOut > 0 },
+        "Not saved: {$failed}.".takeIf { failed > 0 },
+        "Check the folder: an incomplete file can be left there, and its name can end in \".part\"."
+            .takeIf { CopyOutcome.LEFTOVER in outcomes },
+        "If you chose a cloud service, check there that the upload has finished.".takeIf { saved > 0 },
+    ).joinToString("\n")
+}
+
 /**
  * Copies [size] bytes, or leaves nothing behind that looks like a whole recording. A file with content
  * is the person's own: it is given up only once writing has begun, because then the content is gone.

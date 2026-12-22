@@ -12757,13 +12757,15 @@ sandbox implementation and checker-repair history remain in Git.
   of `deactivateServer` followed by a second Stop.
 
 - **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; of the
-  Kotlin code only `RecordingCopy.kt` compiled and tested; no device evidence.** Findings 10, 13, 15 and 18 of the Android
+  Kotlin code only `RecordingCopy.kt` compiled and tested; Rust and the Dart page compiled; no device evidence.** Findings 10, 13, 15 and 18 of the Android
   audit of 2026-12-22.
   - *Logs.* The coordinates of a peer's taps spell out a PIN on the lock screen. They are no longer logged, nor are the
     cursor positions in other apps' fields.
   - *Recordings and log files* lay in `RustDesk/` on the shared storage, where every app with the ordinary video
     permission can read recordings. They now go to `Android/data/com.carriez.flutter_hbb/files`. The settings list the
     recordings, save a copy through the dialog of the system, and delete one; a file transfer reaches them as well.
+    "Save all to a folder" copies those that the folder does not hold yet; one that fails does not keep the others back.
+    There Android offers a folder in the phone's storage or on a memory card, but not their root or Download itself.
     Android deletes them with the app. Older ones stay in the shared folder. A copy carries `.part` until it is whole, if
     the chosen place can rename, and a cloud service can still fail to upload it; the page says so.
   - *Windows of other apps.* From Android 13 on the accessibility service no longer asks for their content.
@@ -12772,16 +12774,18 @@ sandbox implementation and checker-repair history remain in Git.
     removal takes, and the owner is asked again before each request to the app.
   - *A service that started at boot* has the clipboard manager, the start directory of file transfers and the directory
     for recordings, without anyone opening the app.
-  - *Private files.* A peer that may only transfer files could delete or replace the configuration of the app, and nobody
-    could log in to the phone again. `phone_files.rs` lets a peer write to the shared storage only, memory cards and USB
-    drives included. An app can write nowhere else but there and in its private directory, so no function is lost.
+  - *Private files.* The attacker is somebody else who has the password, while no capture runs, for example after a
+    reboot. Input is withheld then, but a file transfer could delete or replace the configuration of the app, and the
+    owner could not log in to the phone again. `phone_files.rs` lets a peer write to the shared storage only, memory cards
+    and USB drives included. An app can write nowhere else but there and in its private directory, so no function is lost.
     Reading stays open everywhere: the passwords in the private files are encrypted, and a transfer cannot read the
     memory of the app, because it takes no offset beyond the reported size, which is 0 there. By reasoning only.
 
   Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
   recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, over a longer
-  existing file, cancelled, and cut short by a full storage and by the end of the process; the Activity recreated while
-  the dialog is open; and a clip and a file transfer after a reboot without opening the app.
+  existing file, cancelled, and cut short by a full storage and by the end of the process; all of them saved twice into
+  one folder of each kind; the Activity recreated while the dialog is open; and a clip and a file transfer after a reboot
+  without opening the app.
 
 - **Clips from a phone — OPEN, a missing function.** A controlled phone receives clips but does not send its own. That
   ended when the floating window was removed; the code for it had no caller since and is deleted. Android shows the

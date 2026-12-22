@@ -2,8 +2,10 @@
 //!
 //! The app can write to two places: the shared storage, which file transfer is about, and its own
 //! private directory. The second holds the configuration and the envelope of the key that encrypts
-//! it. A peer that may only transfer files could delete or replace them, and nobody could log in to
-//! an unattended phone again. Reading is not limited: the passwords there are encrypted.
+//! it. Somebody else who has the password could delete or replace them, and the owner could not log
+//! in to an unattended phone again. While no capture runs, for example after a reboot, input is
+//! withheld, and file transfer would be the only way to do that. Reading is not limited: the
+//! passwords there are encrypted.
 
 use hbb_common::{
     fs,

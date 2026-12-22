@@ -276,10 +276,10 @@ fail to delete it.
 5. Pin the three digests they print: `SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1`, `SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1`
    and `SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1`. Clear the two open entries above.
 
-**Afterwards, when the Windows inputs are back.** `SHA256_ONLINE_CLOSURE_V1` covers all of `online/inputs`. On 2026-12-22
-`wix-nuget-packages`, `flutter-windows-engine.tar.gz` and the Rust standard library for Windows were missing there, and a digest
-without them would pin an incomplete set. The golden Windows image `.harness-state/win11-golden.qcow2` was missing too. Restore them, pin that
-digest with `--maintenance-print-online-closure`, and run a Windows build. Until then everything that authenticates the whole of
+**Afterwards, when the Windows inputs are back.** `SHA256_ONLINE_CLOSURE_V1` covers all of `online/inputs`. On 2026-12-22 several
+Windows inputs were missing there, among them `wix-nuget-packages` and `flutter-windows-engine.tar.gz`, and a digest without
+them would pin an incomplete set. The golden Windows image `.harness-state/win11-golden.qcow2` was missing too. Acquire them, pin
+that digest with `--maintenance-print-online-closure`, and run a Windows build. Until then everything that authenticates the whole of
 `online/inputs` refuses to run, whatever the state of the native trees:
 
 - builders: `build-debian.sh`, `build-android.sh`, `build-windows-vm.sh`, `provision-windows-vm.sh` and `build-release.sh`;

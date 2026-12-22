@@ -386,6 +386,12 @@ case "$#:${1:-}" in
         RUST_TEST_PROFILE=named-tests
         NAMED_TEST_ARGUMENTS=("${@:2}")
         ;;
+    1:--windows-rust-check)
+        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
+            || { echo 'Windows Rust check input/run overrides are forbidden' >&2; exit 2; }
+        MODE=android-rust-lifecycle-tests
+        RUST_TEST_PROFILE=windows-rust-check
+        ;;
     1:--option-ack-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'option acknowledgement input/run overrides are forbidden' >&2; exit 2; }
@@ -1065,6 +1071,7 @@ case "$#:${1:-}" in
         printf 'PAKE secret encoding allocations: %s --pake-allocation-tests\n' "${0##*/}" >&2
         printf 'Production translation and locale selection: %s --language-selection-tests\n' "${0##*/}" >&2
         printf 'Windows pointer arithmetic (Linux component): %s --windows-pointer-tests\n' "${0##*/}" >&2
+        printf 'Type check, on Linux, of the Rust code that the features and target of the Windows release select: %s --windows-rust-check\n' "${0##*/}" >&2
         printf 'Focused whiteboard presentation state tests: %s --android-rust-lifecycle-tests --whiteboard-presentation\n' "${0##*/}" >&2
         printf 'Focused whiteboard client state tests: %s --android-rust-lifecycle-tests --whiteboard-client\n' "${0##*/}" >&2
         printf 'Native Linux whiteboard display ownership: %s --android-rust-lifecycle-tests --whiteboard-display-lifetime\n' "${0##*/}" >&2
@@ -1362,7 +1369,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         readonly VM_TIMEOUT_SECONDS=600
     elif [[ "$RUST_TEST_PROFILE" = pake-backend-default || "$RUST_TEST_PROFILE" = pake-backend-serial ]]; then
         readonly VM_TIMEOUT_SECONDS=660
-    elif [ "$RUST_TEST_PROFILE" != integration ]; then
+    elif [[ "$RUST_TEST_PROFILE" != integration && "$RUST_TEST_PROFILE" != windows-rust-check ]]; then
         readonly VM_TIMEOUT_SECONDS=300
     else
         readonly VM_TIMEOUT_SECONDS=2400
@@ -1371,7 +1378,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
     if [[ "$RUST_TEST_PROFILE" = named-tests || "$RUST_TEST_PROFILE" = clipboard-filetime || "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = video-qos-controller || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller \
         || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration \
         || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = input-revocation \
-        || "$RUST_TEST_PROFILE" = clipboard ]]; then
+        || "$RUST_TEST_PROFILE" = clipboard || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         readonly VM_MEMORY=6144
     elif [[ "$RUST_TEST_PROFILE" = installer-package || "$RUST_TEST_PROFILE" = pake-timing || "$RUST_TEST_PROFILE" = pake-allocation \
         || "$RUST_TEST_PROFILE" = pake-backend-default || "$RUST_TEST_PROFILE" = pake-backend-serial ]]; then
@@ -3657,7 +3664,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
     )
     rust_lifecycle_dirs=("$SEALED_INPUT_ROOT" "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT")
     rust_lifecycle_files=()
-    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         rust_lifecycle_inputs+=(
             "$RUST_TEST_ARCHIVE:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
             "$FLUTTER_MODEL_ARCHIVE:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
@@ -3665,6 +3672,10 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$DEB_BUILDER_ARCHIVE:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
         )
         rust_lifecycle_dirs+=("$FLUTTER_PEER_CANDIDATE_ROOT" "$FLUTTER_MODEL_PUB_ROOT" "$FLUTTER_MODEL_PUB_CACHE")
+    fi
+    if [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+        rust_lifecycle_inputs+=("$ONLINE_INPUTS/rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz:$SIZE_RUST_STD_WINDOWS_1_75:$SHA256_RUST_STD_WINDOWS_1_75")
+        rust_lifecycle_dirs+=("$ONLINE_INPUTS/vcpkg/installed/x64-linux")
     fi
     for input in "${rust_lifecycle_inputs[@]}"; do
         path=${input%%:*}
@@ -3678,7 +3689,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         verify_sha256 "$path" "$digest"
         rust_lifecycle_files+=("$path")
     done
-    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         [ -f "$FRB_CODEGEN" ] && [ ! -L "$FRB_CODEGEN" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$FRB_CODEGEN")" = \
                  "$HOST_UID:$HOST_GID:500:1:$SIZE_FLUTTER_PEER_FRB_CODEGEN" ] \
@@ -3697,7 +3708,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = \
              "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Cargo vendor root metadata differs'
-    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+    if [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         [ -d "$FLUTTER_MODEL_PUB_CACHE" ] && [ ! -L "$FLUTTER_MODEL_PUB_CACHE" ] \
             && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$FLUTTER_MODEL_PUB_CACHE")" = \
                  "$HOST_UID:$HOST_GID:500" ] \
@@ -8642,6 +8653,17 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "${#NAMED_TEST_ARGUMENTS[@]
         || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'named-test results differ from their receipt'; }
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'named-test cloud-init completion'
     printf '%s\n' "${named_test_results[@]}" "${named_test_receipts[0]}"
+elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+    mapfile -t windows_check_receipts < <(
+        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
+            "WINDOWS_RUST_CHECK_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE steps=[1-9][0-9]* files=[1-9][0-9]* not_read=[0-9]+ not_compiled=[1-9][0-9]* target=x86_64-pc-windows-msvc rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly linked=no windows=unexecuted cleanup=joined\$"
+    )
+    [ "${#windows_check_receipts[@]}" -eq 1 ] \
+        && [ "$(/usr/bin/grep -Fc 'WINDOWS_RUST_CHECK_VM=' "$SERIAL_LOG")" -eq 1 ] \
+        || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'Windows Rust check receipt is absent or differs'; }
+    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Windows Rust check cloud-init completion'
+    /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE 'WINDOWS_CHECK_(STEP=pass|NOT_COMPILED|NOT_READ) .*$'
+    printf '%s\n' "${windows_check_receipts[0]}"
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = option-ack ]; then
     mapfile -t option_ack_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -11078,6 +11100,9 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
         printf 'NAMED_TESTS_VM_OUTER=pass host_uid=%s commit=%s tree=%s network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
+    elif [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+        printf 'WINDOWS_RUST_CHECK_VM_OUTER=pass host_uid=%s commit=%s tree=%s target=x86_64-pc-windows-msvc evidence=type-check-only linked=no windows=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
         printf 'OPTION_ACK_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=14 scope=complete-parent-library-option-and-keyboard-outcomes network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \

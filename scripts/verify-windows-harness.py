@@ -411,17 +411,17 @@ def validate_sources(sources: dict[str, str]) -> None:
     )
     reject(
         buildrs,
-        r'#\[cfg\(all\(windows,\s*feature\s*=\s*"inline"\)\)\]\s*(?:fn build_manifest|build_manifest\(&version\)\?;)',
-        "feature-gated root Windows resource producer",
+        r'#\[cfg\([^\n]*\)\]\s*(?:fn build_manifest|if target_os == "windows"|build_manifest\(&version\)\?;)',
+        "root Windows resource producer that depends on a feature or on the building machine",
     )
     require(
         buildrs,
-        '#[cfg(windows)]\nfn build_manifest(version: &str) -> Result<(), Box<dyn Error>>',
+        '\nfn build_manifest(version: &str) -> Result<(), Box<dyn Error>>',
         "all-Windows root resource producer definition",
     )
     require(
         buildrs,
-        '#[cfg(windows)]\n    build_manifest(&version)?;',
+        'let target_os = env::var("CARGO_CFG_TARGET_OS")?;\n    if target_os == "windows" {\n        build_manifest(&version)?;',
         "all-Windows root resource producer invocation",
     )
     require(

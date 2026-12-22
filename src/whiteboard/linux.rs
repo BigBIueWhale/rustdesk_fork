@@ -566,13 +566,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an isolated X11 display"]
+    #[ignore = "needs an X server: runs in the VM with --native-tests x11"]
     fn r_s11hn_linux_whiteboard_retires_windows_before_event_loop_return() {
         assert_native_whiteboard_retirement(false);
     }
 
     #[test]
-    #[ignore = "requires an isolated X11 display"]
+    #[ignore = "needs an X server: runs in the VM with --native-tests x11"]
     fn r_s11hn_linux_whiteboard_worker_after_proxy_retires_windows_before_return() {
         assert_native_whiteboard_retirement(true);
     }

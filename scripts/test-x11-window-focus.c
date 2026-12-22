@@ -57,18 +57,13 @@ static Display *display;
 static Window root, window, parent, dangling;
 static Atom active, supported;
 static XErrorHandler previous;
-static unsigned errors, swallowed, hook, setup_fault, allocations, retirements;
+static unsigned errors, hook, setup_fault, allocations, retirements;
 static unsigned backpressure, saturated_bytes;
 static void *pending[32];
 
 static int external_error(Display *dpy, XErrorEvent *event) {
     assert(dpy == display && event->error_code == BadWindow);
     ++errors;
-    return 0;
-}
-static int old_swallow(Display *dpy, XErrorEvent *event) {
-    assert(dpy == display && event->error_code == BadWindow);
-    ++swallowed;
     return 0;
 }
 static void unrelated_error(void) {
@@ -86,13 +81,6 @@ void focus_fixture_init(void) {
     XDestroyWindow(display, dangling);
     XSync(display, False);
     previous = XSetErrorHandler(external_error);
-}
-void focus_fixture_old_shape(void) {
-    XErrorHandler saved = XSetErrorHandler(old_swallow);
-    assert(saved == external_error);
-    unrelated_error();
-    assert(XSetErrorHandler(saved) == old_swallow);
-    assert(swallowed == 1 && errors == 0);
 }
 void focus_fixture_case(unsigned mode) {
     if (window) XDestroyWindow(display, window);
@@ -209,8 +197,6 @@ xcb_intern_atom_cookie_t __wrap_xcb_intern_atom(xcb_connection_t *c, uint8_t exi
         assert(saturated_bytes > 0 && saturated_bytes < 16384);
         struct pollfd descriptor = {.fd = fd, .events = POLLOUT};
         assert(poll(&descriptor, 1, 0) == 0);
-        printf("X11_FOCUS_BACKPRESSURE_READY bytes=%u writable=false sigpipe=default\n", saturated_bytes);
-        assert(fflush(stdout) == 0);
     }
     return __real_xcb_intern_atom(c, exists, length, name);
 }
@@ -220,16 +206,6 @@ xcb_get_geometry_cookie_t __wrap_xcb_get_geometry(xcb_connection_t *c, xcb_drawa
     geometry_sequence = cookie.sequence;
     return cookie;
 }
-#ifdef HISTORICAL
-int __real_xcb_poll_for_reply(xcb_connection_t *, unsigned, void **, xcb_generic_error_t **);
-int __wrap_xcb_poll_for_reply(xcb_connection_t *c, unsigned sequence, void **reply, xcb_generic_error_t **error) {
-    if (sequence == geometry_sequence && hook == 1) { hook = 0; unrelated_error(); }
-    int ready = __real_xcb_poll_for_reply(c, sequence, reply, error);
-    track(*reply); if (error) track(*error);
-    if (ready && sequence == geometry_sequence) after_geometry(*reply, error ? *error : NULL);
-    return ready;
-}
-#else
 void *__real_xcb_wait_for_reply(xcb_connection_t *, unsigned, xcb_generic_error_t **);
 void *__wrap_xcb_wait_for_reply(xcb_connection_t *c, unsigned sequence, xcb_generic_error_t **error) {
     if (sequence == geometry_sequence && hook == 1) { hook = 0; unrelated_error(); }
@@ -238,7 +214,6 @@ void *__wrap_xcb_wait_for_reply(xcb_connection_t *c, unsigned sequence, xcb_gene
     if (sequence == geometry_sequence) after_geometry(reply, error ? *error : NULL);
     return reply;
 }
-#endif
 
 const xcb_setup_t *__real_xcb_get_setup(xcb_connection_t *);
 const xcb_setup_t *__wrap_xcb_get_setup(xcb_connection_t *connection) {

@@ -93,6 +93,9 @@ mod file_resume_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod recording_status_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+mod voice_call_tests;
+
 #[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
 mod hostile_host_tests;
 

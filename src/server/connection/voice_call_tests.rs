@@ -28,6 +28,7 @@ async fn session(server: &ServerPtr, id: i32, conn_type: AuthConnType) -> Connec
     let (mut conn, mailboxes, _peer) = connection(id).await;
     // The connection manager and the peer are not part of this test.
     drop(mailboxes);
+    conn.authorized = true;
     conn.server = Arc::downgrade(server);
     conn.enter_registry(raii::AuthedConnID::published_for_test(id, conn_type));
     conn.confine_capabilities_to_conn_type(conn_type);
@@ -113,4 +114,142 @@ async fn a_call_gives_up_the_microphone_before_anything_that_can_wait() {
     assert!(hears_the_microphone(id));
     caller.on_close("test", false).await;
     assert!(!hears_the_microphone(id));
+}
+
+fn call_request(id: i64) -> Message {
+    let mut message = Message::new();
+    message.set_voice_call_request(VoiceCallRequest {
+        is_connect: true,
+        req_timestamp: id,
+        ..Default::default()
+    });
+    message
+}
+
+/// What the owner is told: the number of each call that comes in.
+fn incoming_calls(notices: &mut mpsc::Receiver<ipc::Data>) -> Vec<i64> {
+    let mut calls = Vec::new();
+    while let Ok(notice) = notices.try_recv() {
+        if let ipc::Data::VoiceCallEvent(ipc::CmVoiceCallEvent::Incoming { call_id }) = notice {
+            calls.push(call_id);
+        }
+    }
+    calls
+}
+
+fn call(conn: &Connection) -> (i64, Option<i64>, bool) {
+    (
+        conn.voice_call_id,
+        conn.voice_call_request_timestamp.map(NonZeroI64::get),
+        conn.voice_call_input.is_some(),
+    )
+}
+
+/// The buttons of the owner act on the call that they were shown for, and on no other.
+#[tokio::test]
+async fn an_answer_counts_only_for_the_call_that_it_was_given_for() {
+    let server = server();
+    for (index, conn_type) in [AuthConnType::Remote, AuthConnType::ViewCamera].into_iter().enumerate() {
+        for (phase, before) in [
+            ("none", (0, None, false)),
+            ("waiting", (2, Some(42), false)),
+            ("open", (2, None, true)),
+        ] {
+            let mut conn = session(&server, 6_300_001 + index as i32, conn_type).await;
+            for call_id in [0, -1, 1, 2, 3, i64::MAX] {
+                for button in ["accept", "refuse", "stop"] {
+                    if before.2 && conn.voice_call_input.is_none() {
+                        answer_call(&mut conn, true).await;
+                    }
+                    if !before.2 {
+                        drop(conn.voice_call_input.take());
+                    }
+                    conn.voice_call_id = before.0;
+                    conn.voice_call_request_timestamp = before.1.and_then(NonZeroI64::new);
+                    assert_eq!(call(&conn), before);
+                    let (sender, _notices) = mpsc::channel(8);
+                    conn.tx_to_cm = sender;
+                    conn.handle_cm_voice_call(match button {
+                        "stop" => ipc::CmVoiceCallCommand::Stop { call_id },
+                        _ => ipc::CmVoiceCallCommand::Respond { call_id, accept: button == "accept" },
+                    })
+                    .await;
+                    let expected = match (phase, button, call_id) {
+                        ("waiting", "accept", 2) => (2, None, true),
+                        ("waiting", "refuse", 2) | ("open", "stop", 2) => (0, None, false),
+                        _ => before,
+                    };
+                    assert_eq!(call(&conn), expected, "{phase} {button} {call_id}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn each_call_of_a_peer_has_a_number_of_its_own() {
+    let server = server();
+    let mut conn = session(&server, 6_400_001, AuthConnType::Remote).await;
+    let (sender, mut notices) = mpsc::channel(8);
+    conn.tx_to_cm = sender;
+    for number in [1, 2, 3] {
+        // The peer may give the same number each time.
+        assert!(conn.on_message(call_request(42)).await);
+        assert_eq!(call(&conn), (number, Some(42), false));
+        assert_eq!(incoming_calls(&mut notices), [number]);
+        // A second request does not replace the one that waits.
+        assert!(conn.on_message(call_request(43)).await);
+        assert_eq!(call(&conn), (number, Some(42), false));
+        assert!(incoming_calls(&mut notices).is_empty());
+        assert!(conn.close_voice_call().await);
+        let _ = incoming_calls(&mut notices);
+    }
+    for (last, next) in [(i64::MAX - 1, Some(i64::MAX)), (i64::MAX, None), (-1, None)] {
+        conn.voice_call_generation = last;
+        assert!(conn.on_message(call_request(42)).await);
+        assert_eq!(call(&conn), (next.unwrap_or(0), next.map(|_| 42), false), "after {last}");
+        assert_eq!(incoming_calls(&mut notices), Vec::from_iter(next));
+        conn.close_voice_call().await;
+        let _ = incoming_calls(&mut notices);
+    }
+}
+
+#[tokio::test]
+async fn a_call_is_offered_only_where_there_can_be_one() {
+    let server = server();
+    for (index, (conn_type, can_call)) in [
+        (AuthConnType::Remote, true),
+        (AuthConnType::ViewCamera, true),
+        (AuthConnType::FileTransfer, false),
+        (AuthConnType::PortForward, false),
+        (AuthConnType::Terminal, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for id in [42, 1, i64::MAX, 0, -1, i64::MIN] {
+            let mut conn = session(&server, 6_500_001 + index as i32, conn_type).await;
+            let (sender, mut notices) = mpsc::channel(8);
+            conn.tx_to_cm = sender;
+            conn.authorized = false;
+            assert!(conn.on_message(call_request(id)).await);
+            assert_eq!(call(&conn), (0, None, false), "before the login");
+            conn.authorized = true;
+            assert!(conn.on_message(call_request(id)).await);
+            let offered = can_call && id > 0;
+            assert_eq!(call(&conn), if offered { (1, Some(id), false) } else { (0, None, false) }, "{conn_type:?} {id}");
+            assert_eq!(incoming_calls(&mut notices).len(), usize::from(offered));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_the_owner_cannot_be_told_of_ends_the_connection() {
+    let server = server();
+    let mut conn = session(&server, 6_600_001, AuthConnType::Remote).await;
+    let (sender, notices) = mpsc::channel(1);
+    conn.tx_to_cm = sender;
+    drop(notices);
+    assert!(!conn.on_message(call_request(42)).await);
+    assert_eq!(call(&conn), (0, None, false));
 }

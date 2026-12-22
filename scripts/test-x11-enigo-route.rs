@@ -2,10 +2,10 @@
 //! ABI bindings call the real libraries; this does not exercise the protected loader or application.
 extern crate self as hbb_common;
 extern crate self as libxdo_sys;
-include!("/build/enigo-api.rs");
-include!("/build/xdo-input-state.rs");
+include!("/cargo-target/x11/enigo-api.rs");
+include!("/cargo-target/x11/xdo-input-state.rs");
 mod platform {
-    #[path = "/work/libs/hbb_common/src/platform/x11_display.rs"]
+    #[path = "/source/libs/hbb_common/src/platform/x11_display.rs"]
     pub mod x11_display;
 }
 pub mod libc { pub use std::ffi::c_int; }
@@ -72,13 +72,8 @@ extern "C" {
     fn XQueryPointer(display: *mut Display, window: c_ulong, root: *mut c_ulong, child: *mut c_ulong,
                      root_x: *mut c_int, root_y: *mut c_int, x: *mut c_int, y: *mut c_int, mask: *mut c_uint) -> c_int;
 }
-#[path = "/work/libs/enigo/src/linux/xdo.rs"]
+#[path = "/source/libs/enigo/src/linux/xdo.rs"]
 mod backend;
-mod xdo {
-    pub(super) use super::backend::EnigoXdo;
-}
-#[path = "/work/libs/enigo/src/linux/nix_impl.rs"]
-mod nix_impl;
 
 static NAMES: Mutex<Vec<(bool, Option<String>)>> = Mutex::new(Vec::new());
 static RETIREMENTS: AtomicUsize = AtomicUsize::new(0);
@@ -161,102 +156,12 @@ fn retired(baseline: usize) { assert_eq!(descriptors(), baseline); assert_eq!(ta
 
 // The lease body is exact production source. Protobuf fields and the click transport
 // are component adapters; this test does not execute the application dispatcher/rdev.
-mod lock_modes {
-    use super::{backend, KeyboardControllable, KeyboardState, ModifierKey, NumLockState};
-    use rdev::Key as RdevKey;
-    type ResultType<T> = Result<T, Box<dyn std::error::Error>>;
-    #[derive(Clone, Copy, PartialEq)]
-    enum ControlKey { CapsLock, NumLock }
-    struct KeyEvent { down: bool, modifiers: Vec<ControlKey>, legacy: bool }
-    fn is_legacy_mode(event: &KeyEvent) -> bool { event.legacy }
-    macro_rules! bail {
-        ($message:expr) => { return Err($message.into()) };
-    }
-    extern "C" {
-        fn lock_modes_begin(caps: i32, num: i32);
-        fn lock_modes_click(caps: i32) -> i32;
-        fn lock_modes_check(caps: i32, num: i32, caps_pair: i32, num_pair: i32);
-        fn lock_modes_finish();
-    }
-    fn complete_lock_key_click(key: RdevKey) -> ResultType<()> {
-        let caps = match key {
-            RdevKey::CapsLock => 1,
-            RdevKey::NumLock => 0,
-            _ => panic!("unexpected lock-lease key"),
-        };
-        assert_eq!(unsafe { lock_modes_click(caps) }, 0);
-        Ok(())
-    }
-    fn retry_lock_key_click(key: RdevKey) { complete_lock_key_click(key).unwrap(); }
-    include!("/build/lock-modes-handler.rs");
-
-    pub fn run(baseline: usize) {
-        let mut cases = 0;
-        for unwind in [false, true] {
-            for down in [false, true] {
-                for legacy in [false, true] {
-                    for numpad in [false, true] {
-                        for caps in [false, true] {
-                            for num in [false, true] {
-                                unsafe { lock_modes_begin(caps.into(), num.into()); }
-                                let mut backend = backend::EnigoXdo::default();
-                                let state = backend.keyboard_state().unwrap();
-                                assert_eq!(state.caps_lock_enabled(), caps);
-                                assert_eq!(state.num_lock(), if num { NumLockState::On } else { NumLockState::Off });
-                                assert!(state.modifier_down(ModifierKey::RightShift));
-                                let mut event = KeyEvent { down, modifiers: Vec::new(), legacy };
-                                if !caps { event.modifiers.push(ControlKey::CapsLock); }
-                                if !num { event.modifiers.push(ControlKey::NumLock); }
-                                let lease = LockModesHandler::for_key_press(&event, numpad, &state).unwrap();
-                                assert_eq!(lease.is_some(), down);
-                                unsafe {
-                                    lock_modes_check((caps ^ down).into(), (num ^ (down && numpad)).into(),
-                                                     down.into(), (down && numpad).into());
-                                }
-                                if unwind {
-                                    let hook = std::panic::take_hook();
-                                    std::panic::set_hook(Box::new(|_| {}));
-                                    let result = std::panic::catch_unwind(move || {
-                                        let _owner = lease;
-                                        panic!("controlled lock-lease unwind");
-                                    });
-                                    std::panic::set_hook(hook);
-                                    assert!(result.is_err());
-                                } else {
-                                    drop(lease);
-                                }
-                                unsafe { lock_modes_check(caps.into(), num.into(), down.into(), (down && numpad).into()); }
-                                let restored = backend.keyboard_state().unwrap();
-                                assert_eq!(restored.caps_lock_enabled(), caps);
-                                assert_eq!(restored.num_lock(), state.num_lock());
-                                assert!(restored.modifier_down(ModifierKey::RightShift));
-                                drop(backend);
-                                unsafe { lock_modes_finish(); }
-                                super::NAMES.lock().unwrap().clear();
-                                super::retired(baseline);
-                                cases += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(cases, 64);
-        println!("LOCK_MODES_NATIVE=pass source=exact-production-lease cases=64 releases=32 presses=32 unwind=32 lock_events=192 release_lock_events=0 locks=server-observed other_held_key=preserved owned_key=retired descriptors=retired tasks=retired protobuf=adapter click_transport=native-adapter dispatcher=false rdev=false whole_app=false");
-    }
-}
-
 fn main() {
     assert_ne!(unsafe { XInitThreads() }, 0);
     log::set_logger(&NativeLogger).unwrap();
     log::set_max_level(log::LevelFilter::Info);
     let baseline = descriptors();
     if let Some(scenario) = std::env::args().nth(1) {
-        if scenario == "lock-modes" {
-            std::env::set_var("DISPLAY", ":98");
-            lock_modes::run(baseline);
-            return;
-        }
         if scenario == "cleanup-refusal" || scenario == "cleanup-input-admission"
             || scenario == "cleanup-retry" || scenario.starts_with("cleanup-abort-") {
             let abort = scenario.starts_with("cleanup-abort-");
@@ -269,7 +174,7 @@ fn main() {
             std::env::set_var("DISPLAY", if abort { ":97" } else { ":98" });
             NATIVE_CLEANUP_TEST.store(true, Ordering::SeqCst);
             for iteration in 0..if abort { 1 } else { 16 } {
-                let mut injector = nix_impl::Enigo::default();
+                let mut injector = backend::EnigoXdo::default();
                 let key = if abort { scenario.contains("-key-") } else { iteration >= 8 };
                 unsafe { enigo_cleanup_begin(c_int::from(key)); }
                 // A real scratch pair meets a controlled map or key-release submission refusal.

@@ -2442,4 +2442,7 @@ pub mod clipboard_listener {
             assert!(subscribers.is_empty());
         }
     }
+
+    #[cfg(all(test, target_os = "linux"))]
+    mod native_tests;
 }

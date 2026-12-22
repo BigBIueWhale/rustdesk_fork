@@ -285,9 +285,11 @@ while True:
         if line == 'hang up':
             os.kill(shell, signal.SIGHUP)
             os.close(master)
+            os.waitpid(shell, 0)
             master = None
             continue
-        shell, master = pty.fork()
+        if master is None:
+            shell, master = pty.fork()
         if shell == 0:
             os.execv('/usr/bin/setpriv', ['setpriv', '--reuid=4005', '--regid=4005', '--clear-groups',
                                           '--reset-env', '/bin/bash', '--norc', '-i'])
@@ -296,6 +298,8 @@ while True:
         try:
             shown = os.read(master, 65536)
         except OSError:
+            os.close(master)
+            os.waitpid(shell, 0)
             master = None
             continue
         with open(work + 'screen', 'ab') as screen:
@@ -351,7 +355,6 @@ def updates(sources, released):
         directory.chmod(0o755)
     run(['useradd', '--uid', str(OWNER), '--user-group', '--create-home', 'rdunitowner'])
     write(sudoers, b'rdunitowner ALL=(ALL) NOPASSWD: ALL\n', 0o440)
-    unpacking = Path('/usr/share/rustdesk/filler.dpkg-new')
     observed = {}
 
     def ask(*arguments):
@@ -401,10 +404,20 @@ def updates(sources, released):
                    seconds, f'{case} did not end with version {version}')
         observed[case] = {'service': version, 'package': package_state()}
 
+    def unpacking():
+        """The large file that dpkg is writing. One that died leaves its file behind."""
+        try:
+            info = Path('/usr/share/rustdesk/filler.dpkg-new').stat()
+        except FileNotFoundError:
+            return None
+        return info.st_ino, info.st_ctime_ns
+
     def interrupted(case, archive, interrupt):
         """Something dies while dpkg unpacks."""
+        left = unpacking()
         type_line(f'sudo dpkg --install {archive}')
-        eventually(unpacking.exists, 30, f'{case}: dpkg did not unpack', pause=0.005)
+        eventually(lambda: unpacking() not in (None, left), 30, f'{case}: dpkg did not unpack', pause=0.005)
+        require(dpkg_at_work() is not None, f'{case}: dpkg had ended already')
         interrupt()
         eventually(lambda: dpkg_at_work() is None and not observers(), 60, f'{case}: dpkg or its observer remained')
         observed[case] = {'service': running(), 'package': package_state()}
@@ -455,7 +468,7 @@ def updates(sources, released):
         # A power cut after the new files are in place: nothing of the update is left but the files.
         unpack = subprocess.Popen(['dpkg', '--unpack', str(update_package(work, '2.5', sources, filler=100))],
                                   env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        eventually(unpacking.exists, 30, 'dpkg did not unpack before the power cut', pause=0.005)
+        eventually(unpacking, 30, 'dpkg did not unpack before the power cut', pause=0.005)
         run(['systemctl', 'kill', '--signal=KILL', 'rustdesk-update-*'])
         require(unpack.wait(timeout=30) == 0 and not observers(), 'the power cut left more than the files')
         run(['systemctl', 'daemon-reload'])

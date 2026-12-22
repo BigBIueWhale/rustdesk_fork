@@ -313,6 +313,16 @@ pub(crate) fn found_copy(session: Option<u64>) {
     *newest = NewestCopy { number: newest.number + 1, session };
 }
 
+/// Whether RustDesk itself has put on the clipboard what is there now. This reads nothing.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
+    if ctx.is_none() {
+        *ctx = ClipboardContext::new().ok();
+    }
+    ctx.as_mut()
+        .is_some_and(|ctx| ctx.inner.is_set_by_us(RUSTDESK_CLIPBOARD_OWNER_FORMAT))
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn check_clipboard(
     ctx: &mut Option<ClipboardContext>,

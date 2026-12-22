@@ -99,6 +99,12 @@ impl TryInto<paste::ClipboardType> for LinuxClipboardKind {
 	}
 }
 
+/// Whether the clipboard is offered in this format. The compositor knows that.
+pub(crate) fn is_offered(format: &str) -> bool {
+	paste::get_mime_types(paste::ClipboardType::Regular, Seat::Unspecified)
+		.is_ok_and(|offered| offered.contains(format))
+}
+
 impl Clipboard {
 	#[allow(clippy::unnecessary_wraps)]
 	pub(crate) fn new() -> Result<Self, Error> {

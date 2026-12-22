@@ -104,6 +104,14 @@ pub(crate) enum Clipboard {
 }
 
 impl Clipboard {
+	pub(crate) fn is_set_by_us(&self, _mark: &str) -> bool {
+		match self {
+			Self::X11(clipboard) => clipboard.is_set_by_us(),
+			#[cfg(feature = "wayland-data-control")]
+			Self::WlDataControl(_) => wayland::is_offered(_mark),
+		}
+	}
+
 	pub(crate) fn new() -> Result<Self, Error> {
 		#[cfg(feature = "wayland-data-control")]
 		{

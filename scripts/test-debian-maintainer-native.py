@@ -263,6 +263,7 @@ def unit_mounts():
 # In place of RustDesk: it keeps the lease and the shell of the owner's terminal, as the supervisor and its server
 # child do. When it ends, the terminal hangs up.
 SUPERVISOR = '''import fcntl, os, pty, select, signal, sys, time
+os.makedirs('/run/rustdesk', exist_ok=True)
 lease = open('/run/rustdesk/service-supervisor.lock', 'w')
 fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
 work, version = '/run/update-fixture/', sys.argv[1]
@@ -304,7 +305,7 @@ while True:
 '''
 
 
-def update_package(work, version, scripts, unit, filler=0):
+def update_package(work, version, scripts, filler=0):
     stage = work / f'update-{version}'
     write(stage / 'DEBIAN/control', (
         f'Package: {PACKAGE}\nVersion: {version}\nArchitecture: all\n'
@@ -314,7 +315,7 @@ def update_package(work, version, scripts, unit, filler=0):
     for name in ('preinst', 'postinst', 'prerm', 'postrm'):
         write(stage / 'DEBIAN' / name, scripts[name], 0o755)
     write(stage / 'etc/init.d/rustdesk', scripts['init'], 0o755)
-    write(stage / 'usr/lib/systemd/system/rustdesk.service', unit.replace(
+    write(stage / scripts['unit-path'], scripts['unit'].decode().replace(
         'Type=notify\nNotifyAccess=main\n', 'Type=exec\n').replace(
         'ExecStart=/usr/bin/rustdesk --service\n',
         f'ExecStart=/usr/share/rustdesk/rustdesk -B -I -S /usr/share/rustdesk/supervisor.py {version}\n').encode())
@@ -335,9 +336,12 @@ def update_package(work, version, scripts, unit, filler=0):
     return output
 
 
-def updates(work, sources, former):
+def updates(work, sources, released):
     """An update that the owner starts in the RustDesk terminal ends with the service up, whatever dies on the way."""
-    unit = (REPO / 'res/rustdesk.service').read_text()
+    sources = {**sources, 'unit': (REPO / 'res/rustdesk.service').read_bytes(),
+               'unit-path': 'usr/lib/systemd/system/rustdesk.service'}
+    # hardened.6 copied its unit into place when it was configured.
+    released = {**sources, **released, 'unit-path': 'usr/share/rustdesk/files/systemd/rustdesk.service'}
     fixture = Path('/run/update-fixture')
     sudoers = Path('/etc/sudoers.d/rustdesk-unit-owner')
     work.chmod(0o755)
@@ -394,44 +398,56 @@ def updates(work, sources, former):
                    seconds, f'{case} did not end with version {version}')
         observed[case] = {'service': version, 'package': package_state()}
 
-    def interrupted(case, version, archive, interrupt):
-        """dpkg dies while it unpacks. The old version goes on, and the next attempt succeeds."""
-        before = pid()
+    def interrupted(case, archive, interrupt):
+        """Something dies while dpkg unpacks."""
         type_line(f'sudo dpkg --install {archive}')
         eventually(unpacking.exists, 30, f'{case}: dpkg did not unpack', pause=0.005)
         interrupt()
         eventually(lambda: dpkg_at_work() is None and not observers(), 60, f'{case}: dpkg or its observer remained')
-        require(running() == version and pid() == before, f'{case}: the old version did not go on')
         observed[case] = {'service': running(), 'package': package_state()}
 
-    try:
-        # The former scripts stop the service first, which ends the terminal and dpkg with it.
-        old = {**sources, **former}
-        run(['dpkg', '--install', str(update_package(work, '1.0', old, unit))])
-        eventually(lambda: running() == '1.0', 20, 'the first installation does not run')
-        type_line(f"sudo dpkg --install {update_package(work, '1.1', old, unit)}")
-        eventually(lambda: not is_active(), 30, 'the former scripts did not stop the service')
-        time.sleep(15)
-        require(running() is None, 'the former scripts brought the service back')
-        observed['former dpkg'] = {'service': running(), 'package': package_state()}
-        run(['dpkg', '--install', str(update_package(work, '2.0', sources, unit))])
-        updated('from the former scripts', '2.0')
+    def owner_shells():
+        return ask('pgrep', '--uid', str(OWNER), '--exact', 'bash')
 
-        type_line(f"sudo dpkg --install {update_package(work, '2.1', sources, unit)}")
+    try:
+        # The scripts and the unit of hardened.6 stop the service, and dpkg with it, before anything is replaced.
+        # DEPLOYMENT.md names the command that works there.
+        first, second = update_package(work, '1.0', released), update_package(work, '2.0', sources)
+        run(['dpkg', '--install', str(first)])
+        eventually(lambda: running() == '1.0', 20, 'hardened.6 does not run')
+        type_line(f'sudo systemd-run --collect apt-get install --yes {second}')
+        updated('hardened.6 outside of the terminal', '2.0')
+        run(['dpkg', '--purge', PACKAGE])
+        run(['dpkg', '--install', str(first)])
+        eventually(lambda: running() == '1.0', 20, 'hardened.6 does not run again')
+        type_line(f'sudo dpkg --install {second}')
+        eventually(lambda: not is_active(), 30, 'hardened.6 did not stop its service')
+        time.sleep(15)
+        observed['hardened.6 in the terminal'] = {'service': running(), 'package': package_state()}
+        require(running() is None, 'an update of hardened.6 in its terminal does not end with the service down')
+        run(['dpkg', '--install', str(second)])
+        updated('hardened.6 repeated', '2.0')
+
+        type_line(f"sudo dpkg --install {update_package(work, '2.1', sources)}")
         updated('dpkg', '2.1')
-        type_line(f"sudo apt-get install --yes {update_package(work, '2.2', sources, unit)}")
+        type_line(f"sudo apt-get install --yes {update_package(work, '2.2', sources)}")
         updated('apt', '2.2')
-        type_line(f"sudo dpkg --unpack {update_package(work, '2.3', sources, unit)}")
+        type_line(f"sudo dpkg --unpack {update_package(work, '2.3', sources)}")
         updated('dpkg that ended before the configuration', '2.3')
 
-        large = update_package(work, '2.4', sources, unit, filler=300)
-        interrupted('dpkg killed', '2.3', large, lambda: os.kill(dpkg_at_work(), signal.SIGKILL))
-        interrupted('connection lost', '2.3', large, lambda: type_line('hang up'))
+        large = update_package(work, '2.4', sources, filler=300)
+        before = pid()
+        interrupted('dpkg killed', large, lambda: os.kill(dpkg_at_work(), signal.SIGKILL))
+        require(running() == '2.3' and pid() == before, 'the old version did not go on after dpkg was killed')
+        interrupted('connection lost', large, lambda: type_line('hang up'))
+        # dpkg may die with the terminal or finish without it.
+        require(not owner_shells() and running() == ('2.4' if package_state() == 'installed 2.4' else '2.3'),
+                f"the service is not up after the connection was lost: {observed['connection lost']}")
         type_line(f'sudo dpkg --install {large}')
         updated('dpkg after both', '2.4')
 
         # A power cut after the new files are in place: nothing of the update is left but the files.
-        unpack = subprocess.Popen(['dpkg', '--unpack', str(update_package(work, '2.5', sources, unit, filler=300))],
+        unpack = subprocess.Popen(['dpkg', '--unpack', str(update_package(work, '2.5', sources, filler=300))],
                                   env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         eventually(unpacking.exists, 30, 'dpkg did not unpack before the power cut', pause=0.005)
         run(['systemctl', 'kill', '--signal=KILL', 'rustdesk-update-*'])
@@ -442,13 +458,19 @@ def updates(work, sources, former):
         observed['power cut'] = {'service': running(), 'package': package_state()}
         run(['dpkg', '--configure', PACKAGE])
         run(['dpkg', '--purge', PACKAGE])
+    except Exception:
+        for command in (['tail', '--lines=60', '/var/log/dpkg.log'],
+                        ['journalctl', '--no-pager', '--lines=60', '--output=short-precise',
+                         '--unit=rustdesk.service', '--unit=rustdesk-update-*']):
+            print('DEBIAN_UPDATE_DIAGNOSTIC=' + json.dumps(ask(*command)[-9000:]), flush=True)
+        raise
     finally:
         print('DEBIAN_UPDATE_OBSERVED=' + json.dumps(observed, sort_keys=True), flush=True)
         sudoers.unlink()
         run(['userdel', '--remove', 'rdunitowner'])
         shutil.rmtree(fixture)
-    print('DEBIAN_UPDATE_NATIVE=pass former=service-down dpkg=ok apt=ok unconfigured=finished killed=old-goes-on '
-          'hangup=old-goes-on power-cut=new-runs programs=actual product=unexecuted', flush=True)
+    print('DEBIAN_UPDATE_NATIVE=pass hardened.6=service-down documented-way=ok dpkg=ok apt=ok '
+          'unconfigured=finished killed=old-goes-on hangup=service-up power-cut=new-runs programs=actual product=unexecuted', flush=True)
 
 
 def main():
@@ -558,8 +580,8 @@ def main():
                 'purge changed the neighboring service link')
         neighbor.unlink()
         refusals(work, sources, candidate)
-        updates(work, sources, {name: (REPO / 'res/DEBIAN' / f'former-{name}').read_bytes()
-                                for name in ('preinst', 'postinst', 'prerm')})
+        updates(work, sources, {name: (REPO / 'res/DEBIAN' / f'released-{name}').read_bytes()
+                                for name in ('preinst', 'postinst', 'prerm', 'postrm', 'unit')})
         for name in ('preinst', 'postinst', 'prerm', 'postrm'):
             require((REPO / 'res/DEBIAN' / name).read_bytes() == sources[name],
                     f'input changed: {name}')

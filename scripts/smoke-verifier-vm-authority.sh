@@ -5124,13 +5124,15 @@ elif [ "$MODE" = debian-maintainer-tests ]; then
         || fail 'Debian prerm baseline digest differs'
     /usr/bin/chmod 400 "$debian_prerm_baseline"
     lifecycle_payload_grafts+=("repo/res/DEBIAN/prerm-before=$debian_prerm_baseline")
-    # The last package scripts that stopped the service for an update.
-    for script in preinst postinst prerm; do
+    # The package scripts and the unit of 1.4.7-hardened.6, the last release that stopped the service for an update.
+    for script in preinst postinst prerm postrm unit; do
+        released_path=res/DEBIAN/$script
+        [ "$script" != unit ] || released_path=res/rustdesk.service
         (set -o noclobber; git_closed -C "$REPO_ROOT" show \
-            "d65cb3420b2c9b167d681eef91188b219fbf4b97:res/DEBIAN/$script" >"$VM_TRANSIENT/debian-former-$script") \
-            || fail 'cannot export the former Debian scripts'
-        /usr/bin/chmod 400 "$VM_TRANSIENT/debian-former-$script"
-        lifecycle_payload_grafts+=("repo/res/DEBIAN/former-$script=$VM_TRANSIENT/debian-former-$script")
+            "57bcb529e0fa7477bb8a5ed542e013dfbb7bb56f:$released_path" >"$VM_TRANSIENT/debian-released-$script") \
+            || fail 'cannot export the released Debian scripts'
+        /usr/bin/chmod 400 "$VM_TRANSIENT/debian-released-$script"
+        lifecycle_payload_grafts+=("repo/res/DEBIAN/released-$script=$VM_TRANSIENT/debian-released-$script")
     done
 elif [ "$MODE" = libyuv-port-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
@@ -6757,7 +6759,7 @@ elif [ "$MODE" = debian-package-tests ]; then
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian package guest completion'
     printf '%s\n' "$debian_package_receipt"
 elif [ "$MODE" = debian-maintainer-tests ]; then
-    require_exact_fixed_receipt 'DEBIAN_UPDATE_NATIVE=pass former=service-down dpkg=ok apt=ok unconfigured=finished killed=old-goes-on hangup=old-goes-on power-cut=new-runs programs=actual product=unexecuted' 'updates from the RustDesk terminal'
+    require_exact_fixed_receipt 'DEBIAN_UPDATE_NATIVE=pass hardened.6=service-down documented-way=ok dpkg=ok apt=ok unconfigured=finished killed=old-goes-on hangup=service-up power-cut=new-runs programs=actual product=unexecuted' 'updates from the RustDesk terminal'
     require_exact_fixed_receipt 'DEBIAN_UNIT_MOUNT_NATIVE=pass former=hidden shipped=visible sudo=root systemd=actual' 'mounts of the shipped unit on the desktop'
     require_exact_fixed_receipt 'DEBIAN_MAINTAINER_NATIVE=pass baseline=disabled-state-lost candidate=disabled-state-preserved remove-purge=ok deconfigure=ok tools=actual package=fixture service=oneshot product=unexecuted' 'Debian maintainer native regression'
     require_exact_fixed_receipt "DEBIAN_MAINTAINER_VM=pass fixture_sha256=$(/usr/bin/sha256sum "$SCRIPT_DIR/test-debian-maintainer-native.py" | /usr/bin/awk '{print $1}') prerm_sha256=$(/usr/bin/sha256sum "$REPO_ROOT/res/DEBIAN/prerm" | /usr/bin/awk '{print $1}') source=readonly network=none docker=retired cleanup=joined" 'Debian maintainer finality'

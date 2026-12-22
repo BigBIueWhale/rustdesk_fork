@@ -624,7 +624,8 @@ sign_apk() {
                 --v2-signing-enabled true \
                 --v3-signing-enabled true \
                 --out /out/rustdesk-arm64.apk /in/rustdesk-arm64-unsigned.apk
-            verify_output="$(apksigner verify -Werr --min-sdk-version "$ANDROID_MIN_SDK" --verbose /out/rustdesk-arm64.apk)"
+            # From API 28 on apksigner checks only v3 where it exists. The lower bound covers v2 too.
+            verify_output="$(apksigner verify -Werr --min-sdk-version 24 --verbose /out/rustdesk-arm64.apk)"
             printf "%s\n" "$verify_output"
             printf "%s\n" "$verify_output" | grep -qF "Verified using v1 scheme (JAR signing): false"
             printf "%s\n" "$verify_output" | grep -qF "Verified using v2 scheme (APK Signature Scheme v2): true"

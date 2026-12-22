@@ -61,8 +61,7 @@ internal fun isPermissionGranted(context: Context, permission: String): Boolean 
     when (permission) {
         RECORD_AUDIO, POST_NOTIFICATIONS ->
             context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-        MANAGE_EXTERNAL_STORAGE ->
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+        MANAGE_EXTERNAL_STORAGE -> Environment.isExternalStorageManager()
         REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
             context.getSystemService(PowerManager::class.java)
                 .isIgnoringBatteryOptimizations(context.packageName)

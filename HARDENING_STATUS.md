@@ -5184,7 +5184,7 @@ exist; it does not upgrade those checks into target-native, package, latency, so
   the merged manifest, approved permissions and component inventory, explicit non-exported service/activity
   boundaries, `allowBackup=false`, and the single exported launcher/deep-link activity. A current APK build,
   install, and device run remain part of the open mobile/release matrix.
-- **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source/build gate closed. API 24 is the
+- **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;

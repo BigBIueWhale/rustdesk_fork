@@ -154681,7 +154681,8 @@ gave it no affinity either. Android then kept an older card with a different bas
 
 Android 11 and 12 skip the removal for a few seconds after a quick switch between apps
 (`mFreezeTaskListReordering`). A leftover card can then still start a second instance; the later versions do
-not. Below Android 11 the affinity is not scoped to our uid, as before; the decided minimum of 11 ends that.
+not. The affinity is scoped to our uid from Android 11, the
+minimum version.
 
 **Links.** Android gives a recreated Activity its first Intent again, and `uni_links` read the link from it
 again. `MainActivity` now drops it when there is a saved state or `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. A link
@@ -154737,7 +154738,6 @@ used, and neither result callback passes it to Flutter, whose plugins would othe
 | No such system screen | Refused, with a log entry |
 
 Android does not tell a permanent refusal from closing the first dialog with Back. Back therefore also opens the
-settings page once. Below Android 11, all-files access does not exist and counts as refused; the version check
-goes when the minimum version becomes 11.
+settings page once.
 
 **Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.

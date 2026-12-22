@@ -3004,35 +3004,21 @@ mod windows_config_acl {
         }
     }
 
-    pub(super) fn prepare_config_path_for_load(path: &Path) -> Result<()> {
-        if !pin_parent(path, false)? {
-            return Ok(());
-        }
-        if let Some(parent) = path.parent() {
-            if parent.exists() {
-                harden_path(parent, true)?;
-            }
-        }
-        if path.exists() {
-            harden_path(path, false)?;
-        }
-        Ok(())
-    }
-
-    /// Reads a profile's configuration file through the handle on which its ACL was verified.
+    /// Reads a profile's configuration file through the handle on which its ACL was verified. A file
+    /// or directory of an earlier release, or a restored copy, gets that ACL first.
     pub(super) fn read_verified(path: &Path) -> Result<Option<Vec<u8>>> {
         if !pin_parent(path, false)? {
             return Ok(None);
         }
         if let Some(parent) = path.parent() {
             if parent.try_exists()? {
-                verify_hardened_path(parent, true)?;
+                open_adopted(parent, true, 0)?;
             }
         }
         if !path.try_exists()? {
             return Ok(None);
         }
-        let mut file = open_verified(path, false, FILE_GENERIC_READ)?;
+        let mut file = open_adopted(path, false, FILE_GENERIC_READ)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(Some(bytes))
@@ -3279,9 +3265,12 @@ mod windows_config_acl {
     /// other name, and owned by this user or the system. Otherwise the user's unelevated programs
     /// could have a protected file's ACL rewritten for them.
     fn open_config_object(path: &Path, directory: bool, access: DWORD) -> Result<File> {
-        let elevated = is_split_elevated();
+        open_object(path, directory, access, is_split_elevated())
+    }
+
+    fn open_object(path: &Path, directory: bool, access: DWORD, exact: bool) -> Result<File> {
         let mut flags = FILE_FLAG_BACKUP_SEMANTICS;
-        if elevated {
+        if exact {
             flags |= FILE_FLAG_OPEN_REPARSE_POINT;
         }
         let object = fs::OpenOptions::new()
@@ -3305,21 +3294,18 @@ mod windows_config_acl {
                 path.display()
             ));
         }
-        if elevated {
+        if exact {
             if information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
                 || (!directory && information.nNumberOfLinks != 1)
             {
-                return Err(anyhow!(
-                    "Elevated access to linked config path '{}' was refused",
-                    path.display()
-                ));
+                return Err(anyhow!("Config path '{}' is a link", path.display()));
             }
             let owner = object_owner(handle)?;
             let user = current_user_sid_string()?;
             let trusted = [user.as_str(), "S-1-5-18", "S-1-5-32-544"];
             if !trusted.iter().any(|sid| owner.eq_ignore_ascii_case(sid)) {
                 return Err(anyhow!(
-                    "Elevated access to config path '{}' owned by {owner} was refused",
+                    "Config path '{}' belongs to {owner}",
                     path.display()
                 ));
             }
@@ -3369,6 +3355,34 @@ mod windows_config_acl {
 
     fn verify_hardened_path(path: &Path, inherit_to_children: bool) -> Result<()> {
         open_verified(path, inherit_to_children, 0).map(drop)
+    }
+
+    /// Opens a profile object and, if it lacks the expected ACL, sets that first.
+    ///
+    /// Releases before this ACL, other programs and a restored backup leave the ACL that the
+    /// directory passes on. Refusing such a file would cost the user every setting in it, and would
+    /// not undo what another account may have written to it before.
+    fn open_adopted(path: &Path, directory: bool, access: DWORD) -> Result<File> {
+        let unverified = match open_verified(path, directory, access) {
+            Ok(object) => return Ok(object),
+            Err(err) => err,
+        };
+        adopt(path, directory)
+            .map_err(|err| anyhow!("{unverified:#}. Its ACL could not be repaired: {err:#}"))?;
+        open_verified(path, directory, access)
+    }
+
+    fn adopt(path: &Path, directory: bool) -> Result<()> {
+        let user = current_user_sid_string()?;
+        let object = open_object(path, directory, WRITE_DAC, true)?;
+        let handle = object.as_raw_handle() as HANDLE;
+        // The new ACL admits this account and SYSTEM only, so SYSTEM must not take a user's file.
+        if user == "S-1-5-18" && !object_owner(handle)?.eq_ignore_ascii_case(&user) {
+            return Err(anyhow!("'{}' belongs to another account", path.display()));
+        }
+        let expected = windows_config_acl_sddl(&user, directory);
+        set_security(handle, 0, &SecurityDescriptor::from_sddl(&expected)?)?;
+        require_dacl(handle, path, &expected)
     }
 
     fn open_verified(path: &Path, directory: bool, access: DWORD) -> Result<File> {
@@ -3741,18 +3755,19 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
     let record = (|| -> io::Result<ConfigFileRead<'_>> {
         use std::os::unix::fs::MetadataExt;
 
-        fn verify_metadata(metadata: &fs::Metadata) -> io::Result<()> {
+        /// What others could write counts only if they could not reach it.
+        fn verify_metadata(metadata: &fs::Metadata, parent: &fs::Metadata) -> io::Result<()> {
             use std::os::unix::fs::MetadataExt;
 
+            let user = unsafe { crate::libc::geteuid() };
+            let parent_is_private = parent.uid() == user && parent.mode() & 0o077 == 0;
             if !metadata.is_file() || metadata.nlink() != 1 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Configuration is not a single-link regular file",
                 ));
             }
-            if metadata.uid() != unsafe { crate::libc::geteuid() }
-                || metadata.mode() & 0o022 != 0
-            {
+            if metadata.uid() != user || (metadata.mode() & 0o022 != 0 && !parent_is_private) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "Configuration ownership or write permissions are unsafe",
@@ -3800,7 +3815,7 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
             }
             let source = unsafe { fs::File::from_raw_fd(fd) };
             let metadata = source.metadata()?;
-            verify_metadata(&metadata)?;
+            verify_metadata(&metadata, &parent.metadata()?)?;
 
             let descriptors = fs::OpenOptions::new().read(true)
                 .custom_flags(crate::libc::O_PATH | crate::libc::O_DIRECTORY
@@ -3839,7 +3854,20 @@ fn read_config_record_at<'a>(path: &'a Path, _parent: Option<&fs::File>) -> io::
                 .custom_flags(crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
                 .open(path)?
         };
-        verify_metadata(&file.metadata()?)?;
+        #[cfg(target_os = "linux")]
+        let parent_metadata = parent.metadata()?;
+        #[cfg(not(target_os = "linux"))]
+        let parent_metadata = fs::metadata(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        let metadata = file.metadata()?;
+        verify_metadata(&metadata, &parent_metadata)?;
+        // A copy, an editor or an earlier release may have left it open to other accounts.
+        if metadata.mode() & 0o077 != 0 {
+            use std::os::unix::fs::PermissionsExt;
+            let private = fs::Permissions::from_mode(metadata.mode() & 0o700);
+            if let Err(err) = file.set_permissions(private) {
+                log::warn!("'{}' stays open to other accounts: {err}", path.display());
+            }
+        }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(ConfigFileRead {
@@ -3938,15 +3966,6 @@ fn load_path_with_status_after_read<T: serde::de::DeserializeOwned + Default>(
             }
         };
     }
-    #[cfg(windows)]
-    if let Err(err) = windows_config_acl::prepare_config_path_for_load(&file) {
-        log::error!(
-            "Config '{}' could not be secured before load: {err} - starting from defaults",
-            file.display()
-        );
-        return ConfigLoad::new(T::default(), ConfigLoadStatus::TransientError);
-    }
-
     let record = match read_config_record(&file) {
         Ok(record) => record,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

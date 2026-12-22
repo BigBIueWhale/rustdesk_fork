@@ -600,6 +600,25 @@ fn config_read_shared_write_modes_refuse_without_recovery() {
 }
 
 #[test]
+fn config_read_in_a_private_directory_closes_the_file_to_others() {
+    use std::os::unix::fs::MetadataExt;
+    in_private_process("config::option_tests::config_read_in_a_private_directory_closes_the_file_to_others", |root| {
+        for (mode, repaired) in [(0o600, 0o600), (0o400, 0o400), (0o444, 0o400), (0o644, 0o600), (0o664, 0o600), (0o666, 0o600)] {
+            let base = root.join(format!("private-{mode:o}"));
+            fs::create_dir(&base).unwrap();
+            fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).unwrap();
+            let path = base.join("record.toml");
+            fs::write(&path, "[options]\nk = 'kept'\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let loaded: ConfigLoad<Config2> = load_path_with_status(path.clone());
+            assert_eq!(loaded.status, ConfigLoadStatus::Loaded, "{:o}", mode);
+            assert_eq!(loaded.value.options.get("k").map(String::as_str), Some("kept"));
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, repaired);
+        }
+    });
+}
+
+#[test]
 fn config_read_foreign_owner_refuses_and_retires_handles() {
     use std::os::unix::fs::MetadataExt;
     in_private_process("config::option_tests::config_read_foreign_owner_refuses_and_retires_handles", |_| {

@@ -426,6 +426,30 @@ fn file_logger(
         ))
 }
 
+/// The log names addresses, accounts and files. The logger creates its files with the default mode,
+/// so the directory keeps other accounts out of them.
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios")),
+    any(test, not(debug_assertions))
+))]
+fn make_log_directory_private(path: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)?;
+    if directory.metadata()?.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    directory.set_permissions(std::fs::Permissions::from_mode(0o700))
+}
+
 pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHandle> {
     static INIT: std::sync::Once = std::sync::Once::new();
     #[allow(unused_mut)]
@@ -444,6 +468,10 @@ pub fn init_log(_is_async: bool, _name: &str) -> Option<flexi_logger::LoggerHand
             #[cfg(target_os = "android")]
             if !config::Config::get_home().exists() {
                 return;
+            }
+            #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+            if let Err(err) = make_log_directory_private(&path) {
+                eprintln!("The log directory {path:?} may be open to other accounts: {err}");
             }
             if !_name.is_empty() {
                 path.push(_name);
@@ -495,6 +523,28 @@ mod test {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn other_accounts_cannot_enter_the_log_directory() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let parent = LogDirectory::new();
+        let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().mode() & 0o777;
+        let logs = parent.0.join("logs").join("app");
+        make_log_directory_private(&logs).unwrap();
+        assert_eq!(mode(&logs), 0o700);
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        make_log_directory_private(&logs).unwrap();
+        assert_eq!(mode(&logs), 0o700);
+
+        // A link leads to a directory that may serve something else too.
+        let link = parent.0.join("link");
+        std::fs::set_permissions(&logs, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&logs, &link).unwrap();
+        assert!(make_log_directory_private(&link).is_err());
+        assert_eq!(mode(&logs), 0o755);
     }
 
     fn write_log_records(logger: &dyn log::Log, count: usize) {

@@ -2,7 +2,7 @@
 
 pub use crate::layout::Area;
 use crate::{
-    ask, layout::pointer_position, wire, Answer, Displays, Done, Picture, Request, MAX_DISPLAYS,
+    ask, layout::pointer_position, wire, Answer, Displays, Done, Message as _, Picture, Request, MAX_DISPLAYS,
     NOT_SHOWN, OK, REFUSED,
 };
 use std::{
@@ -17,7 +17,8 @@ use std::{
 const LIMIT: Duration = Duration::from_secs(2);
 
 struct Link {
-    socket: OwnedFd,
+    requests: File,
+    answers: OwnedFd,
     serial: u32,
 }
 
@@ -46,15 +47,10 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// The service has handed these over. At the other ends of the first two are the two processes of
-/// `rustdesk-screen`, at that of the last one is the service.
-pub fn connect([picture, input, watched]: [OwnedFd; 3]) -> io::Result<()> {
-    let typing = Typing {
-        link: Link::new(input)?,
-        controls: 0,
-        down: [0; 4],
-        watched: watched.into(),
-    };
+/// The service has handed these over: the ways to the two processes of `rustdesk-screen`, and one to
+/// itself.
+pub fn connect(picture: [OwnedFd; 2], input: [OwnedFd; 2], watched: OwnedFd) -> io::Result<()> {
+    let typing = Typing { link: Link::new(input)?, controls: 0, down: [0; 4], watched: watched.into() };
     *locked(&TYPING) = Some(typing);
     *locked(&PICTURES) = Some(Link::new(picture)?);
     Ok(())
@@ -66,18 +62,18 @@ pub fn is_connected() -> bool {
 }
 
 impl Link {
-    fn new(socket: OwnedFd) -> io::Result<Self> {
-        wire::limit(socket.as_fd(), LIMIT)?;
-        Ok(Self { socket, serial: 0 })
+    fn new([requests, answers]: [OwnedFd; 2]) -> io::Result<Self> {
+        wire::limit(answers.as_fd(), LIMIT)?;
+        Ok(Self { requests: requests.into(), answers, serial: 0 })
     }
 
     fn exchange<T: Answer>(&mut self, mut request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
         self.serial = self.serial.wrapping_add(1);
         request.serial = self.serial;
-        wire::send(self.socket.as_fd(), &request, &[], 0)?;
+        self.requests.write_all(request.bytes())?;
         loop {
             // Another size or serial: an answer that came too late for an earlier request.
-            if let (Some(answer), descriptors) = wire::receive::<T>(self.socket.as_fd())? {
+            if let (Some(answer), descriptors) = wire::receive::<T>(self.answers.as_fd())? {
                 if answer.serial() == request.serial {
                     return Ok((answer, descriptors));
                 }

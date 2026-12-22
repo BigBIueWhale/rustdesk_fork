@@ -50,13 +50,14 @@ impl User {
 }
 
 /// As the service starts it.
-fn start_part(name: &str, session: &str, terminal: &str) -> io::Result<(Child, OwnedFd)> {
-    let [ours, theirs] = wire::socket_pair()?;
+fn start_part(name: &str, session: &str, terminal: &str) -> io::Result<(Child, [OwnedFd; 2])> {
+    let ([requests, answers], ours) = wire::link()?;
     let service = std::process::id().to_string();
     let child = Command::new("/proc/self/exe")
         .args([name, session, terminal, &service])
         .env_clear()
-        .stdin(Stdio::from(theirs))
+        .stdin(Stdio::from(requests))
+        .stdout(Stdio::from(answers))
         .spawn()?;
     Ok((child, ours))
 }
@@ -85,9 +86,9 @@ pub fn run() -> io::Result<()> {
     let (mut picture, picture_link) = start_part("picture", &session, &terminal)?;
     let (mut input, input_link) = start_part("input", &session, &terminal)?;
     // The rest has the rights of the user, like the server process.
-    let links = [picture_link.as_raw_fd(), input_link.as_raw_fd()];
+    let links = [&picture_link[0], &picture_link[1], &input_link[0], &input_link[1]].map(|link| link.as_raw_fd());
     let mut command = Command::new("/proc/self/exe");
-    command.args(["look", &links[0].to_string(), &links[1].to_string()]);
+    command.arg("look").args(links.map(|link| link.to_string()));
     // SAFETY: system calls and memory that was made before.
     unsafe {
         command.pre_exec(move || {
@@ -109,7 +110,7 @@ pub fn run() -> io::Result<()> {
 }
 
 /// The second half, with the rights of the user.
-pub fn look(picture: &str, input: &str) -> io::Result<()> {
+pub fn look([picture, pictures, input, inputs]: [&str; 4]) -> io::Result<()> {
     let take = |number: &str| -> io::Result<OwnedFd> {
         let number: libc::c_int = number.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
         if number <= libc::STDERR_FILENO || unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
@@ -119,7 +120,7 @@ pub fn look(picture: &str, input: &str) -> io::Result<()> {
         Ok(unsafe { OwnedFd::from_raw_fd(number) })
     };
     let nobody = File::options().write(true).open("/dev/null")?;
-    client::connect([take(picture)?, take(input)?, nobody.into()])?;
+    client::connect([take(picture)?, take(pictures)?], [take(input)?, take(inputs)?], nobody.into())?;
 
     let input = Input::new();
     let mut works = true;

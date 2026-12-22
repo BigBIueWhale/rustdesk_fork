@@ -1,30 +1,36 @@
-//! Requests come in and answers go out through the standard input.
+//! Requests come in through the standard input, and answers go out through the standard output: see
+//! `link` in `wire.rs`.
 
 use rustdesk_screen::{wire, Answer, Message as _, Request};
 use std::{
     io,
-    os::fd::{AsFd as _, OwnedFd},
+    os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd},
     time::Instant,
 };
 
-const SOCKET: libc::c_int = libc::STDIN_FILENO;
+fn wrong_start() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "RustDesk starts this program. To test a computer: rustdesk-screen test")
+}
 
-/// Only a socket of this kind keeps the borders of messages and also tells when the partner has gone.
-pub fn check() -> io::Result<()> {
+/// Only this kind keeps the borders of messages and also tells when the partner has gone.
+pub fn is_message_socket(socket: BorrowedFd) -> bool {
     let mut kind: libc::c_int = 0;
     let mut size = std::mem::size_of_val(&kind) as libc::socklen_t;
     let address = (&mut kind as *mut libc::c_int).cast();
-    if unsafe { libc::getsockopt(SOCKET, libc::SOL_SOCKET, libc::SO_TYPE, address, &mut size) } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if kind != libc::SOCK_SEQPACKET {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the service starts this program",
-        ));
-    }
-    Ok(())
+    let known = unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_TYPE, address, &mut size) };
+    known == 0 && kind == libc::SOCK_SEQPACKET
+}
+
+pub fn check() -> io::Result<()> {
+    let mut requests: libc::stat = unsafe { std::mem::zeroed() };
+    let is_pipe = unsafe { libc::fstat(libc::STDIN_FILENO, &mut requests) } == 0
+        && requests.st_mode & libc::S_IFMT == libc::S_IFIFO;
+    if is_pipe && is_message_socket(io::stdout().as_fd()) { Ok(()) } else { Err(wrong_start()) }
+}
+
+/// For the converter, which gets buffers from its partner and has the same rights.
+pub fn check_converter() -> io::Result<()> {
+    if is_message_socket(io::stdin().as_fd()) { Ok(()) } else { Err(wrong_start()) }
 }
 
 pub enum Received {
@@ -35,11 +41,7 @@ pub enum Received {
 }
 
 pub fn receive(until: Option<Instant>) -> io::Result<Received> {
-    let mut poll = libc::pollfd {
-        fd: SOCKET,
-        events: libc::POLLIN,
-        revents: 0,
-    };
+    let mut poll = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
     // Rounded up, so that it is never too early.
     let limit = until.map_or(-1, |until| {
         until.saturating_duration_since(Instant::now()).as_millis() as libc::c_int + 1
@@ -57,15 +59,8 @@ pub fn receive(until: Option<Instant>) -> io::Result<Received> {
     }
     let mut request = Request::default();
     let bytes = request.bytes_mut();
-    // With `MSG_TRUNC`, the result is the real length of a message that is too long.
-    let length = unsafe {
-        libc::recv(
-            SOCKET,
-            bytes.as_mut_ptr().cast(),
-            bytes.len(),
-            libc::MSG_TRUNC,
-        )
-    };
+    // The kernel keeps so few bytes together, so a part of a request is none.
+    let length = unsafe { libc::read(libc::STDIN_FILENO, bytes.as_mut_ptr().cast(), bytes.len()) };
     match length {
         0 => Ok(Received::End),
         length if length == bytes.len() as isize => Ok(Received::Request(request)),
@@ -78,5 +73,5 @@ pub fn receive(until: Option<Instant>) -> io::Result<Received> {
 pub fn send(request: &Request, mut answer: impl Answer, buffers: &[OwnedFd]) -> io::Result<()> {
     answer.set_serial(request.serial);
     let buffers: Vec<_> = buffers.iter().map(|buffer| buffer.as_fd()).collect();
-    wire::send(io::stdin().as_fd(), &answer, &buffers, libc::MSG_DONTWAIT)
+    wire::send(io::stdout().as_fd(), &answer, &buffers, libc::MSG_DONTWAIT)
 }

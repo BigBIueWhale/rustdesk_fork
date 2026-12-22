@@ -1,7 +1,7 @@
 //! The two processes of `rustdesk-screen` beside the server child of a Wayland desktop.
 //!
-//! The child gets the sockets to them when it starts, and has no way to reach them again. So the
-//! service keeps the other ends too: a process that has ended is started again with the same socket,
+//! The child gets the ways to them when it starts, and has no way to reach them again. So the
+//! service keeps the other ends too: a process that has ended is started again with the same ones,
 //! and the child goes on with it.
 
 use super::wishes;
@@ -16,7 +16,7 @@ use std::{
 
 /// Beside the program of the service, where only root can change it.
 const PROGRAM: &str = "rustdesk-screen";
-/// Tells the child the numbers of its two sockets.
+/// Tells the child the numbers of its four descriptors.
 const LINKS: &str = "RUSTDESK_SERVICE_SCREEN";
 const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
@@ -25,7 +25,8 @@ const KILL_LIMIT: Duration = Duration::from_millis(500);
 
 struct Part {
     name: &'static str,
-    socket: OwnedFd,
+    /// Requests to it, and its answers. Nobody can make this service wait with them: see `wire::link`.
+    ends: [OwnedFd; 2],
     process: Option<Child>,
     started: Instant,
     pause: Duration,
@@ -46,9 +47,9 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Part {
-    fn new(name: &'static str) -> io::Result<(Self, OwnedFd)> {
-        let [socket, of_the_child] = rustdesk_screen::wire::socket_pair()?;
-        let part = Self { name, socket, process: None, started: Instant::now(), pause: FIRST_PAUSE };
+    fn new(name: &'static str) -> io::Result<(Self, [OwnedFd; 2])> {
+        let (ends, of_the_child) = rustdesk_screen::wire::link()?;
+        let part = Self { name, ends, process: None, started: Instant::now(), pause: FIRST_PAUSE };
         Ok((part, of_the_child))
     }
 
@@ -62,8 +63,8 @@ impl Part {
             .args([self.name, session, &terminal.to_string(), &std::process::id().to_string()])
             .current_dir("/")
             .env_clear()
-            .stdin(Stdio::from(self.socket.try_clone()?))
-            .stdout(Stdio::null());
+            .stdin(Stdio::from(self.ends[0].try_clone()?))
+            .stdout(Stdio::from(self.ends[1].try_clone()?));
         // Not the terminal of whoever started this service by hand.
         unsafe {
             command.pre_exec(|| match libc::setsid() {
@@ -119,7 +120,7 @@ impl Part {
 }
 
 /// The ends of the server child, for the time until it has been started.
-pub(super) struct Links([OwnedFd; 2]);
+pub(super) struct Links([[OwnedFd; 2]; 2]);
 
 /// Before the start of a server child for this session.
 pub(super) fn begin(session: &str) -> ResultType<Links> {
@@ -140,8 +141,8 @@ pub(super) fn begin(session: &str) -> ResultType<Links> {
 
 impl Links {
     pub(super) fn pass(&self, command: &mut Command) {
-        let [picture, input] = &self.0;
-        wishes::pass(command, LINKS, [picture, input]);
+        let [[picture, pictures], [input, inputs]] = &self.0;
+        wishes::pass(command, LINKS, [picture, pictures, input, inputs]);
     }
 }
 
@@ -155,7 +156,7 @@ pub(super) fn keep() {
     locked(&HANGING).retain_mut(|process| !matches!(process.try_wait(), Ok(Some(_))));
 }
 
-/// As soon as the server child has ended. Whoever had taken it over could have passed its sockets on.
+/// As soon as the server child has ended. Whoever had taken it over could have passed its descriptors on.
 pub(super) fn end() {
     if let Some(mut screen) = locked(&SCREEN).take() {
         screen.parts.iter_mut().for_each(Part::end);
@@ -167,12 +168,12 @@ pub fn inherited_links() -> Vec<libc::c_int> {
     [wishes::link_number(), wishes::passed(LINKS)].concat()
 }
 
-/// In the child, before it starts anything. With the sockets, this process shows and controls a Wayland
+/// In the child, before it starts anything. With the others, this process shows and controls a Wayland
 /// desktop from now on.
 pub fn take_links() -> ResultType<()> {
     wishes::take_own_end()?;
-    if let Some([picture, input]) = wishes::take(LINKS)? {
-        rustdesk_screen::client::connect([picture, input, wishes::another_end()?])?;
+    if let Some([picture, pictures, input, inputs]) = wishes::take(LINKS)? {
+        rustdesk_screen::client::connect([picture, pictures], [input, inputs], wishes::another_end()?)?;
     }
     Ok(())
 }

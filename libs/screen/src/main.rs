@@ -5,8 +5,8 @@
 //! displayed buffers and takes typing only from root, and GNOME refuses its own interfaces to everybody
 //! while the screen is locked. So one of the two reads the picture and the other one types, for one
 //! session and only while that session is displayed. They are two so that a graphics driver that hangs
-//! cannot hold up the release of a key. Each has its own socket to the server process as standard input,
-//! and ends with it or with the service.
+//! cannot hold up the release of a key. Each has its own way to the server process, and ends with it or
+//! with the service.
 //!
 //! The third one is started by the server process itself, with its rights: see `convert.rs`.
 #![cfg(target_os = "linux")]
@@ -274,7 +274,7 @@ impl Work for Typing {
 
 /// Pictures come in, and go out through the memory that the partner has sent.
 fn convert(card: u32, any: bool) -> io::Result<()> {
-    socket::check()?;
+    socket::check_converter()?;
     // Other programs of the user must not look into this one.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
@@ -320,7 +320,7 @@ fn run() -> io::Result<()> {
     }
     match &arguments[..] {
         ["test"] => return trial::run(),
-        ["look", picture, input] => return trial::look(picture, input),
+        ["look", a, b, c, d] => return trial::look([a, b, c, d]),
         _ => {}
     }
     let [part, id, vt, service] = arguments[..] else {

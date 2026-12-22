@@ -110,7 +110,6 @@ fn filter(requests: &[u32]) -> io::Result<()> {
         libc::SYS_ppoll,
         #[cfg(target_arch = "x86_64")]
         libc::SYS_poll,
-        libc::SYS_recvfrom,
         libc::SYS_sendmsg,
         libc::SYS_read,
         libc::SYS_pread64,

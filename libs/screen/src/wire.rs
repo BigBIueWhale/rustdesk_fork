@@ -23,6 +23,30 @@ pub fn socket_pair() -> io::Result<[OwnedFd; 2]> {
     Ok(pair.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) }))
 }
 
+/// The way between `rustdesk-screen` and the server process, with two ends for each: where requests go,
+/// and where answers go. The first two are for `rustdesk-screen`.
+///
+/// A message through a socket can carry a descriptor, and whoever closes that last can have to wait for
+/// as long as its sender has chosen. The sender would be a program with fewer rights. So requests come
+/// through a pipe, which carries nothing but bytes, and nothing can be sent against the answers.
+pub fn link() -> io::Result<([OwnedFd; 2], [OwnedFd; 2])> {
+    let mut pipe = [0; 2];
+    if unsafe { libc::pipe2(pipe.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: both are new, and nobody else knows their numbers.
+    let [taken, asked] = pipe.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
+    // A process that hangs in a driver must not hold the server process up when the pipe is full.
+    if unsafe { libc::fcntl(asked.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let [answers, answered] = socket_pair()?;
+    if unsafe { libc::shutdown(answers.as_raw_fd(), libc::SHUT_RD) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(([taken, answers], [asked, answered]))
+}
+
 /// A call that a signal has interrupted is made again.
 fn again(mut call: impl FnMut() -> isize) -> io::Result<usize> {
     loop {
@@ -215,5 +239,29 @@ impl Shared {
 impl Drop for Shared {
     fn drop(&mut self) {
         unsafe { libc::munmap(self.address, self.length) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Done, Request};
+    use std::{fs::File, io::Write as _, os::fd::AsFd as _};
+
+    #[test]
+    fn the_server_process_can_send_no_descriptor() {
+        let ([taken, answers], [asked, answered]) = link().unwrap();
+        let null = File::open("/dev/null").unwrap();
+        let flags = libc::MSG_DONTWAIT;
+        for way in [&answered, &asked] {
+            assert!(send(way.as_fd(), &Request::default(), &[null.as_fd()], flags).is_err());
+        }
+        send(answers.as_fd(), &Done { serial: 7, ..Default::default() }, &[null.as_fd()], flags).unwrap();
+        let (answer, descriptors) = receive::<Done>(answered.as_fd()).unwrap();
+        assert_eq!((answer.unwrap().serial, descriptors.len()), (7, 1));
+        // Nobody takes the requests: that is an error, and nothing waits.
+        let mut asked = File::from(asked);
+        while asked.write(Request::default().bytes()).is_ok() {}
+        drop(taken);
     }
 }

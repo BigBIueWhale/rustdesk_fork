@@ -155553,3 +155553,90 @@ Rust 1.75, Linux x86_64):
 
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
+
+## 2026-12-22 — microphone and system sound at the same time on Linux and Android
+
+Correction from base `d20eca36`, with the JNI helper of the clipboard slice merged first. Line numbers refer to that
+base. `.kt` names are in `flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/`.
+
+**The paths before.**
+
+| Case | Linux | Android |
+| --- | --- | --- |
+| No call | One capture of the output monitor, or of the input that the owner selected | One recorder, playback capture, also without a listener |
+| Accepted call | The system sound pauses (`audio_service.rs:57`), because `start_pa` serves one capture after the other (`pulse_audio.rs:392`) and the server knows one authority (`audio_service.rs:176`). Other sessions hear nothing | The same, because there is one recorder (`AudioRecordHandle.kt:32`) with a priority rule (`VoiceCallAudioCoordinator.kt:170`) |
+| Own call | The viewer listens on `_pa` too (`ui_session_interface.rs:2037`). The endpoint is one per user, and a live one refuses the next listener (`fs.rs:1049`), so a viewer that had made one call kept every later connection manager silent, and the reverse | The recorder and the slot are the same as for the sessions that control the phone |
+| Accepted and own call | As above | Two services take frames from one consuming slot (`ffi.rs:92`), so each gets a part |
+| Another session joins or leaves | No effect on the recording | No effect |
+| A second caller joins | It gets what the queues hold from before its call: up to 8 frames, the socket and the buffer of PulseAudio | The same with the slot, whose frame could also come from the call before |
+| End, refusal, change of owner | The lease ends after the connection manager was told | The recorder follows the connection manager's events, and one second stands in for their delay (`audio_service.rs:120`) |
+| Own call loses its connection | The subscription ends | `shutdown_workers` (`io_loop.rs:1917`) sends no event, so the recorder kept the microphone until the page closed |
+| Device disappears | The capture ends; the service asks again, at most once a second | The read fails, and the recorder stayed off until the next event |
+| Another input selected | `DEVICE_REVISION` makes both services look again | Not offered |
+
+**Design.** A sample cannot reach the wrong peer if nothing between the recorder and the sender is shared, and if the
+set of listeners is fixed while a recording of the microphone runs. So the thread of each audio service owns its
+recorder. On Linux that is a capture on its own connection. On Android Rust now calls Java for each recorder, instead
+of Java pushing frames into a slot. Labels in a shared stream were rejected: they would still need a rule for samples
+from before a call, and on Android that rule would span two state machines.
+
+*Why no peer hears from before its call.* `ServiceTmpl::on_subscribe` puts a listener among the new ones, and
+`send` and `send_to_ids` reach only admitted ones. Only `snapshot` admits, and only the thread that sends calls it
+(`admit_listeners`). It does so before it opens a recorder and between two frames, and then a microphone recording
+returns without sending again. So whoever is admitted during a recording gets nothing from it, and every later
+recorder starts empty. A peer that hangs up and calls again under the same connection ID is a new listener too.
+
+*Why the microphone runs only for a call.* The microphone of a host is reached only through the static `MICROPHONE`,
+and only `VoiceCallInputLease::set_listener` adds a listener to it. The lease exists from `handle_voice_call` on, after
+the person accepted. For its end:
+
+| End | What removes the listener |
+| --- | --- |
+| Refused or never answered | There was none |
+| Peer or person hangs up | `close_voice_call` drops the lease before its first wait |
+| Peer turns the sound off | `set_listener(false)`; the call goes on |
+| Connection ends or its credential changes | `on_close` drops the lease before its first wait |
+| Task cancelled, panic | `Drop for Connection` |
+| Own call | `VoiceCallAudio::stop` or its `Drop` |
+| Server process dies | On Linux the capture sees the end of its connection within 10 ms. On Android it is the same process, and Android releases its recorders |
+| Connection manager dies | Its PulseAudio connection closes with it |
+| Server hangs | The capture asks it every 100 ms and ends when an answer takes longer than two seconds at most |
+
+On Android the coordinator also refuses or stops a recorder whose call it does not know, so both sides have to agree.
+
+The connection manager of Android runs in the task of the session. While it switched one shared recorder, the lease had
+to outlive the message about the end and the wait for the peer's decoder. Nothing is switched now, so the lease goes
+first. The system sound still returns only after the decoder has stopped, so that the caller does not hear itself.
+
+*Locks between Rust and Kotlin.* Rust holds read locks of `ffi.rs` during most calls into Java, and such a call can wait
+for the monitor of the coordinator. The coordinator calls Rust under that monitor once, to register itself, so this
+call must not need any of those locks. It takes only `AUDIO_COORDINATOR`, which holds its own handle of the virtual
+machine and is never locked during a call into Java. The recorders are called without any lock.
+
+*Two captures in the connection manager.* It admits each one as before: kernel identity of the peer, the token of
+exactly this recording, and the check every 100 ms. The limit of two is a bound on resources, not an authority. Both
+share one thread, and every wait in `capture` is asynchronous, so a reader that stalls holds up only its own capture.
+
+**What Android allows at the same time.** Read in AOSP 11, 12, 13, 14, 15 and 16
+(`AudioPolicyService::updateUidStates_l` and its callees); nothing ran on a device.
+
+- Playback capture records from `REMOTE_SUBMIX`. That counts as a virtual source and is never silenced for the sake
+  of another recorder. It needs the consent for the screen, and both recorders need `RECORD_AUDIO`.
+- For a microphone the policy compares apps by UID, so two recorders of one app do not silence each other.
+- `VOICE_COMMUNICATION` is privacy-sensitive: other apps get silence while we record. If another app records in the
+  same way, the one that shows its UI wins, otherwise the later one. During a telephone call only the call records.
+  With input control enabled our app counts as an accessibility service and gets silence while another
+  app records privately. Silence is no error; the sound returns when the other app stops.
+- An app without a visible window needs a foreground service of the type `microphone` since Android 11. `MainService`
+  does not have it, see the ledger. An enabled accessibility service lends the right, because Android binds it with
+  `BIND_INCLUDE_CAPABILITIES`.
+- `AudioRecord.stop` interrupts a waiting read, which then returns what is left and finally 0. `release` during a read
+  is not safe, so only the reader releases.
+
+**Echo.** A session outside the call hears the caller, because the computer plays that voice. R-S11bq wants it so. For a
+loop, somebody who hears the system sound would have to send sound. A host takes sound only from a peer with a
+lease (`connection.rs:10648`), and `hears_system_sound` excludes exactly that peer.
+
+**Support.** Reasoning over the source, and 20 Linux unit tests at `dcca806b`; the ledger says what they cover. The
+Rust part for Android was type-checked on Linux in a variant that does not land. Not compiled: Kotlin, Windows, macOS
+and the Android target. Nothing ran on a device or with an installed service.

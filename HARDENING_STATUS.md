@@ -3299,33 +3299,89 @@ pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).
   audio service is created for a host or for a viewer and keeps that role. The system sound no longer follows
   the call's device, and the default input no longer replaces a system sound that cannot be recorded; on macOS
   without ScreenCaptureKit every session used to get the microphone that way. That no other session hears the
-  microphone is tested on Linux only. On Windows and macOS it rests on reading the code. On Android it does
-  not hold yet, see below.
+  microphone is tested on Linux only. On Windows, macOS and Android it rests on reading the code. The next item
+  has the recorders of Linux and Android.
 - *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
 
 At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
 this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
 over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
 time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
-the subscriptions of a call, the late release of its lease, and the device that each audio service requests
-from the capture process. No test logs in through the connection manager, turns on a real privacy mode,
-records sound, or runs a terminal, and none runs on macOS.
+the subscriptions of a call and the device that each audio service requests from the capture process. No test
+logs in through the connection manager, turns on a real privacy mode, records sound, or runs a terminal, and
+none runs on macOS.
 
 **Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
 the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode
 with a second viewer on Windows and macOS; a call next to a second session on every platform; and Terminal at
 the macOS login window. **Open defects of this area:**
 
-- On Linux and Android the other sessions hear nothing during a call. `start_pa` (`src/ipc/pulse_audio.rs`)
-  serves one capture at a time, and `AudioRecordHandle.kt` has one recorder. Both have to record twice at once
-  before R-S11bq is met there; `Recording::is_paused` then goes away.
-- On Android the recorder leaves the microphone only when the connection manager has handled the end of the
-  call. The system sound stays paused until that message is on its way and for one second more. The second is a
-  guess and not a proof. The Kotlin side has to label its samples.
 - Persistent terminals that an intruder left behind keep their processes, and their places among the
   `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
   owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell
   can leave processes behind without them. The owner has no list of these terminals to end them by hand.
+
+**Microphone and system sound at the same time (R-S11bq, R-S11br, R-S11dy) — source corrected on Linux and
+Android; Linux unit tests pass; the Android compile and all device evidence OPEN.**
+
+- *Three recordings.* The system sound, the microphone for accepted calls and the microphone for calls that this
+  computer makes each belong to one audio service. Its thread opens the recorder, reads it, sends the sound and
+  closes it (`src/server/audio_service/linux.rs`, `android.rs`). No queue or slot carries two of them, so there is
+  no label that could be wrong and no pause.
+- *Nothing from before the own call.* A listener gets no sound until that thread admits it, and a recording of the
+  microphone ends when it admits one. The next recording opens for all listeners. The other peers of calls miss
+  about 0.2 seconds then (an estimate from the waits in the code). The system sound goes on when a session joins.
+- *Linux.* The connection manager serves two captures side by side, each on its own `_pa` connection with its own
+  token. A viewer captures in its own process. Before, a viewer and the connection manager of one user competed for
+  `_pa`, and the later one had no sound. The monitor of the output, which is the default input of a computer
+  without a microphone, no longer serves as the microphone of a call.
+- *Android.* `VoiceCallAudioCoordinator` only allows or stops a recorder. The microphone needs a listener in Rust and
+  an active call in Kotlin, so a missed event on either side turns it off. That includes an outgoing call whose
+  connection is lost while its page stays open; its microphone used to stay on.
+- *End of a call.* The listener is removed before anything that can wait. The recording then ends with the next
+  frame, after 10 ms, or on Linux after one second at most if the source is silent; its capture also ends by itself
+  within about 0.1 seconds, because its token is no longer valid. If either Linux process dies, the kernel closes
+  its connection to PulseAudio or to the other process, which ends the capture.
+- *Slow consumers.* Each recorder keeps about 80 ms (Android's system sound: the platform's minimum). Linux drops the
+  oldest sound, Android what no longer fits. A capture on Linux whose reader stalls for a second ends and starts again.
+- *Echo.* A session that is not in a call hears what the computer plays, and that includes the voice of a caller. This
+  follows from R-S11bq and is the same on Windows. It cannot build up: only peers of a call may send sound, and they
+  get the microphone instead of the system sound. The microphone may pick up the speakers. Android's
+  `VOICE_COMMUNICATION` source uses the echo cancellation of the device, if there is one; Linux has none.
+
+At `dcca806b` 20 tests of this area passed in the verifier VM (`--named-tests`, Linux x86_64, without Flutter). They
+play the capture process and check who gets a frame, who gets none after joining late or calling again, that a caller
+does not interrupt the system sound, that two authorities stand side by side, that two captures are served at once and
+a third one waits, and that every end of a call gives up the microphone before it waits. One of them runs the recording
+loop of Android with a recorder made by the test. The commit that ran was a variant that also type-checks the JNI part on
+Linux; it never lands, and its difference is kept with the log. No Kotlin was compiled. Two sources of a real PulseAudio
+at once are covered by `real_system_sound_and_microphone_are_recorded_at_once_and_end_apart`, which has not run yet.
+Logs: `evidence/audio-two-sources/` on the SSD.
+
+**Still required:** an Android compile, also with R8, since Rust finds the Kotlin methods by name; and a call next to a
+second session on an installed Linux system, with a viewer and a host of the same user. In an emulator, with one tone
+played by the phone and another one at its microphone:
+
+- a peer in an accepted call hears only the microphone, a second session only the played tone, at the same time;
+- during a call that the phone makes, the sessions that control the phone never hear the microphone;
+- Android reports no active microphone after each end: refused, closed by either side, connection lost with the page
+  left open, app swiped away, Stop, Force Stop, and a killed process;
+- a second accepted call; capture revoked and granted again during a call; microphone permission missing; another app
+  that takes the microphone, which silences ours without an error, and then releases it;
+- the app in the background, with and without input control.
+
+**Open defects of this area:**
+
+- `MainService` declares only the `mediaProjection` type (`AndroidManifest.xml:121`). From Android 11 on, an app that
+  is not visible then records silence from its microphone, unless its accessibility service lends it the right. The
+  service needs the `microphone` type too, added with `startForeground` when a call is accepted in the app.
+- A recorder that fails after the permission check is only logged. The person at the phone sees no message.
+- On Linux the input of a call stays the one from its start. If it is unplugged, the call is silent until it returns
+  or another one is chosen; Windows and macOS then take the default input.
+- On Windows and macOS a second caller can get the device buffer that was filled just before it joined, some
+  milliseconds. The recording there does not start again.
+- `src/ui_session_interface.rs:2036-2037` still starts `start_pa` in a viewer. It returns at once there and can go,
+  with the check in `start_pa`.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -13071,19 +13127,19 @@ sandbox implementation and checker-repair history remain in Git.
   The two `r_s11e83_` Rust tests exercise concurrent-owner retention/final release and owner-count failure. They
   do not prove native capture, Android recorder aggregation, Activity/service handoff, reconnect, cancellation,
   or packaged cleanup; R-S11br and the global native matrix retain those obligations.
-- **R-S11br/R-S11e-84 — Android native voice-call capture has exact process-wide owners — SOURCE
+- **R-S11br/R-S11e-84 — Android native audio capture has exact process-wide owners — SOURCE
   IMPLEMENTED; EXACT-CURRENT PACKAGED NATIVE/DEVICE EVIDENCE OPEN.** One serialized
-  `VoiceCallAudioCoordinator` owns the process-wide `AudioRecordHandle`. Controlled owners are
+  `VoiceCallAudioCoordinator` decides which recorders may run. Controlled owners are
   registered and activated independently by exact service, connection, and registry generation; outgoing
   ownership uses the exact positive Activity generation and canonical isolate UUID. Stale updates,
   teardown, Activity callbacks, and service generations cannot alter their replacements, and neither owner
   domain clears the other.
 
-  Recorder reconciliation selects active voice capture before exact-projection playback capture and otherwise
-  stops. Construction and start prove permission, initialized/recording state, and bounded buffer arithmetic;
-  failures release partial resources. Stop invalidates work, unblocks and joins the exact reader, restores
-  interruption, and clears the recorder, reader, mode, projection, and raw-audio state. The outgoing Rust path
-  constructs its subscription, lease, and bounded receiver before publishing native/UI started state.
+  The audio service in Rust opens each recorder, reads it and closes it on its own thread. The coordinator refuses
+  or stops one whose call or projection is not active; see "Microphone and system sound at the same time" above.
+  Construction and start prove permission and the initialized and recording states, and release a partial recorder.
+  The outgoing Rust path constructs its subscription, lease, and bounded receiver before publishing native/UI
+  started state.
 
   The deleted 5,638-line aggregate Android source verifier did not execute this lifecycle and no longer counts
   as evidence. The shared gate retains a narrow source backstop and relevant Rust behavior-test invocations.
@@ -18224,13 +18280,8 @@ a successor; active failure wakes the worker without another packet.
 `OwnedMediaThread` and the bounded completion pool retain close/join authority.
 Controlled playback keeps accepted-call input authority and its separate format.
 
-Android `FrameRaw`, which now carries audio only, swaps the owned frame at
-consumer handoff and returns cleared destination storage for reuse. Ingress
-still copies JNI bytes synchronously. Reservation before borrowing/copying
-preserves pending bytes, allocation and original freshness on refusal; expired
-frames remain expired and later
-successful publication recovers. Existing enable/comparison/timeout guards
-remain. Video uses the generation-owned slot described under R-S11em.
+The audio of Android no longer passes through a shared slot: `FrameRaw` and its tests are deleted.
+Video uses the generation-owned slot described under R-S11em.
 
 | Surface / named source | Accepted observation and material limit | Retained capsule |
 | --- | --- | --- |
@@ -21859,7 +21910,7 @@ Service deactivation waits for an in-flight acknowledgment to commit/publish
 or abort before clearing controlled resources. A same-ID replacement first
 retires predecessor input, voice demand/activity, and notification under the
 Service monitor, then publishes the successor; uncertain retirement refuses
-admission. Recorder readiness is separate from owner-map admission. After
+admission. Whether a recorder can start is separate from owner-map admission. After
 Login, the CM listener checks its current owner before every observed command;
 superseded work is terminal before another filesystem or voice effect, while
 already admitted work may finish without invented rollback. Voice-state

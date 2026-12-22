@@ -5,6 +5,7 @@ use super::{Desktop, Mode, Output};
 use hbb_common::{anyhow::anyhow, log, platform::linux::get_effective_home_dir_trusted, ResultType};
 use serde_derive::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{ErrorKind, Write as _},
     os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
@@ -20,31 +21,39 @@ impl Mode {
     }
 }
 
-impl Output {
-    /// Its size and all that it can show. That tells it from another monitor at the same socket.
-    fn monitor(&self) -> String {
-        let modes = self.modes.iter().map(|mode| format!(" {:?}", mode.timing())).collect::<String>();
-        format!("{}x{} mm{modes}", self.size_mm.width, self.size_mm.height)
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 struct Former {
     output: String,
-    monitor: String,
+    /// Its size, and all that it can show in an order of our own. That tells it from another monitor at the same socket.
+    millimetres: [i32; 2],
+    modes: BTreeSet<Timing>,
     original: Timing,
-    /// The mode that it has for the viewer.
-    given: Timing,
+    /// What it has for the viewer. Two of them from before a change until KWin has confirmed it: either may be in effect then.
+    given: Vec<Timing>,
 }
 
 impl Former {
+    fn new(output: &Output, original: Timing) -> Self {
+        Self {
+            output: output.name.clone(),
+            millimetres: [output.size_mm.width, output.size_mm.height],
+            modes: output.modes.iter().map(Mode::timing).collect(),
+            original,
+            given: Vec::new(),
+        }
+    }
+
     fn is_of(&self, output: &Output) -> bool {
-        self.output == output.name && self.monitor == output.monitor()
+        let other = Self::new(output, self.original);
+        (&self.output, self.millimetres, &self.modes) == (&other.output, other.millimetres, &other.modes)
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct Formers(Vec<Former>);
+#[derive(Debug, PartialEq)]
+pub(super) struct Formers {
+    path: PathBuf,
+    known: Vec<Former>,
+}
 
 impl Formers {
     fn path() -> ResultType<PathBuf> {
@@ -56,37 +65,41 @@ impl Formers {
         Self::path().is_ok_and(|path| path.exists())
     }
 
-    pub(super) fn load() -> Self {
-        let read = || -> ResultType<Self> {
-            match fs::read(Self::path()?) {
-                Ok(bytes) => Ok(Self(serde_json::from_slice(&bytes)?)),
-                Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+    pub(super) fn load() -> ResultType<Self> {
+        Ok(Self::at(Self::path()?))
+    }
+
+    pub(super) fn at(path: PathBuf) -> Self {
+        let read = || -> ResultType<Vec<Former>> {
+            match fs::read(&path) {
+                Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
                 Err(error) => Err(error.into()),
             }
         };
-        read().unwrap_or_else(|error| {
+        let known = read().unwrap_or_else(|error| {
             log::error!("The former resolutions cannot be read: {error}");
-            Self::default()
-        })
+            Vec::new()
+        });
+        Self { path, known }
     }
 
     /// The change is made even if this fails: only its way back is lost when the desktop ends before the session.
-    pub(super) fn store(&self) {
+    fn store(&self) {
         let write = || -> ResultType<()> {
-            let path = Self::path()?;
-            if self.0.is_empty() {
-                return match fs::remove_file(path) {
+            if self.known.is_empty() {
+                return match fs::remove_file(&self.path) {
                     Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
                     _ => Ok(()),
                 };
             }
-            let directory = path.parent().ok_or_else(|| anyhow!("no directory"))?;
+            let directory = self.path.parent().ok_or_else(|| anyhow!("no directory"))?;
             fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
-            let new = path.with_extension("new");
+            let new = self.path.with_extension("new");
             let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&new)?;
-            file.write_all(&serde_json::to_vec(&self.0)?)?;
+            file.write_all(&serde_json::to_vec(&self.known)?)?;
             file.sync_all()?;
-            fs::rename(new, &path)?;
+            fs::rename(new, &self.path)?;
             fs::File::open(directory)?.sync_all()?;
             Ok(())
         };
@@ -95,67 +108,46 @@ impl Formers {
         }
     }
 
-    /// The monitor goes from one mode to another. Back in its own one, there is nothing left to remember.
-    pub(super) fn note(&mut self, output: &Output, before: Timing, after: Timing) {
-        match self.0.iter_mut().find(|former| former.is_of(output)) {
-            Some(former) => former.given = after,
-            None => self.0.push(Former {
-                output: output.name.clone(),
-                monitor: output.monitor(),
-                original: before,
-                given: after,
-            }),
-        }
-        self.0.retain(|former| former.given != former.original);
+    /// The mode from before the viewers, if the monitor still has what it was given for them. Another one is the choice of
+    /// somebody at the computer, and the way back ends there.
+    pub(super) fn original(&mut self, output: &Output, now: Timing) -> Option<Timing> {
+        self.known.retain(|former| !former.is_of(output) || former.given.contains(&now));
+        self.known.iter().find(|former| former.is_of(output)).map(|former| former.original)
     }
 
-    pub(super) fn original(&self, output: &Output) -> Option<Timing> {
-        self.0.iter().find(|former| former.is_of(output)).map(|former| former.original)
+    /// Before KWin hears of a change, also of the way back.
+    pub(super) fn begin(&mut self, output: &Output, now: Timing, next: Timing) {
+        let original = self.original(output, now).unwrap_or(now);
+        self.known.retain(|former| !former.is_of(output));
+        self.known.push(Former { given: vec![now, next], ..Former::new(output, original) });
+        self.store();
     }
 
-    /// The monitors that still have what a viewer was given. One with another mode has got that from somebody at the computer, so
-    /// it is forgotten. One that is not there now is remembered, because KWin does so too.
+    /// KWin has confirmed the change. A monitor with its own mode has no way back any more.
+    pub(super) fn confirm(&mut self, output: &Output, now: Timing) {
+        self.known.retain_mut(|former| {
+            if !former.is_of(output) {
+                return true;
+            }
+            former.given = vec![now];
+            now != former.original
+        });
+        self.store();
+    }
+
+    /// The monitors that still have what a viewer was given. One that is not there now, or switched off, is remembered, because
+    /// KWin remembers it too.
     pub(super) fn left_behind(&mut self, desktop: &Desktop) -> Vec<(String, Timing)> {
-        let mode = |former: &Former| {
-            let output = desktop.outputs.iter().find(|output| former.is_of(output))?;
-            output.mode().ok().map(Mode::timing)
-        };
-        self.0.retain(|former| mode(former).map_or(true, |mode| mode == former.given));
-        let there = self.0.iter().filter(|former| mode(former).is_some());
-        there.map(|former| (former.output.clone(), former.original)).collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn desktop(mode: &str, millimetres: i32) -> Desktop {
-        let text = super::super::tests::TEXT
-            .replacen(r#""currentModeId": "1""#, &format!(r#""currentModeId": "{mode}", "sizeMM": {{"width": {millimetres}, "height": 340}}"#), 1);
-        serde_json::from_str(&text).unwrap()
-    }
-
-    #[test]
-    fn a_monitor_gets_its_own_mode_back_and_no_other_one_does() {
-        let (own, given, third) = ([3840, 2160, 59_997], [2560, 1440, 144_000], [2560, 1440, 59_950]);
-        let mut formers = Formers::default();
-        let before = desktop("1", 600);
-        formers.note(&before.outputs[0], own, third);
-        formers.note(&before.outputs[0], third, given);
-        assert_eq!(formers.original(&before.outputs[0]), Some(own), "the first change counts");
-        let saved: Formers = Formers(serde_json::from_slice(&serde_json::to_vec(&formers.0).unwrap()).unwrap());
-        assert_eq!(saved, formers);
-
-        // Another monitor is there now. The first one can come back.
-        assert_eq!(formers.left_behind(&desktop("2", 500)), []);
-        assert_eq!(formers.left_behind(&desktop("2", 600)), [("DP-1".to_owned(), own)]);
-        // Somebody has chosen a mode since.
-        assert_eq!(formers.left_behind(&desktop("3", 600)), []);
-        assert_eq!(formers, Formers::default());
-
-        formers.note(&before.outputs[0], own, given);
-        formers.note(&before.outputs[0], given, own);
-        assert_eq!(formers, Formers::default(), "it has its own mode again");
+        let mut left = Vec::new();
+        for output in &desktop.outputs {
+            let Ok(now) = output.mode().map(Mode::timing) else { continue };
+            match self.original(output, now) {
+                Some(original) if original == now => self.confirm(output, now),
+                Some(original) => left.push((output.name.clone(), original)),
+                None => {}
+            }
+        }
+        self.store();
+        left
     }
 }

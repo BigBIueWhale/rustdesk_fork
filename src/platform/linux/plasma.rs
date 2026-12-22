@@ -151,17 +151,31 @@ pub(super) fn current_resolution(connector: &str) -> ResultType<Resolution> {
     Ok(resolution(output.size(output.mode()?)))
 }
 
+/// What a change needs of KWin. In the tests it refuses, hangs and dies.
+trait Kwin {
+    fn desktop(&self) -> ResultType<Desktop>;
+    fn order(&self, orders: &[String]) -> ResultType<()>;
+}
+
+struct KscreenDoctor;
+
+impl Kwin for KscreenDoctor {
+    fn desktop(&self) -> ResultType<Desktop> {
+        desktop()
+    }
+
+    fn order(&self, orders: &[String]) -> ResultType<()> {
+        run(orders).map(drop)
+    }
+}
+
 /// Whether what an earlier session has left behind was looked for, or a viewer of this process has changed something since.
 static IS_RECOVERED: Mutex<bool> = Mutex::new(false);
 
 pub(super) fn change_resolution(connector: &str, width: usize, height: usize) -> ResultType<()> {
     let mut is_recovered = IS_RECOVERED.lock().unwrap();
     *is_recovered = true;
-    let desktop = desktop()?;
-    let changed = output(&desktop, connector)?;
-    let mut formers = Formers::load();
-    let after = mode_for(changed, [width as i32, height as i32], formers.original(changed))?;
-    change(&desktop, changed, after, &mut formers)
+    change_size(&KscreenDoctor, &mut Formers::load()?, connector, [width as i32, height as i32])
 }
 
 /// Gives a monitor back its own mode if the session that had changed it was cut off.
@@ -169,49 +183,59 @@ pub(super) fn recover_resolutions() {
     if !Formers::exist() {
         return;
     }
-    // The server process can be there before KWin.
-    if !(0..30).any(|_| is_plasma() || { std::thread::sleep(Duration::from_secs(1)); false }) {
-        return;
-    }
-    let mut is_recovered = IS_RECOVERED.lock().unwrap();
-    if std::mem::replace(&mut *is_recovered, true) {
-        return;
-    }
-    let mut formers = Formers::load();
-    let recover = |formers: &mut Formers| -> ResultType<()> {
-        for (name, original) in formers.left_behind(&desktop()?) {
-            // The one before may have moved it.
-            let desktop = desktop()?;
-            let changed = output(&desktop, &name.replacen("HDMI-A", "HDMI", 1))?;
-            let own = changed.modes.iter().find(|mode| mode.timing() == original);
-            change(&desktop, changed, own.ok_or_else(|| anyhow!("{name} has no mode {original:?} any more"))?, formers)?;
-            log::info!("{name} has its own mode {original:?} again, after a session without an end");
+    // The server process can be there before KWin, and that has much to do at first.
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_secs(1));
+        if !is_plasma() {
+            continue;
         }
-        Ok(())
-    };
-    if let Err(error) = recover(&mut formers) {
-        log::error!("A resolution that a viewer has changed stays: {error}");
+        let mut is_recovered = IS_RECOVERED.lock().unwrap();
+        if *is_recovered {
+            return;
+        }
+        match Formers::load().and_then(|mut formers| recover(&KscreenDoctor, &mut formers)) {
+            Ok(()) => {
+                *is_recovered = true;
+                return;
+            }
+            Err(error) => log::error!("A resolution that a viewer has changed is still there: {error}"),
+        }
     }
-    formers.store();
 }
 
-/// The way back is on the disk before KWin hears of the change.
-fn change(desktop: &Desktop, changed: &Output, after: &Mode, formers: &mut Formers) -> ResultType<()> {
-    let before = changed.mode()?.timing();
-    let orders = orders(desktop, changed, after)?;
-    formers.note(changed, before, after.timing());
-    formers.store();
-    let result = run(&orders);
-    // It says that it was successful even if KWin has refused.
-    let desktop = self::desktop()?;
-    let now = desktop.outputs.iter().find(|output| output.name == changed.name);
-    let now = now.ok_or_else(|| anyhow!("{} has gone", changed.name))?.mode()?.timing();
-    formers.note(changed, before, now);
-    formers.store();
-    result?;
-    if now != after.timing() {
-        bail!("KWin did not take {:?} for {}", after.timing(), changed.name);
+fn recover(kwin: &impl Kwin, formers: &mut Formers) -> ResultType<()> {
+    for (name, original) in formers.left_behind(&kwin.desktop()?) {
+        // The one before may have moved it.
+        let desktop = kwin.desktop()?;
+        let changed = desktop.outputs.iter().find(|output| output.name == name).ok_or_else(|| anyhow!("{name} has gone"))?;
+        let own = changed.modes.iter().find(|mode| mode.timing() == original);
+        change(kwin, &desktop, changed, own.ok_or_else(|| anyhow!("{name} has no mode {original:?}"))?, formers)?;
+        log::info!("{name} has its own mode {original:?} again, after a session without an end");
     }
+    Ok(())
+}
+
+fn change_size(kwin: &impl Kwin, formers: &mut Formers, connector: &str, wished: [i32; 2]) -> ResultType<()> {
+    let desktop = kwin.desktop()?;
+    let changed = output(&desktop, connector)?;
+    let original = formers.original(changed, changed.mode()?.timing());
+    change(kwin, &desktop, changed, mode_for(changed, wished, original)?, formers)
+}
+
+/// The way back is on the disk before KWin hears of the change, and stays there until KWin has confirmed it.
+fn change(kwin: &impl Kwin, desktop: &Desktop, changed: &Output, after: &Mode, formers: &mut Formers) -> ResultType<()> {
+    let next = after.timing();
+    let orders = orders(desktop, changed, after)?;
+    formers.begin(changed, changed.mode()?.timing(), next);
+    let result = kwin.order(&orders);
+    // `kscreen-doctor` says that it was successful even if KWin has refused.
+    let desktop = kwin.desktop()?;
+    let now = desktop.outputs.iter().find(|output| output.name == changed.name);
+    if now.ok_or_else(|| anyhow!("{} has gone", changed.name))?.mode()?.timing() != next {
+        result?;
+        bail!("KWin did not take {next:?} for {}", changed.name);
+    }
+    formers.confirm(changed, next);
     Ok(())
 }
 
@@ -280,5 +304,182 @@ mod tests {
         for (connector, size) in [("HDMI-1", [1280, 720]), ("DP-2", [1280, 720]), ("DP-9", [1280, 720])] {
             assert!(orders(connector, size, None).is_err());
         }
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mood {
+        Obeys,
+        Refuses,
+        /// It ends when it has heard of the change, before or after it was made.
+        Dies { is_done: bool },
+    }
+
+    /// The first monitor of `TEXT`, and what KWin has in its settings.
+    struct FakeKwin {
+        mode: std::cell::Cell<char>,
+        mood: std::cell::Cell<Mood>,
+        text: String,
+    }
+
+    impl Kwin for FakeKwin {
+        fn desktop(&self) -> ResultType<Desktop> {
+            if matches!(self.mood.get(), Mood::Dies { .. }) {
+                bail!("there is no KWin");
+            }
+            let mode = format!(r#""currentModeId": "{}""#, self.mode.get());
+            Ok(serde_json::from_str(&self.text.replacen(r#""currentModeId": "1""#, &mode, 1)).unwrap())
+        }
+
+        fn order(&self, orders: &[String]) -> ResultType<()> {
+            if matches!(self.mood.get(), Mood::Obeys | Mood::Dies { is_done: true }) {
+                self.mode.set(orders[0].strip_prefix("output.DP-1.mode.").unwrap().parse().unwrap());
+            }
+            Ok(())
+        }
+    }
+
+    struct Computer {
+        kwin: FakeKwin,
+        path: std::path::PathBuf,
+    }
+
+    const OWN: [i32; 2] = [3840, 2160];
+    const VIEWER: [i32; 2] = [2560, 1440];
+    const SMALL: [i32; 2] = [1920, 1080];
+
+    impl Computer {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("former-{}-{name}", std::process::id())).join("former.json");
+            // A third size, to change from one to another.
+            let small = r#"{"id": "4", "name": "1920x1080@60", "refreshRate": 60, "size": {"width": 1920, "height": 1080}}, {"id": "2""#;
+            let text = TEXT.replacen(r#"{"id": "2""#, small, 1);
+            Self { kwin: FakeKwin { mode: '1'.into(), mood: Mood::Obeys.into(), text }, path }
+        }
+
+        fn change(&self, mood: Mood, size: [i32; 2]) -> bool {
+            // `desktop` still answers before the order.
+            let kwin = Late { kwin: &self.kwin, mood };
+            let result = change_size(&kwin, &mut Formers::at(self.path.clone()), "DP-1", size);
+            self.kwin.mood.set(Mood::Obeys);
+            result.is_ok()
+        }
+
+        /// The next start of the computer, and the mode after it.
+        fn restart(&self) -> char {
+            recover(&self.kwin, &mut Formers::at(self.path.clone())).unwrap();
+            self.kwin.mode.get()
+        }
+
+        fn is_forgotten(&self) -> bool {
+            !self.path.exists()
+        }
+    }
+
+    impl Drop for Computer {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.path.parent().unwrap());
+        }
+    }
+
+    /// The mood comes with the order.
+    struct Late<'a> {
+        kwin: &'a FakeKwin,
+        mood: Mood,
+    }
+
+    impl Kwin for Late<'_> {
+        fn desktop(&self) -> ResultType<Desktop> {
+            self.kwin.desktop()
+        }
+
+        fn order(&self, orders: &[String]) -> ResultType<()> {
+            self.kwin.mood.set(self.mood);
+            self.kwin.order(orders)
+        }
+    }
+
+    #[test]
+    fn a_monitor_gets_its_own_mode_back_wherever_the_session_was_cut_off() {
+        for is_done in [false, true] {
+            let dies = Mood::Dies { is_done };
+            let computer = Computer::new(&format!("cut-{is_done}"));
+            // At the first change.
+            assert!(!computer.change(dies, VIEWER));
+            assert_eq!(computer.restart(), '1');
+            assert!(computer.is_forgotten());
+            // At the second one, and on the way back.
+            for cut in [SMALL, OWN] {
+                assert!(computer.change(Mood::Obeys, VIEWER));
+                assert!(!computer.change(dies, cut));
+                assert_eq!(computer.restart(), '1', "cut off on the way to {cut:?}, done: {is_done}");
+                assert!(computer.is_forgotten());
+            }
+            // Between two changes.
+            assert!(computer.change(Mood::Obeys, VIEWER));
+            assert_eq!(computer.restart(), '1');
+            // And while the next start puts it back.
+            assert!(computer.change(Mood::Obeys, VIEWER));
+            let kwin = Late { kwin: &computer.kwin, mood: dies };
+            assert!(recover(&kwin, &mut Formers::at(computer.path.clone())).is_err());
+            computer.kwin.mood.set(Mood::Obeys);
+            assert_eq!(computer.restart(), '1');
+            assert!(computer.is_forgotten());
+        }
+    }
+
+    #[test]
+    fn a_way_back_that_fails_once_is_not_turned_round() {
+        let computer = Computer::new("fails");
+        assert!(computer.change(Mood::Obeys, VIEWER));
+        assert!(!computer.change(Mood::Refuses, OWN));
+        assert!(!computer.is_forgotten());
+        assert!(computer.change(Mood::Obeys, OWN));
+        assert_eq!(computer.kwin.mode.get(), '1');
+        assert!(computer.is_forgotten());
+        assert_eq!(computer.restart(), '1');
+
+        assert!(computer.change(Mood::Obeys, VIEWER));
+        assert!(!computer.change(Mood::Refuses, OWN));
+        assert_eq!(computer.restart(), '1');
+    }
+
+    #[test]
+    fn the_choice_of_somebody_at_the_computer_stays() {
+        let computer = Computer::new("choice");
+        assert!(computer.change(Mood::Obeys, VIEWER));
+        computer.kwin.mode.set('4');
+        assert_eq!(computer.restart(), '4');
+        assert!(computer.is_forgotten());
+
+        assert!(computer.change(Mood::Obeys, VIEWER));
+        computer.kwin.mode.set('1');
+        // The next viewer comes without a restart between, so 1 is the way back.
+        assert!(computer.change(Mood::Obeys, SMALL));
+        assert_eq!(computer.restart(), '1');
+    }
+
+    #[test]
+    fn it_is_the_same_monitor_in_another_order_and_not_another_one_at_its_socket() {
+        let mut computer = Computer::new("order");
+        assert!(computer.change(Mood::Obeys, VIEWER));
+        let given = computer.kwin.mode.get();
+        let text = computer.kwin.text.clone();
+        // Another monitor, which can do more, came up in that very mode.
+        let more = r#""modes": [{"id": "9", "name": "", "refreshRate": 30, "size": {"width": 640, "height": 480}},"#;
+        computer.kwin.text = text.replacen(r#""modes": ["#, more, 1);
+        assert_eq!(computer.restart(), given);
+        assert!(!computer.is_forgotten());
+
+        // The first one is back. KWin names its modes in another order, and one of them twice.
+        let mut desktop: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let modes = desktop["outputs"][0]["modes"].as_array_mut().unwrap();
+        modes.reverse();
+        let twice = modes[0].clone();
+        modes.push(twice);
+        let modes = serde_json::to_string(modes).unwrap();
+        let (begin, rest) = text.split_once(r#""modes": ["#).unwrap();
+        computer.kwin.text = format!(r#"{begin}"modes": {modes}}}{}"#, rest.split_once("]}").unwrap().1);
+        assert_eq!(computer.restart(), '1');
+        assert!(computer.is_forgotten());
     }
 }

@@ -138,7 +138,8 @@ directions.
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
-  a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
+  a chosen port, and an older release and back; the same on Windows with `--port`, with its firewall, a taken port, a blocked one and a
+  restart, but not in the window; on macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its

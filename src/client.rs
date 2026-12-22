@@ -4327,6 +4327,12 @@ impl DisplaySelectionCommand {
         Self::validated(switch_display, capture_set, Some(refresh))
     }
 
+    /// One display instead of all others, in the resolution that it has.
+    fn only(display: i32) -> ResultType<Self> {
+        let refresh = DisplaySelectionRefresh::Displays([usize::try_from(display)?].into());
+        Self::selection(Some(DisplaySelectionSwitch::new(display, 0, 0)), vec![display], refresh)
+    }
+
     pub(crate) fn capture_set(capture_set: Vec<i32>) -> ResultType<Self> {
         Self::validated(None, capture_set, None)
     }

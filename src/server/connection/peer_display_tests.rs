@@ -37,13 +37,13 @@ async fn stays_after(conn: &mut Connection, request: Misc) -> bool {
     conn.on_message(message).await
 }
 
-/// A server with services for the two last announced displays. Nothing captures.
-fn server() -> (ServerPtr, GenericService, GenericService) {
+/// A server with services for a display and the next one. Nothing captures.
+fn server(display: i32) -> (ServerPtr, GenericService, GenericService) {
     let service = |display: i32| {
         let name = video_service::get_service_name(VideoSource::Monitor, display as usize);
         GenericService::new(name, true)
     };
-    let (first, second) = (service(ANNOUNCED - 2), service(ANNOUNCED - 1));
+    let (first, second) = (service(display), service(display + 1));
     let mut server = Server {
         connections: HashMap::new(),
         services: HashMap::new(),
@@ -63,7 +63,7 @@ fn server() -> (ServerPtr, GenericService, GenericService) {
 async fn a_request_for_a_vanished_display_takes_effect_and_an_unknown_one_ends_the_session() {
     let _turn = SHARED_VIDEO_TEST.lock().unwrap();
     let id = 5_400_001;
-    let (server, first, second) = server();
+    let (server, first, second) = server(ANNOUNCED - 2);
     let (mut conn, _mailboxes, _peer) = connection(id).await;
     let mut remote = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
     remote.open_video_peer(None);
@@ -91,5 +91,44 @@ async fn a_request_for_a_vanished_display_takes_effect_and_an_unknown_one_ends_t
         for display in [ANNOUNCED, -1] {
             assert!(!stays_after(&mut conn, request(display)).await, "{display}");
         }
+    }
+}
+
+/// The main monitor was the second one, and then it was unplugged. The host went on naming the second one, and no viewer
+/// could control it any more until its server process ended.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn each_login_begins_with_the_main_display_of_the_list_that_it_gets() {
+    use super::{host_end_tests::*, session_type_tests::next_message};
+    use display_service::TEST_DISPLAYS;
+    use scrap::wayland::Display;
+
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    let _credential = CREDENTIAL_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    put_in_force(0x73);
+    renew_lease();
+    let (server, first, second) = server(0);
+    let logins = [
+        (5_400_002, vec![Display::for_test(-1280, false), Display::for_test(0, true)], 1),
+        (5_400_003, vec![Display::for_test(0, true)], 0),
+        (5_400_004, vec![Display::for_test(0, true), Display::for_test(1280, false)], 0),
+    ];
+    for (id, displays, main) in logins {
+        let count = displays.len();
+        *TEST_DISPLAYS.lock().unwrap() = Some(displays);
+        let (mut conn, _mailboxes, mut viewer) = connection(id).await;
+        conn.server = Arc::downgrade(&server);
+        // The real one needs an X server.
+        let completion = Arc::new(InputWorkerCompletion::new());
+        completion.complete(true);
+        conn.input_worker = Some(InputWorker { execution: Default::default(), completion });
+        let is_in = conn.send_logon_response_and_keep_alive().await.is_some();
+        *TEST_DISPLAYS.lock().unwrap() = None;
+        assert!(is_in);
+        let answer = next_message(&mut viewer).await.expect("an answer");
+        let peer_info = answer.login_response().peer_info();
+        assert_eq!((peer_info.displays.len(), peer_info.current_display), (count, main));
+        assert_eq!(conn.display_idx, main as usize);
+        assert_eq!((first.is_subed(id), second.is_subed(id)), (main == 0, main == 1));
     }
 }

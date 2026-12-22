@@ -1019,10 +1019,6 @@ impl Server {
         self.ensure_video_service(VideoSource::Camera(0), camera::PRIMARY_CAMERA_IDX);
     }
 
-    pub fn try_add_primay_video_service(&mut self) {
-        self.ensure_video_service(VideoSource::Monitor, *display_service::PRIMARY_DISPLAY_IDX);
-    }
-
     #[cfg(target_os = "linux")]
     fn reap_camera_services(&mut self) {
         self.retiring_camera_services.retain(|service| {
@@ -1086,14 +1082,14 @@ impl Server {
         self.connections.insert(conn.id(), conn);
     }
 
-    pub fn add_connection(&mut self, conn: ConnInner, noperms: &Vec<&'static str>) {
-        let primary_video_service_name = video_service::get_service_name(
-            VideoSource::Monitor,
-            *display_service::PRIMARY_DISPLAY_IDX,
-        );
+    /// Of the displays, the connection begins with this one.
+    pub fn add_connection(&mut self, conn: ConnInner, display: usize, noperms: &Vec<&'static str>) {
+        self.ensure_video_service(VideoSource::Monitor, display);
+        let first_video_service_name =
+            video_service::get_service_name(VideoSource::Monitor, display);
         for s in self.services.values() {
             let name = s.name();
-            if Self::is_video_service_name(&name) && name != primary_video_service_name {
+            if Self::is_video_service_name(&name) && name != first_video_service_name {
                 continue;
             }
             if !noperms.contains(&(&name as _)) {

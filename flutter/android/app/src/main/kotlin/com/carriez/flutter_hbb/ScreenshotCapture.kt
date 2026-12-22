@@ -59,7 +59,14 @@ internal class ScreenshotCapture(
         val callback = object : TakeScreenshotCallback {
             override fun onSuccess(screenshot: ScreenshotResult) {
                 try {
-                    toBitmap(screenshot)?.takeUnless { stopped }?.let(show)
+                    val picture = toBitmap(screenshot)
+                    if (picture != null) {
+                        if (!stopped) {
+                            show(picture)
+                        }
+                        // Up to 18 MB, three times a second. The garbage collector would come too late.
+                        picture.recycle()
+                    }
                 } catch (e: RuntimeException) {
                     Log.w(TAG, "Could not use a screenshot", e)
                 }

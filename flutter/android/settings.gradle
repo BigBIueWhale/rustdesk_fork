@@ -1,4 +1,18 @@
 pluginManagement {
+    // This runs before anything is resolved, in every build, and sees the mode that is really in effect.
+    def verification = new File(settingsDir, 'gradle/verification-metadata.xml').text
+    if (gradle.startParameter.dependencyVerificationMode
+            != org.gradle.api.artifacts.verification.DependencyVerificationMode.STRICT
+            || !verification.contains('<verify-metadata>true</verify-metadata>')
+            || verification =~ /<(trust|ignored-|also-trust|pgp|md5|sha1|sha512)/) {
+        throw new GradleException('Gradle must verify every dependency against gradle/verification-metadata.xml')
+    }
+    // Flutter takes its engine from the server that this variable names.
+    def storage = System.getenv('FLUTTER_STORAGE_BASE_URL')
+    if (storage != null && storage != 'file:///flutter-storage') {
+        throw new GradleException('FLUTTER_STORAGE_BASE_URL must not redirect the Flutter engine')
+    }
+
     def flutterSdkPath = {
         def properties = new Properties()
         file("local.properties").withInputStream { properties.load(it) }

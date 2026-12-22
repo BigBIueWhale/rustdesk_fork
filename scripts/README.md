@@ -140,8 +140,13 @@ Gradle refuses every plugin, library and metadata file that
 list with its SHA-256. Never let Gradle write that file: it would record whatever it
 downloaded. Regenerate it from an acquired Gradle cache with
 [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py), which checks
-each file against its publisher and a second, independent source and records both. Review the
-diff.
+each file against its publisher and a second, independent source and records both. It refuses a
+signing key that [signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for
+the group of the file; check a new key before you add it. Review the diff.
+
+`settings.gradle` refuses to build when verification is off or lenient, or when the file trusts
+anything without a SHA-256. Gradle does not verify what it derived from its downloads in an earlier
+run, such as transformed libraries. Warm the cache of a release build from an empty Gradle home.
 
 Recover the existing Android signing identity using
 [ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).

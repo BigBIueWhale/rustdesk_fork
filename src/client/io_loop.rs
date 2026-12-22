@@ -4966,10 +4966,7 @@ mod tests {
             .unwrap();
         let completed = tracker.next().await.unwrap();
         assert_eq!(completed.context, Some(failed_context));
-        assert!(completed
-            .result
-            .unwrap_err()
-            .contains("test writer failure"));
+        assert!(matches!(completed.result, Err(FileFlowFailure::ConnectionLost(error)) if error.contains("test writer failure")));
 
         let canceled_context = ViewerFileWriteContext::control(Some(11), 4, "canceled receipt");
         let reservation = tracker.reserve(canceled_context.clone(), 4).unwrap();
@@ -4978,10 +4975,7 @@ mod tests {
         drop(completion);
         let completed = tracker.next().await.unwrap();
         assert_eq!(completed.context, Some(canceled_context));
-        assert!(completed
-            .result
-            .unwrap_err()
-            .contains("retired before exact completion"));
+        assert!(matches!(completed.result, Err(FileFlowFailure::ConnectionLost(error)) if error.contains("retired before exact completion")));
 
         let retained_context = ViewerFileWriteContext::transfer_data(Some(6), 9);
         let reservation = tracker.reserve(retained_context.clone(), 4).unwrap();
@@ -5003,7 +4997,7 @@ mod tests {
 
         let completed = tracker.next().await.unwrap();
         assert_eq!(completed.context, Some(context));
-        assert!(completed.result.unwrap_err().contains("timed out"));
+        assert!(matches!(completed.result, Err(FileFlowFailure::ConnectionLost(error)) if error.contains("timed out")));
         assert!(tracker.is_empty());
     }
 

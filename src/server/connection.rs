@@ -39,11 +39,15 @@ mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
 mod host_end;
-use host_end::{HostEndRequest, HostEndRequests, HostEndWatch};
+use host_end::{HostEnd, HostEndRequest, HostEndRequests, HostEndWatch};
+mod session_place;
+use session_place::SessionPlace;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod host_end_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod peer_display_tests;
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod session_place_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1094,6 +1098,7 @@ mod final_remote_cleanup_state_tests {
             registry_generation,
             published: true,
             retiring: false,
+            silent: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             cm_auth_token: "token".to_owned(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1320,7 +1325,6 @@ static FINAL_REMOTE_CLEANUP_DISPATCHER: OnceLock<Result<FinalRemoteCleanupDispat
 lazy_static::lazy_static! {
     // R-T15(b)/R-S10: the inherited LOGIN_FAILURES limiter is excised (see update/check_failure) —
     // an unbounded/never-decaying/full-IPv6-keyed map on dead paths; CPace's GUESS_FAILURES is live.
-    static ref ALIVE_CONNS: Arc::<Mutex<Vec<i32>>> = Default::default();
     static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
@@ -1720,6 +1724,7 @@ mod cm_peer_identity_registry_tests {
             registry_generation: 1,
             published: true,
             retiring: false,
+            silent: false,
             cm_auth_token: "predecessor".to_owned(),
             cm_file: false,
             cm_clipboard: false,
@@ -5153,6 +5158,16 @@ impl AuthConnType {
     fn sees_screen(self) -> bool {
         self == Self::Remote
     }
+
+    fn requested_by(login: &LoginRequest) -> Self {
+        match login.union {
+            Some(login_request::Union::FileTransfer(_)) => Self::FileTransfer,
+            Some(login_request::Union::PortForward(_)) => Self::PortForward,
+            Some(login_request::Union::ViewCamera(_)) => Self::ViewCamera,
+            Some(login_request::Union::Terminal(_)) => Self::Terminal,
+            _ => Self::Remote,
+        }
+    }
 }
 
 fn login_video_frame_receipt_version_is_compatible(login: &LoginRequest) -> bool {
@@ -5330,6 +5345,8 @@ pub struct Connection {
     display_control_reject_log: DisplayControlRejectLog,
     /// The largest number of displays that the peer was told about.
     displays_announced: usize,
+    /// The last field, so that everything above is gone when the place becomes free.
+    session_place: Option<SessionPlace>,
 }
 
 impl ConnInner {
@@ -6611,15 +6628,16 @@ const SEC30: Duration = Duration::from_secs(30);
 const MILLI1: Duration = Duration::from_millis(1);
 
 /// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
-/// peer that has not logged in gets no more time than a silent one.
+/// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
+/// has.
 fn expiry_reason(
-    authorized: bool,
+    login_limit: Option<Duration>,
     open_for: Duration,
     silent_for: Duration,
 ) -> Option<&'static str> {
     if silent_for >= SEC30 {
         Some("Timeout")
-    } else if !authorized && open_for >= SEC30 {
+    } else if login_limit.map_or(false, |limit| open_for >= limit) {
         Some("No login request")
     } else {
         None
@@ -6633,25 +6651,14 @@ mod session_admission_tests {
     #[test]
     fn talking_without_a_login_does_not_extend_a_session() {
         let second = Duration::from_secs(1);
-        assert_eq!(expiry_reason(false, SEC30 - second, Duration::ZERO), None);
+        let login = Some(SEC30);
+        assert_eq!(expiry_reason(login, SEC30 - second, Duration::ZERO), None);
         assert_eq!(
-            expiry_reason(false, SEC30, Duration::ZERO),
+            expiry_reason(login, SEC30, Duration::ZERO),
             Some("No login request")
         );
-        assert_eq!(expiry_reason(true, SEC30 * 100, SEC30 - second), None);
-        assert_eq!(expiry_reason(true, SEC30, SEC30), Some("Timeout"));
-    }
-
-    #[test]
-    fn a_keyed_session_holds_its_place_until_it_ends() {
-        let mut places: Vec<_> = (1..=MAX_AUTHED_SESSIONS as i32)
-            .map(|id| raii::ConnectionID::reserve(id).unwrap())
-            .collect();
-        assert!(raii::ConnectionID::reserve(100).is_none());
-        places.pop();
-        let next = raii::ConnectionID::reserve(100);
-        assert!(next.is_some());
-        assert!(raii::ConnectionID::reserve(101).is_none());
+        assert_eq!(expiry_reason(None, SEC30 * 100, SEC30 - second), None);
+        assert_eq!(expiry_reason(None, SEC30, SEC30), Some("Timeout"));
     }
 }
 
@@ -6833,6 +6840,7 @@ impl Connection {
             terminal_service_lease: None,
             display_control_reject_log: Default::default(),
             displays_announced: 0,
+            session_place: None,
         };
         let mailboxes = ConnectionMailboxes {
             tx_from_cm_holder,
@@ -6863,10 +6871,9 @@ impl Connection {
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
         let control_permissions = None;
-        let session_place = raii::ConnectionID::reserve(id);
         let _raii_control_permissions_id =
             raii::ControlPermissionsID::new(id, &control_permissions);
-        let (conn, mailboxes) = Self::new(
+        let (mut conn, mailboxes) = Self::new(
             stream,
             id,
             server,
@@ -6874,14 +6881,14 @@ impl Connection {
             credential_generation,
             android_generation,
         );
-        conn.serve(mailboxes, addr, session_place.is_some(), cancellation).await;
+        conn.session_place = SessionPlace::reserve(id);
+        conn.serve(mailboxes, addr, cancellation).await;
     }
 
     async fn serve(
         self,
         mailboxes: ConnectionMailboxes,
         addr: SocketAddr,
-        has_session_place: bool,
         cancellation: hbb_common::tokio_util::sync::CancellationToken,
     ) {
         let ConnectionMailboxes {
@@ -6902,7 +6909,7 @@ impl Connection {
         let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
-        if !conn.on_open(addr, has_session_place).await {
+        if !conn.on_open(addr).await {
             conn.closed = true;
             // sleep to ensure msg got received.
             sleep(1.).await;
@@ -7166,6 +7173,9 @@ impl Connection {
                                     continue;
                                 }
                                 last_recv_time = Instant::now();
+                                if conn.latency_probe.peer_was_heard() {
+                                    conn.publish_silence(false);
+                                }
                                 let msg_in = match Message::parse_from_bytes(&bytes) {
                                     Ok(msg) => msg,
                                     Err(err) => {
@@ -7466,9 +7476,10 @@ impl Connection {
                     }
                 }
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
-                    if let Some(reason) =
-                        expiry_reason(conn.authorized, keyed_at.elapsed(), last_recv_time.elapsed())
-                    {
+                    let reason = expiry_reason(
+                        conn.login_limit(), keyed_at.elapsed(), last_recv_time.elapsed(),
+                    );
+                    if let Some(reason) = reason {
                         conn.on_close(reason, true).await;
                         break;
                     }
@@ -7491,6 +7502,9 @@ impl Connection {
                             conn.on_close(&format!("Latency probe send failed: {error}"), false).await;
                             break;
                         }
+                    }
+                    if conn.latency_probe.peer_is_silent() {
+                        conn.publish_silence(true);
                     }
                     if let Some(video) = conn.video_peer() {
                         if let Some(age) = conn.latency_probe.pending_age(Instant::now()) {
@@ -7885,10 +7899,10 @@ impl Connection {
         }
     }
 
-    async fn on_open(&mut self, addr: SocketAddr, has_session_place: bool) -> bool {
+    async fn on_open(&mut self, addr: SocketAddr) -> bool {
         log::debug!("#{} Connection opened from {}.", self.inner.id, addr);
-        if !has_session_place {
-            self.send_login_error("Too many active sessions").await;
+        if self.session_place.is_none() {
+            self.send_close_reason_no_retry(session_place::NO_PLACE).await;
             return false;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7902,6 +7916,48 @@ impl Connection {
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
         // login proactively (Client::start) the moment the stream is keyed.
         true
+    }
+
+    /// How long the peer may take to log in, or `None` if it has.
+    fn login_limit(&self) -> Option<Duration> {
+        if self.authorized {
+            None
+        } else if self.session_place.as_ref().map_or(false, SessionPlace::is_waiting) {
+            Some(session_place::WAITING_LOGIN_LIMIT)
+        } else {
+            Some(SEC30)
+        }
+    }
+
+    /// Refuses the login if every place is taken and none passes to this viewer.
+    async fn settle_session_place(&mut self) -> bool {
+        let conn_type = AuthConnType::requested_by(&self.lr);
+        let viewer = self.session_key();
+        let admitted = match self.session_place.as_ref() {
+            Some(place) => place.admits(conn_type, &viewer).await,
+            None => false,
+        };
+        if admitted {
+            return true;
+        }
+        if conn_type == AuthConnType::PortForward {
+            // A tunnel's viewer reads nothing but the answer to its login.
+            self.send_login_error(session_place::NO_PLACE).await;
+        } else {
+            self.send_close_reason_no_retry(session_place::NO_PLACE).await;
+        }
+        self.let_peer_leave().await;
+        false
+    }
+
+    /// Tells everything that may count on this session whether its peer still answers.
+    fn publish_silence(&self, silent: bool) {
+        if let Some(session) = self.authed_conn_id.as_ref() {
+            session.set_silent(silent);
+        }
+        if let Some(video) = self.video_peer() {
+            video.update_qos(|qos, id| qos.user_silent(id, silent));
+        }
     }
 
     // Authorizes the connection and returns the action that may run only after the CM login has
@@ -9163,6 +9219,10 @@ impl Connection {
             // uses the box's local desktop context only. (allow-linux-headless=N pins the headless
             // path off; the field deletion closes the peer-driven trigger by construction.)
             self.handle_login_request_without_validation(&lr).await;
+            // A dead session of the same viewer may also hold privacy mode or a persistent terminal.
+            if !self.settle_session_place().await {
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -13115,8 +13175,8 @@ impl Connection {
         self.stream.send(&msg).await
     }
 
-    pub fn alive_conns() -> Vec<i32> {
-        ALIVE_CONNS.lock().unwrap().clone()
+    pub fn keyed_connections() -> usize {
+        session_place::keyed_connections()
     }
 
     // R-X9 (slices 2-4): the portable-service running-state half of this check is excised.
@@ -15017,6 +15077,8 @@ struct AuthedConn {
     registry_generation: u64,
     published: bool,
     retiring: bool,
+    /// The peer has not answered for a while (`LatencyProbe::peer_is_silent`).
+    silent: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub cm_auth_token: String,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15144,33 +15206,10 @@ pub(crate) fn validate_cm_connection_authority(
 }
 
 mod raii {
-    // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: exact authenticated-admission reservations, including live and retiring entries
     // CONTROL_PERMISSIONS_ARRAY: all non-None control permissions
 
     use super::*;
-    pub struct ConnectionID(i32);
-
-    impl ConnectionID {
-        /// Takes one of the `MAX_AUTHED_SESSIONS` places, which a peer holds from keying until its
-        /// connection ends, whether or not it logs in.
-        pub fn reserve(id: i32) -> Option<Self> {
-            let mut alive_conns = ALIVE_CONNS.lock().unwrap();
-            if alive_conns.len() >= MAX_AUTHED_SESSIONS {
-                return None;
-            }
-            alive_conns.push(id);
-            Some(Self(id))
-        }
-    }
-
-    impl Drop for ConnectionID {
-        fn drop(&mut self) {
-            let mut active_conns_lock = ALIVE_CONNS.lock().unwrap();
-            active_conns_lock.retain(|&c| c != self.0);
-        }
-    }
-
     pub struct AuthedConnID {
         conn_id: i32,
         conn_type: AuthConnType,
@@ -15210,6 +15249,7 @@ mod raii {
                     registry_generation,
                     published: false,
                     retiring: false,
+                    silent: false,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     cm_auth_token,
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -15254,6 +15294,7 @@ mod raii {
                 registry_generation,
                 published: true,
                 retiring: false,
+                silent: false,
                 cm_auth_token: format!("test-{conn_id}"),
                 cm_file: false,
                 cm_clipboard: false,
@@ -15298,6 +15339,16 @@ mod raii {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
             Ok(())
+        }
+
+        pub(super) fn set_silent(&self, silent: bool) {
+            let mut authed_conns = AUTHED_CONNS.lock().unwrap();
+            if let Some(conn) = authed_conns.iter_mut().find(|conn| {
+                conn.conn_id == self.conn_id
+                    && conn.registry_generation == self.registry_generation
+            }) {
+                conn.silent = silent;
+            }
         }
 
         pub(super) fn take_end_requests(&mut self) -> Option<HostEndRequests> {

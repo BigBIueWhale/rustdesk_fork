@@ -39,6 +39,8 @@ pub(super) enum HostEnd {
     PasswordUnconfirmed,
     /// Another viewer turned on privacy mode, and this session sees the screen.
     PrivacyMode,
+    /// The peer is silent, and its viewer has connected again.
+    TakenOver,
 }
 
 /// Lets another session end this one, and learn when it has stopped.
@@ -139,6 +141,7 @@ impl HostEnd {
             Self::UserSwitched => USER_SWITCHED,
             Self::PasswordUnconfirmed => PASSWORD_UNCONFIRMED,
             Self::PrivacyMode => PRIVACY_MODE_IS_ON,
+            Self::TakenOver => "The viewer has connected again",
         }
     }
 
@@ -146,8 +149,8 @@ impl HostEnd {
     fn may_lock_screen(self) -> bool {
         match self {
             Self::PasswordChanged | Self::PasswordUnconfirmed => true,
-            // The screen is now the other user's, or the other viewer's.
-            Self::UserSwitched | Self::PrivacyMode => false,
+            // The screen is now the other user's, or the other viewer's, or this viewer keeps it.
+            Self::UserSwitched | Self::PrivacyMode | Self::TakenOver => false,
         }
     }
 }
@@ -164,6 +167,8 @@ impl Connection {
     /// socket.
     pub(super) async fn explain_end(&mut self, end: HostEnd) {
         match end {
+            // The peer does not answer, and its viewer waits for this place.
+            HostEnd::TakenOver => return,
             _ if !self.authorized => self.send_login_error(end.reason()).await,
             HostEnd::PasswordChanged => self.send_close_reason_no_retry(PASSWORD_CHANGED).await,
             HostEnd::UserSwitched | HostEnd::PasswordUnconfirmed => {
@@ -180,7 +185,11 @@ impl Connection {
                 }
             }
         }
-        // Closing a socket with unread input resets it, and the peer could lose the message.
+        self.let_peer_leave().await;
+    }
+
+    /// Closing a socket with unread input resets it, and the peer could lose the last message.
+    pub(super) async fn let_peer_leave(&mut self) {
         let _ = time::timeout(FAREWELL_TIMEOUT, async {
             while let Some(Ok(_)) = self.stream.next().await {}
         })

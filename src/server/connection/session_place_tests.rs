@@ -1,0 +1,182 @@
+use super::session_place::NO_PLACE;
+use super::session_type_tests::{connection, next_message};
+use super::*;
+use hbb_common::{tcp::FramedStream, tokio_util::sync::CancellationToken};
+
+/// Every test here takes all places.
+static ALL_PLACES: Mutex<()> = Mutex::new(());
+
+/// The session with this ID, as `raii::AuthedConnID::published_for_test` registers it.
+fn viewer_of(session: i32) -> SessionKey {
+    SessionKey {
+        peer_id: String::new(),
+        name: String::new(),
+        session_id: session as u64,
+    }
+}
+
+fn login_of(session: i32) -> LoginRequest {
+    LoginRequest {
+        session_id: session as u64,
+        ..Default::default()
+    }
+}
+
+fn fill(places: usize, first_id: i32) -> Vec<SessionPlace> {
+    (0..places as i32)
+        .map(|offset| SessionPlace::reserve(first_id + offset).unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_keyed_connection_holds_its_place_until_it_ends() {
+    let _turn = ALL_PLACES.lock().unwrap();
+    let mut held = fill(MAX_AUTHED_SESSIONS, 5_500_000);
+    let mut waiting = fill(4, 5_500_100);
+    assert!(!held[0].is_waiting() && waiting.iter().all(SessionPlace::is_waiting));
+    assert!(SessionPlace::reserve(5_500_200).is_none());
+
+    let nobody = viewer_of(0);
+    let remote = AuthConnType::Remote;
+    assert!(held[0].admits(remote, &nobody).await);
+    assert!(!waiting[0].admits(remote, &nobody).await);
+    held.pop();
+    assert!(waiting[0].admits(remote, &nobody).await);
+    assert!(!waiting[0].is_waiting());
+    assert!(!waiting[1].admits(remote, &nobody).await);
+
+    // The end of a waiting connection frees no place.
+    waiting.pop();
+    assert!(!waiting[1].admits(remote, &nobody).await);
+    assert!(SessionPlace::reserve(5_500_200).unwrap().is_waiting());
+}
+
+#[tokio::test]
+async fn only_a_silent_session_of_the_same_viewer_is_replaced() {
+    let _turn = ALL_PLACES.lock().unwrap();
+    let _others = fill(MAX_AUTHED_SESSIONS - 1, 5_510_000);
+    let id = 5_510_100;
+    let old_place = SessionPlace::reserve(id).unwrap();
+    let mut old = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
+    let requests = old.take_end_requests().unwrap();
+    let newcomer = SessionPlace::reserve(5_510_101).unwrap();
+    let remote = AuthConnType::Remote;
+
+    assert!(!newcomer.admits(remote, &viewer_of(id)).await, "it answers");
+    old.set_silent(true);
+    let mut same_computer = viewer_of(id);
+    same_computer.session_id += 1;
+    for (conn_type, viewer) in [
+        (remote, same_computer),
+        (remote, viewer_of(0)),
+        (AuthConnType::FileTransfer, viewer_of(id)),
+    ] {
+        assert!(!newcomer.admits(conn_type, &viewer).await);
+    }
+    old.set_silent(false);
+    assert!(!newcomer.admits(remote, &viewer_of(id)).await);
+    assert_eq!(*requests.borrow(), None, "nobody has ended it");
+
+    old.set_silent(true);
+    let second = SessionPlace::reserve(5_510_102).unwrap();
+    let viewer = viewer_of(id);
+    let takeover = newcomer.admits(remote, &viewer);
+    let end = async {
+        time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(*requests.borrow(), Some(HostEnd::TakenOver));
+        // The place is promised already, and it is not free before the session is gone.
+        assert!(!second.admits(remote, &viewer).await);
+        assert!(newcomer.is_waiting());
+        drop(old);
+        drop(old_place);
+    };
+    assert!(tokio::join!(takeover, end).0);
+    assert!(!newcomer.is_waiting());
+    assert!(!second.admits(remote, &viewer).await);
+}
+
+/// The dead session may hold more than its place.
+#[tokio::test]
+async fn a_silent_session_is_replaced_even_if_places_are_free() {
+    let _turn = ALL_PLACES.lock().unwrap();
+    let id = 5_515_000;
+    let old_place = SessionPlace::reserve(id).unwrap();
+    let mut old = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
+    let mut requests = old.take_end_requests().unwrap();
+    let newcomer = SessionPlace::reserve(5_515_001).unwrap();
+    assert!(!newcomer.is_waiting());
+
+    let viewer = viewer_of(id);
+    assert!(newcomer.admits(AuthConnType::Remote, &viewer).await);
+    assert_eq!(*requests.borrow(), None, "it answers");
+    old.set_silent(true);
+    let end = async {
+        requests.changed().await.unwrap();
+        assert_eq!(*requests.borrow(), Some(HostEnd::TakenOver));
+        drop(old);
+        drop(old_place);
+    };
+    let admitted = newcomer.admits(AuthConnType::Remote, &viewer);
+    assert!(tokio::join!(admitted, end).0);
+}
+
+/// Answers the host until the connection ends.
+async fn answer_probes(mut peer: FramedStream) {
+    while let Some(Ok(frame)) = peer.next().await {
+        let message = Message::parse_from_bytes(&frame).unwrap();
+        if let Some(message::Union::TestDelay(_)) = message.union {
+            peer.send(&message).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reconnect_replaces_the_dead_session_and_no_live_one() {
+    let _turn = ALL_PLACES.lock().unwrap();
+    let _others = fill(MAX_AUTHED_SESSIONS - 2, 5_520_000);
+    let addr = SocketAddr::from(([127, 0, 0, 1], 1));
+    let (live, dead) = (5_520_100, 5_520_101);
+    let mut sessions = Vec::new();
+    let mut peers = Vec::new();
+    for id in [live, dead] {
+        let (mut conn, mailboxes, peer) = connection(id).await;
+        conn.authorized = true;
+        conn.enter_registry(raii::AuthedConnID::published_for_test(
+            id,
+            AuthConnType::Remote,
+        ));
+        let session = conn.serve(mailboxes, addr, CancellationToken::new());
+        sessions.push(tokio::spawn(session));
+        peers.push(peer);
+    }
+    // The dead peer's socket stays open, as after the loss of its network.
+    let _dead_peer = peers.pop().unwrap();
+    let live_peer = tokio::spawn(answer_probes(peers.pop().unwrap()));
+
+    let (mut conn, _mailboxes, mut peer) = connection(5_520_102).await;
+    conn.lr = login_of(dead);
+    assert!(!conn.settle_session_place().await, "it may still answer");
+    let refusal = next_message(&mut peer).await.unwrap();
+    assert_eq!(refusal.misc().close_reason(), NO_PLACE);
+    for before_first_message in [false, true] {
+        assert!(crate::client::check_if_retry(
+            "error",
+            "Connection Error",
+            NO_PLACE,
+            before_first_message,
+        ));
+    }
+
+    time::sleep(Duration::from_millis(6_500)).await;
+    conn.lr = login_of(live);
+    assert!(!conn.settle_session_place().await);
+    conn.lr = login_of(dead);
+    assert!(conn.settle_session_place().await);
+    let dead_session = sessions.pop().unwrap();
+    assert!(time::timeout(Duration::from_secs(1), dead_session)
+        .await
+        .is_ok());
+    assert!(!sessions[0].is_finished());
+    sessions[0].abort();
+    live_peer.abort();
+}

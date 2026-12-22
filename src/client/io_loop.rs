@@ -13,7 +13,7 @@ use crate::{
         AudioFormatAdmission, AudioFrameAdmission, Client, ConnectionErrorPresentation, Data, Interface,
         LoginConfigHandler, OwnedMediaThread, OwnedVideoThread, QualityStatus, VideoControl,
         VideoControlAdmission, VideoFrameAdmission, ViewerCommandReceiver, ViewerCommandSender,
-        MAX_PEER_VIDEO_DISPLAYS, MILLI1, SEC30, WHOLE_CLIP_BYTES,
+        MAX_PEER_VIDEO_DISPLAYS, MILLI1, SEC30,
     },
     clipboard::wire,
     common::get_default_sound_input,
@@ -701,7 +701,7 @@ pub struct Remote<T: InvokeUiSession> {
     input_os_password_task: OwnedInputOsPasswordTask,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writer: Option<ClipboardWriter>,
-    peer_takes_clip_parts: bool,
+    clip_peer: wire::Peer,
     clips_out: wire::Outbox,
     clips_in: wire::Inbox,
     // Stop sending local audio to remote client.
@@ -1115,6 +1115,46 @@ fn sanitize_peer_platform_additions(raw: &str) -> String {
     }
 }
 
+/// Sends what is on the clipboard now. Returns whether files were announced instead.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn read_initial_clipboard(
+    config: &crate::ui_session_interface::SessionPermissionConfig,
+    _conn_id: i32,
+    peer_version: &str,
+    peer_platform: &str,
+    send: &impl Fn(Message),
+) -> bool {
+    use crate::clipboard::{get_current_clipboard_msg, ClipboardSide};
+    #[cfg(feature = "unix-file-copy-paste")]
+    if config.is_file_clipboard_required() {
+        use crate::clipboard_file::unix_file_clip;
+        let found = crate::clipboard::copies_found();
+        let files = crate::clipboard::check_clipboard_files(&mut None, ClipboardSide::Client, false);
+        #[cfg(target_os = "macos")]
+        let files = files.filter(|urls| !crate::clipboard::is_file_url_set_by_rustdesk(urls));
+        if let Some(files) = files {
+            match clipboard::platform::unix::serv_files::list_local_files(&files) {
+                // The listener has announced something newer.
+                Ok(_) if crate::clipboard::copies_found() != found => return true,
+                Ok(files) => {
+                    clipboard::announce_files(_conn_id, files, unix_file_clip::get_format_list());
+                    return true;
+                }
+                Err(err) => log::error!("Failed to list the copied files: {err}"),
+            }
+            return false;
+        }
+    }
+    if config.is_text_clipboard_required() {
+        let message = get_current_clipboard_msg(peer_version, peer_platform, ClipboardSide::Client);
+        // The user may have changed the option during the read.
+        if let Some(message) = message.filter(|_| config.is_text_clipboard_required()) {
+            send(message);
+        }
+    }
+    false
+}
+
 impl<T: InvokeUiSession> Remote<T> {
     pub(crate) fn new(
         handler: Session<T>,
@@ -1131,7 +1171,7 @@ impl<T: InvokeUiSession> Remote<T> {
             input_os_password_task: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writer: None,
-            peer_takes_clip_parts: false,
+            clip_peer: Default::default(),
             clips_out: Default::default(),
             clips_in: Default::default(),
             read_jobs: Vec::new(),
@@ -2075,8 +2115,7 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Sends a clip or a list of copied files, or lets the parts of a large one follow between other
     /// messages.
     async fn send_clip(&mut self, message: Message, peer: &mut Stream) -> ResultType<()> {
-        let takes_parts = self.peer_takes_clip_parts;
-        let queued = self.clips_out.queue(message, takes_parts, WHOLE_CLIP_BYTES);
+        let queued = self.clips_out.queue(message, self.clip_peer);
         if let Some(notice) = queued.notice {
             self.handler
                 .msgbox("nook-nocancel-hasclose", "Clipboard", notice, "");
@@ -2100,8 +2139,8 @@ impl<T: InvokeUiSession> Remote<T> {
         let files = self.file_clipboard_open();
         #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
         let files = false;
-        if let Some(refusal) = self.clips_out.keep(clips, files) {
-            peer.send(&refusal).await?;
+        for message in self.clips_out.keep(clips, files) {
+            peer.send(&message).await?;
         }
         Ok(())
     }
@@ -2110,49 +2149,25 @@ impl<T: InvokeUiSession> Remote<T> {
     /// and the input must not wait for the program that owns the clipboard.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn send_initial_clipboard(&self, peer_version: String, peer_platform: String) {
-        use crate::clipboard::{get_current_clipboard_msg, ClipboardSide};
         let sender = self.sender.clone();
         let config = self.handler.get_permission_config();
-        #[cfg(feature = "unix-file-copy-paste")]
         let conn_id = self.client_conn_id;
-        let read = move || {
-            #[cfg(feature = "unix-file-copy-paste")]
-            let found = crate::clipboard::copies_found();
-            #[cfg(feature = "unix-file-copy-paste")]
-            if config.is_file_clipboard_required() {
-                use crate::clipboard_file::unix_file_clip;
-                let files =
-                    crate::clipboard::check_clipboard_files(&mut None, ClipboardSide::Client, false);
-                #[cfg(target_os = "macos")]
-                let files =
-                    files.filter(|urls| !crate::clipboard::is_file_url_set_by_rustdesk(urls));
-                if let Some(files) = files {
-                    match clipboard::platform::unix::serv_files::list_local_files(&files) {
-                        // The listener has announced something newer.
-                        Ok(_) if crate::clipboard::copies_found() != found => {}
-                        Ok(files) => clipboard::announce_files(
-                            conn_id,
-                            files,
-                            unix_file_clip::get_format_list(),
-                        ),
-                        Err(err) => log::error!("Failed to list the copied files: {err}"),
-                    }
-                    return;
-                }
-            }
-            if !config.is_text_clipboard_required() {
-                return;
-            }
-            let message =
-                get_current_clipboard_msg(&peer_version, &peer_platform, ClipboardSide::Client);
-            // The user may have changed the option during the read.
-            if let Some(message) = message.filter(|_| config.is_text_clipboard_required()) {
-                if let Err(err) = sender.send(Data::Message(message)) {
-                    log::debug!("initial clipboard update outlived its viewer round: {err}");
-                }
+        let thread = std::thread::Builder::new().name("rustdesk-initial-clip".to_owned());
+        let send = move |message| {
+            if let Err(err) = sender.send(Data::Message(message)) {
+                log::debug!("initial clipboard update outlived its viewer round: {err}");
             }
         };
-        let thread = std::thread::Builder::new().name("rustdesk-initial-clip".to_owned());
+        let read = move || {
+            if !config.waits_for_copy(true) {
+                return;
+            }
+            // The user may paste at once.
+            send(wire::news(clipboard_news::Kind::Copied));
+            if !read_initial_clipboard(&config, conn_id, &peer_version, &peer_platform, &send) {
+                send(wire::news(clipboard_news::Kind::Nothing));
+            }
+        };
         if let Err(err) = thread.spawn(read) {
             log::error!("Failed to read the clipboard for a new session: {err}");
         }
@@ -2212,6 +2227,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         context,
                         "file action bypassed the tracked file command path",
                     );
+                }
+                if matches!(msg.union, Some(message::Union::ClipboardNews(_)))
+                    && !self.clip_peer.takes_parts
+                {
+                    return true;
                 }
                 if wire::is_clip(&msg) {
                     if let Err(err) = self.send_clip(msg, peer).await {
@@ -3403,8 +3423,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(login_response::Union::PeerInfo(pi)) => {
                         let initial_display = pi.current_display;
                         let pi = bound_peer_info(pi);
-                        self.peer_takes_clip_parts =
-                            pi.clipboard_parts_version >= wire::CLIPBOARD_PARTS_VERSION;
+                        self.clip_peer =
+                            wire::Peer::new(pi.clipboard_parts_version, &pi.platform);
                         if (self.handler.is_default() || self.handler.is_view_camera())
                             && pi.video_frame_receipt_version != VIDEO_FRAME_RECEIPT_VERSION
                         {
@@ -4186,6 +4206,26 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     _ => {}
                 },
+                Some(message::Union::ClipboardNews(news)) => {
+                    let text = match news.kind.enum_value() {
+                        Ok(clipboard_news::Kind::PasteWaits) => {
+                            let mib = |bytes: usize| (bytes as f64 / 1_048_576.0).ceil();
+                            let progress = self
+                                .clips_out
+                                .progress()
+                                .map(|(sent, all)| format!(" {} of {} MB.", mib(sent), mib(all)))
+                                .unwrap_or_default();
+                            format!("Pasting as soon as the copy has arrived.{progress} Esc cancels.")
+                        }
+                        Ok(clipboard_news::Kind::PasteDropped) => {
+                            "The copy did not arrive, so nothing was pasted.".to_owned()
+                        }
+                        _ => return true,
+                    };
+                    if self.peer_text_gate.admit_notification() {
+                        self.handler.toast(&text);
+                    }
+                }
                 Some(message::Union::MessageBox(msgbox)) => {
                     let Some(msgbox) = self.peer_text_gate.admit_message_box(msgbox) else {
                         return true;

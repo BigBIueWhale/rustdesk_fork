@@ -5,7 +5,7 @@ use crate::clipboard::try_empty_clipboard_files;
 use crate::clipboard::{ClipboardSide, ClipboardWriteOwner};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
-use crate::clipboard::wire;
+use crate::clipboard::{gate::Gate, wire};
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
 use crate::platform::linux_desktop_manager;
@@ -35,6 +35,10 @@ use hbb_common::protobuf::EnumOrUnknown;
 use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod paste_hold;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use paste_hold::PasteHold;
 #[cfg(all(test, target_os = "linux"))]
 mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
@@ -1285,8 +1289,6 @@ const AUDIO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_MAX_DISPLAYS: usize = 32;
 const CONTROL_EGRESS_WAKE_CAPACITY: usize = 1;
-/// The picture must not wait for a clip, and nothing of the host depends on the order of the two.
-const WHOLE_CLIP_BYTES: usize = 256 * 1024;
 const CONTROL_EGRESS_MAX_MESSAGES: usize = 256;
 const CONTROL_EGRESS_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
@@ -3094,6 +3096,10 @@ impl InputKeyOwnership {
         action(&event)
     }
 
+    fn held_modifiers(&self) -> Vec<ControlKey> {
+        self.held.iter().filter_map(owned_physical_modifier).collect()
+    }
+
     fn merge_owned_modifiers(
         modifiers: &mut Vec<hbb_common::protobuf::EnumOrUnknown<ControlKey>>,
         owners: &HashMap<OwnedPhysicalKey, InputOwnerState>,
@@ -4714,6 +4720,8 @@ pub struct Connection {
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
     clips_in: wire::Inbox,
+    /// What a paste of the viewer waits for.
+    clip_gate: Gate,
     audio: bool,
     file: bool,
     restart: bool,
@@ -6259,6 +6267,7 @@ impl Connection {
         let headless_cm = linux_headless_handle.is_headless;
 
         let cm_auth_token = crate::encode64(hbb_common::rand::random::<[u8; 32]>());
+        let clip_gate = Gate::default();
         let conn = Self {
             inner: ConnInner::with_audio(id, Some(tx), Some(tx_video), Some(tx_audio)),
             display_idx: *display_service::PRIMARY_DISPLAY_IDX,
@@ -6286,7 +6295,8 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writes: ClipboardWriteOwner::controlled(),
             clips_out: Default::default(),
-            clips_in: Default::default(),
+            clips_in: wire::Inbox::new(clip_gate.clone()),
+            clip_gate,
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
             file: Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &control_permissions),
@@ -6754,8 +6764,24 @@ impl Connection {
                                     complete_video_delivery(&mut pending_video_delivery, id);
                                     continue;
                                 }
+                                let msg_in = if conn.is_authed_remote_conn() {
+                                    // Parts of a clip or a list of files. Together they are a message
+                                    // like every other.
+                                    match conn.clips_in.receive(msg_in) {
+                                        Some(msg_in) => msg_in,
+                                        None => continue,
+                                    }
+                                } else {
+                                    msg_in
+                                };
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                let ends_copy = wire::ends_copy(&msg_in, conn.asks_for_files());
                                 if !conn.on_message(msg_in).await {
                                     break;
+                                }
+                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                if ends_copy {
+                                    conn.clip_gate.settle_when_set();
                                 }
                                 // R-F1/R-D6/R-S5: the login path authorizes INSIDE on_message
                                 // (send_logon_response_and_keep_alive dials the target + sets
@@ -7181,6 +7207,7 @@ impl Connection {
             }
         };
         let worker_execution = Arc::clone(&execution);
+        let clip_gate = self.clip_gate.clone();
         #[cfg(target_os = "windows")]
         let input_runtime = tokio::runtime::Handle::current();
         let join = match std::thread::Builder::new()
@@ -7191,6 +7218,7 @@ impl Connection {
                     receiver,
                     tx,
                     worker_execution,
+                    clip_gate,
                     #[cfg(target_os = "windows")]
                     input_runtime,
                 )
@@ -7256,6 +7284,7 @@ impl Connection {
         receiver: std_mpsc::Receiver<QueuedInput>,
         tx: Sender,
         execution: Arc<InputExecutionGate>,
+        clip_gate: Gate,
         #[cfg(target_os = "windows")] runtime: tokio::runtime::Handle,
     ) {
         let native = match InputDispatchLease::new() {
@@ -7271,6 +7300,7 @@ impl Connection {
             _native: native,
         };
         let mut special_keys = SpecialKeyState::default();
+        let mut pastes = PasteHold::new(clip_gate);
         loop {
             if execution.is_cancelled() {
                 break;
@@ -7279,6 +7309,7 @@ impl Connection {
                 // Admission closed before this drain. No prior publisher can
                 // escape it, and the currently admitted native call has returned.
                 while receiver.try_recv().is_ok() {}
+                pastes.clear();
                 let retired = release_block_owner_with_retry(
                     &INPUT_BLOCK_OWNERS, conn_id, apply_block_input,
                 ).and_then(|()| cleanup.keys.release_remaining());
@@ -7293,12 +7324,36 @@ impl Connection {
                 }
                 continue;
             }
-            match receiver.recv_timeout(std::time::Duration::from_millis(50)) {
-                Ok(mut queued) => {
-                    let Some(v) = queued.input.take() else {
+            let now = Instant::now();
+            let waited = pastes.next(now);
+            if let Some(kind) = pastes.news(now) {
+                // The user sees why nothing happens.
+                if let Err(err) = tx.send(Arc::new(wire::news(kind))) {
+                    log::debug!("no viewer to tell about a paste that waits: {err}");
+                }
+            }
+            let received = match waited {
+                Some(input) => Ok((Some(input), None)),
+                None => {
+                    let pause = if pastes.is_waiting() { 10 } else { 50 };
+                    receiver
+                        .recv_timeout(std::time::Duration::from_millis(pause))
+                        .map(|mut queued| (queued.input.take(), Some(queued)))
+                }
+            };
+            match received {
+                // The queue is charged for an input until it is carried out or held.
+                Ok((input, _queued)) => {
+                    let Some(mut v) = input else {
                         log::error!("remote input queue yielded an empty item");
                         break;
                     };
+                    if _queued.is_some() {
+                        match pastes.admit(v, &cleanup.keys.held_modifiers(), now) {
+                            Some(input) => v = input,
+                            None => continue,
+                        }
+                    }
                     let mut input_result = Ok(());
                     let dispatched = execution.dispatch(|| {
                         let _admission = match InputWorkAdmission::new() {
@@ -8202,8 +8257,8 @@ impl Connection {
     /// Sends a clip or a list of copied files, or lets the parts of a large one follow between other
     /// messages.
     async fn send_clip(&mut self, message: Message) -> ResultType<()> {
-        let takes_parts = self.lr.clipboard_parts_version >= wire::CLIPBOARD_PARTS_VERSION;
-        let queued = self.clips_out.queue(message, takes_parts, WHOLE_CLIP_BYTES);
+        let peer = wire::Peer::new(self.lr.clipboard_parts_version, &self.lr.my_platform);
+        let queued = self.clips_out.queue(message, peer);
         if let Some(text) = queued.notice {
             let mut message = Message::new();
             message.set_message_box(MessageBox {
@@ -8220,6 +8275,15 @@ impl Connection {
         Ok(())
     }
 
+    /// Whether this computer asks for the list of files at once when the viewer has copied some.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn asks_for_files(&self) -> bool {
+        #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
+        return self.can_sub_file_clipboard_service();
+        #[cfg(not(all(target_os = "linux", feature = "unix-file-copy-paste")))]
+        false
+    }
+
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self) -> ResultType<()> {
         if self.clips_out.is_empty() {
@@ -8231,8 +8295,8 @@ impl Connection {
         let files = self.clipboard_enabled() && self.file_transfer_enabled();
         #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
         let files = false;
-        if let Some(refusal) = self.clips_out.keep(self.can_sub_clipboard_service(), files) {
-            self.stream.send(&refusal).await?;
+        for message in self.clips_out.keep(self.can_sub_clipboard_service(), files) {
+            self.stream.send(&message).await?;
         }
         Ok(())
     }
@@ -8796,15 +8860,6 @@ impl Connection {
                 return false;
             }
         }
-        // Parts of a clip or a list of files. Together they are a message like every other.
-        let msg = if self.is_authed_remote_conn() {
-            match self.clips_in.receive(msg) {
-                Some(msg) => msg,
-                None => return true,
-            }
-        } else {
-            msg
-        };
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
             // A login either authorizes this connection or ends it. Another one would replace the

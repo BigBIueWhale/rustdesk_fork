@@ -94,7 +94,7 @@ mod tests {
     }
 
     fn barrier() -> ClipboardUpdateRequest {
-        ClipboardUpdateRequest::Barrier(mpsc::sync_channel(1).0)
+        ClipboardUpdateRequest::Then(Box::new(|| {}))
     }
 
     #[test]
@@ -114,7 +114,7 @@ mod tests {
         assert!(!updates.is_newest(being_set));
         // Whoever waits for the second one does not wait any longer.
         assert_eq!(second_result.try_recv(), Ok(Ok(())));
-        assert!(matches!(updates.next(), (_, ClipboardUpdateRequest::Barrier(_))));
+        assert!(matches!(updates.next(), (_, ClipboardUpdateRequest::Then(_))));
         let (copy, request) = updates.next();
         assert!(updates.is_newest(copy));
         let ClipboardUpdateRequest::SetScreenshot { completion, .. } = request else {

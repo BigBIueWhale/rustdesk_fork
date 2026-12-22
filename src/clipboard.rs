@@ -13,6 +13,7 @@ mod android_clip;
 pub(crate) mod android_viewer;
 #[cfg(any(target_os = "android", test))]
 pub(crate) mod clipboard_session;
+pub(crate) mod gate;
 pub(crate) mod limits;
 #[cfg(any(target_os = "android", test))]
 mod viewer_clip;
@@ -72,8 +73,8 @@ enum ClipboardUpdateRequest {
         png: bytes::Bytes,
         completion: SyncSender<Result<(), String>>,
     },
-    #[cfg(test)]
-    Barrier(std::sync::mpsc::SyncSender<()>),
+    /// Runs when everything before it is done.
+    Then(Box<dyn FnOnce() + Send>),
     #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
     SetFiles {
         files: Vec<String>,
@@ -93,8 +94,7 @@ impl ClipboardUpdateRequest {
             Self::SetFiles { .. } => true,
             #[cfg(all(feature = "unix-file-copy-paste", not(target_os = "windows")))]
             Self::TryEmptyFiles { .. } => false,
-            #[cfg(test)]
-            Self::Barrier(_) => false,
+            Self::Then(_) => false,
         }
     }
 
@@ -905,6 +905,13 @@ pub(crate) fn copy_screenshot_to_clipboard(png: bytes::Bytes) -> ResultType<()> 
         .map_err(|error| hbb_common::anyhow::anyhow!(error))
 }
 
+/// Runs `action` when all copies that were handed over until now are on the clipboard, or are not needed
+/// any more.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn after_clipboard_updates(action: impl FnOnce() + Send + 'static) {
+    enqueue_clipboard_update(ClipboardUpdateRequest::Then(Box::new(action)));
+}
+
 #[cfg(not(target_os = "android"))]
 fn enqueue_clipboard_update(request: ClipboardUpdateRequest) {
     if let Err(error) = try_enqueue_clipboard_update(request) {
@@ -951,12 +958,7 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
                 log::debug!("screenshot caller retired before native clipboard completion");
             }
         }
-        #[cfg(test)]
-        ClipboardUpdateRequest::Barrier(completion) => {
-            if completion.send(()).is_err() {
-                log::debug!("clipboard test observer retired before dispatcher completion");
-            }
-        }
+        ClipboardUpdateRequest::Then(action) => action(),
         #[cfg(all(target_os = "linux", feature = "unix-file-copy-paste"))]
         ClipboardUpdateRequest::SetFiles { files, side } => {
             if !files.iter().all(|file| is_linux_file_clipboard_url_for_side(file, side)) {

@@ -116,10 +116,14 @@ sudo rustdesk --password
 It opens the whole computer, with the login screen and also when no desktop runs, and ends the former ones. All programs of an account can read the old value in its
 settings, and only a new password makes that useless.
 
-**If the new version does not serve,** the former one comes back by itself, on systems with systemd. The new one first has to start a server
-process that answers; without an answer for five minutes, it gives its place back. After three crashes spread over ten minutes or more,
-it does so too. The window, `rustdesk --fork-version` and a message in the viewer then name the version that failed. It is not tried again
-until you install one. After ten good minutes the former version is deleted.
+**If the new version does not serve,** the former one comes back by itself, on systems with systemd. Before the new one serves anybody, it logs
+in to itself with the stored password. If that does not work for five minutes, it gives its place back, with the settings of before.
+After three crashes spread over ten minutes or more, it does so too. A window of the program, `rustdesk --fork-version` and a message in the
+viewer then name the version that failed, and `sudo journalctl -u rustdesk` says why. Whatever the new version was to repair is then open
+again, so install a better one soon. It is not tried again by itself. After ten good minutes the former version is deleted.
+
+`hardened.1` to `.6` cannot show this message. If the viewer still says after the update that the computer has an old version, look into that log. Do not
+run `apt autoremove` before the next update: `apt` counts the libraries of the old version as no longer needed.
 
 There are no automatic updates. An older version does not install over a newer one; [VERSIONING.md](VERSIONING.md#going-back) says how to
 go back.

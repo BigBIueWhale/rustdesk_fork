@@ -285,6 +285,13 @@ impl Door {
     pub(crate) fn refused(&self) -> Option<&io::Error> {
         self.places.first()?.refused.as_ref()
     }
+
+    /// No port opens, and that is not because another program has it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_failed(&self) -> bool {
+        self.state() == DoorState::Unavailable
+            && self.refused().is_some_and(|err| err.kind() != io::ErrorKind::AddrInUse)
+    }
 }
 
 /// The ports to store when `port` was chosen while it was `ports`. The last one of these is the one on

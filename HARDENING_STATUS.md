@@ -134,13 +134,13 @@ directions.
   `hardened.5` on Debian 12 with LightDM, and on Ubuntu 24.04 with GDM and GNOME on Wayland, with two accounts)
 - If the server process of a desktop on Linux fails three times in a row, the next one runs without this desktop, as the same
   user: the terminal and the files work, the picture does not. The one after it tries the desktop again. (tested, not used)
-- An update on Linux that does not serve gives its place back to the version before it: if a server process of root does not
-  answer for five minutes, after three crashes spread over ten minutes, or if a power cut has left half of the new files. It never
-  tries the update again. A password or port that was set meanwhile stays. The desktop's programs cannot cause that, except
-  by taking all memory or processor time. Without systemd there is no way back. A version that serves, but fails with the first
-  desktop or the first picture, is not noticed. (used on Debian 12 with
-  a server process that always ended, a version that aborted at once and a power cut in the middle of the new files; a power
-  cut during the way back only by killing the script)
+- An update on Linux that does not serve gives its place back to the version before it. Before the new service serves anybody, it logs
+  in to a server process of its own with the stored password. If that does not work for five minutes, or the service finds no password
+  where the former version had one, or cannot open a port that no other program has, the former version comes back with its settings. It
+  does so too after three crashes spread over ten minutes, and if a power cut has left half of the new files. What an administrator
+  has set meanwhile stays. The update is never tried again by itself. Other accounts cannot cause any of this, except by taking all
+  memory or processor time for five minutes. (tested; used on Debian 12 with a server process that always ended, a version that aborted at
+  once and a power cut in the middle of the new files, before the login was a part of it)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on
@@ -174,6 +174,10 @@ directions.
 
 **Open.**
 
+- An update on Linux that lets its owner log in, but fails with the first desktop or the first picture, stays. So does one that expects another
+  value for the same password. Without systemd there is no way back at all, and on Windows and macOS there is none either.
+- When `hardened.1` or `.5` has come back, it cannot say so itself, only the log of the service does. Do not run `apt autoremove` then: it
+  removes libraries that only the old version needs.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.

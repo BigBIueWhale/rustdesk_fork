@@ -788,7 +788,7 @@ fn is_system_environment(key: &OsStr) -> bool {
     })
 }
 
-/// Without a port, the child serves nobody. See `trial`.
+/// Without a port, no connection from outside reaches the child. See `trial`.
 fn try_start_server_(
     desktop: &Desktop,
     principal: ServiceChildPrincipal,
@@ -853,16 +853,24 @@ fn try_start_server_(
     } else {
         None
     };
+    let is_trial_with_password = public_port.is_none() && trial::has_password();
     // The kernel kills the child when the thread that starts it ends. This is the main thread.
     let child = ServiceChild::launch(
         &mut command,
         uid,
         desktop.is_wayland() && matches!(desktop.username.as_str(), "gdm" | "sddm"),
         crate::direct_service::guesses::server_secret(),
-        public_port.map_or(DoorState::NoPassword, |port| port.door.state()),
-        |was_of_root| match public_port {
-            Some(_) => crate::ipc::read_linux_service_child_state(was_of_root),
-            None => Ok(ServiceChildState::of_nobody()),
+        match public_port {
+            Some(port) => port.door.state(),
+            None if is_trial_with_password => DoorState::Open,
+            None => DoorState::NoPassword,
+        },
+        |was_of_root| {
+            if public_port.is_some() || is_trial_with_password {
+                crate::ipc::read_linux_service_child_state(was_of_root)
+            } else {
+                Ok(ServiceChildState::of_nobody())
+            }
         },
     );
     drop((own_ends, screen));
@@ -1206,13 +1214,19 @@ pub fn start_os_service() -> ResultType<()> {
             notification.ready()
                 .map_err(|err| anyhow!("Failed to notify systemd of service readiness: {err}"))?;
         }
-        if trial::is_due()
-            && !trial::serves(trial::LIMIT, &running, &mut notification, || {
-                try_start_server_(&nobody, ServiceChildPrincipal::RootService, None)
-            })
-        {
-            trial::go_back();
-            bail!("This version serves nobody");
+        if trial::is_due() {
+            let is_ready = || {
+                if let Err(err) = notification.alive() {
+                    log::debug!("systemd took no sign of life: {err}");
+                }
+                public_port.look_after(None, &mut notification);
+                !public_port.door.has_failed() && !trial::has_lost_password()
+            };
+            let start = || try_start_server_(&nobody, ServiceChildPrincipal::RootService, None);
+            if !trial::serves(trial::LIMIT, &running, is_ready, start, trial::lets_owner_in) {
+                trial::go_back();
+                bail!("Nobody can log in to this version");
+            }
         }
         let mut probation = trial::Probation::new();
         while running.load(Ordering::SeqCst) {

@@ -167,6 +167,7 @@ fn commit_policy(
     lookup.check_pending()?;
     // The service transaction retains this worker through persistence and its join.
     // Once admitted here, shutdown may drain it but cannot cancel the write.
+    crate::platform::linux::forget_former_settings()?;
     Config::set_option(
         config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING.to_owned(),
         if enabled { "Y" } else { "" }.to_owned(),

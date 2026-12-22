@@ -22,7 +22,8 @@ case "$1" in
         for folder in /usr/share/rustdesk-former /var/lib/rustdesk-former; do
             rm -rf -- "$folder" "$folder.new" "$folder.deleted"
         done
-        rm -rf -- /usr/share/rustdesk.failed
+        # After a way back, there are files that dpkg does not know.
+        rm -rf -- /usr/share/rustdesk.failed /usr/share/rustdesk
         if [ -d /run/systemd/system ]; then
             /bin/systemctl --system daemon-reload >/dev/null
         fi

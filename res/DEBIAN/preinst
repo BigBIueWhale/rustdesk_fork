@@ -127,26 +127,36 @@ refuse_other_manager() {
 
 # See /usr/lib/rustdesk-fork/way-back. An update that is still on trial leaves the version before it in its place.
 keep_former() {
-    former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former
-    if [ -e "$former" ] && [ -e "$state" ]; then
-        echo "$1" >"$state/version" || true
-        return 0
-    fi
-    rm -rf "$former" "$former.new" "$former.deleted" "$state" "$state.deleted" /usr/share/rustdesk.failed \
-        /run/rustdesk/failures-after-update
-    mkdir -m 700 "$state" &&
-        echo "$1" >"$state/version" &&
-        cp -p /usr/lib/systemd/system/rustdesk.service "$state/unit" &&
-        if [ -d /root/.config/rustdesk ]; then cp -a /root/.config/rustdesk "$state/settings"; fi &&
-        cp -al /usr/share/rustdesk "$former.new" && sync && mv "$former.new" "$former"
+    program=/usr/share/rustdesk former=/usr/share/rustdesk-former state=/var/lib/rustdesk-former settings=/root/.config/rustdesk
+    # A way back that was interrupted ends first: until then, not everything here belongs to one version.
+    if [ -e "$state/back" ]; then /usr/lib/rustdesk-fork/way-back start || return 1; fi
+    mkdir -p -m 700 /run/rustdesk
+    (
+        flock -w 60 9 || exit 1
+        rm -f /run/rustdesk/failures-after-update
+        if [ -x "$former/rustdesk" ] && [ -e "$state/unit" ]; then
+            echo "$1" >"$state/version" || true
+            exit 0
+        fi
+        rm -rf "$former" "$former.new" "$former.deleted" "$state" "$state.deleted" "$program.failed"
+        # A link stands for what it leads to.
+        mkdir -m 700 "$state" &&
+            echo "$1" >"$state/version" &&
+            cp -p /usr/lib/systemd/system/rustdesk.service "$state/unit" &&
+            { ! [ -d "$settings" ] || cp -a "$settings/." "$state/settings"; } &&
+            cp -al "$program/." "$former.new" && sync -f "$former.new" "$state" && mv "$former.new" "$former" && exit 0
+        rm -rf "$former.new" "$state"
+        exit 1
+    ) 9>/run/rustdesk/way-back.lock
 }
 
 case "$1" in
     upgrade)
         if [ -d /run/systemd/system ] && ! keep_former "$3"; then
-            rm -rf /usr/share/rustdesk-former.new /var/lib/rustdesk-former
             echo 'rustdesk: the former version cannot be kept, so there is no way back if the new one does not serve' >&2
         fi
+        # It names an update that did not serve, and goes with the version that came back.
+        rm -f /usr/share/rustdesk/failed-update
         # Without its observer, no file is changed.
         if [ -d /run/systemd/system ]; then
             if [ "$(/bin/systemctl --system show --property=MainPID --value rustdesk.service)" = 0 ]; then

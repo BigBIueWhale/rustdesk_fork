@@ -1,9 +1,18 @@
 //! The first minutes of a version after an update. Nobody sits in front of this computer, so a version
 //! that does not serve gives its place back to the former one, which `res/way-back` has kept.
 
-use super::{service_child::ServiceChild, stop_server, systemd::ServiceNotification};
-use hbb_common::{log, ResultType};
+use super::{connections::Channel, service_child::ServiceChild, stop_server};
+use crate::ipc::SensitivePassword;
+use hbb_common::{
+    anyhow::anyhow,
+    config::{Config, PermanentPasswordPrsRead},
+    cpace, log,
+    tcp::FramedStream,
+    timeout, tokio, ResultType,
+};
 use std::{
+    io,
+    net::{Ipv4Addr, TcpListener, TcpStream},
     path::Path,
     process::Command,
     sync::{
@@ -14,8 +23,11 @@ use std::{
 };
 
 const STATE: &str = "/var/lib/rustdesk-former";
-/// It counts from the start of the service, when a slow computer is busy with everything else.
+/// A slow computer is busy with everything else when the service starts.
 pub(super) const LIMIT: Duration = Duration::from_secs(5 * 60);
+/// After this time, a server child that nobody can log in to gives way to another one.
+const PATIENCE: Duration = Duration::from_secs(60);
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// As in `res/way-back`: after a crash within this time, the former version is still there.
 const PROBATION: Duration = Duration::from_secs(10 * 60);
 
@@ -23,26 +35,63 @@ pub(super) fn is_due() -> bool {
     Path::new("/usr/share/rustdesk-former").exists() && Path::new(STATE).exists()
 }
 
-/// Whether a server child runs and takes connections. `start` starts one that belongs to root, so no
-/// program of the desktop can fail this for it.
+/// The password of the service. Those of an older version open only the desktops of their accounts.
+fn password() -> Option<SensitivePassword> {
+    match Config::read_permanent_password_prs() {
+        PermanentPasswordPrsRead::Available(prs) if !Config::has_former_passwords() => {
+            Some(SensitivePassword::new(prs))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn has_password() -> bool {
+    password().is_some()
+}
+
+/// Whether the former version had a password and this one finds none, so that it opens no port.
+pub(super) fn has_lost_password() -> bool {
+    let is_there = |file| {
+        let settings = std::fs::read_to_string(Path::new(STATE).join("settings").join(file));
+        settings.is_ok_and(|settings| holds_password(&settings))
+    };
+    !Config::has_permanent_password()
+        && !Config::has_former_passwords()
+        && ["RustDesk.toml", "RustDesk_password.toml"].into_iter().any(is_there)
+}
+
+/// Not with the code for the settings: that may be what is wrong with this version.
+fn holds_password(settings: &str) -> bool {
+    settings.lines().any(|line| line.strip_prefix("password_prs = ").is_some_and(|value| value.len() > 2))
+}
+
+/// Whether somebody could log in, within `limit`. `is_ready` says so of the service itself. `start` starts
+/// a server child that belongs to root and gets no connection from outside, so neither a program of the
+/// desktop nor a stranger can fail this for it.
 pub(super) fn serves(
     limit: Duration,
     running: &AtomicBool,
-    notification: &mut ServiceNotification,
+    mut is_ready: impl FnMut() -> bool,
     start: impl Fn() -> ResultType<Arc<ServiceChild>>,
+    lets_in: impl Fn(&Channel) -> bool,
 ) -> bool {
     const PAUSE: Duration = Duration::from_secs(1);
     let began = Instant::now();
-    let mut child = None;
+    let mut child: Option<Arc<ServiceChild>> = None;
+    let mut started = began;
     let mut serves = false;
     while !serves && running.load(Ordering::SeqCst) && began.elapsed() < limit {
-        if let Err(err) = notification.alive() {
-            log::debug!("systemd took no sign of life: {err}");
+        let is_ready = is_ready();
+        if started.elapsed() >= PATIENCE {
+            end(&mut child);
         }
-        let current = match child.take() {
-            Some(current) => current,
+        let current = match &child {
+            Some(current) => Arc::clone(current),
             None => match start() {
-                Ok(started) => started,
+                Ok(new) => {
+                    started = Instant::now();
+                    Arc::clone(child.insert(new))
+                }
                 Err(err) => {
                     log::error!("The server child does not start: {err}");
                     std::thread::sleep(PAUSE);
@@ -50,21 +99,74 @@ pub(super) fn serves(
                 }
             },
         };
-        let is_answered = (current.connections.ask()).is_ok_and(|ask| ask.is_answered_within(PAUSE * 10));
+        let is_let_in = lets_in(&current.connections);
         // One that has ended has answered everything.
         std::thread::sleep(PAUSE);
         match current.try_wait() {
-            Ok(None) => {
-                serves = is_answered;
-                child = Some(current);
+            Ok(None) => serves = is_ready && is_let_in,
+            ended => {
+                log::error!("The server child has ended: {ended:?}");
+                child = None;
             }
-            ended => log::error!("The server child has ended: {ended:?}"),
         }
     }
-    if let Err(err) = stop_server(&mut child) {
+    end(&mut child);
+    serves || !running.load(Ordering::SeqCst)
+}
+
+fn end(child: &mut Option<Arc<ServiceChild>>) {
+    if let Err(err) = stop_server(child) {
         log::error!("The server child of the trial does not end: {err}");
     }
-    serves || !running.load(Ordering::SeqCst)
+}
+
+/// Logs in like a viewer, up to the proof of the password. Without a password, a server child only has to
+/// take connections.
+pub(super) fn lets_owner_in(connections: &Channel) -> bool {
+    let takes_connections = || connections.ask().is_ok_and(|ask| ask.is_answered_within(ANSWER_LIMIT));
+    let Some(password) = password() else {
+        return takes_connections();
+    };
+    let (viewer, visitor) = match connect_to_itself() {
+        Ok(both) => both,
+        // A packet filter may forbid it, which says nothing about this version.
+        Err(err) => {
+            log::warn!("The password cannot be tried: {err}");
+            return takes_connections();
+        }
+    };
+    let proved = connections.pass(&visitor).map_err(Into::into).and_then(|()| {
+        drop(visitor);
+        prove(viewer, password.as_str())
+    });
+    if let Err(err) = &proved {
+        log::error!("The server child does not let its owner in: {err}");
+    }
+    proved.is_ok()
+}
+
+/// Both ends of a connection.
+fn connect_to_itself() -> io::Result<(TcpStream, TcpStream)> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let viewer = TcpStream::connect_timeout(&listener.local_addr()?, Duration::from_secs(2))?;
+    listener.set_nonblocking(true)?;
+    let (visitor, address) = listener.accept()?;
+    if address != viewer.local_addr()? {
+        return Err(io::Error::new(io::ErrorKind::Other, "another program was faster"));
+    }
+    Ok((viewer, visitor))
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn prove(viewer: TcpStream, password: &str) -> ResultType<()> {
+    let address = viewer.peer_addr()?;
+    viewer.set_nonblocking(true)?;
+    let mut viewer = FramedStream::from(tokio::net::TcpStream::from_std(viewer)?, address);
+    let proved = cpace::run_initiator(&mut viewer, password);
+    match timeout(ANSWER_LIMIT.as_millis() as u64, proved).await? {
+        Ok(_) => Ok(()),
+        Err(err) => Err(anyhow!("{err:?}")),
+    }
 }
 
 pub(super) fn go_back() {
@@ -101,14 +203,18 @@ fn call(what: &str) {
     }
 }
 
-/// The way back takes the settings of the former version along, but no password and no port that an
-/// administrator has replaced since. This comes before the change.
-pub(crate) fn forget_former_settings() -> std::io::Result<()> {
+/// The way back takes the settings of the former version along, but nothing that an administrator has
+/// replaced since. This comes before the change.
+pub(crate) fn forget_former_settings() -> io::Result<()> {
+    if !crate::platform::is_root() {
+        // These are the settings of an account that runs its own server.
+        return Ok(());
+    }
     let state = Path::new(STATE);
     let forgotten = state.join("replaced");
     match std::fs::rename(state.join("settings"), &forgotten) {
         Ok(()) => std::fs::remove_dir_all(&forgotten),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
     }
 }
@@ -128,8 +234,8 @@ mod tests {
     };
 
     #[test]
-    fn a_child_that_ends_or_hangs_does_not_pass() {
-        for script in ["exit 1", "exec sleep 60"] {
+    fn only_a_version_that_lets_its_owner_in_passes() {
+        let tried = |script: &'static str, is_ready: bool, lets_in: fn(&Channel) -> bool| {
             let start = || {
                 ServiceChild::launch(
                     Command::new("/bin/sh").args(["-c", script]),
@@ -140,9 +246,43 @@ mod tests {
                     |_| Ok(ServiceChildState::of_nobody()),
                 )
             };
-            let mut notification = ServiceNotification::from_environment().unwrap();
             let limit = Duration::from_secs(3);
-            assert!(!serves(limit, &AtomicBool::new(true), &mut notification, start), "{script}");
+            serves(limit, &AtomicBool::new(true), || is_ready, start, lets_in)
+        };
+        let takes_connections: fn(&Channel) -> bool =
+            |connections| connections.ask().is_ok_and(|ask| ask.is_answered_within(Duration::from_secs(1)));
+        assert!(!tried("exit 1", true, takes_connections), "it ends");
+        assert!(!tried("exec sleep 60", true, takes_connections), "it hangs");
+        assert!(!tried("exec sleep 60", true, |_| false), "it refuses the password");
+        assert!(!tried("exec sleep 60", false, |_| true), "the service opens no port");
+        assert!(tried("exec sleep 60", true, |_| true));
+    }
+
+    #[test]
+    fn only_the_right_password_counts() {
+        const RIGHT: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        for (password, is_right) in [(RIGHT, true), ("AAAAAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=", false)] {
+            let (viewer, visitor) = connect_to_itself().unwrap();
+            let host = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                runtime.block_on(async {
+                    visitor.set_nonblocking(true).unwrap();
+                    let mut visitor = tokio::net::TcpStream::from_std(visitor).unwrap();
+                    cpace::run_responder(&mut visitor, RIGHT).await.is_ok()
+                })
+            });
+            assert_eq!(prove(viewer, password).is_ok(), is_right);
+            assert_eq!(host.join().unwrap(), is_right);
         }
+        let (viewer, visitor) = connect_to_itself().unwrap();
+        drop(visitor);
+        assert!(prove(viewer, RIGHT).is_err(), "nobody is there");
+    }
+
+    #[test]
+    fn a_password_in_the_former_settings_is_seen() {
+        assert!(holds_password("enc_id = '00x'\npassword_prs = '01QUJD'\n"));
+        assert!(!holds_password("enc_id = '00x'\npassword_prs = ''\nsalt = 'abc'\n"));
+        assert!(!holds_password(""));
     }
 }

@@ -35,7 +35,8 @@ impl Crashes {
         self.count = if has_failed && !self.leave_no_desktop() { self.count + 1 } else { 0 };
         if self.leave_no_desktop() {
             hbb_common::log::error!(
-                "The server child has failed {ENOUGH} times at this desktop, so the next one runs without it"
+                "The server child has failed {ENOUGH} times at this desktop, so the next one runs without it. \
+                 To try the desktop again: sudo systemctl restart rustdesk"
             );
         }
     }

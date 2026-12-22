@@ -944,6 +944,7 @@ pub fn session_read_remote_dir(
     session.read_remote_dir(path, include_hidden)
 }
 
+/// Transfers the item at `path` into the directory `to`, keeping its name.
 pub fn session_send_files(
     session_id: SessionID,
     act_id: i32,
@@ -956,6 +957,7 @@ pub fn session_send_files(
 ) -> Result<()> {
     let session = sessions::get_session_by_session_id(&session_id)
         .ok_or_else(|| hbb_common::anyhow::anyhow!("viewer session is not available"))?;
+    let to = session.transfer_destination(&path, &to, is_remote)?;
     session.send_files(
         act_id,
         fs::JobType::Generic.into(),
@@ -1030,6 +1032,22 @@ pub fn session_create_dir(
     let session = sessions::get_session_by_session_id(&session_id)
         .ok_or_else(|| hbb_common::anyhow::anyhow!("viewer session is not available"))?;
     session.create_dir(act_id, path, is_remote)
+}
+
+/// Creates `nested`, an empty directory listed inside the transferred item at `path`, at its place
+/// under the directory `to`. `is_remote` says where the item comes from, as in `session_send_files`.
+pub fn session_create_transferred_dir(
+    session_id: SessionID,
+    act_id: i32,
+    path: String,
+    nested: String,
+    to: String,
+    is_remote: bool,
+) -> Result<()> {
+    let session = sessions::get_session_by_session_id(&session_id)
+        .ok_or_else(|| hbb_common::anyhow::anyhow!("viewer session is not available"))?;
+    let directory = session.nested_transfer_destination(&path, &nested, &to, is_remote)?;
+    session.create_dir(act_id, directory, !is_remote)
 }
 
 pub fn session_read_local_dir_sync(

@@ -16,23 +16,55 @@ use super::*;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 use hbb_common::anyhow::anyhow;
 use magnum_opus::{Application::*, Channels::*, Encoder};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod pcm;
 
 pub const NAME: &'static str = "audio";
 pub const AUDIO_DATA_SIZE_U8: usize = 960 * 4; // 10ms in 48000 stereo
-static RESTARTING: AtomicBool = AtomicBool::new(false);
+/// Changes whenever a recording may have to use another device. A running one then looks it up again.
+static DEVICE_REVISION: AtomicU64 = AtomicU64::new(1);
 
 lazy_static::lazy_static! {
     static ref VOICE_CALL_INPUT_STATE: Arc<Mutex<VoiceCallInputState>> = Default::default();
+    /// Sends the microphone. It belongs to no `Server`, which would subscribe every new session to it:
+    /// only the lease of an accepted call can add a listener.
+    static ref MICROPHONE: GenericService = start("voice-call", Recording::Microphone);
+}
+
+/// What an audio service records, from its creation to its end.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Recording {
+    /// What the computer plays, or the input that its owner selected instead.
+    SystemSound,
+    /// The input that voice calls use.
+    Microphone,
+}
+
+impl Recording {
+    fn device(self) -> String {
+        let for_calls = match self {
+            Self::SystemSound => None,
+            Self::Microphone => get_voice_call_input_device(),
+        };
+        for_calls.unwrap_or_else(|| Config::get_option("audio-input"))
+    }
+
+    /// The capture process of Linux and the recorder of Android serve one recording at a time, so
+    /// the system sound pauses during a call.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn is_paused(self) -> bool {
+        self == Self::SystemSound && VOICE_CALL_INPUT_STATE.lock().unwrap().holds_recorder()
+    }
 }
 
 #[derive(Default)]
 struct VoiceCallInputState {
     device: Option<String>,
     owners: usize,
+    #[cfg(target_os = "android")]
+    last_release: Option<std::time::Instant>,
 }
 
 impl VoiceCallInputState {
@@ -54,6 +86,10 @@ impl VoiceCallInputState {
             return Err("voice-call input owner count underflow");
         };
         self.owners = owners;
+        #[cfg(target_os = "android")]
+        {
+            self.last_release = Some(std::time::Instant::now());
+        }
         if owners == 0 {
             Ok(self.device.take().is_some())
         } else {
@@ -68,14 +104,52 @@ impl VoiceCallInputState {
         self.device = Some(device);
         true
     }
+
+    #[cfg(target_os = "linux")]
+    fn holds_recorder(&self) -> bool {
+        self.owners > 0
+    }
+
+    /// The connection manager switches the recorder back after it has heard of the end of the call, and
+    /// does not report when. A lease is therefore kept until the connection manager has been told.
+    #[cfg(target_os = "android")]
+    fn holds_recorder(&self) -> bool {
+        self.owners > 0
+            || self
+                .last_release
+                .is_some_and(|release| release.elapsed() < std::time::Duration::from_secs(1))
+    }
 }
 
 pub struct VoiceCallInputLease {
-    _private: (),
+    /// The peer of a call that this host accepted, while it hears the microphone.
+    listener: Option<i32>,
+}
+
+impl VoiceCallInputLease {
+    /// Lets the peer of this call hear the microphone, or stops that.
+    pub(super) fn set_listener(&mut self, peer: ConnInner, listens: bool) {
+        if listens == self.listener.is_some() {
+            return;
+        }
+        if listens {
+            self.listener = Some(peer.id());
+            MICROPHONE.on_subscribe(peer);
+        } else {
+            self.stop_listening();
+        }
+    }
+
+    pub(super) fn stop_listening(&mut self) {
+        if let Some(id) = self.listener.take() {
+            MICROPHONE.on_unsubscribe(id);
+        }
+    }
 }
 
 impl Drop for VoiceCallInputLease {
     fn drop(&mut self) {
+        self.stop_listening();
         let restart_required = match VOICE_CALL_INPUT_STATE.lock().unwrap().release() {
             Ok(restart_required) => restart_required,
             Err(err) => {
@@ -290,18 +364,40 @@ where
     Some(conn_ids)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// The audio of a host, for its sessions.
 pub fn new() -> GenericService {
-    let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
-    GenericService::repeat::<cpal_impl::State, _, _>(&svc.clone(), 33, cpal_impl::run);
+    start(NAME, Recording::SystemSound)
+}
+
+/// The audio of a viewer, for the calls that it makes itself.
+pub fn new_for_viewer() -> GenericService {
+    start(NAME, Recording::Microphone)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn start(name: &str, recording: Recording) -> GenericService {
+    let svc = EmptyExtraFieldService::new(name.to_owned(), true);
+    GenericService::repeat::<cpal_impl::State, _, _>(&svc.clone(), 33, move |sp, state| {
+        cpal_impl::run(sp, state, recording)
+    });
     svc.sp
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub fn new() -> GenericService {
-    let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
-    GenericService::run(&svc.clone(), pa_impl::run);
+fn start(name: &str, recording: Recording) -> GenericService {
+    let svc = EmptyExtraFieldService::new(name.to_owned(), true);
+    GenericService::run(&svc.clone(), move |sp| pa_impl::run(sp, recording));
     svc.sp
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn microphone_listeners() -> Vec<i32> {
+    MICROPHONE.subscriber_ids()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn system_sound_is_paused() -> bool {
+    Recording::SystemSound.is_paused()
 }
 
 #[inline]
@@ -334,25 +430,12 @@ pub fn acquire_voice_call_input(
     if restart_required {
         restart();
     }
-    Ok(VoiceCallInputLease { _private: () })
+    Ok(VoiceCallInputLease { listener: None })
 }
 
-#[inline]
-fn get_audio_input() -> String {
-    VOICE_CALL_INPUT_STATE
-        .lock()
-        .unwrap()
-        .device
-        .clone()
-        .unwrap_or(Config::get_option("audio-input"))
-}
-
+/// Makes every recording look up its device again. One whose device is still the same continues.
 pub fn restart() {
-    log::info!("restart the audio service, freezing now...");
-    if RESTARTING.load(Ordering::SeqCst) {
-        return;
-    }
-    RESTARTING.store(true, Ordering::SeqCst);
+    DEVICE_REVISION.fetch_add(1, Ordering::SeqCst);
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -360,25 +443,30 @@ mod pa_impl {
     use super::*;
 
     #[tokio::main(flavor = "current_thread")]
-    pub async fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
+    pub async fn run(sp: EmptyExtraFieldService, recording: Recording) -> ResultType<()> {
         hbb_common::sleep(0.1).await; // one moment to wait for _pa ipc
-        RESTARTING.store(false, Ordering::SeqCst);
+        while recording.is_paused() {
+            if !sp.ok() {
+                return Ok(());
+            }
+            hbb_common::sleep(0.1).await;
+        }
+        // Read before the device, so that a change in between is seen below.
+        let mut revision = DEVICE_REVISION.load(Ordering::SeqCst);
+        let device = recording.device();
         #[cfg(target_os = "linux")]
         let pa_authority = super::install_pa_capture_authority(&sp.sp)?;
         #[cfg(target_os = "linux")]
         let mut stream = crate::ipc::connect(1000, "_pa").await?;
         #[cfg(target_os = "linux")]
         super::ensure_pa_endpoint_matches_authority(&stream, &pa_authority)?;
-        unsafe {
-            AUDIO_ZERO_COUNT = 0;
-        }
-        let mut encoder = Encoder::new(crate::platform::PA_SAMPLE_RATE, Stereo, LowDelay)?;
+        let mut encoder = FrameEncoder::new(crate::platform::PA_SAMPLE_RATE, Stereo)?;
         #[cfg(target_os = "linux")]
         stream
             .send_pulse_audio_request_timeout(
                 &crate::ipc::LinuxPulseAudioIpcRequest::StartCapture {
                     token: pa_authority.token().to_owned(),
-                    source: super::get_audio_input(),
+                    source: device.clone(),
                 },
                 crate::ipc::PULSE_AUDIO_IPC_IO_TIMEOUT_MS,
             )
@@ -388,7 +476,14 @@ mod pa_impl {
         #[cfg(target_os = "android")]
         let mut android_data = vec![];
         let mut samples = Vec::new();
-        while sp.ok() && !RESTARTING.load(Ordering::SeqCst) {
+        while sp.ok() && !recording.is_paused() {
+            let latest = DEVICE_REVISION.load(Ordering::SeqCst);
+            if latest != revision {
+                revision = latest;
+                if recording.device() != device {
+                    break;
+                }
+            }
             sp.snapshot(|sps| {
                 sps.send(create_format_msg(crate::platform::PA_SAMPLE_RATE, 2));
                 Ok(())
@@ -401,20 +496,18 @@ mod pa_impl {
             {
                 let recipients = pa_authority.current_subscribers()?;
                 if data.is_empty() {
-                    send_f32_with(&zero_audio_frame, &mut encoder, |msg| {
-                        sp.send_to_ids(msg, &recipients)
-                    });
+                    encoder.encode(&zero_audio_frame, |msg| sp.send_to_ids(msg, &recipients));
                     continue;
                 }
 
                 let data = pcm::decode(&data, &mut samples)?;
-                send_f32_with(data, &mut encoder, |msg| sp.send_to_ids(msg, &recipients));
+                encoder.encode(data, |msg| sp.send_to_ids(msg, &recipients));
             }
 
             #[cfg(target_os = "android")]
             if scrap::android::ffi::get_audio_raw(&mut android_data, &mut vec![]).is_some() {
                 let data = pcm::decode(&android_data, &mut samples)?;
-                send_f32(data, &mut encoder, &sp);
+                encoder.encode(data, |msg| sp.send(msg));
             } else {
                 hbb_common::sleep(0.1).await;
             }
@@ -433,7 +526,7 @@ pub fn is_screen_capture_kit_available() -> bool {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod cpal_impl {
-    use self::service::{Reset, ServiceSwap};
+    use self::service::ServiceSwap;
     use super::*;
     use cpal::{
         traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -442,7 +535,6 @@ mod cpal_impl {
 
     lazy_static::lazy_static! {
         static ref HOST: Host = cpal::default_host();
-        static ref INPUT_BUFFER: Arc<Mutex<std::collections::VecDeque<f32>>> = Default::default();
     }
 
     #[cfg(feature = "screencapturekit")]
@@ -453,6 +545,8 @@ mod cpal_impl {
     #[derive(Default)]
     pub struct State {
         stream: Option<(Box<dyn StreamTrait>, Arc<Message>)>,
+        revision: u64,
+        device: Option<String>,
     }
 
     impl super::service::Reset for State {
@@ -461,44 +555,44 @@ mod cpal_impl {
         }
     }
 
-    fn run_restart(sp: EmptyExtraFieldService, state: &mut State) -> ResultType<()> {
-        state.reset();
-        sp.snapshot(|_sps: ServiceSwap<_>| Ok(()))?;
-        match &state.stream {
-            None => {
-                state.stream = Some(play(&sp)?);
-            }
-            _ => {}
-        }
-        if let Some((_, format)) = &state.stream {
-            sp.send_shared(format.clone());
-        }
-        RESTARTING.store(false, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn run_serv_snapshot(sp: EmptyExtraFieldService, state: &mut State) -> ResultType<()> {
-        sp.snapshot(|sps| {
-            match &state.stream {
-                None => {
-                    state.stream = Some(play(&sp)?);
+    pub fn run(
+        sp: EmptyExtraFieldService,
+        state: &mut State,
+        recording: Recording,
+    ) -> ResultType<()> {
+        // Read before the device, so that a change in between is seen the next time.
+        let revision = DEVICE_REVISION.load(Ordering::SeqCst);
+        if state.revision != revision {
+            let device = recording.device();
+            if state.device.as_ref() != Some(&device) {
+                state.device = None;
+                state.stream = None;
+                sp.snapshot(|_sps: ServiceSwap<_>| Ok(()))?;
+                match play(&sp, recording, &device) {
+                    Ok(stream) => state.stream = stream,
+                    // The next call of this function tries again. The system sound waits for another
+                    // listener or device instead: many computers have no sound device at all.
+                    Err(err) if recording == Recording::Microphone => return Err(err),
+                    Err(err) => log::error!("The system sound is not recorded: {err}"),
                 }
-                _ => {}
+                state.device = Some(device);
+                if let Some((_, format)) = &state.stream {
+                    sp.send_shared(format.clone());
+                }
+            }
+            state.revision = revision;
+        }
+        sp.snapshot(|sps| {
+            if state.stream.is_none() {
+                if let Some(device) = &state.device {
+                    state.stream = play(&sp, recording, device)?;
+                }
             }
             if let Some((_, format)) = &state.stream {
                 sps.send_shared(format.clone());
             }
             Ok(())
-        })?;
-        Ok(())
-    }
-
-    pub fn run(sp: EmptyExtraFieldService, state: &mut State) -> ResultType<()> {
-        if !RESTARTING.load(Ordering::SeqCst) {
-            run_serv_snapshot(sp, state)
-        } else {
-            run_restart(sp, state)
-        }
+        })
     }
 
     fn send(
@@ -507,7 +601,7 @@ mod cpal_impl {
         sample_rate: u32,
         device_channel: u16,
         encode_channel: u16,
-        encoder: &mut Encoder,
+        encoder: &mut FrameEncoder,
         sp: &GenericService,
     ) {
         let mut data = data;
@@ -523,17 +617,15 @@ mod cpal_impl {
                 encode_channel,
             )
         }
-        send_f32(&data, encoder, sp);
+        encoder.encode(&data, |msg| sp.send(msg));
     }
 
+    /// The device that plays the computer's sound, or nothing where that cannot be recorded. The
+    /// default input is no substitute: it is the microphone, and only a call may send that.
     #[cfg(feature = "screencapturekit")]
-    fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
-        }
+    fn get_system_sound() -> ResultType<Option<(Device, SupportedStreamConfig)>> {
         if !is_screen_capture_kit_available() {
-            return get_audio_input("");
+            return Ok(None);
         }
         let device = HOST_SCREEN_CAPTURE_KIT
             .as_ref()?
@@ -544,15 +636,11 @@ mod cpal_impl {
             .map_err(|e| anyhow!(e))
             .with_context(|| "Failed to get input output format")?;
         log::info!("Default input format: {:?}", format);
-        Ok((device, format))
+        Ok(Some((device, format)))
     }
 
     #[cfg(windows)]
-    fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
-        }
+    fn get_system_sound() -> ResultType<Option<(Device, SupportedStreamConfig)>> {
         let device = HOST
             .default_output_device()
             .with_context(|| "Failed to get default output device for loopback")?;
@@ -565,57 +653,74 @@ mod cpal_impl {
             .map_err(|e| anyhow!(e))
             .with_context(|| "Failed to get default output format")?;
         log::info!("Default output format: {:?}", format);
-        Ok((device, format))
+        Ok(Some((device, format)))
     }
 
     #[cfg(not(any(windows, feature = "screencapturekit")))]
-    fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        get_audio_input(&audio_input)
+    fn get_system_sound() -> ResultType<Option<(Device, SupportedStreamConfig)>> {
+        Ok(None)
     }
 
-    fn get_audio_input(audio_input: &str) -> ResultType<(Device, SupportedStreamConfig)> {
-        let mut device = None;
+    fn find_device(name: &str) -> ResultType<Option<Device>> {
         #[cfg(feature = "screencapturekit")]
-        if !audio_input.is_empty() && is_screen_capture_kit_available() {
+        if is_screen_capture_kit_available() {
             for d in HOST_SCREEN_CAPTURE_KIT
                 .as_ref()?
                 .devices()
                 .with_context(|| "Failed to get audio devices")?
             {
-                if d.name().unwrap_or("".to_owned()) == audio_input {
-                    device = Some(d);
-                    break;
+                if d.name().unwrap_or("".to_owned()) == name {
+                    return Ok(Some(d));
                 }
             }
         }
-        if device.is_none() && !audio_input.is_empty() {
-            for d in HOST
-                .devices()
-                .with_context(|| "Failed to get audio devices")?
-            {
-                if d.name().unwrap_or("".to_owned()) == audio_input {
-                    device = Some(d);
-                    break;
-                }
+        for d in HOST
+            .devices()
+            .with_context(|| "Failed to get audio devices")?
+        {
+            if d.name().unwrap_or("".to_owned()) == name {
+                return Ok(Some(d));
             }
         }
-        let device = device.unwrap_or(
-            HOST.default_input_device()
-                .with_context(|| "Failed to get default input device for loopback")?,
-        );
+        Ok(None)
+    }
+
+    fn get_device(
+        recording: Recording,
+        name: &str,
+    ) -> ResultType<Option<(Device, SupportedStreamConfig)>> {
+        let named = if name.is_empty() {
+            None
+        } else {
+            find_device(name)?
+        };
+        let device = match (named, recording) {
+            (Some(device), _) => device,
+            (None, Recording::SystemSound) if name.is_empty() => return get_system_sound(),
+            (None, Recording::SystemSound) => bail!("the selected audio input is not available"),
+            (None, Recording::Microphone) => HOST
+                .default_input_device()
+                .with_context(|| "Failed to get default input device")?,
+        };
         log::info!("Input device: {}", device.name().unwrap_or("".to_owned()));
         let format = device
             .default_input_config()
             .map_err(|e| anyhow!(e))
             .with_context(|| "Failed to get default input format")?;
         log::info!("Default input format: {:?}", format);
-        Ok((device, format))
+        Ok(Some((device, format)))
     }
 
-    fn play(sp: &GenericService) -> ResultType<(Box<dyn StreamTrait>, Arc<Message>)> {
+    fn play(
+        sp: &GenericService,
+        recording: Recording,
+        device: &str,
+    ) -> ResultType<Option<(Box<dyn StreamTrait>, Arc<Message>)>> {
         use cpal::SampleFormat::*;
-        let (device, config) = get_device()?;
+        let Some((device, config)) = get_device(recording, device)? else {
+            log::warn!("This computer cannot record its own sound");
+            return Ok(None);
+        };
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.
         let sample_rate_0 = config.sample_rate().0;
@@ -645,10 +750,10 @@ mod cpal_impl {
             f => bail!("unsupported audio format: {:?}", f),
         };
         stream.play()?;
-        Ok((
+        Ok(Some((
             Box::new(stream),
             Arc::new(create_format_msg(sample_rate, ch as _)),
-        ))
+        )))
     }
 
     fn build_input_stream<T>(
@@ -667,11 +772,8 @@ mod cpal_impl {
         };
         let sample_rate_0 = config.sample_rate().0;
         log::debug!("Audio sample rate : {}", sample_rate);
-        unsafe {
-            AUDIO_ZERO_COUNT = 0;
-        }
         let device_channel = config.channels();
-        let mut encoder = Encoder::new(sample_rate, encode_channel, LowDelay)?;
+        let mut encoder = FrameEncoder::new(sample_rate, encode_channel)?;
         // https://www.opus-codec.org/docs/html_api/group__opusencoder.html#gace941e4ef26ed844879fde342ffbe546
         // https://chromium.googlesource.com/chromium/deps/opus/+/1.1.1/include/opus.h
         // Do not set `frame_size = sample_rate as usize / 100;`
@@ -680,7 +782,7 @@ mod cpal_impl {
         let frame_size = sample_rate_0 as usize / 100; // 10 ms
         let encode_len = frame_size * encode_channel as usize;
         let rechannel_len = encode_len * device_channel as usize / encode_channel as usize;
-        INPUT_BUFFER.lock().unwrap().clear();
+        let mut pending = std::collections::VecDeque::<f32>::new();
         let timeout = None;
         let stream_config = StreamConfig {
             channels: device_channel,
@@ -690,11 +792,9 @@ mod cpal_impl {
         let stream = device.build_input_stream(
             &stream_config,
             move |data: &[T], _: &InputCallbackInfo| {
-                let buffer: Vec<f32> = data.iter().map(|s| T::to_sample(*s)).collect();
-                let mut lock = INPUT_BUFFER.lock().unwrap();
-                lock.extend(buffer);
-                while lock.len() >= rechannel_len {
-                    let frame: Vec<f32> = lock.drain(0..rechannel_len).collect();
+                pending.extend(data.iter().map(|s| -> f32 { T::to_sample(*s) }));
+                while pending.len() >= rechannel_len {
+                    let frame: Vec<f32> = pending.drain(0..rechannel_len).collect();
                     send(
                         frame,
                         sample_rate_0,
@@ -837,6 +937,50 @@ mod test {
         assert!(install_pa_capture_authority(&service).is_err());
     }
 
+    /// Asks both kinds of service for a recording and reads which device each requests from the
+    /// capture process. The subscriber is no session, and that must not matter.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_host_records_the_system_sound_and_a_viewer_the_microphone() {
+        use hbb_common::tokio::time::timeout;
+
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
+        let mut capture_process = crate::ipc::new_listener("_pa").await.unwrap();
+        let system_sound = Config::get_option("audio-input");
+        set_voice_call_input_device("a microphone".to_owned());
+        for (service, device) in [
+            (new(), system_sound.as_str()),
+            (new_for_viewer(), "a microphone"),
+        ] {
+            service.on_subscribe(ConnInner::new(42, None, None));
+            let request = timeout(std::time::Duration::from_secs(5), async {
+                let stream = capture_process.next().await.unwrap().unwrap();
+                let mut stream = crate::ipc::Connection::new_pulse_audio(stream);
+                stream.next_pulse_audio_request_timeout(1_000).await
+            });
+            let crate::ipc::LinuxPulseAudioIpcRequest::StartCapture { source, .. } =
+                request.await.unwrap().unwrap().unwrap();
+            assert_eq!(source, device);
+            service.on_unsubscribe(42);
+            service.join();
+        }
+        VOICE_CALL_INPUT_STATE.lock().unwrap().device = None;
+    }
+
+    #[test]
+    fn a_call_changes_neither_the_device_nor_the_recording_of_the_system_sound() {
+        let device = Recording::SystemSound.device();
+        let revision = DEVICE_REVISION.load(Ordering::SeqCst);
+        let call = acquire_voice_call_input(Some("a microphone".to_owned())).unwrap();
+        assert_ne!(DEVICE_REVISION.load(Ordering::SeqCst), revision);
+        assert_eq!(Recording::Microphone.device(), "a microphone");
+        assert_eq!(Recording::SystemSound.device(), device);
+        // One recording at a time: the system sound makes room for the call.
+        assert!(Recording::SystemSound.is_paused() && !Recording::Microphone.is_paused());
+        drop(call);
+        assert!(!Recording::SystemSound.is_paused());
+        assert_eq!(Recording::Microphone.device(), device);
+    }
+
     #[test]
     fn r_s11e83_voice_call_input_remains_selected_until_the_final_owner_releases() {
         let mut state = VoiceCallInputState::default();
@@ -878,69 +1022,64 @@ mod test {
     }
 }
 
-// use AUDIO_ZERO_COUNT for the Noise(Zero) Gate Attack Time
+// Noise(Zero) Gate Attack Time
 // every audio data length is set to 480
 // MAX_AUDIO_ZERO_COUNT=800 is similar as Gate Attack Time 3~5s(Linux) || 6~8s(Windows)
 const MAX_AUDIO_ZERO_COUNT: u16 = 800;
-static mut AUDIO_ZERO_COUNT: u16 = 0;
 
-fn send_f32(data: &[f32], encoder: &mut Encoder, sp: &GenericService) {
-    send_f32_with(data, encoder, |msg| sp.send(msg));
+/// Encodes the frames of one recording until it has been silent for a while.
+struct FrameEncoder {
+    opus: Encoder,
+    zero_count: u16,
 }
 
-fn send_f32_with<F>(data: &[f32], encoder: &mut Encoder, mut send: F)
-where
-    F: FnMut(Message),
-{
-    if data.iter().filter(|x| **x != 0.).next().is_some() {
-        unsafe {
-            AUDIO_ZERO_COUNT = 0;
-        }
-    } else {
-        unsafe {
-            if AUDIO_ZERO_COUNT > MAX_AUDIO_ZERO_COUNT {
-                if AUDIO_ZERO_COUNT == MAX_AUDIO_ZERO_COUNT + 1 {
+impl FrameEncoder {
+    fn new(sample_rate: u32, channels: magnum_opus::Channels) -> ResultType<Self> {
+        Ok(Self {
+            opus: Encoder::new(sample_rate, channels, LowDelay)?,
+            zero_count: 0,
+        })
+    }
+
+    fn encode(&mut self, data: &[f32], mut send: impl FnMut(Message)) {
+        if data.iter().any(|x| *x != 0.) {
+            self.zero_count = 0;
+        } else {
+            if self.zero_count > MAX_AUDIO_ZERO_COUNT {
+                if self.zero_count == MAX_AUDIO_ZERO_COUNT + 1 {
                     log::debug!("Audio Zero Gate Attack");
-                    AUDIO_ZERO_COUNT += 1;
+                    self.zero_count += 1;
                 }
                 return;
             }
-            AUDIO_ZERO_COUNT += 1;
+            self.zero_count += 1;
         }
-    }
-    #[cfg(target_os = "android")]
-    {
-        // the permitted opus data size are 120, 240, 480, 960, 1920, and 2880
-        // if data size is bigger than BATCH_SIZE, AND is an integer multiple of BATCH_SIZE
-        // then upload in batches
-        const BATCH_SIZE: usize = 960;
-        let input_size = data.len();
-        if input_size > BATCH_SIZE && input_size % BATCH_SIZE == 0 {
-            let n = input_size / BATCH_SIZE;
-            for i in 0..n {
-                match encoder
-                    .encode_vec_float(&data[i * BATCH_SIZE..(i + 1) * BATCH_SIZE], BATCH_SIZE)
-                {
-                    Ok(data) => {
-                        let mut msg_out = Message::new();
-                        msg_out.set_audio_frame(AudioFrame {
-                            data: data.into(),
-                            ..Default::default()
-                        });
-                        send(msg_out);
-                    }
-                    Err(_) => {}
+        #[cfg(target_os = "android")]
+        {
+            // the permitted opus data size are 120, 240, 480, 960, 1920, and 2880
+            // if data size is bigger than BATCH_SIZE, AND is an integer multiple of BATCH_SIZE
+            // then upload in batches
+            const BATCH_SIZE: usize = 960;
+            let input_size = data.len();
+            if input_size > BATCH_SIZE && input_size % BATCH_SIZE == 0 {
+                let n = input_size / BATCH_SIZE;
+                for i in 0..n {
+                    self.encode_frame(
+                        &data[i * BATCH_SIZE..(i + 1) * BATCH_SIZE],
+                        BATCH_SIZE,
+                        &mut send,
+                    );
                 }
+            } else {
+                log::debug!("invalid audio data size:{} ", input_size);
             }
-        } else {
-            log::debug!("invalid audio data size:{} ", input_size);
-            return;
         }
+        #[cfg(not(target_os = "android"))]
+        self.encode_frame(data, data.len() * 6, &mut send);
     }
 
-    #[cfg(not(target_os = "android"))]
-    match encoder.encode_vec_float(data, data.len() * 6) {
-        Ok(data) => {
+    fn encode_frame(&mut self, data: &[f32], max_size: usize, send: &mut impl FnMut(Message)) {
+        if let Ok(data) = self.opus.encode_vec_float(data, max_size) {
             let mut msg_out = Message::new();
             msg_out.set_audio_frame(AudioFrame {
                 data: data.into(),
@@ -948,6 +1087,5 @@ where
             });
             send(msg_out);
         }
-        Err(_) => {}
     }
 }

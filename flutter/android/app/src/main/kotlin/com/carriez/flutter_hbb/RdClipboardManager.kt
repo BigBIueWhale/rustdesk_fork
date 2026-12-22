@@ -34,41 +34,29 @@ private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 class RdClipboardManager(private val clipboardManager: ClipboardManager) {
     private val logTag = "RdClipboardManager"
 
-    /** The user has returned to the viewer ([isClient]), or sends this phone's clip to its peers. */
-    fun syncClipboard(isClient: Boolean) {
-        try {
-            if (isClient) {
-                offerToViewerSessions(returned = true)
-            } else {
-                clipboardManager.primaryClip?.let { serialize(it) }?.let { FFI.onClipboardUpdate(it) }
-            }
-        } catch (e: RuntimeException) {
-            // The clipboard service failed, or another app's clip is malformed.
-            Log.e(logTag, "Failed to read the clipboard", e)
-        }
-    }
+    /** The user has returned to the viewer. */
+    fun offerToViewerSession() = offerClip(returned = true)
 
     /** A viewer session has opened. The clip that is on the phone may be for it. */
     @Keep
     fun rustOfferClip() {
-        Handler(Looper.getMainLooper()).post {
-            try {
-                offerToViewerSessions(returned = false)
-            } catch (e: RuntimeException) {
-                Log.e(logTag, "Failed to read the clipboard for a new session", e)
-            }
-        }
+        Handler(Looper.getMainLooper()).post { offerClip(returned = false) }
     }
 
-    private fun offerToViewerSessions(returned: Boolean) {
-        val description = clipboardManager.primaryClipDescription ?: return
-        val peerClip = description.extras?.getLong(EXTRA_PEER_CLIP) ?: 0L
-        // Android tells the user when an app reads a clip, so read only one that will be sent.
-        if (!FFI.admitViewerClip(description.timestamp, peerClip, returned)) {
-            return
+    private fun offerClip(returned: Boolean) {
+        try {
+            val description = clipboardManager.primaryClipDescription ?: return
+            val peerClip = description.extras?.getLong(EXTRA_PEER_CLIP) ?: 0L
+            // Android tells the user when an app reads a clip, so read only one that will be sent.
+            if (!FFI.admitViewerClip(description.timestamp, peerClip, returned)) {
+                return
+            }
+            val clip = clipboardManager.primaryClip ?: return
+            FFI.onViewerClip(clip.description.timestamp, serialize(clip))
+        } catch (e: RuntimeException) {
+            // The clipboard service failed, or another app's clip is malformed.
+            Log.e(logTag, "Failed to read the clipboard", e)
         }
-        val clip = clipboardManager.primaryClip ?: return
-        FFI.onViewerClip(clip.description.timestamp, serialize(clip))
     }
 
     private fun serialize(clip: ClipData): ByteBuffer? {

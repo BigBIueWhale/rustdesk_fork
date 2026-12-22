@@ -155554,28 +155554,6 @@ Rust 1.75, Linux x86_64):
 The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
 in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
 
-## 2026-12-22 — Android: refused storage access, and leftovers of the four Android landings
-
-**A controlled phone without all-files access (R-X6, R-D7a).** Its login of a file transfer succeeded. The peer then
-saw the folders of the shared storage with only the files that the app itself had made there, and nothing said why.
-`rustHasFileAccess` now asks Android at each such login. Without the access `connection.rs` refuses it before
-`file_transfer` is set, so no directory is read, and the text of the refusal names the cause and the page where the
-person at the phone can change it. A viewer shows any refusal that starts with "No permission of" as final and does
-not retry (`src/client.rs`). An error of the call counts as refused. The person gets one notice, which a repeated
-attempt replaces. Only a peer that knows the password comes this far.
-
-The answer cannot go stale during a transfer: when the access is withdrawn, Android ends the process of the app
-(`StorageManagerService`, `killAppForOpChange`, 11 and 14). That ends the service too, and the notice after an
-unexpected end follows.
-
-**Dead code.** `getLocalOption`, `getBuildinOption` and `isServiceClipboardEnabled` had no caller in Kotlin, and
-`is_clipboard_service_ok` none but the last of them.
-
-**A lost report.** The page said that the port "is about to open" while a service waited for a listener whose report
-had been lost. That state has a name in Rust (`unreleased`), and the page now names it and what helps.
-
-**Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.
-
 ## 2026-12-22 — dead sessions, stopped captures, vanished displays and terminals of a former password
 
 Source audit and correction, from base `d2de8c55`. Line numbers refer to the base commit. The support is
@@ -155701,7 +155679,8 @@ format, so older peers see an ordinary clip. The receiver writes `ExcludeClipboa
 `org.nspasteboard.ConcealedType`, `x-kde-passwordManagerHint` or `EXTRA_IS_SENSITIVE`. Not read: the two Windows formats
 that forbid only the history or only the cloud. On a Windows host the field also crosses the IPC in `ClipboardNonFile`.
 
-*Support.* 60 tests pass in the verifier VM with Rust 1.75 on Linux: the rule, the size limit, the session check, the
-mark from one native clipboard format to another, and the IPC. They ran on `fdcb5dc8`, a variant of this code that also
-compiles the JNI bridge and the Android clipboard code on Linux. Never compiled: Kotlin, the Android branches of
-`client.rs` and `flutter.rs`, and the marks of Windows and macOS. Nothing ran on a device or against a real clipboard.
+*Support.* `scripts/fast check` compiles this code with Rust 1.75 for Linux, Flutter, Windows and Android. `scripts/fast`
+passes 63 unit tests on Linux: the rule, the size limit, the session check, the mark from one native clipboard format to
+another, the reading order and the IPC. On Linux the data of the mark must match, because some programs answer a
+request for any format with what they have. Never compiled: Kotlin and macOS. Nothing ran on a device or against a real
+clipboard.

@@ -234,7 +234,7 @@ PY
   build)
     verify_smoke_build_inputs
     prepare_smoke_cargo_home
-    cargo build --locked --offline --features linux-pkg-config --bin rustdesk --example seed_password --example probe_client --example smoke_readiness --example pf_echo --example flood_probe --example video_pipeline_probe --color never
+    cargo build --locked --offline --features linux-pkg-config --bin rustdesk --example seed_password --example probe_client --example smoke_readiness --example pf_echo --example video_pipeline_probe --color never
     cargo test --locked --offline --features linux-pkg-config --example video_pipeline_probe --color never
     cargo test --locked --offline --features linux-pkg-config --lib --no-run --color never
     mapfile -t viewer_pipeline_test_artifacts < <(
@@ -371,7 +371,6 @@ PY
     echo "TCP_LISTEN=[$(awk '$4=="0A"{print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null | tr '\n' ' ')]"
     echo "UDP_COUNT=$(( $(tail -n +2 /proc/net/udp 2>/dev/null | wc -l) + $(tail -n +2 /proc/net/udp6 2>/dev/null | wc -l) ))"
     grep -m1 "Direct server listening" /tmp/srv.log || true
-    grep -m1 "socket surface verified" /tmp/srv.log || true
     $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
     wait "$SRV"
     grep "R-T9: graceful shutdown complete" /tmp/srv.log || true
@@ -519,23 +518,6 @@ EOS
     echo "WRONG:   $(/smoke-target/debug/examples/probe_client '127.0.0.1:21118' 'WRONG-Password-xyz' fail)"
     $READY --wait-key-failure "$SRV" "$SRV_START" /tmp/srv.log
     grep -m1 "security summary" /tmp/srv.log || true
-    $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
-    wait "$SRV"
-    ;;
-  flood)
-    export HOME=/tmp/rd4
-    mkdir -p "$HOME"
-    /smoke-target/debug/examples/seed_password "Str0ng-Test-Pw-123" >/dev/null 2>&1 || { echo SEED_FAIL; exit 1; }
-    start_server /smoke-target/debug/rustdesk /tmp/srv.log
-    $READY --wait-server "$SRV" "$SRV_START" /tmp/srv.log /smoke-target/debug/examples/smoke_readiness "$(id -u)"
-    /smoke-target/debug/examples/flood_probe "127.0.0.1:21118" 300 >/dev/null 2>&1 & FLOOD=$!
-    FLOOD_START=$($READY --identity "$FLOOD")
-    $READY --wait-capacity-shed "$SRV" "$SRV_START" /tmp/srv.log
-    grep -m1 "security summary.*shed=" /tmp/srv.log || echo "(no shed summary)"
-    if $READY --is-running "$FLOOD" "$FLOOD_START"; then
-      $READY --stop "$FLOOD" "$FLOOD_START"
-    fi
-    wait "$FLOOD" 2>/dev/null || true
     $READY --terminate-server "$SRV" "$SRV_START" /tmp/srv.log
     wait "$SRV"
     ;;

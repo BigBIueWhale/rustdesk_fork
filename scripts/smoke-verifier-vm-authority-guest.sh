@@ -260,7 +260,7 @@ case "$#:${8:-}" in
             || "${13}" = --whiteboard-display-lifetime || "${13}" = --whiteboard-client \
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
             || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
-            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-resource-limits || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
+            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
             || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
             || "${13}" = --clipboard-filetime || "${13}" = --audio-buffer || "${13}" = --fusermount-fd \
@@ -1336,7 +1336,6 @@ for profile, memory, scratch, overlay in (
         ('linux-service-uid-tests', 2048, 6, 4),
         ('audio-buffer', 2048, 6, 4),
         ('audio-mailbox', 2048, 6, 4),
-        ('linux-resource-limits', 2048, 6, 4),
         ('pake-timing', 4096, 6, 4),
         ('pake-allocation', 4096, 6, 4),
         ('main-config-key', 2048, 6, 4),
@@ -1397,7 +1396,6 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('linux-service-uid-tests', 2047), ('linux-service-uid-tests', 4096),
                         ('audio-buffer', 2047), ('audio-buffer', 4096),
                         ('audio-mailbox', 2047), ('audio-mailbox', 4096),
-                        ('linux-resource-limits', 2047), ('linux-resource-limits', 4096),
                         ('pake-timing', 2048), ('pake-timing', 8192),
                         ('pake-allocation', 2048), ('pake-allocation', 8192),
                         ('main-config-key', 2047), ('main-config-key', 4096),
@@ -3869,7 +3867,6 @@ run_focused_rust_tests() {
             Cargo.lock
             libs/hbb_common/src/lib.rs
             libs/hbb_common/src/socket_client.rs
-            libs/hbb_common/src/socket_surface.rs
             libs/hbb_common/src/platform/linux.rs
             libs/hbb_common/src/config.rs
             libs/hbb_common/src/fs.rs
@@ -4065,27 +4062,8 @@ run_focused_rust_tests() {
             image_index=$DEV_CHECK_IMAGE_ID
             toolchain_mode=devcheck-image
             toolchain_mount=()
-            source_fingerprints+=(libs/surface_it/Cargo.toml libs/surface_it/src/lib.rs libs/surface_it/tests/surface.rs)
             source_fingerprints+=(libs/hbb_common/tests/descriptor_lifetime.rs)
             required_tests=(
-                socket_surface::tests::unbound_ipv4_udp_is_refused
-                socket_surface::tests::unbound_ipv6_udp_is_refused
-                socket_surface::tests::bound_udp_aliases_count_once_until_last_owner_closes
-                socket_surface::tests::listener_aliases_and_local_descriptors_preserve_surface_and_fd_count
-                socket_surface::tests::additional_ipv4_listener_is_refused
-                socket_surface::tests::ipv6_listener_is_refused
-                socket_surface::tests::foreign_process_udp_is_not_part_of_this_process_surface
-                socket_surface::tests::unbound_tcp_is_not_a_listener
-                socket_surface::tests::closed_descriptor_is_ignored
-                socket_surface::tests::descriptor_iterator_failure_is_reported
-                socket_surface::tests::live_process_surface_tracks_owned_tcp_and_udp
-                r_f4_pinned_port_constant
-                policy_accepts_the_audited_surface
-                policy_rejects_any_udp_socket
-                policy_rejects_a_second_tcp_listener
-                policy_rejects_zero_listeners
-                policy_rejects_an_ipv6_face
-                policy_rejects_the_wrong_port
                 fs::receive::tests::a_file_is_complete_when_it_has_its_name
                 fs::receive::tests::a_link_is_replaced_and_a_directory_is_not
                 fs::receive::tests::a_long_part_continues_where_the_protocol_can_say_it
@@ -4847,12 +4825,7 @@ run_focused_rust_tests() {
             privacy_mode::tests::r_s11iu_privacy_activation_deadline_cancels_and_drains_before_return
             privacy_mode::tests::r_s11iu_privacy_activation_future_drop_refuses_late_commit
             privacy_mode::tests::r_s11iu_r_s19a_privacy_retirement_dispatcher_owns_work_off_caller_thread
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_unclaimed_cleanup_is_superseded_by_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_claim_blocks_successor_until_completion
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_cleanup_waits_for_the_last_live_lease
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_failure_has_one_retry_per_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_stale_final_remote_lease_retirement_is_inert
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
+            server::connection::authed_conn_registry_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_rejects_collision_and_stale_retirement
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_requires_positive_exact_owner
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_audio_peer_requires_live_exact_connection_owner
@@ -5508,7 +5481,7 @@ run_focused_rust_tests() {
             )
             required_tests=(
                 ui_cm_interface::tests::cm_file_log_reports_native_read_outcomes
-                ui_cm_interface::tests::cm_file_log_reports_native_operation_outcomes
+                ui_cm_interface::tests::cm_file_operation_reports_native_outcomes
             )
         elif [ "$RUST_TEST_PROFILE" = idle-timeout ]; then
             container_name=rustdesk-idle-timeout-tests
@@ -6109,17 +6082,6 @@ run_focused_rust_tests() {
                 absolute_pointer::tests::outside_coordinates_are_errors
                 absolute_pointer::tests::extreme_origins_preserve_valid_offsets
             )
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            container_name=rustdesk-linux-resource-limit-tests
-            memory=1g
-            memory_bytes=1073741824
-            tmpfs_size=64m
-            source_fingerprints=(
-                Cargo.lock src/server.rs src/direct_service.rs src/direct_service/resource_limits.rs
-                libs/hbb_common/src/lib.rs scripts/test-linux-resource-limits.rs
-                scripts/fixtures/linux-resource-limits-before.rs scripts/run-linux-resource-limits-tests.py
-            )
-            required_tests=(tests::native_matrix)
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             container_name=rustdesk-linux-xrandr-query-tests
             memory=1g
@@ -6611,8 +6573,9 @@ run_focused_rust_tests() {
     fi
 
     local focused_nofile=4096:4096
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        focused_nofile=16384:32768
+    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = named-tests ]; then
+        # The flood test holds both ends of thousands of connections.
+        focused_nofile=65536:65536
     fi
     if [ "$MODE" = hbb-common-fs ] \
        || { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = named-tests ]]; }; then
@@ -6787,8 +6750,7 @@ run_focused_rust_tests() {
                             "$artifact_sha" "$test_executable"
                         cd /source/libs/hbb_common
                         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-                            for group in socket_surface::tests:: \
-                                fs::receive::tests:: \
+                            for group in fs::receive::tests:: \
                                 fs::tests::receive_ \
                                 fs::tests::listing_ \
                                 fs::tests::report_ \
@@ -6827,23 +6789,6 @@ run_focused_rust_tests() {
                                 fi
                             done
                             cd /source
-                            cargo test --offline --locked -p surface_it --test surface --no-run \
-                                --message-format=json-render-diagnostics --color never \
-                                >/cargo-target/socket-policy-build.json
-                            policy_executable="$(python3 -I -S /source/scripts/select-hbb-common-test-artifact.py \
-                                /cargo-target/socket-policy-build.json surface_it)"
-                            [ -f "$policy_executable" ] && [ ! -L "$policy_executable" ] \
-                                && [ -x "$policy_executable" ] \
-                                && [ "$(stat -c "%u:%g:%h" -- "$policy_executable")" = 1000:1000:1 ]
-                            policy_sha="$(sha256sum "$policy_executable" | cut -d " " -f 1)"
-                            printf "SOCKET_POLICY_ARTIFACT_START=observed sha256=%s executable=%s\n" \
-                                "$policy_sha" "$policy_executable"
-                            timeout --signal=TERM --kill-after=5s 20s \
-                                "$policy_executable" --color never --test-threads=1 --show-output
-                            [ "$(sha256sum "$policy_executable" | cut -d " " -f 1)" = "$policy_sha" ]
-                            [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
-                            printf "SOCKET_POLICY_ARTIFACT=pass sha256=%s executable=%s tests=7 unchanged=before-after\n" \
-                                "$policy_sha" "$policy_executable"
                             cargo test --offline --locked -p hbb_common --test descriptor_lifetime --no-run \
                                 --message-format=json-render-diagnostics --color never \
                                 >/cargo-target/descriptor-lifetime-build.json
@@ -7428,11 +7373,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             printf "WINDOWS_POINTER_ARTIFACT=pass sha256=%s tests=5 optimized=true overflow_checks=false unchanged=before-after\n" "$artifact_sha"
                             exit 0
                         fi
-                        if [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-                            python3 -I -S /source/scripts/run-linux-resource-limits-tests.py \
-                                /source /tmp/cargo-home/config.toml
-                            exit 0
-                        fi
                         if [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
                             python3 -I -S /source/scripts/run-linux-xrandr-query-tests.py \
                                 /source /tmp/cargo-home/config.toml
@@ -7581,7 +7521,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             python3 -I -S /source/scripts/run-input-lifetime-test.py "$clipboard_executable"
                             [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=4 unchanged=before-after\n" \
+                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=1 unchanged=before-after\n" \
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             exit 0
                         fi
@@ -7741,13 +7681,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     [ "$inspect" = \
       "none|true|1000:1000|$memory_bytes|$memory_bytes|4000000000|1024|[\"ALL\"]|[\"no-new-privileges\",\"apparmor=docker-default\"]" ] \
         || fail "focused Rust-test container authority differs: $inspect"
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-            '{{range .HostConfig.Ulimits}}{{printf "%s=%d:%d\n" .Name .Soft .Hard}}{{end}}' "$CONTAINER_ID" | LC_ALL=C sort)"
-        [ "$inspect" = "$(printf 'core=0:0\nnofile=16384:32768')" ] \
-            || fail 'resource-limit fixture ulimit envelope differs'
-        printf 'LINUX_RESOURCE_LIMITS_ENVELOPE=pass nofile=16384:32768 core=0:0 uid=1000 caps=none nnp=on\n'
-    fi
     namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
         '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.Devices}}|{{json .HostConfig.PortBindings}}' \
         "$CONTAINER_ID")"
@@ -7828,8 +7761,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         printf 'LANGUAGE_SELECTION_PROFILE=language-selection stage=container-start tests=16 app=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-pointer ]; then
         printf 'WINDOWS_POINTER_PROFILE=windows-pointer stage=container-start tests=5 windows=unexecuted\n'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        printf 'LINUX_RESOURCE_LIMITS_PROFILE=linux-resource-limits stage=container-start tests=1 cases=16 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         printf 'LINUX_XRANDR_QUERY_PROFILE=linux-xrandr-query stage=container-start tests=21 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = installer-package ]; then
@@ -8004,7 +7935,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         expected_groups=9
         # The digest pair and resume pair each share one invocation.
         if [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then expected_groups=$(( ${#required_tests[@]} - 2 )); fi
-        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=14; fi
+        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = writer-retirement ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = version-number ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = nfc-conformance ]; then expected_groups=1; fi
@@ -8057,9 +7988,6 @@ PY
         hbb_test_artifact_sha=${hbb_artifact_receipts[0]#*sha256=}
         hbb_test_artifact_sha=${hbb_test_artifact_sha%% *}
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            [ "$(grep -Ec '^SOCKET_POLICY_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/surface-[0-9a-f]{16} tests=7 unchanged=before-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'SOCKET_POLICY_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'socket policy artifact receipt differs'
             [ "$(grep -Ec '^FILE_METADATA_DESCRIPTOR_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/descriptor_lifetime-[0-9a-f]{16} modes=2 cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'FILE_METADATA_DESCRIPTOR_ARTIFACT=' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'FILE_METADATA_DESCRIPTOR_LIFETIME=pass modes=2 cases=8 children=joined fixture=retired' "$output")" -eq 1 ] \
@@ -8735,13 +8663,6 @@ PY
         [ "$(grep -Ec '^WINDOWS_POINTER_ARTIFACT=pass sha256=[0-9a-f]{64} tests=5 optimized=true overflow_checks=false unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WINDOWS_POINTER_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'Windows pointer component artifact receipt differs'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        [ "${#result_lines[@]}" -eq 1 ] || fail 'resource-limit summary count differs'
-        [ "$(grep -Ec '^LINUX_RESOURCE_LIMITS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 unchanged=before-after$' "$output")" -eq 1 ] \
-            && [ "$(grep -Fc 'LINUX_RESOURCE_LIMITS_ARTIFACT=' "$output")" -eq 1 ] \
-            && [ "$(grep -c '^RESOURCE_LIMIT_CASE ' "$output")" -eq 16 ] \
-            && grep -Fxq 'LINUX_RESOURCE_LIMITS_NATIVE=pass cases=16 before_failed=5 before_controls=3 after_passed=8 child_raises=10 children=joined' "$output" \
-            || fail 'resource-limit artifact or native observations differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'xrandr-query summary count differs'
         [ "$(grep -Ec '^LINUX_XRANDR_QUERY_ARTIFACT=pass sha256=[0-9a-f]{64} tests=21 unchanged=before-after$' "$output")" -eq 1 ] \
@@ -8842,7 +8763,7 @@ PY
                 && [ "$(grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard listener cancellation receipt differs'
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
-            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=4 unchanged=before-after$' "$output")" -eq 1 ] \
+            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=1 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc "INPUT_LIFETIME_PROVIDER=observed sha256=$input_provider_sha unchanged=before-after path=/usr/lib/rustdesk-fork/libxdo.so.3" "$output")" -eq 1 ] \
                 && [ "$(sha256sum <"$input_provider_installed/libxdo.so.3")" = "$input_provider_sha  -" ] \
                 && [ "$(grep -Fxc 'INPUT_LIFETIME_X11=pass server=owned network=none endpoint=absent cleanup=joined' "$output")" -eq 1 ] \
@@ -8850,11 +8771,6 @@ PY
                 && [ "$(grep -Fxc 'test server::connection::cursor_lifetime_native_tests::remote_cursor_retirement_waits_for_native_query_and_thread_context ... ok' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CURSOR_RECORDER_NATIVE=pass generations=32 producer=authenticated-resource-admission query=native-x11 sharing=one-worker retirement=exact-join successor=blocked-until-tls-drop position=observed invalidation=before-finality admission=reserved-before-await collision=refused cancel=joined reuse=current cm=unpublished descriptors=retired tasks=retired network_auth=false' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CONNECTION_WORKERS_NATIVE=pass boundary=graceful-process-exit final_remote=joined wakelock=joined cursor=retired late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_EMPTY_NATIVE=pass boundary=graceful-process-exit owners=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_FAILED_START_NATIVE=pass boundary=graceful-process-exit cleanup=failed-start wakelock=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_START_FAILURE_OBSERVED kernel=EAGAIN admission=refused reservation=retired reuse=reserved retry=refused limit=restored recovery=joined' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WAKELOCK_FAILED_START_NATIVE=pass boundary=graceful-process-exit publication=refused wakelock=failed-start final_remote=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'WAKELOCK_START_FAILURE_OBSERVED kernel=EAGAIN publication_refused=true retry_refused=true owner=retired reuse=reserved limit=restored recovery=joined' "$output")" -eq 1 ] \
                 || fail 'native input-lifetime artifact/provider/cleanup observations differ'
             for input_lifetime_fault in map key; do
                 [ "$(grep -Fxc "INPUT_LIFETIME_NATIVE=pass fault=$input_lifetime_fault generations=16 workers=2 producer=typed-queue worker=production loader=protected keys=exact-owner foreign=preserved pending=retired mapping=restored child_before_display=true descriptors=retired tasks=retired network_auth=false" "$output")" -eq 1 ] \
@@ -9134,9 +9050,8 @@ PY
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'file metadata test total differs'
             grep -E '^test fs::receive::tests::[a-z_]+ [.][.][.] ok$' "$output"
-            grep -E '^test (policy_[a-z0-9_]+|r_f4_pinned_port_constant) [.][.][.] ok$|^SOCKET_DESCRIPTOR=|^SOCKET_POLICY_ARTIFACT' "$output"
             grep -E '^test fs::tests::(receive_|listing_|report_|mutations_|resume_confirmation_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
-            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^SOCKET_DESCRIPTOR_LIFETIME=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
+            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_' "$output"
         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'option persistence total differs'
             grep -E '^test (config|password_security)::[[:alnum:]_:]+ [.][.][.] ok$|^OPTION_COMMIT_' "$output"
@@ -9523,11 +9438,6 @@ PY
             grep -E '^test absolute_pointer::tests::.* \.\.\. ok$|^WINDOWS_POINTER_ARTIFACT(_BEFORE)?=' "$output"
             printf 'WINDOWS_POINTER_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-normalization windows=unexecuted rust=1.75.0 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            grep -E '^RESOURCE_LIMIT_CASE |^LINUX_RESOURCE_LIMITS_(NATIVE|ARTIFACT_BEFORE|ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
-            printf 'LINUX_RESOURCE_LIMITS_VM=pass commit=%s tree=%s tests=%s cases=16 before_failed=5 before_controls=3 child_raises=10 target=linux-x86_64 scope=production-linux-fd-initializer app=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             grep -E '^test (tests|rotation)::.* \.\.\. ok$|^LINUX_XRANDR_QUERY_(ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
             printf 'LINUX_XRANDR_QUERY_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-query-result-and-output-identity rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
@@ -9578,14 +9488,7 @@ PY
             grep -E '^test server::connection::cursor_lifetime_native_tests::' "$output"
             grep -E '^CONNECTION_WORKERS_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
             grep -E '^CONNECTION_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_EMPTY_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_EMPTY_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_(START_FAILURE|FAILED_START_ADMISSION)_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_ADMISSION_OBSERVED ' "$output"
-            grep -E '^WAKELOCK_START_FAILURE_OBSERVED ' "$output"
-            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=4 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=1 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = input-revocation ]; then

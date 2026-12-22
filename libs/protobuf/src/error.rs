@@ -25,6 +25,8 @@ pub(crate) enum WireError {
     InvalidEnumValue(&'static str, i32),
     #[error("Over recursion limit")]
     OverRecursionLimit,
+    #[error("Nested messages take too much memory")]
+    OverMemoryLimit,
     #[error("Truncated message")]
     TruncatedMessage,
     // not really possible

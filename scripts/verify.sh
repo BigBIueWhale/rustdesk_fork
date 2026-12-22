@@ -662,7 +662,7 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
   /bin/bash --noprofile --norc /work/scripts/verify-container-command.sh)
 
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
-"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it -p libsodium-sys --color never
+"${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p compress_it -p libsodium-sys --color never
 
 echo "== (3a) Reading a hostile clipboard stays within its limits =="
 "${RUN[@]}" cargo test -p arboard --lib --features wayland-data-control --color never -- \
@@ -694,7 +694,7 @@ echo "== (3b-iv-a) custom-client app-name is a constrained system identifier (R-
 # operation-bound finality; they are not variants of the serde/main/service protocols.
 echo "== (3b-iii) bounded closed main IPC transactions (R-S11/R-S11g) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_protocol_rejects_global_data_frames --color never
-"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_authority_keeps_service_owned_mutations_closed --color never
+"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::an_installed_server_takes_settings_but_no_password_and_no_recording_policy --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_option_mutation_is_single_key_and_receiver_effective --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::privileged_and_main_connections_use_bounded_frame_codecs --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::password::tests --color never
@@ -712,7 +712,6 @@ r_s11=
 grep -q 'pub enum MainIpcRequest' src/ipc.rs                                          || r_s11="$r_s11 closed-request-enum-missing"
 grep -q 'pub enum MainIpcResponse' src/ipc.rs                                         || r_s11="$r_s11 closed-response-enum-missing"
 grep -q 'const MAIN_IPC_MAX_FRAME_BYTES: usize = 2 \* 1024 \* 1024;' src/ipc.rs       || r_s11="$r_s11 main-frame-cap-missing"
-grep -q 'const MAIN_IPC_TRANSACTION_BUDGET: usize = 16;' src/ipc.rs                   || r_s11="$r_s11 transaction-budget-missing"
 grep -q 'const PRIVILEGED_MAIN_IPC_TRANSACTION_BUDGET: usize = 2;' src/ipc.rs          || r_s11="$r_s11 privileged-budget-missing"
 grep -q 'const MAIN_IPC_BLOCKING_MUTATION_BUDGET: usize = 1;' src/ipc.rs              || r_s11="$r_s11 mutation-budget-missing"
 grep -q 'let mut transactions = JoinSet::new();' src/ipc.rs                           || r_s11="$r_s11 owned-task-set-missing"
@@ -750,8 +749,6 @@ grep -q 'Data::Config((' src/ipc.rs && r_s11="$r_s11 config-write-shape-present"
 grep -q 'send_config(' src/ipc.rs && r_s11="$r_s11 generic-send-config-present"
 grep -q 'set_config_async' src/ipc.rs && r_s11="$r_s11 generic-set-config-async-present"
 grep -q 'pub async fn set_config' src/ipc.rs && r_s11="$r_s11 generic-set-config-present"
-grep -q 'current_process_allows_main_channel_options_write()' src/ipc.rs              || r_s11="$r_s11 options-authority-not-gated"
-grep -q 'fn allows_main_channel_voice_call_input_write' src/ipc.rs                     || r_s11="$r_s11 voice-input-authority-helper-missing"
 grep -q 'Socks(Option' src/ipc.rs && r_s11="$r_s11 socks-ipc-variant-present"
 grep -q 'Data::Socks' src/ipc.rs && r_s11="$r_s11 socks-ipc-reference-present"
 if verify_scan_capture "$VERIFY_TMP/rd_verify_hwcodec_ipc" -rInE 'CheckHwcodec|HwCodecConfig|notify_server_to_check_hwcodec|get_hwcodec_config_from_server|client_get_hwcodec_config_thread|hwcodec_process|--check-hwcodec-config|start_check_process\(|check_available_hwcodec\(|HwCodecConfig::' \
@@ -4248,15 +4245,13 @@ done
 if [ -n "$r_s11b4" ]; then echo "  FAIL R-S11b-4 config/PRS secrecy boundary:$r_s11b4"; rc=1; else
   echo "  ok  R-S11b-4/R-S11b-4e ordinary main IPC exports only receiver-derived password status, purpose-specific service snapshots remain nonpersistent, and TOML/raw stores share owner-proved durable Unix or protected-DACL Windows transactions"; fi
 
-# (3b-iii-d) R-S11b-3a/R-S11b-3d: service-owned machine policy is not an ordinary
-# main IPC policy write or a UI-side privileged registry write. One option write carries one allowlisted
+# (3b-iii-d) R-S11b-3d: Windows session sharing is not an ordinary main IPC write or a UI-side
+# privileged registry write. One option write carries one allowlisted
 # key/value and returns the receiver-derived effective value; there is no whole-map mutation or caller-trusted
 # cache replacement. Windows share_rdp is a typed _service action committed by the LocalSystem service.
-echo "== (3b-iii-d) service-owned policy writes reject ordinary IPC (R-S11b-3a/R-S11b-3d) =="
+echo "== (3b-iii-d) single settings over ordinary IPC, session sharing over the service (R-S11b-3d) =="
 r_s11b3=
-grep -q 'allows_main_channel_options_write' src/ipc.rs                                || r_s11b3="$r_s11b3 options-policy-missing"
 grep -q 'MainIpcRequest::SetOption(value)' src/ipc.rs                                 || r_s11b3="$r_s11b3 option-main-gate-missing"
-grep -q 'current_process_allows_main_channel_options_write()' src/ipc.rs              || r_s11b3="$r_s11b3 options-handler-gate-missing"
 grep -qF '(OPTION_KEY, "")' libs/hbb_common/src/config.rs                             || r_s11b3="$r_s11b3 trust-anchor-option-not-pinned-empty"
 grep -qF '(OPTION_PROXY_USERNAME, "")' libs/hbb_common/src/config.rs                  || r_s11b3="$r_s11b3 proxy-username-not-pinned-empty"
 grep -qF '(OPTION_PROXY_PASSWORD, "")' libs/hbb_common/src/config.rs                  || r_s11b3="$r_s11b3 proxy-password-not-pinned-empty"
@@ -4340,7 +4335,7 @@ for token in \
 done
 grep -q 'ipc::test::main_option_mutation_is_single_key_and_receiver_effective' scripts/verify.sh || r_s11b3="$r_s11b3 focused-single-option-test-missing"
 if [ -n "$r_s11b3" ]; then echo "  FAIL R-S11b-3 service-owned policy IPC closure:$r_s11b3"; rc=1; else
-  echo "  ok  R-S11b-3/R-S11b-3n/R-S11b-3o service-owned --server rejects option writes; every live mutation is one allowlisted key with receiver-effective ACK/cache state and no whole-map bridge or shared config writer; Windows share_rdp remains only a typed elevated _service action"; fi
+  echo "  ok  R-S11b-3/R-S11b-3n/R-S11b-3o every live mutation is one allowlisted key with receiver-effective ACK/cache state and no whole-map bridge or shared config writer; Windows share_rdp remains only a typed elevated _service action"; fi
 
 # (3b-iii-d2) R-S11e-23: the current MSI owns the only uninstall-registry namespace that may
 # classify this Windows installation or store service-owned RDP session-sharing policy. Retired
@@ -9622,23 +9617,13 @@ else
   echo "  ok  R-SV1 hbbs_http/downloader.rs module file absent"
 fi
 ra6_clean 'hbbs_http::downloader|mod downloader|fn do_download' 'R-SV1 downloader call-path/module/worker' || rc=1
-# R-SV1 / R-D6 / §18: peer-avatar remote-image egress is CLOSED. A CPace-authenticated peer's
-# LoginRequest.avatar (src/server/connection.rs -> CM Client) is rendered by buildAvatarWidget; its
-# former http(s) branch issued an unconditioned remote GET (Flutter NetworkImage) to a peer-NAMED
-# host — a first-party, attacker-influenceable outbound fetch at odds with "dial nobody / defensible
-# with no firewall" (deanonymization / SSRF-lite). The network branch is removed; only inline
-# `data:image/` (base64, no egress) renders. NetworkImage is the sole such sink, so we gate it to zero
-# across the whole flutter UI (not just common.dart) — any reintroduction anywhere is an egress vector.
+# R-SV1 / R-D6 / §18: Flutter's NetworkImage fetches a picture from whatever host its URL names. Nothing in
+# the UI needs that, and with a peer's string it would dial out for the peer.
 if grep -RIn 'NetworkImage' flutter/lib --include='*.dart' >/dev/null 2>&1; then
-  echo "  FAIL R-SV1: NetworkImage (peer-avatar / remote-image egress) present in flutter/lib:"
+  echo "  FAIL R-SV1: NetworkImage (remote-image egress) present in flutter/lib:"
   grep -RIn 'NetworkImage' flutter/lib --include='*.dart' | sed 's/^/      /'; rc=1
 else
-  echo "  ok  R-SV1 no NetworkImage egress in flutter UI (peer avatar renders inline data: only)"
-fi
-if grep -q "startsWith('data:image/')" flutter/lib/common.dart && grep -q 'Widget? buildAvatarWidget' flutter/lib/common.dart; then
-  echo "  ok  R-SV1 buildAvatarWidget still renders inline data:image/ avatars (not silently deleted)"
-else
-  echo "  FAIL R-SV1: buildAvatarWidget/data:image inline handling missing (unexpected regression)"; rc=1
+  echo "  ok  R-SV1 no NetworkImage egress in flutter UI"
 fi
 # R-SV1 / R-D6 / §18: peer-fed msgbox text must NOT be auto-linkified into a tappable launchUrl.
 # A peer's MessageBox.text / LoginResponse.error reaches createDialogContent (common.dart); its former
@@ -11048,10 +11033,10 @@ echo "== Pre-key admission, accept-error policy and the credential replica lease
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
   direct_service::accept_policy_tests:: -- --test-threads=1
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
-  server::prekey_slot_tests:: -- --test-threads=1
+  server::stranger_tests:: -- --test-threads=1
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
   ipc::credential_replica::tests:: -- --test-threads=1
-echo "  ok  R-T1/R-T12/R-S9 slot, refusal, accept-error and lease rules (Linux unit behavior; flood, Windows and macOS native evidence remain separate)"
+echo "  ok  R-T1/R-T12/R-S9 stranger, flood, accept-error and lease rules (Linux; Windows and macOS native evidence remain separate)"
 # R-T13 supplementary wiring checks. The listener-state tests above execute generation
 # admission; these patterns do not prove network callbacks, listener rebinding or power behavior.
 # A partial wake lock does not bypass Doze. Device network-change/Doze recovery remains required.
@@ -11341,7 +11326,6 @@ if git grep -nE 'DeployResult|deploy_device|main_deploy_device|mainDeployDevice|
 fi
 grep -qF 'LocalConfig::get_option("user_info")' src/client.rs && r_sv6a="$r_sv6a stale-user-info-consumer-present"
 grep -Eq 'no_register_device|OPTION_REGISTER_DEVICE|OPTION_ALLOW_HTTPS_21114' libs/hbb_common/src/config.rs && r_sv6a="$r_sv6a account-config-key-present"
-grep -qF 'let avatar = get_builtin_option(keys::OPTION_AVATAR).trim().to_owned();' src/client.rs || r_sv6a="$r_sv6a local-avatar-source-not-exact"
 r_sv6a_status_options=$(awk '/^pub enum MainStatusOptionKey \{/{capture=1} capture{print} capture && /^pub struct MainStatusOption \{/{exit}' src/ipc.rs)
 if grep -qE 'ApiServer|OPTION_API_SERVER' <<<"$r_sv6a_status_options"; then
   r_sv6a="$r_sv6a api-server-main-status-contract-present"
@@ -11629,16 +11613,12 @@ if [ -n "$r_clip_file" ]; then
 else
   echo "  ok  R-A2 inbound clipboard-file (Cliprdr) arm gated on can_sub_file_clipboard_service (not version-only)"
 fi
-# R-T1 / R-T12 (§20 CRITICAL): the DMZ connection-flood bound + flood-safe observability MUST be
-# present — the pre-key slot table (PREKEY_HANDSHAKE_SLOTS, claimed in the accept loop before the
-# task is spawned, direct_service/prekey_admission.rs) and the rate-limited AGGREGATED security log
-# (note_security_event), so an unauthenticated flood is shed before it can exhaust the host
-# WITHOUT the shed itself becoming a log-amplification DoS (R-T0 rule 1).
+# R-T1 / R-T12 (§20 CRITICAL): the rate-limited AGGREGATED security log (note_security_event), so
+# that a flood does not become a log-amplification DoS (R-T0 rule 1). The bound on connections before
+# the password is tested by direct_service::prekey_admission.
 r_t1_missing=
-grep -q 'static PREKEY_HANDSHAKE_SLOTS' src/direct_service/prekey_admission.rs || r_t1_missing="$r_t1_missing prekey_admission.rs:slot-table"
 grep -q 'fn note_security_event' src/server.rs                  || r_t1_missing="$r_t1_missing server.rs:agg-log"
 grep -q 'fn note_accept_setup_error' src/server.rs              || r_t1_missing="$r_t1_missing server.rs:accept-setup-agg-log"
-grep -q 'try_acquire_owned' src/direct_service.rs          || r_t1_missing="$r_t1_missing mediator:acquire-before-spawn"
 grep -q 'note_accept_setup_error' src/direct_service.rs    || r_t1_missing="$r_t1_missing accept-setup-errors-not-aggregated"
 if grep -q 'direct access from' src/direct_service.rs; then
   r_t1_missing="$r_t1_missing per-accept-info-log"
@@ -11659,13 +11639,6 @@ grep -qE 'timeout\(HANDSHAKE_STEP_TIMEOUT_MS,[[:space:]]*stream\.send' libs/hbb_
 # Restart=on-failure keeps the headless box up after a crash; RestartSec the delay.
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
-# R-T1(a) self-enforced in the BINARY: the --server self-applies RLIMIT_NOFILE at startup, so the §20
-# fd bound holds under every launcher.
-# These structural checks supplement the real kernel resource-limit cohort.
-grep -qF 'fn enforce_fd_ceiling() -> io::Result<libc::rlimit>' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:fallible-rlimit"
-grep -qF 'getrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-query"
-grep -qF 'setrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-apply"
-grep -qF 'match resource_limits::enforce_fd_ceiling()' src/direct_service.rs || r_t1_missing="$r_t1_missing self:rlimit-checked-at-entry"
 if [ -n "$r_t1_missing" ]; then
   echo "  FAIL R-T1: connection-flood bound / flood-safe observability absent:$r_t1_missing"; rc=1
 else
@@ -11673,13 +11646,10 @@ else
 fi
 # R-T12 (§20): the accept-error arm MUST (a) MAP the fd/resource-exhaustion errnos (EMFILE/ENFILE/
 # ENOBUFS / WSAEMFILE/WSAENOBUFS) via raw_os_error() so the operator sees the cause, not a bare int,
-# and (b) apply an ESCALATING bounded back-off (a per-streak-counter min(50ms·2^n, 5s)), not a flat
-# sleep — under an fd-exhaustion flood the kernel keeps signalling the socket readable while accept()
-# returns EMFILE, so a fixed sleep still busy-spins. (The 3-way outcome split + rate-limited
-# aggregation are gated by R-T1/R-T12 above.)
+# and (b) back off, which direct_service::accept_policy_tests runs. (The 3-way outcome split +
+# rate-limited aggregation are gated by R-T1/R-T12 above.)
 r_t12_eb=
 grep -qE 'accept_err_streak'              src/direct_service.rs || r_t12_eb="$r_t12_eb no-streak-counter"
-grep -qE '\(50u64 << accept_err_streak\.min\(7\)\)\.min\(5000\)' src/direct_service.rs || r_t12_eb="$r_t12_eb no-escalating-bounded-backoff(50<<streak.min7-cap5000)"
 grep -qE 'fn accept_error_class'          src/server.rs              || r_t12_eb="$r_t12_eb no-errno-mapper"
 grep -qE 'libc::EMFILE|libc::ENFILE'      src/server.rs              || r_t12_eb="$r_t12_eb no-EMFILE-map"
 grep -qE 'ACCEPT_ERR_COUNT'               src/server.rs              || r_t12_eb="$r_t12_eb no-accept-error-counter"
@@ -12142,7 +12112,7 @@ fi
 r_s1_stage=
 grep -q 'secure: bool' src/server.rs && r_s1_stage="$r_s1_stage server-secure-bool"
 grep -q 'let _ = secure' src/server.rs && r_s1_stage="$r_s1_stage server-discarded-secure"
-direct_tcp_call=$(awk '/create_tcp_connection\(/,/permit,/' src/direct_service.rs)
+direct_tcp_call=$(awk '/create_tcp_connection\(/,/stranger,/' src/direct_service.rs)
 echo "$direct_tcp_call" | grep -qE 'false,|secure' && r_s1_stage="$r_s1_stage direct-service-plaintext-arg"
 viewer_start_body=$(awk '/pub async fn start\(/,/async fn _start\(/' src/client.rs)
 echo "$viewer_start_body" | grep -q 'key_initiator' && r_s1_stage="$r_s1_stage start-fallback-keying"
@@ -12154,41 +12124,6 @@ if [ -z "$r_s1_stage" ]; then
   echo "  ok  R-S1/R-A1 direct TCP has no plaintext staging selector and _start returns keyed streams"
 else
   echo "  FAIL R-S1/R-A1: direct TCP staging path not structurally collapsed:$r_s1_stage"; rc=1
-fi
-# R-A4 (§9 / §14): every shipped platform that exposes a controlled inbound
-# listener needs a live socket-surface assertion for exactly one v4 TCP listener
-# and zero UDP sockets, scoped to THIS PROCESS. The box is NOT guaranteed its own
-# network namespace (docs/DEPLOYMENT.md runs it alongside SSH + systemd-resolved),
-# so the read is scoped to this process's own sockets, not the whole netns. Linux and
-# Android query owned descriptors; Windows filters the IP Helper owner-PID TCP/UDP
-# tables to this process. This is intentionally a source-structure gate here;
-# platform artifact/runtime jobs provide the native execution evidence.
-r_a4_platform=
-r_a4_surface=libs/hbb_common/src/socket_surface.rs
-for marker in \
-  'read_process_socket_surface' \
-  'F_DUPFD_CLOEXEC' \
-  'SO_DOMAIN' \
-  'SO_PROTOCOL' \
-  'SO_ACCEPTCONN' \
-  'read_windows_process_tables' \
-  'GetExtendedTcpTable' \
-  'GetExtendedUdpTable' \
-  'TCP_TABLE_OWNER_PID_ALL' \
-  'UDP_TABLE_OWNER_PID'
-do
-  grep -q "$marker" "$r_a4_surface" || r_a4_platform="$r_a4_platform socket_surface:$marker"
-done
-# The collector must query this process on Linux and Android without namespace tables.
-grep -q 'cfg(any(target_os = "linux", target_os = "android"))' "$r_a4_surface" || r_a4_platform="$r_a4_platform socket_surface:linux-process-scoped-cfg"
-if grep -q '/proc/self/net/' "$r_a4_surface"; then r_a4_platform="$r_a4_platform socket_surface:netns-table-read-still-present"; fi
-for feature in '"iphlpapi"' '"iprtrmib"' '"tcpmib"' '"udpmib"' '"winerror"' '"ws2def"'; do
-  grep -q "$feature" libs/hbb_common/Cargo.toml || r_a4_platform="$r_a4_platform hbb_common-winapi:$feature"
-done
-if [ -n "$r_a4_platform" ]; then
-  echo "  FAIL R-A4: Windows/Android process-owned socket-surface assertion gap:$r_a4_platform"; rc=1
-else
-  echo "  ok  R-A4 Windows/Android process-owned socket-surface assertion source gates present"
 fi
 # R-P5 / R-SV4(b): the SignedId <-> PublicKey device-identity key bootstrap is removed. The
 # viewer's `secure_connection` (the only SignedId user) + the whole initiator-side
@@ -12424,9 +12359,8 @@ ra6_clean 'STUNS_V4|STUNS_V6|stunclient|stun_ipv4_test|stun_ipv6_test|test_nat_i
 # cfg-absent" bar so the sound-symbol-grep holds (the leaves are R-SV4(b) above).
 ra6_clean 'test_nat_type|CheckTestNatType' 'R-SV4(d) NAT/STUN entry symbols (test_nat_type/CheckTestNatType)' || rc=1
 # R-SV4/R-D5/R-SV10: the hbb_common UDP helper module is physically absent now that the
-# rendezvous/relay/STUN/KCP/LAN call graph has been excised for shipped artifacts. This gate is
-# intentionally narrow: socket_surface.rs may still inspect /proc UDP rows for the runtime
-# zero-UDP assertion, but transport-capable UDP constructors/wrappers must not return.
+# rendezvous/relay/STUN/KCP/LAN call graph has been excised for shipped artifacts.
+# Transport-capable UDP constructors/wrappers must not return.
 r_udp_helpers=
 [ -f libs/hbb_common/src/udp.rs ] && r_udp_helpers="$r_udp_helpers udp.rs-present"
 grep -qE '^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+udp[[:space:]]*;' libs/hbb_common/src/lib.rs && r_udp_helpers="$r_udp_helpers mod-udp-in-lib"

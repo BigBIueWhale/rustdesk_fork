@@ -2145,6 +2145,14 @@ def stale_refused(value, phase, record, probe_sha):
           f"probe_sha256={probe_sha}", flush=True)
 
 
+def ended_without_data(peer):
+    """A connection without the password ends with a reset, so that nothing of it stays in the kernel."""
+    try:
+        return peer.recv(1) == b""
+    except ConnectionResetError:
+        return True
+
+
 def wire_frame(peer, allow_eof=False):
     deadline = time.monotonic() + 5
 
@@ -2376,7 +2384,7 @@ def network_shutdown(value, record, probe_sha):
                 else:
                     raise RuntimeError("keyed shutdown did not reach receiver EOF")
                 prekey_peer.settimeout(max(0.001, 8 - (time.monotonic() - began)))
-                if prekey_peer.recv(1) != b"":
+                if not ended_without_data(prekey_peer):
                     raise RuntimeError("incomplete CPace peer received application data")
                 eof_seconds = time.monotonic() - began
                 stdout, stderr = probe.communicate(timeout=4)
@@ -4131,7 +4139,7 @@ def service_crash(commit, binary_sha, probe_sha, child_only=False):
             signal.pidfd_send_signal(old_processes[target]["pidfd"], signal.SIGKILL)
             # Recovery must occur without another fixture signal or service start/restart.
             peer.settimeout(10)
-            if peer.recv(1) != b"":
+            if not ended_without_data(peer):
                 raise RuntimeError("crashed prekey connection returned application data")
             eof_seconds = time.monotonic() - began
         expected_retired = {"child": old_processes["child"]} if child_only else old_processes

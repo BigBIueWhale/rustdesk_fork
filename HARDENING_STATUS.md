@@ -116,7 +116,9 @@ directions.
   address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address, and
   so does the rest of a whole provider when 200 of its networks guess. A household (/56) keeps two guesses a day when its
   neighbours use up all others. A viewer that has proved the password once has a ticket: it comes first in
-  line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. (tested)
+  line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. It crosses the
+  network in the clear. A flood of whoever has seen it does not keep the owner out: a ticket goes ahead of the others 16 times at
+  once and then once in 64 turns, and otherwise its connections wait like those without one. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
   dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop
@@ -136,8 +138,8 @@ directions.
 - An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
   and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
   no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
-  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
-  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  the new one from the internet, also over a restart: a firewall that blocks the new port locks nobody out. A login from the same
+  network, a VPN or a container does not count. The window and `--port` say so, and the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
@@ -147,9 +149,11 @@ directions.
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
   address is written. (tested without a real name server)
-- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day. A window has
-  a store of 20 proofs of the password that may lead to nothing, and gets one more every 30 seconds. On a train, where the
-  network often goes away in the middle of the exchange, it does not stand still. (tested)
+- A false computer learns no more from a forgotten window than a stranger from a host: some 2,900 guesses a day, and some
+  5,800 if it sits on the line and lets the right computer answer now and then. A window has a store of 20 proofs of the
+  password that may lead to nothing, and gets one more every 30 seconds. A right proof gives back only itself, and fills the
+  store every ten minutes at most. On a train, where the network often goes away in the middle of the exchange, it does not
+  stand still, and the hundred connections of a tunnel wait for each other for a moment. (tested)
 - The viewer says in plain words why a connection failed and how long to wait, and tries again by itself when the reason
   was the network.
 - A changed password ends every session of the former one, tunnels included. Its terminals stop after ten minutes. (tested
@@ -160,6 +164,10 @@ directions.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
+- Somebody who has seen the ticket of a viewer and floods from the same address, behind the same router for example, can still
+  keep it waiting.
+- Two computers with the same password can be exchanged by somebody on the line: the viewer proves the password to the
+  other one and cannot notice it. Each needs a password of its own.
 - A new viewer, or any after a change of the password, shares the pause with somebody who guesses from the same address.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,

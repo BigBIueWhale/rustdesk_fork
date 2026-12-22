@@ -12371,20 +12371,26 @@ matched every pin. OPEN: neither mode has run in that VM, and the guest setup st
 `win11.iso` in `online/inputs`, a product key for Windows 11 Pro, recommended components that the layout omits,
 and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
 
-*Origin of the Build Tools files, checked 2026-12-22.* `authenticate-windows-vs-layout.py` accepted 645 of the 647
-files. Microsoft's roots were compared with the certificate store on the Windows medium, not taken from the host that
-served the files. The tool refused all 12 altered files that it was given, and good files when the right root was missing. Its record is
-`research/windows-build/auth-data/record.tsv` on the SSD, SHA-256 `71d8681b…`.
+*Origin of the Build Tools files, checked 2026-12-22.* `scripts/authenticate-windows-vs-layout.py` accepted 645 of the
+647 files and wrote `scripts/windows-vs-layout-record.tsv`. `online-fetch.sh --windows-golden-inputs` refuses a list
+that has no such record. Microsoft's roots were compared with the certificate store on the Windows medium, not taken
+from the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
+files, and it refused each. Both ran on the host; no gate runs them, because they need the 2.3 GB layout.
 
-- 640 files have a valid signature by Microsoft with a time stamp: 316 Authenticode, 324 packages in which every part
-  is signed. Seven of them sign only a SHA-1 of the file: six Windows 7 and 8 updates and the Universal CRT MSI of 2015.
+- 640 files have a valid signature with a time stamp by one of three Microsoft names: 316 Authenticode and 324
+  packages. Only the Universal CRT MSI of 2015 rests on a SHA-1 of the file.
 - Three SDK MSIs (Application Verifier x64 and x86, WinAppDeploy) carry a valid signature that does not fit their
   contents. Their size and SHA-1 are in the list inside the signed `winsdksetup.exe`, as for all 256 SDK payloads.
-- Two .NET archives are unsigned. Their SHA-512 is in .NET's release metadata, which came over TLS.
-- Product and version agree with the catalog, or with a version noted in the tool for four programs. Four scripts
-  name no version. For the WebView2 installer only the version of its updater is visible.
-- Not proven: the catalog and the channel manifest. The catalog says which of these files setup runs and how, so
-  a false one could still misuse genuine files. Revocation was not checked.
+- Two .NET archives are unsigned. Their SHA-512 is that of 10.0.16 in .NET's release metadata, which came over TLS.
+- A package signature does not cover the package's own `[Content_Types].xml` and signature file. The tool checks
+  that the content types equal the signed ones and that the signature file holds nothing else.
+- Each file is also the product, version and architecture that its place calls for, except where the record says that
+  the file does not name it: four scripts, the runtime inside the WebView2 installer, and the architecture of 15 packages.
+
+OPEN: the catalog and the channel manifest are not proven. The catalog says which of these files setup runs and how,
+so a false one could misuse genuine files. It is also what the packages and MSIs are compared with, so a false catalog
+with older files that fit it would pass. Only the programs, the installer, .NET and, through `winsdksetup.exe`, the
+SDK are compared with versions noted in the tool. Revocation was not checked.
 
 **No golden image from the evaluation copy — DECIDED 2026-12-22**, not even for compile checks and tests. Its licence
 (`license.rtf` in `install.wim`, section 5) allows use only when "the software has been properly activated", and our

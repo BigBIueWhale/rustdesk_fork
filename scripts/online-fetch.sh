@@ -252,6 +252,7 @@ readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-o
 readonly WIX_NUGET_RETIRE_HELPER="$SCRIPT_DIR/online-wix-nuget-retire.py"
 readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
 readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
+readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
 readonly VCPKG_NATIVE_PRODUCER="$SCRIPT_DIR/build-vcpkg-native-output.sh"
 readonly RETIRED_ONLINE_INPUT_ROOT="$ONLINE_STATE_ROOT/retired"
 readonly ONLINE_CANDIDATE_ROOT="$ONLINE_STATE_ROOT/candidates"
@@ -2300,6 +2301,8 @@ stage_windows_golden_inputs() {
         "pinned vcpkg tool for Windows"
     /usr/bin/python3 -I -S "$VS_LAYOUT_HELPER" self-test
     verify_sha256 "$VS_LAYOUT_MANIFEST" "$SHA256_VS_LAYOUT_MANIFEST"
+    /usr/bin/grep -Fxq "# For windows-vs-layout.tsv with SHA-256 $SHA256_VS_LAYOUT_MANIFEST" "$VS_LAYOUT_RECORD" \
+        || die "the list of Build Tools files changed; run authenticate-windows-vs-layout.py on the new files"
     stage_archive_bundle windows-vs-layout "$ONLINE_DIR" .rustdesk-windows-vs-layout \
         "pinned Visual Studio Build Tools layout"
 }

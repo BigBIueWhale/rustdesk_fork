@@ -1092,7 +1092,9 @@ pub fn get_current_clipboard_msg(
     let mut multi_clipboards = LAST_MULTI_CLIPBOARDS.lock().unwrap();
     if multi_clipboards.clipboards.is_empty() {
         let mut ctx = ClipboardContext::new().ok()?;
-        *multi_clipboards = match proto::create_multi_clipboards(ctx.get(side, false).ok()?) {
+        // Also what another peer has put here: people copy on one computer, connect to the next one
+        // and paste there.
+        *multi_clipboards = match proto::create_multi_clipboards(ctx.get(side, true).ok()?) {
             Ok(clipboards) => clipboards,
             Err(err) => {
                 log::warn!("Clipboard compression failed: {err}");

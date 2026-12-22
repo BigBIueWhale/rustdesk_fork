@@ -233,6 +233,17 @@ impl ConnectionRoundOwner {
         }
     }
 
+    fn waits_for_credential(&self, prompt_round: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.retired
+            && state.credential_replacement == (CredentialReplacementState::Required { prompt_round })
+    }
+
+    /// The round goes on with the password that was entered.
+    fn credential_is_there(&self) {
+        self.state.lock().unwrap().credential_replacement = CredentialReplacementState::Inactive;
+    }
+
     fn cancel_connecting_start(&self) {
         self.cancel_start.notify_waiters();
     }
@@ -1733,11 +1744,7 @@ impl<T: InvokeUiSession> Session<T> {
             return false;
         };
         if let Some((_, password, remember)) = credential {
-            let mut lc = self.lc.write().unwrap();
-            lc.connect_password = password;
-            lc.refused_prs.clear();
-            lc.lost_proofs = Default::default();
-            lc.remember = remember;
+            self.keep_entered_password(password, remember);
         }
         if thread_lock.is_some() {
             *self.video_refresh_sender.write().unwrap() = None;
@@ -1899,7 +1906,25 @@ impl<T: InvokeUiSession> Session<T> {
         remember: bool,
     ) -> bool {
         self.again.lock().unwrap().take();
+        if self.is_port_forward() {
+            // Each program logs in with a connection of its own. A restart would end those that run, and wait for
+            // a thread that ends only with the window.
+            if !self.connection_round_owner.waits_for_credential(prompt_round) {
+                return false;
+            }
+            self.keep_entered_password(password, remember);
+            self.connection_round_owner.credential_is_there();
+            return true;
+        }
         self.reconnect_with_credential(Some((prompt_round, password, remember)), None)
+    }
+
+    fn keep_entered_password(&self, password: String, remember: bool) {
+        let mut lc = self.lc.write().unwrap();
+        lc.connect_password = password;
+        lc.refused_prs.clear();
+        lc.lost_proofs = Default::default();
+        lc.remember = remember;
     }
 
     pub fn login(&self, password: String, remember: bool) {

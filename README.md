@@ -26,10 +26,12 @@ needs servers in between, and this fork has none. The original RustDesk does tha
 
 ## State
 
-**There is no release of the present state yet.** The Linux package builds and works between two computers. The Windows installer and the
-Android app of the present source are not finished, and macOS and iOS exist as source only. Linux desktops can be
-controlled on Xorg and, with GNOME, on Wayland, which has only been tried in virtual machines. Older packages lack all of this work;
-replace them as soon as there is a new release.
+The packages for Debian and Ubuntu, Windows and Android are under [Releases](https://github.com/BigBIueWhale/rustdesk_fork/releases). This page
+describes the version in [FORK_VERSION](FORK_VERSION). If the newest release there has a lower number, this one is still being prepared, and
+`hardened.1` and `hardened.5` lack most of what is described here. macOS and iOS exist as source only.
+
+Nearly everything has been tried on virtual computers and in emulators, not on real ones. Linux desktops can be controlled on Xorg and,
+with GNOME, on Wayland.
 
 To find out in a few seconds whether RustDesk can show and control a Wayland desktop with your graphics card, open a terminal on that
 computer and run `sudo /usr/share/rustdesk/rustdesk-screen test`: it says for each monitor whether it works, or why not, and leaves nothing
@@ -46,7 +48,7 @@ No independent expert has reviewed the cryptography.
 - Everything after that is encrypted and protected against changes, tunnels included.
 - Guessing is slowed down until it is hopeless, without keeping you out, also while thousands of addresses flood the port.
 - Parts of the original that let others in, loaded programs or sent data out are deleted, not switched off.
-- Two builds of the same source give the same package, so anybody can check what it was made of.
+- Two builds of the same source give the same package. Others will be able to check that when the images with the compilers are published.
 
 [requirements.html](requirements.html) describes all of this completely, the protocol to the byte included.
 

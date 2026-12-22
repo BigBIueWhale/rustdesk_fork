@@ -145,6 +145,7 @@ def load_queue():
 queue = load_queue()
 STORE = queue.STORAGE_PROJECT / "build/fast"
 ONLINE = queue.STORAGE_PROJECT / "online"
+APPLE_IMAGE = ONLINE / "inputs/verifier-images/apple-check.docker.tar.gz"
 
 
 def lock(path, create=0):
@@ -353,6 +354,8 @@ HOST = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink"
 
 
 def compare(archives):
+    if missing := [str(archive) for archive in archives if not Path(archive).exists()]:
+        sys.exit("\n".join(["fast: missing; scripts/README.md says under \"The first time\" where they come from:", *missing]))
     for archive, digest in archives.items():
         with open(archive, "rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
@@ -361,16 +364,15 @@ def compare(archives):
 
 def prepare_apple(pins):
     """Unpack the toolchain with Apple's standard library once. Only the check for macOS needs it."""
-    archive = ONLINE / "inputs/verifier-images/apple-check.docker.tar.gz"
     digest = pins["SHA256_APPLE_CHECK_IMAGE_ARCHIVE"]
     tools = STORE / f"apple-{digest[:12]}"
     held = lock(STORE / "images")
     if not tools.exists():
-        compare({archive: digest})
+        compare({APPLE_IMAGE: digest})
         new = STORE / "apple-new"
         remove(new)
         new.mkdir()
-        if sandbox("", [*HOST, "--ro-bind", archive, "/apple.tar.gz", "--bind", new, "/out"], UNPACK_APPLE):
+        if sandbox("", [*HOST, "--ro-bind", APPLE_IMAGE, "/apple.tar.gz", "--bind", new, "/out"], UNPACK_APPLE):
             sys.exit("fast: the toolchain for macOS could not be unpacked")
         new.rename(tools)
     os.close(held)
@@ -459,6 +461,9 @@ def main():
         tree, arguments = Path(arguments[1]).resolve(), arguments[2:]
     kind, rest = (arguments or ["-"])[0], arguments[1:]
     checks = (rest or list(CHECKS)) if kind == "check" else []
+    if not rest and checks and not APPLE_IMAGE.exists():
+        checks = [name for name in checks if name not in ("macos", "ios")]
+        print("fast: without macOS and iOS, whose check needs an image that is not here", flush=True)
     testing = kind not in ("check", "bridge", "flutter", "test", "kotlin")
     if testing and rest and not (rest[1:] and re.fullmatch(r"-|[a-z_-]+(,[a-z_-]+)*", rest[1])
                                  and set(rest[1].split(",")) <= {"-", *features_of(tree)}):
@@ -467,7 +472,7 @@ def main():
             or not re.fullmatch(r"[\w./-]+", str(tree)):
         sys.exit(__doc__)
     os.umask(0o022)
-    queue.storage_device()  # Refuses when the SSD is not mounted.
+    queue.check_storage()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     pins = dict(re.findall(r'^(\w+)="([^"]*)"', (tree / "scripts/pins.env").read_text(), re.MULTILINE))
     image, pub = prepare_image(pins, tree)

@@ -3,7 +3,9 @@
 This guide covers computers. For a phone that is to be controlled, see [ANDROID-SERVER.md](ANDROID-SERVER.md). Before you install a
 package, [check it](RELEASE-VERIFICATION.md).
 
-The same package is needed on both sides. The computer that you want to reach is called *host* here, the one in front of you *viewer*.
+The program is needed on both sides, best in the same version; `hardened.1` and later ones work together
+[with some limits](RELEASE-NOTES.md#while-not-all-are-updated). The computer that you want to reach is called *host* here, the one in front of
+you *viewer*.
 
 ## Debian and Ubuntu
 

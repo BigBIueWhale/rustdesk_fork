@@ -162,9 +162,35 @@ case "$#:${1:-}" in
         LIFECYCLE_PACKAGE=${2:-}
         ;;
     *)
-        echo 'usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS]; scripts/README.md explains the modes:' >&2
-        /usr/bin/grep -E '^    [^ ]+:--[^ ]+\)$' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" | /usr/bin/grep -oE -- '--[a-z0-9-]+' \
-            | /usr/bin/sort -u >&2
+        /usr/bin/cat >&2 <<'END'
+usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS], on the commit that is checked out
+
+--native-tests [GROUP...]                 the tests that need a display, a sound server, logind or a second account (scripts/README.md)
+--debian-systemd-lifecycle [PACKAGE.deb]  installs, restarts, kills and removes the package of scripts/build deb on Debian
+--debian-maintainer-tests                 the scripts in the package with the real dpkg: updates, refusals, a disabled service
+--linux-service-build                     builds the service and a viewer, sends files, and prints what the tests below want to know
+--linux-service-artifact-build            only builds and prints
+--linux-service-NAME-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256
+                                          that service, a second account and a connected viewer. NAME is
+END
+        /usr/bin/grep -oE '5:--linux-service-[a-z-]+-tests' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" \
+            | /usr/bin/sed 's/^5:--linux-service-//; s/-tests$//' | /usr/bin/sort -u | /usr/bin/paste -sd' ' \
+            | /usr/bin/fold -s -w 78 | /usr/bin/sed 's/^/                                          /' >&2
+        /usr/bin/cat >&2 <<'END'
+--linux-ipc-parent-tests                  who may talk to the service over its local sockets
+--cm-file-replay [--directory-download]   files between two real programs, through the window of the host
+--media-kernel-tests [--nokhwa]           a camera that the kernel plays; with the word, through our camera library
+--pake-timing-tests                       whether the time of the password proof tells something about the password; also
+--pake-allocation-tests                   whether its memory does, and
+--pake-backend-default-tests, --pake-backend-serial-tests
+                                          the same for the two ways in which the library can calculate
+--libyuv-port-tests                       our changes to libyuv against the original
+--linux-flutter-engine-prepare [--compositor]
+                                          the tests of our patch of the Flutter engine for Linux
+--linux-flutter-engine-build              that engine itself, for hours
+--harness-tests                           these VMs: the queue, the watch over memory and disk, the block of the network
+--queue                                   who runs, who waits and why
+END
         exit 2
         ;;
 esac
@@ -380,7 +406,7 @@ reserve_verifier_run() {
         # A run removes its entries before it gives up its ticket, so look again after that.
         if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     acquisition_root="/proc/$$/fd/$shared_descriptor/online-fetch-runs"
     if [ -e "$acquisition_root" ] || [ -L "$acquisition_root" ]; then
@@ -390,14 +416,14 @@ reserve_verifier_run() {
             || fail 'acquisition-VM run-root authority differs'
         for entry in "$acquisition_root"/run.*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
-            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
         done
     fi
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         # A run removes its entries before it gives up its ticket, so look again after that.
         if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     allocated="/proc/$$/fd/$shared_descriptor/$VM_RUN_NAME"
     /usr/bin/mkdir -m 0700 -- "$allocated" \
@@ -1017,7 +1043,7 @@ cleanup() {
             vm_keep_failed_run || cleanup_failed=1
         fi
         [ "$cleanup_failed" -eq 0 ] \
-            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/README.md, "Interrupted runs")\n' \
+            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/VMS.md, "Interrupted runs")\n' \
                 "$RUN" "$RUN_MARKER" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1
@@ -1069,10 +1095,8 @@ for private_root in "$INPUT_ROOT" "$RUN_ROOT"; do
       "$HOST_UID:$HOST_GID:700" ] \
         || fail "verifier-VM private root is not current-user/current-group mode 0700: $private_root"
 done
-# Every workload runs on one exact clean commit, and its results name that commit. The main
-# checkout runs only pushed master. A lane's linked worktree runs its own detached commit,
-# which may not have landed yet; the receipt says so. The Debian lifecycle instead binds the
-# release parent's detached snapshot to the commit of the release artifact.
+# Every workload runs on one exact clean commit, and its results name that commit. Where there are several worktrees, the
+# main checkout runs only pushed master, and every other one its own detached commit; the receipt says whether it has landed.
 FOCUSED_TEST_COMMIT=
 FOCUSED_TEST_TREE=
 admit_source() {
@@ -1083,11 +1107,12 @@ admit_source() {
         || fail 'cannot resolve the source tree'
     [ "${earlier:-$FOCUSED_TEST_COMMIT}" = "$FOCUSED_TEST_COMMIT" ] \
         || fail 'the source commit changed while the run waited for its slot'
-    pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --verify 'refs/remotes/origin/master^{commit}')" \
-        || fail 'cannot resolve pushed master'
+    pushed_commit="$(git_closed -C "$REPO_ROOT" rev-parse --quiet --verify 'refs/remotes/origin/master^{commit}')" || pushed_commit=
     head_status=0
     head_branch="$(git_closed -C "$REPO_ROOT" symbolic-ref --quiet HEAD)" || head_status=$?
-    if [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
+    if ! has_worktrees; then
+        : # Nobody else reads what this run writes.
+    elif [ "$REPO_ROOT" = "$MAIN_CHECKOUT" ]; then
         [ "$head_branch" = refs/heads/master ] && [ "$FOCUSED_TEST_COMMIT" = "$pushed_commit" ] \
             || fail 'the main checkout runs only pushed master; run other commits from a detached lane worktree'
     else
@@ -1095,7 +1120,7 @@ admit_source() {
     fi
     source_changes="$(git_closed -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all)" \
         || fail 'cannot inspect the source tree'
-    [ -z "$source_changes" ] || fail 'the source tree must be clean; commit the exact source first'
+    [ -z "$source_changes" ] || fail 'commit your changes first: the VM gets the files of a commit'
     # `git status` trusts the assume-unchanged and skip-worktree flags, so refuse both.
     unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
         || fail 'cannot inspect the source index flags'
@@ -1123,8 +1148,9 @@ admit_source
 vm_storage_preflight
 admit_source
 source_landed=no
-! git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit" \
-    || source_landed=yes
+if [ -n "$pushed_commit" ] && git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$FOCUSED_TEST_COMMIT" "$pushed_commit"; then
+    source_landed=yes
+fi
 printf 'VERIFIER_VM_SOURCE=admitted commit=%s tree=%s clean=yes landed=%s\n' \
     "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$source_landed"
 ANDROID_EMULATOR_SOURCE_COMMIT=$FOCUSED_TEST_COMMIT
@@ -1277,9 +1303,9 @@ if [ "$MODE" = rust-tests ]; then
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$CARGO_VENDOR_ROOT")" = "$HOST_UID:$HOST_GID:500" ] \
         || fail 'sealed Cargo vendor root metadata differs'
     if [ "${RUST_TEST_COMMAND[0]}" = native ]; then
-        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is not prepared'
+        [ -f "$PA_RUNTIME_CANDIDATE" ] && [ ! -L "$PA_RUNTIME_CANDIDATE" ] || fail 'the sound server is missing; scripts/online-fetch.sh --maintenance-stage-pa-runtime-candidate gets it'
         verify_sha256 "$PA_RUNTIME_CANDIDATE" "$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256"
-        engine_xvfb_input_inventory >/dev/null || fail 'the X server is not prepared'
+        engine_xvfb_input_inventory >/dev/null || fail 'the X server is missing or damaged; scripts/online-fetch.sh --flutter-peer-archives gets it'
     fi
 elif [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ]; then
     [ -d "$ONLINE_INPUTS" ] && [ ! -L "$ONLINE_INPUTS" ] \
@@ -1366,9 +1392,8 @@ if [ "$MODE" = linux-service-receiver-tests ]; then
         && [[ "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] \
         || fail 'Android peer artifact identity is malformed'
     [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{commit}")" = \
-      "$ANDROID_RUNTIME_PEER_COMMIT" ] \
-        && git_closed -C "$REPO_ROOT" merge-base --is-ancestor \
-            "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
+      "$ANDROID_RUNTIME_PEER_COMMIT" ] || fail 'there is no such commit'
+    ! has_worktrees || git_closed -C "$REPO_ROOT" merge-base --is-ancestor "$ANDROID_RUNTIME_PEER_COMMIT" refs/remotes/origin/master \
         || fail 'Android peer artifact source is not on pushed master history'
     ANDROID_RUNTIME_PEER_TREE="$(git_closed -C "$REPO_ROOT" rev-parse --verify "${ANDROID_RUNTIME_PEER_COMMIT}^{tree}")" \
         || fail 'cannot resolve the Android peer artifact source tree'

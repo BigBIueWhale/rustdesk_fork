@@ -1,7 +1,7 @@
 # The mission
 
-Build a TeamViewer competitor: a RustDesk that is actually secure **and** as powerful as RustDesk, for the owner's
-unattended computers.
+Build a TeamViewer competitor: a RustDesk that is actually secure, from outside and against local privilege escalation,
+**and** as powerful as RustDesk, stable and fast, for the owner's unattended computers.
 
 In the user's words:
 
@@ -20,4 +20,5 @@ And on 2026-12-22, which decides wherever the two seem to conflict:
 > user to approve things.
 
 The mission is reached when the owner can use finished programs on all their computers, every function they rely on
-works as well as before or better, and nobody else gets in or gets more rights than they should have.
+works as well as before or better, stably and at least as fast, and nobody else gets in or gets more rights than they
+should have.

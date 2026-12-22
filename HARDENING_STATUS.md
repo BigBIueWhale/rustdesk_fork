@@ -27,7 +27,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Linux and Windows with the password kept; the
+The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Windows with the password kept; the
 finished packages of one commit once more on every system; real devices; the open points marked **first** below; the lost functions that
 have been decided; then everything else.
 
@@ -65,6 +65,9 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - 20 connections a second to the public port during an update from this version on, a killed service, a killed server process and a
   restart of the service: none was refused
 - the chat in both directions with long, Hebrew and multi-line messages, copying out of it, and the restart from the viewer
+- the update from the published `hardened.1` and `.5`, also in the RustDesk terminal: the connection was back after 5 to 10 seconds, and the
+  former passwords went on opening the desktop of their accounts. With the power cut from 0.05 seconds after the start of the unpacking on, the
+  old or the new version ran after the boot.
 
 A Windows 11 and a Debian 12 computer, each controlling the other:
 
@@ -74,6 +77,7 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused
+- the sound and the camera of the Windows computer, seen and heard from Linux
 - setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
   user who enters the name of an administrator
 - a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
@@ -137,7 +141,8 @@ directions.
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
-  a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
+  a chosen port, and an older release and back; the same on Windows with `--port`, with its firewall, a taken port, a blocked one and a
+  restart, but not in the window; on macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -209,6 +214,14 @@ control only. (tested on Linux; read elsewhere)
   the key that was pressed last repeats: an older one, such as W while Space is held too, stays up until it is pressed again.
   (tested on Linux with the parts, not in the finished program)
 - When the sound server hangs, a session has no sound but begins, ends and reconnects as usual. (tested)
+- When the sound device of either computer goes away or another one takes its place, the sound goes on there within a few
+  seconds. (compiled; the rule is tested)
+- While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
+  has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
+- If the connection manager does not start, control, camera, terminal and tunnels go on without it. The viewer is told once, and every
+  half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
+  somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
+  which reads and writes with the rights of the user, and ends. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
@@ -256,8 +269,10 @@ while input still worked is corrected: it needed a slow viewer without texture r
   (read)
 - With a version up to `hardened.6` at the other end there is a picture too, in both directions, one frame per round trip. An old host
   waits for a plain sign that a picture has arrived. An old viewer returns a small question that is sent behind each picture.
-  Everything that protects a viewer from a hostile host stays the same. (tested for the messages of both sides; not yet between the
-  finished programs)
+  Everything that protects a viewer from a hostile host stays the same. (used with the published `hardened.1` and `.5` on Debian: as viewers
+  of the new version with picture, typing, clipboard, files, terminal and camera, `.5` also with two displays and 944 MB of files.) What does
+  not work comes from the old versions: as viewers they send no text of 2 MB or more, the file manager stays empty for a host with `.5`, and a
+  host with `.1` breaks off remote control after the first picture.
 
 **Open.**
 
@@ -463,6 +478,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
   tested)
+- Another account cannot become the desktop with an SSH login that it calls one. Nor can it hide the desktop with thousands of
+  short logins, or with files where X servers have theirs. A second X server in the session, Xephyr for example, changes
+  nothing. A desktop that has ended is given up even while the others cannot be looked at. (tested without an installed service)
+- Root sets the password and the port also where polkit does not run, in a container for example. (tested) Only the server
+  process itself can say that somebody has logged in on a new port, which closes the former one. (tested; on macOS every program
+  of the user can)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
   second account; installed services start it this way)
@@ -491,7 +512,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
-  GNOME 48 on Debian 13, and most of it with GNOME 46 on Ubuntu 24.04, in virtual machines)
+  GNOME 48 on Debian 13, and most of it with GNOME 46 and 50 on Ubuntu 24.04 and 26.04, in virtual machines)
 - Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
@@ -510,8 +531,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: GNOME 50, KDE and others. Changing the resolution is built for GNOME only.
+- Wayland, not tried yet: KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
+  GNOME 50 has a call that could add such letters (`SetKeymap` of `org.gnome.Mutter.RemoteDesktop`), but in the one attempt GNOME Shell 50.1
+  crashed, and with it the whole desktop. It is not used.
 - A viewer on GNOME with Wayland: at the first connection of all, GNOME asks whether RustDesk may have the shortcuts of the desktop, in front of
   RustDesk's question for the password. What is typed then goes to GNOME. It remembers the answer.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
@@ -525,6 +548,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
+  account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
@@ -553,6 +578,10 @@ about the network that were corrected and have not run again. The rest of this l
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
+- The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
+  sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)
+- With Remote Desktop in use, the viewer chooses which Windows session it sees. If the server fails in the chosen one, or cannot leave
+  the present one within ten seconds, the usual one is shown. (compiled; the rule is tested)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
@@ -562,7 +591,7 @@ about the network that were corrected and have not run again. The rest of this l
 **Open.** In this order:
 
 1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
-2. Not tried yet: sound, the file manager, tunnels, camera, recording, several monitors and unplugging the last one, two Windows
+2. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
    computers with each other, Windows 10, and a real graphics card.
 3. Two builds from the same source, to compare them.
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
@@ -779,9 +808,8 @@ measured.
   That is done by hand.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
-- The programs can be built on one computer only, because the scripts expect their files at a fixed place
-  (`STORAGE_MOUNT` in `scripts/vm-transient-storage.py`), and because the images with the compilers are not published. Others can make
-  images of their own, but nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
+- As far as we know, nobody but us has built the programs yet. The images with the compilers are not published; others can make images of their own, but
+  nobody has compared what comes out ([how](scripts/README.md#the-images-with-the-compilers)).
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
 - The key of `hardened.1` and `.5` for the Android app is lost, so phones have to remove that app once. The new key has to be copied to two

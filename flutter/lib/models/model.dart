@@ -1237,6 +1237,9 @@ class FfiModel with ChangeNotifier {
       enterConnectPasswordDialog(
           sessionId, promptRound, dialogManager,
           reason: text,
+          // A tunnel connects when a program uses it.
+          connectsAtOnce: ![ConnType.portForward, ConnType.rdp]
+              .contains(parent.target!.connType),
           onCancel: parent.target!.viewCloseCallback(sessionId));
     } else if (type == 'restarting') {
       showMsgBox(sessionId, type, title, text, link, true, dialogManager,

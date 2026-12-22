@@ -12,7 +12,7 @@ fn png() -> Vec<u8> {
 }
 
 fn seed() {
-    assert_eq!(std::env::var("RUSTDESK_CLIPBOARD_WRITE_NATIVE").as_deref(), Ok("1"));
+    crate::require_native_test_vm();
     set_native_clipboard_data(
         vec![ClipboardData::Text("before-screenshot-copy".to_owned())],
         ClipboardSide::Client,
@@ -20,7 +20,7 @@ fn seed() {
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn screenshot_copy_waits_for_native_publication() {
     seed();
     let expected = png();
@@ -58,7 +58,7 @@ fn screenshot_copy_waits_for_native_publication() {
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn screenshot_copy_wins_over_an_older_clip() {
     seed();
     let owner = ClipboardWriteOwner::controlled();
@@ -88,7 +88,7 @@ fn screenshot_copy_wins_over_an_older_clip() {
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn screenshot_copy_returns_payload_refusal_without_changing_clipboard() {
     seed();
     let error = screenshot(bytes::Bytes::from(vec![0; MAX_NATIVE_CLIPBOARD_PAYLOAD_BYTES + 1]));
@@ -104,9 +104,10 @@ fn screenshot_copy_returns_payload_refusal_without_changing_clipboard() {
 }
 
 #[test]
-#[ignore = "requires a fresh process with an absent private X11 display"]
+#[ignore = "needs a display that is not there: runs in the VM with --native-tests x11"]
 fn screenshot_copy_reports_native_backend_error() {
-    assert_eq!(std::env::var("RUSTDESK_SCREENSHOT_NO_DISPLAY").as_deref(), Ok("1"));
+    crate::require_native_test_vm();
+    std::env::set_var("DISPLAY", ":99");
     let error = screenshot(bytes::Bytes::from(png()));
     println!("SCREENSHOT_COPY_BACKEND=observed error_returned={}", !error.is_empty());
     assert!(!error.is_empty(), "unavailable native clipboard was reported as screenshot copy success");

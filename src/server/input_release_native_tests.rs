@@ -73,9 +73,9 @@ fn descriptors() -> usize {
 }
 
 #[test]
-#[ignore = "requires the owned isolated X11 input-release profile"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn physical_lease_retirement_survives_unavailable_keyboard_state() {
-    assert_eq!(std::env::var("DISPLAY").unwrap(), ":98");
+    crate::require_native_test_vm();
     assert!(!std::path::Path::new("/usr/lib/rustdesk-fork/libxdo.so.3").exists());
     let baseline = descriptors();
     let observer = Observer::new();
@@ -136,11 +136,6 @@ fn physical_lease_retirement_survives_unavailable_keyboard_state() {
     }
     drop(observer);
     assert_eq!(descriptors(), baseline);
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut receipt = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open("/tmp/input-release-native.receipt").unwrap();
-    receipt.write_all(b"INPUT_RELEASE_NATIVE=pass cases=16 shared_owners=2 prior_owner_retirement=no-events final_owner_release=exact-key foreign_key=preserved keyboard_state=unavailable ordinary_admission=refused registry=retired descriptors=retired whole_app=false\n").unwrap();
 }
 
 struct LiveInputWorker {
@@ -205,9 +200,9 @@ impl Drop for LiveInputWorker {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the isolated plain-provider input-revocation profile"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 async fn keyboard_disable_retires_native_ownership_before_return() {
-    assert_eq!(std::env::var("DISPLAY").unwrap(), ":96");
+    crate::require_native_test_vm();
     let observer = tokio::task::block_in_place(|| {
         assert_ne!(unsafe { xlib::XInitThreads() }, 0);
         Observer::new()
@@ -273,8 +268,5 @@ async fn keyboard_disable_retires_native_ownership_before_return() {
     assert!(INPUT_KEY_OWNERS.lock().is_empty());
     assert!(INPUT_KEY_OWNERS.lock_mouse_buttons().is_empty());
     let actual = outcome.unwrap();
-    println!("INPUT_REVOCATION_OBSERVED first_release={} duplicate_inert={} fresh_press={} fresh_release={} final_owner={}",
-        actual.0, actual.1, actual.2, actual.3, actual.4);
     assert_eq!(actual, (true, true, true, true, true));
-    println!("INPUT_REVOCATION_NATIVE=pass workers=2 shared_modifier=preserved foreign_key=preserved disable=before-return duplicate=inert reenable=same-worker cleanup=joined network_auth=false");
 }

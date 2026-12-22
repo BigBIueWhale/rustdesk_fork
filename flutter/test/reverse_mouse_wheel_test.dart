@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/widgets/reverse_mouse_wheel.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/reverse_mouse_wheel.dart';
+import 'package:flutter_hbb/native/common.dart' show operatingSystem;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -322,8 +323,8 @@ void main() {
     expect(replacement.store.writes, isEmpty);
   });
   testWidgets('reverse wheel mobile control uses the same confirmed state', (tester) async {
-    final before = common.isMobile;
-    common.isMobile = true;
+    final before = operatingSystem;
+    operatingSystem = 'android';
     try {
       final session = _Session();
       await _show(tester, session);
@@ -334,7 +335,7 @@ void main() {
       box = tester.widget<CheckboxListTile>(find.byType(CheckboxListTile));
       expect(box.value, true);
     } finally {
-      common.isMobile = before;
+      operatingSystem = before;
     }
   });
 }

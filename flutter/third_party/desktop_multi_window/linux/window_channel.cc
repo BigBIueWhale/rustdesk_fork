@@ -110,8 +110,10 @@ void WindowChannel::InvokeMethod(
           response = FL_METHOD_RESPONSE(fl_method_error_response_new(
               "window_request_failed", "Desktop window request failed", nullptr));
         }
-        g_autoptr(GError) response_error = nullptr;
-        if (!fl_method_call_respond(data->method_call, response, &response_error)) {
+        // Flutter hands out an error here that it has already freed, and with a null pointer it
+        // frees the error twice. So this is not an autoptr, and nobody may read it.
+        GError *freed_error = nullptr;
+        if (!fl_method_call_respond(data->method_call, response, &freed_error)) {
           g_warning("failed to send window method response");
         }
         delete data;

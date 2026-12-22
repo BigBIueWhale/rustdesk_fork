@@ -2,7 +2,7 @@ use super::*;
 use std::{sync::mpsc, time::Instant};
 
 fn queued_write(retire: bool) {
-    assert_eq!(std::env::var("RUSTDESK_CLIPBOARD_WRITE_NATIVE").as_deref(), Ok("1"));
+    crate::require_native_test_vm();
     set_native_clipboard_data(
         vec![ClipboardData::Text("clipboard-before-peer-write".to_owned())],
         ClipboardSide::Client,
@@ -69,13 +69,13 @@ pub(super) fn native_text() -> String {
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn live_owner_publishes_a_queued_peer_write_to_x11() {
     queued_write(false);
 }
 
 #[test]
-#[ignore = "requires the owned private X11 clipboard VM"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 fn retired_owner_cannot_publish_a_dequeued_write_after_the_native_lock() {
     queued_write(true);
 }

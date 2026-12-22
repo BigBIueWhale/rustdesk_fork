@@ -1,0 +1,417 @@
+//! How a session of the viewer goes on when the network was away (R-F5).
+//!
+//! TCP waits twice as long after each failed attempt, and does not notice that the network is back.
+//! So the viewer looks for the computer itself while nothing arrives: it opens a new connection every
+//! half second and proves the password on it. The session then goes on there
+//! (`hbb_common::moving_session`). If the old connection speaks first, nothing has happened.
+
+use super::{silence::Silence, ViewerKeyingError, WRONG};
+use crate::common::moving_kind;
+use hbb_common::{
+    bytes::BytesMut,
+    cpace::{HandshakeError, Ticket},
+    futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt},
+    log,
+    moving_session::is_answer,
+    rendezvous_proto::ConnType,
+    socket_client::addresses_of,
+    sodiumoxide::crypto::hash::sha256,
+    tcp::{
+        moving::{Answer, Kind, SIGN_OF_LIFE},
+        FramedStream,
+    },
+    tokio::{
+        self,
+        sync::{Notify, Semaphore},
+        time::{interval, sleep, timeout, Duration, Instant, Interval, MissedTickBehavior},
+    },
+    ResultType, Stream,
+};
+use std::{
+    collections::BTreeMap,
+    io,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+    },
+};
+
+/// A connection gets so long, for a slow network. So several of them are on their way at once.
+const CONNECT_LIMIT: Duration = Duration::from_secs(3);
+const MOST_CONNECTING: usize = 12;
+/// The password needs two round trips. If the network goes away again meanwhile, nothing says so.
+const KEY_LIMIT: Duration = Duration::from_secs(4);
+/// One attempt of each search waits longer, for a host that is flooded by strangers or a network that is
+/// slower still. The handshake has limits of its own.
+const PATIENT_KEY_LIMIT: Duration = Duration::from_secs(30);
+/// So long the others wait for the first answer to the password. If it is wrong, one mistake is enough:
+/// after five of them the host lets this address wait.
+const FIRST_PROOF: Duration = Duration::from_secs(1);
+/// The answer of the host to the question whether the session goes on. It needs one round trip.
+const ANSWER_LIMIT: Duration = Duration::from_secs(4);
+/// Between two attempts to look up a name. The system asks for several seconds itself, and one thread at a
+/// time waits for it.
+const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
+
+/// Between two attempts of `others` and this one, when the computer has been away for so long. It may be
+/// switched off until tomorrow.
+fn pause(away: Duration, others: u32) -> Duration {
+    let alone = match away.as_secs() {
+        0..=59 => Duration::from_millis(500),
+        60..=299 => Duration::from_secs(1),
+        300..=1799 => Duration::from_secs(5),
+        _ => Duration::from_secs(15),
+    };
+    alone + alone / 4 * others.saturating_sub(3)
+}
+
+/// Those that look for the same computer with the same password. A tunnel can have a hundred connections.
+/// Together they do not make many more attempts than one session, and as soon as one succeeds the others
+/// try at once.
+struct Searchers {
+    count: AtomicUsize,
+    /// One has reached the computer, or has learned that the password is wrong.
+    news: Notify,
+    is_wrong: AtomicBool,
+    /// Whoever proves the password first. It is closed when the password is right.
+    first_proof: Semaphore,
+}
+
+type Target = (String, sha256::Digest);
+
+static SEARCHERS: Mutex<BTreeMap<Target, Weak<Searchers>>> = Mutex::new(BTreeMap::new());
+
+struct Searching(Arc<Searchers>);
+
+impl Searching {
+    fn begin(target: &str, password: &str) -> Self {
+        let target = (target.to_owned(), sha256::hash(password.as_bytes()));
+        let mut all = SEARCHERS.lock().unwrap();
+        all.retain(|_, searchers| searchers.strong_count() > 0);
+        let known = all.get(&target).and_then(Weak::upgrade);
+        let searchers = known.unwrap_or_else(|| {
+            let new = Arc::new(Searchers {
+                count: AtomicUsize::new(0),
+                news: Notify::new(),
+                is_wrong: AtomicBool::new(false),
+                first_proof: Semaphore::new(1),
+            });
+            all.insert(target, Arc::downgrade(&new));
+            new
+        });
+        searchers.count.fetch_add(1, Ordering::Relaxed);
+        Self(searchers)
+    }
+
+    fn pause(&self, started: Instant) -> Duration {
+        let others = self.0.count.load(Ordering::Relaxed).saturating_sub(1);
+        pause(started.elapsed(), others as u32)
+    }
+}
+
+impl Drop for Searching {
+    fn drop(&mut self) {
+        self.0.count.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Searchers {
+    /// Proves the password on a new connection. `None` if that takes too long, or is of no use any more.
+    async fn prove<F>(&self, proof: F, limit: Duration) -> Option<(Stream, Keyed)>
+    where
+        F: std::future::Future<Output = (Stream, Keyed)>,
+    {
+        let mut turn = Some(timeout(FIRST_PROOF, self.first_proof.acquire()).await);
+        if self.is_wrong.load(Ordering::Acquire) {
+            return None;
+        }
+        tokio::pin!(proof);
+        let mut proved = timeout(FIRST_PROOF, &mut proof).await;
+        if proved.is_err() {
+            turn = None;
+            proved = timeout(limit - FIRST_PROOF, proof).await;
+        }
+        let proved = proved.ok()?;
+        match &proved.1 {
+            Ok(_) => self.first_proof.close(),
+            Err(WRONG) => {
+                self.is_wrong.store(true, Ordering::Release);
+                self.news.notify_waiters();
+            }
+            Err(_) => {}
+        }
+        drop(turn);
+        Some(proved)
+    }
+}
+
+pub(super) type Keyed = Result<Option<Ticket>, ViewerKeyingError>;
+
+/// Connects as soon as the computer can be reached, and returns the first connection on which `key`
+/// has proved `password`. `last` is where the computer was.
+pub(super) async fn find<K, F>(
+    target: &str,
+    password: &str,
+    last: Option<SocketAddr>,
+    key: K,
+) -> Result<(Stream, Option<Ticket>), ViewerKeyingError>
+where
+    K: Fn(Stream) -> F,
+    F: std::future::Future<Output = (Stream, Keyed)>,
+{
+    let searching = Searching::begin(target, password);
+    let searchers = &*searching.0;
+    let started = Instant::now();
+    // Where else the computer could be now.
+    let mut others = Vec::new();
+    let look_up = |pause| async move {
+        sleep(pause).await;
+        addresses_of(target).await
+    };
+    let lookup = look_up(Duration::ZERO);
+    tokio::pin!(lookup);
+    // An old version closes the connection without a word if the password is wrong, and so does a
+    // network that goes away again.
+    let without_a_word = AtomicUsize::new(0);
+    // The attempts that have a connection.
+    let connected = AtomicUsize::new(0);
+    let has_patient_one = AtomicBool::new(false);
+    let mut attempts = FuturesUnordered::new();
+    let mut turn = 0;
+    let attempt = |address| {
+        let (key, without_a_word) = (&key, &without_a_word);
+        let (connected, has_patient_one) = (&connected, &has_patient_one);
+        async move {
+            let limit = CONNECT_LIMIT.as_millis() as u64;
+            let stream = FramedStream::new(address, None, limit).await.ok()?;
+            connected.fetch_add(1, Ordering::Relaxed);
+            searchers.news.notify_waiters();
+            let is_patient = !has_patient_one.swap(true, Ordering::Relaxed);
+            let limit = if is_patient { PATIENT_KEY_LIMIT } else { KEY_LIMIT };
+            let proved = searchers.prove(key(Stream::Tcp(stream)), limit).await;
+            if is_patient {
+                has_patient_one.store(false, Ordering::Relaxed);
+            }
+            connected.fetch_sub(1, Ordering::Relaxed);
+            let (stream, keyed): (Stream, Keyed) = proved?;
+            match keyed {
+                Err(ViewerKeyingError::Handshake(HandshakeError::Io)) => None,
+                Err(ViewerKeyingError::Handshake(HandshakeError::PeerConfirmationUnavailable)) => {
+                    let before = without_a_word.fetch_add(1, Ordering::Relaxed);
+                    (before > 0).then_some((stream, keyed))
+                }
+                keyed => Some((stream, keyed)),
+            }
+        }
+    };
+    let next = sleep(Duration::ZERO);
+    tokio::pin!(next);
+    loop {
+        let news = searchers.news.notified();
+        if searchers.is_wrong.load(Ordering::Acquire) {
+            return Err(WRONG);
+        }
+        let begins = tokio::select! {
+            found = attempts.next(), if !attempts.is_empty() => match found {
+                Some(Some(found)) => {
+                    let (stream, keyed): (Stream, Keyed) = found;
+                    return keyed.map(|ticket| (stream, ticket));
+                }
+                _ => false,
+            },
+            found = &mut lookup => {
+                if let Ok(mut found) = found {
+                    found.retain(|address| Some(*address) != last);
+                    others = found;
+                }
+                lookup.set(look_up(BETWEEN_LOOKUPS.max(searching.pause(started))));
+                attempts.is_empty()
+            }
+            _ = &mut next => true,
+            // The news may be from an attempt of this search.
+            _ = news => connected.load(Ordering::Relaxed) == 0,
+        };
+        if begins {
+            // One that waits for an answer to the password does not keep others from connecting.
+            let connecting = attempts.len().saturating_sub(connected.load(Ordering::Relaxed));
+            if connecting < MOST_CONNECTING {
+                // A name can have ten addresses. The computer is most likely where it was.
+                attempts.extend(last.map(&attempt));
+                attempts.extend(others.get(turn % others.len().max(1)).copied().map(&attempt));
+                turn += 1;
+            }
+            next.as_mut().reset(Instant::now() + searching.pause(started));
+        }
+    }
+}
+
+/// What the program of a session has to do next.
+pub(crate) enum Next {
+    /// What the stream returns otherwise.
+    Read(Option<Result<BytesMut, io::Error>>),
+    /// The session is over. The viewer logs in again.
+    LogIn,
+    /// Somebody has ended the session at the computer.
+    Ended,
+    /// It cannot go on, for example because the password was changed.
+    Failed(hbb_common::anyhow::Error),
+}
+
+type Search = BoxFuture<'static, ResultType<Stream>>;
+type Question = BoxFuture<'static, (Stream, Option<BytesMut>)>;
+
+/// Reads from the computer, and moves the session to another connection when nothing arrives.
+pub(crate) struct Keeper {
+    kind: Kind,
+    timer: Interval,
+    silence: Silence,
+    /// Since when the network is away.
+    away_since: Option<Instant>,
+    search: Option<Search>,
+    question: Option<Question>,
+}
+
+pub(crate) fn kind_of(conn_type: ConnType) -> Kind {
+    match conn_type {
+        ConnType::FILE_TRANSFER => moving_kind::FILES,
+        ConnType::VIEW_CAMERA => moving_kind::CAMERA,
+        ConnType::TERMINAL => moving_kind::TERMINAL,
+        ConnType::PORT_FORWARD | ConnType::RDP => moving_kind::TUNNEL,
+        _ => moving_kind::CONTROL,
+    }
+}
+
+impl Keeper {
+    pub(crate) fn new(conn_type: ConnType) -> Self {
+        let kind = kind_of(conn_type);
+        // In a tunnel the host says something only every few seconds.
+        let silence = if kind.number == moving_kind::TUNNEL.number {
+            Silence::after(SIGN_OF_LIFE + Duration::from_secs(3))
+        } else {
+            Silence::default()
+        };
+        let mut timer = interval(super::silence::PERIOD);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        Self {
+            kind,
+            timer,
+            silence,
+            away_since: None,
+            search: None,
+            question: None,
+        }
+    }
+
+    /// The next message of the computer. `find` looks for it (`Client::find_again`). If the program cannot
+    /// take a message now (`takes_message`), this only goes on with what has to be done. It can be
+    /// cancelled at any time.
+    pub(crate) async fn next(
+        &mut self,
+        peer: &mut Stream,
+        takes_message: bool,
+        find: impl Fn() -> Search,
+    ) -> Next {
+        loop {
+            tokio::select! {
+                biased;
+                answer = async {
+                    match self.question.as_mut() {
+                        Some(question) => question.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.question = None;
+                    let (connection, answer) = answer;
+                    let Stream::Tcp(connection) = connection;
+                    let answer = match answer {
+                        Some(answer) => Some(peer.tcp().answered(connection, &answer)),
+                        None => {
+                            connection.abandon();
+                            None
+                        }
+                    };
+                    match answer {
+                        Some(Ok(Answer::Moved)) => {
+                            self.away_since = None;
+                            self.silence.is_back();
+                        }
+                        Some(Ok(Answer::Refused(true))) => return Next::Ended,
+                        Some(Ok(Answer::Refused(false))) => return Next::LogIn,
+                        // The network has gone again, or the host has given a wrong answer. The search
+                        // begins anew until the host has given up waiting.
+                        Some(Err(_)) | None => {}
+                    }
+                }
+                found = async {
+                    match self.search.as_mut() {
+                        Some(search) => search.await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.search = None;
+                    let mut connection = match found {
+                        Ok(connection) => connection,
+                        Err(error) => return Next::Failed(error),
+                    };
+                    let Some(question) = peer.tcp().ask(connection.tcp()) else {
+                        return Next::LogIn;
+                    };
+                    self.question = Some(Box::pin(async move {
+                        let answer = timeout(ANSWER_LIMIT, async {
+                            connection.send_bytes(question).await.ok()?;
+                            loop {
+                                let message = connection.next().await?.ok()?;
+                                // Before its answer a host sends what every new connection gets.
+                                if is_answer(&message) {
+                                    return Some(message);
+                                }
+                            }
+                        });
+                        let answer = answer.await.ok().flatten();
+                        (connection, answer)
+                    }));
+                }
+                result = async {
+                    if takes_message {
+                        peer.next().await
+                    } else {
+                        Some(Err(peer.tcp().keep_up().await))
+                    }
+                } => return Next::Read(result),
+                _ = self.timer.tick(), if peer.can_move() => {
+                    if let Some(next) = self.look(peer, &find) {
+                        return next;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Once in each period. Begins to look for the computer when nothing arrives, and stops when the old
+    /// connection speaks again.
+    fn look(&mut self, peer: &mut Stream, find: &impl Fn() -> Search) -> Option<Next> {
+        self.silence.tick(Some(peer.reads()));
+        if !peer.is_lost() && !self.silence.hears_nothing() {
+            if self.question.is_none() {
+                self.away_since = None;
+                self.search = None;
+            }
+            return None;
+        }
+        let away_since = *self.away_since.get_or_insert_with(Instant::now);
+        if away_since.elapsed() >= self.kind.keep {
+            // The host has given up too.
+            return Some(Next::LogIn);
+        }
+        if self.search.is_none() && self.question.is_none() {
+            log::info!("The remote computer does not answer; looking for it");
+            self.search = Some(find());
+        }
+        None
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "network_return_tests.rs"]
+mod tests;

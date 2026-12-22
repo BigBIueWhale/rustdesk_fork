@@ -272,6 +272,14 @@ fi
 unset LIBCLANG_PATH BINDGEN_EXTRA_CLANG_ARGS
 prepare_offline_gradle_cache
 cd flutter && flutter build apk --release --target-platform "$FLUTTER_TARGET_PLATFORM" --split-per-abi
+# Android accepts an update only with a higher versionCode, so check what the APK really carries.
+apk_version_code="$(python3 -I -S ../scripts/package-identity.py "android_version_code:$ANDROID_JNI_ABI")"
+apk_version_name="$(python3 -I -S ../scripts/package-identity.py fork_version)"
+apk_badging="$("$ANDROID_BUILD_SDK/build-tools/34.0.0/aapt2" dump badging \
+    "build/app/outputs/flutter-apk/app-$ANDROID_JNI_ABI-release.apk")"
+apk_badging="${apk_badging%%$'\n'*}"
+[[ "$apk_badging" == *" versionCode='$apk_version_code' versionName='$apk_version_name'"* ]] \
+    || { echo "[FATAL] APK version differs from FORK_VERSION: $apk_badging" >&2; exit 1; }
 if [ "$APK_MODE" = emulator-test ]; then
     mapfile -t gradle_binaries < <(find \
         "$GRADLE_USER_HOME/wrapper/dists/gradle-8.14.7-bin" \

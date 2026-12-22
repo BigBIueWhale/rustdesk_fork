@@ -410,6 +410,8 @@ verify_deb_control_scripts() {
     mkdir "$tmp_control" "$tmp_data"
     dpkg-deb -e "$deb" "$tmp_control"
     dpkg-deb -x "$deb" "$tmp_data"
+    [ "$(dpkg-deb -f "$deb" Version)" = "$(<"$BUILD_SOURCE_ROOT/FORK_VERSION")" ] \
+        || die "built .deb version differs from FORK_VERSION"
     for script in preinst postinst prerm postrm; do
         [ -f "$tmp_control/$script" ] \
           && [ ! -L "$tmp_control/$script" ] \

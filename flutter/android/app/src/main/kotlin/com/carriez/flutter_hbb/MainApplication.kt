@@ -23,5 +23,6 @@ class MainApplication : Application() {
         if (!FFI.onAppStart(applicationContext)) {
             Log.e(TAG, "Android application context or app directory initialization failed")
         }
+        ServiceEndNotice.check(this)
     }
 }

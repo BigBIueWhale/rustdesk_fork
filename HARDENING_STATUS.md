@@ -302,8 +302,7 @@ sessions take no keys.
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
-  resolution, restarting the computer. All of them ran in component tests or older builds on Linux; none has been used in the
-  current program.
+  resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
   waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
   less, git, htop, tmux and others)

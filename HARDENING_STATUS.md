@@ -12331,7 +12331,40 @@ Microsoft publishes, and a Build Tools 17.14.47 layout made from 647 listed file
 library for a type check of the Windows code on Linux. A research download outside the acquisition VM
 matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects the old media:
 a product key for Windows 11 Pro, recommended components that the layout omits, and a vcpkg bootstrap that
-downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
+downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested. The
+signature of the Build Tools catalog must be verified before the image is built, or stay recorded as
+"publisher only".
+
+The evaluation copy is for compile checks and tests. Release builds stay out of that image until its licence
+terms have been read; they may need a licensed Windows. Its clock and activation are never touched.
+
+The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
+is implemented, and `requirements.html` §12.2 still describes libvirt.
+
+**Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks the Rust code
+of the Windows library, setup and privacy cover in the Linux verifier VM. `scripts/README.md` lists what it
+cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
+`clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
+build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
+
+- That correction also changes `--apple-conform`: for macOS, `scrap` now compiles its Quartz code instead of X11,
+  which no run has checked.
+- `build.rs` still compiles `macos.mm` only on a Mac.
+
+**Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB, and the
+golden inputs add 10 GB to a root disk that must keep 30 GB free.
+
+- *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
+  the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space
+  check). Take it from `vm-transient-storage.py`, which alone knows where the SSD is and refuses when it is not
+  mounted. Inside a guest it stays `online/` in the repository, so `lib.sh` and the builders do not change. The
+  free-space check must then count the scratch of active runs and the 64 GiB of headroom.
+- *Data.* Keep owner, modes, times and hard links; the launchers refuse symlinks, other modes and split
+  file systems. Both disks are ext4. `inputs` and `candidates` must stay on one file system.
+- *Proof.* Compare a complete list of paths, modes, links and SHA-256 of both copies before the old one goes.
+- *Moment.* No run active or queued: hold `locks/heavy.lock` exclusively from the copy until the change has
+  landed. Afterwards an older lane finds no inputs until it merges master.
+- *Texts.* `AGENTS.md`, `.gitignore`, `scripts/README.md` and `PROMPT.md` name the old place.
 
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on

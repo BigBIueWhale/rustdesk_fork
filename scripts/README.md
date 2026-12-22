@@ -146,6 +146,35 @@ that, the build may take 10 minutes and the tests of each target 2 minutes. The 
 time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
 root. Tests that need more have their own modes.
 
+### Type check of the Windows code
+
+```
+bash scripts/smoke-verifier-vm-authority.sh --windows-rust-check
+```
+
+checks all Rust code of the Windows release with `cargo check` for `x86_64-pc-windows-msvc`: the library with
+the `flutter` feature and the generated bridge, the setup program and the privacy cover. If they pass, it also
+checks the tests and probes that `build-windows.ps1` compiles. It uses the release profile where the Windows
+build does, and one cargo call per package, so that a missing feature shows. It needs the input that
+`online-fetch.sh --windows-check-inputs` acquires, and 13 GiB of available RAM (a 6 GiB guest). The checks may take
+25 minutes and the VM 40; these limits are estimates until a run has been measured.
+
+The run fails if a step fails, or if the compiler did not read the Windows source files that
+[run-windows-rust-check.py](./run-windows-rust-check.py) names for it. On failure it ends with one
+`WINDOWS_CHECK_ERROR` line per compiler error. On success it lists every native source that was not compiled
+(`WINDOWS_CHECK_NOT_COMPILED`) and every Rust file that was not read (`WINDOWS_CHECK_NOT_READ`).
+
+It is not a Windows build. It cannot see:
+
+- C and C++ code, such as `wf_cliprdr.c`, `windows.cc` and the Flutter runner, and whether the Rust declarations
+  of their functions are right;
+- resources and manifests, the MSI, and everything in `build-windows.ps1`;
+- linking: missing symbols, import libraries, DLL imports and linker flags;
+- how the program behaves.
+
+The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
+Windows target. They are right as long as both platforms build the same port versions.
+
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
@@ -227,5 +256,6 @@ the key required by the committed certificate pin. Verify artifacts using
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
+| [run-windows-rust-check.py](./run-windows-rust-check.py) | Guest side of `--windows-rust-check`: runs the cargo checks, stands in for the C compiler and lists what was not compiled. |
 | [windows-vs-layout.py](./windows-vs-layout.py), [windows-vs-layout.tsv](./windows-vs-layout.tsv) | Pinned Visual Studio Build Tools files for the golden Windows image, and the program that lists and acquires them. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

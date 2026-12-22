@@ -3058,6 +3058,7 @@ mod desktop {
         pub username: String,
         pub uid: String,
         pub protocol: String,
+        pub is_text_login: bool,
         pub display: String,
         pub xauth: String,
         pub home: String,
@@ -3075,7 +3076,7 @@ mod desktop {
 
         /// Somebody has logged in on a text console, and has started no desktop from there.
         pub fn is_only_text(&self) -> bool {
-            matches!(self.protocol.as_str(), "tty" | "unspecified") && self.display.is_empty()
+            self.is_text_login && self.display.is_empty()
         }
 
         #[inline]
@@ -3202,7 +3203,7 @@ mod desktop {
         fn observe(&self) -> ResultType<Self> {
             let mut desktop = self.clone();
             if self.sid.is_empty() || !is_active_and_seat0(&self.sid) {
-                let [sid, uid, username, protocol] = controlled_session(&self.sid)?;
+                let [sid, uid, username, protocol, kind] = controlled_session(&self.sid)?;
                 if sid.is_empty() {
                     return Ok(Self::default());
                 }
@@ -3210,6 +3211,7 @@ mod desktop {
                 desktop.uid = uid;
                 desktop.username = username;
                 desktop.protocol = protocol;
+                desktop.is_text_login = matches!(kind.as_str(), "tty" | "unspecified");
                 desktop.get_home();
             }
             match desktop.refresh_selected_environment() {

@@ -153,12 +153,13 @@ fn controlled_session_of<'a>(
         .or_else(|| sessions.iter().find(|session| on_screen(session) && is_active(session)))
 }
 
-/// The id, UID, user name and display server of the session that is controlled, or empty texts
-/// without one. An error says nothing about the session.
-pub fn controlled_session(current: &str) -> io::Result<[String; 4]> {
+/// The id, UID, user name, display server and type of the session that is controlled, or empty texts
+/// without one. The type of a login on a text console is "tty", while its display server counts as X11.
+/// An error says nothing about the session.
+pub fn controlled_session(current: &str) -> io::Result<[String; 5]> {
     let deadline = std::time::Instant::now() + CONTROLLED_SESSION_TIMEOUT;
     LoginctlLookup::new(deadline, &|| false)
-        .active_session_values_after(&[0, 1, 2, 4], current)?
+        .active_session_values_after(&[0, 1, 2, 4, 5], current)?
         .try_into()
         .map_err(|_| invalid_loginctl_output("loginctl selection property count differs"))
 }
@@ -686,6 +687,7 @@ fn session_values(indices: &[usize], session: Option<&LoginctlSession>) -> Vec<S
                 2 => session.username.clone(),
                 3 => session.seat.clone(),
                 4 => normalize_session_display_server(Some(&session.display_server)),
+                5 => session.display_server.clone(),
                 _ => String::new(),
             }
         })
@@ -1672,6 +1674,8 @@ mod tests {
             session("9", "", "active", "x11"),
             session("8", "", "closing", "x11"),
         ];
+        // Only the type tells a login on a text console from a desktop.
+        assert_eq!(session_values(&[4, 5], Some(&sessions[0])), ["x11", "tty"]);
         assert_eq!(chosen(&sessions, "9").as_deref(), Some("9"));
         for current in ["", "1", "8", "77"] {
             assert_eq!(chosen(&sessions, current).as_deref(), Some("10"));

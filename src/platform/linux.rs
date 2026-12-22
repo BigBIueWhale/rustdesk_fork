@@ -1,5 +1,6 @@
 use super::{CursorData, ResultType};
 pub(crate) mod connections;
+mod crashes;
 mod descriptors;
 mod native_context;
 mod public_port;
@@ -1195,6 +1196,8 @@ pub fn start_os_service() -> ResultType<()> {
     let nobody = Desktop::default();
     let mut without_desktop = None;
     let mut service_user = None;
+    let mut crashes = crashes::Crashes::default();
+    let mut crashes_of = String::new();
     let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
@@ -1234,6 +1237,7 @@ pub fn start_os_service() -> ResultType<()> {
             }
             let child = user_server.as_deref().or(server.as_deref());
             if public_port.look_after(child, &mut notification) {
+                crashes.ended(Instant::now(), true);
                 stop_server(&mut user_server)?;
                 stop_server(&mut server)?;
             }
@@ -1277,6 +1281,15 @@ pub fn start_os_service() -> ResultType<()> {
                     // try kill subprocess "--server"
                     stop_server(&mut server)?;
 
+                    if crashes_of != served.sid {
+                        crashes_of = served.sid.clone();
+                        crashes = Default::default();
+                    }
+                    if let Some(Ok(Some(_))) = user_server.as_ref().map(|child| child.try_wait()) {
+                        crashes.ended(Instant::now(), false);
+                    }
+                    let without_screen = served.without_screen();
+                    let served = if crashes.leave_no_desktop() { &without_screen } else { served };
                     let desktop_identity_changed =
                         update_service_child_desktop_identity(&mut user_server_desktop, served);
 
@@ -1288,6 +1301,7 @@ pub fn start_os_service() -> ResultType<()> {
                         &mut user_server,
                     )? {
                         start_server(served, principal, &mut user_server, &public_port);
+                        crashes.started(Instant::now());
                     }
                 }
                 None => {
@@ -3139,6 +3153,17 @@ mod desktop {
         #[inline]
         pub fn is_wayland(&self) -> bool {
             self.protocol == DISPLAY_SERVER_WAYLAND
+        }
+
+        /// The same session for a server child that uses nothing of its desktop.
+        pub fn without_screen(&self) -> Self {
+            Self {
+                sid: self.sid.clone(),
+                uid: self.uid.clone(),
+                username: self.username.clone(),
+                home: self.home.clone(),
+                ..Self::default()
+            }
         }
 
         /// Somebody has logged in on a text console, and has started no desktop from there.

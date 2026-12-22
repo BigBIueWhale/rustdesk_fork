@@ -125,6 +125,8 @@ directions.
   opening only the desktop of its account, until a new password is set. Without a desktop, and mostly at the login screen,
   nobody is served until then, as before. The window, the log and the update say so. (used on Debian 12 with LightDM and the
   published `hardened.5`; GDM only read)
+- If the server process of a desktop on Linux fails three times in a row, the next one runs without this desktop, as the same
+  user: the terminal and the files work, the picture does not. The one after it tries the desktop again. (tested, not used)
 - An update on Linux that does not serve gives its place back to the version before it: if a server process of root does not
   answer for five minutes, after three crashes spread over ten minutes, or if a power cut has left half of the new files. It never
   tries the update again. A password or port that was set meanwhile stays. The desktop's programs cannot cause that, except

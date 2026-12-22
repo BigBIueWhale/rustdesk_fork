@@ -77,7 +77,6 @@ EXPECTED = {
             "get",
             "image",
             "package_info_plus",
-            "password_strength",
             "path",
             "path_provider",
             "percent_indicator",

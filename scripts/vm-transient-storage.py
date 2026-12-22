@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ordinary-user SSD workspace admission and monitoring for owned QEMU runs."""
 import argparse
+import contextlib
 import ctypes
 import errno
 import fcntl
@@ -15,9 +16,9 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
+MIB = 1024 ** 2
 GIB = 1024 ** 3
 SCRATCH_LIMIT = 16 * GIB
 # RAM left for the other workloads on this machine, and for QEMU and its helpers.
@@ -32,8 +33,14 @@ DIAGNOSTIC_LIMIT = GIB
 SHARE_ENTRIES = 16384
 # The overlay may be written once at a pessimistic rate, far below what the SSD sustains.
 OVERLAY_RATE = 128 * 1024 ** 2
-# Long enough for the longest verification job ahead in the queue.
-SLOT_WAIT_SECONDS = 6 * 3600
+# Runs that may overlap, how long a run may wait for its turn, and how long later runs may
+# pass the first one in the queue while it does not fit.
+MAX_RUNS = 2
+WAIT_SECONDS = 6 * 3600
+PASS_SECONDS = 15 * 60
+# How long an older run lets a younger one give its memory back.
+YIELD_SECONDS = 10
+POLL_SECONDS = 1
 # EX_TEMPFAIL: resources are taken or short, nothing was tested, and a retry may succeed.
 NOT_ADMITTED = 75
 # As for other wrong usage: nothing was tested, and a retry cannot succeed.
@@ -46,7 +53,11 @@ WORKSPACE_ROOT = STORAGE_PROJECT / 'vm/workspaces'
 RUN_ROOT = STORAGE_PROJECT / 'vm/runs'
 HEAVY_SLOT = STORAGE_PROJECT / 'locks/heavy.lock'
 ARTIFACT_ROOT = STORAGE_PROJECT / 'vm/artifacts'
-WORKSPACE_NAME = re.compile(r'run\.[A-Za-z0-9_]{8}')
+QUEUE_ROOT = STORAGE_PROJECT / 'vm/queue'
+# Launchers from before the queue used eight characters.
+WORKSPACE_NAME = re.compile(r'run\.([A-Za-z0-9]{10}|[A-Za-z0-9_]{8})')
+TICKET_NAME = re.compile(r'ticket\.[A-Za-z0-9]{10}')
+RECORD_BYTES = 4096
 PR_SET_PDEATHSIG = 1
 LIBC = ctypes.CDLL(None, use_errno=True)
 
@@ -203,10 +214,14 @@ def process_start(pid):
     return int(process_fields(pid)[19])
 
 
-def holds_lock(pid, path):
-    """Whether a process has the open file that owns the exclusive lock on `path`."""
+def lock_name(path):
     target = os.stat(path, follow_symlinks=False)
-    lock = f'{os.major(target.st_dev):02x}:{os.minor(target.st_dev):02x}:{target.st_ino}'
+    return f'{os.major(target.st_dev):02x}:{os.minor(target.st_dev):02x}:{target.st_ino}'
+
+
+def holds_lock(pid, path, kind=''):
+    """Whether a process has an open file that owns a lock on `path`, of one kind if given."""
+    lock = lock_name(path)
     gone = (FileNotFoundError, PermissionError, ProcessLookupError)
     try:
         descriptors = os.listdir(f'/proc/{pid}/fdinfo')
@@ -218,7 +233,7 @@ def holds_lock(pid, path):
         except gone:
             # This descriptor closed during the scan; the others still count.
             continue
-        if any(line.startswith('lock:') and 'FLOCK' in line and lock in line.split()
+        if any(line.startswith('lock:') and 'FLOCK' in line and kind in line and lock in line.split()
                for line in lines):
             return True
     return False
@@ -231,21 +246,21 @@ def ancestors():
         pid = int(process_fields(pid)[1])
 
 
-def other_holders(excluded):
+def other_holders(ticket, excluded):
     """The other processes of this run.
 
-    Every process of a run inherits the open file that owns the workspace lock. The lock is
-    exclusive, so whoever has that file belongs to the same run as this process.
+    Every process of a run inherits the open file that owns the lock on its ticket. The lock
+    is exclusive, so whoever has that file belongs to that run and to no other.
     """
     return [int(name) for name in os.listdir('/proc')
-            if name.isdigit() and int(name) not in excluded and holds_lock(name, WORKSPACE_ROOT)]
+            if name.isdigit() and int(name) not in excluded and holds_lock(name, ticket)]
 
 
-def stop_run():
+def stop_run(ticket):
     """Kill what is left of a run whose launcher died; return when nothing is."""
-    if not holds_lock(os.getpid(), WORKSPACE_ROOT):
+    if not holds_lock(os.getpid(), ticket):
         return
-    while others := other_holders({os.getpid()}):
+    while others := other_holders(ticket, {os.getpid()}):
         for pid in others:
             try:
                 identity = os.pidfd_open(pid)
@@ -253,7 +268,7 @@ def stop_run():
                 continue
             try:
                 # The descriptor pins the process, so this second look cannot be outdated.
-                if holds_lock(pid, WORKSPACE_ROOT):
+                if holds_lock(pid, ticket):
                     signal.pidfd_send_signal(identity, signal.SIGKILL)
             except ProcessLookupError:
                 pass
@@ -262,11 +277,11 @@ def stop_run():
         time.sleep(0.02)
 
 
-def joined():
+def joined(ticket):
     """Refuse to call a run finished while any of its processes is left."""
     deadline = time.monotonic() + 10
     excluded = {os.getpid(), *ancestors()}
-    while others := other_holders(excluded):
+    while others := other_holders(ticket, excluded):
         require(time.monotonic() < deadline, f'processes of this VM run remain: {others}')
         time.sleep(0.05)
 
@@ -308,25 +323,6 @@ def storage_device():
     return device
 
 
-def require_memory(memory_mib):
-    # Scratch is on the SSD and costs no RAM. The overlay bypasses the page cache, and
-    # `check` writes the prepared files out, so this run's cached pages can all be dropped
-    # at once and MemAvailable counts them correctly. Guest RAM and QEMU itself remain.
-    required = memory_mib * 1024 ** 2 + OVERHEAD + HEADROOM
-    available = available_memory()
-    admit_only(available >= required,
-            f'VM refused: RAM requires {required // 1024 ** 2} MiB including overhead '
-            f'and headroom; only {available // 1024 ** 2} MiB available')
-
-
-def require_storage(descriptor, growth):
-    required = growth + STORAGE_HEADROOM
-    available = available_storage(descriptor)
-    admit_only(available >= required,
-            f'VM refused: the SSD requires {required // 1024 ** 2} MiB free including '
-            f'headroom; only {available // 1024 ** 2} MiB available')
-
-
 def private_directory(path, device, expected=None):
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -364,8 +360,8 @@ def private_workspace(path, device, expected):
     return private_directory(path, device, expected)
 
 
-def hold(descriptor, path, refusal, busy=None):
-    """Lock the file that the caller opened. When it is busy, `busy` may wait; by default refuse.
+def hold(descriptor, path, refusal):
+    """Lock the file that the caller opened, without waiting.
 
     The lock belongs to that open file, not to this process: it lasts until the launcher
     and every child that inherited the descriptor have closed it.
@@ -373,88 +369,362 @@ def hold(descriptor, path, refusal, busy=None):
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        if busy is None:
-            raise ValueError(refusal) from None
-        busy(descriptor)
+        raise ValueError(refusal) from None
     held, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
     require((held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
             and held.st_uid == os.geteuid(), f'{path} is not the file that was locked')
 
 
-def wait_for_slot(descriptor):
-    # Whoever started this command and holds the slot is waiting for us: never wait back.
-    if any(holds_lock(pid, HEAVY_SLOT) for pid in ancestors()):
-        raise CalledWithSlot(
-            f'VM refused: a caller of this command holds the RAM-heavy slot {HEAVY_SLOT}. '
-            'The launcher takes the slot itself; run it without holding that lock')
-    print(f'waiting up to {SLOT_WAIT_SECONDS // 60} minutes for the RAM-heavy slot {HEAVY_SLOT}',
-          file=sys.stderr, flush=True)
-
-    def expired(signum, frame):
-        raise NotAdmitted(f'VM refused: the RAM-heavy slot {HEAVY_SLOT} did not become free '
-                          f'within {SLOT_WAIT_SECONDS // 60} minutes')
-
-    previous = signal.signal(signal.SIGALRM, expired)
-    signal.alarm(SLOT_WAIT_SECONDS)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
-
-
 def locate():
     device = storage_device()
-    for root in (WORKSPACE_ROOT, RUN_ROOT, ARTIFACT_ROOT):
+    for root in (WORKSPACE_ROOT, RUN_ROOT, ARTIFACT_ROOT, QUEUE_ROOT):
         os.close(private_root(root, device))
         print(root)
     print(HEAVY_SLOT)
 
 
-def admit(memory_mib, profile):
-    scratch_limit, _ = storage_limits(profile, memory_mib)
-    device = storage_device()
-    require_memory(memory_mib)
-    descriptor = private_root(WORKSPACE_ROOT, device)
+# The queue. A launcher owns one ticket: a record in a file that it keeps locked and that every
+# process of its run inherits. The ticket is the run's place in the queue, then its memory and
+# disk reservation, and the name of its workspace, diagnostics and marker. It counts exactly
+# while it is locked, so it ends with the last process of the run and never because of a clock.
+#
+# Whoever reads or changes tickets holds the queue lock for that moment. Every run also holds
+# the RAM-heavy slot in shared mode, so a job that takes the slot exclusively, such as a
+# launcher from before the queue, never overlaps with any run.
+
+def uptime():
+    # Comparable with process start times, which count from boot as well.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+@contextlib.contextmanager
+def queue_lock():
+    descriptor = private_root(QUEUE_ROOT, storage_device())
     try:
-        require_storage(descriptor, scratch_limit)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
     finally:
         os.close(descriptor)
 
 
-def preflight(memory_mib, profile, slot):
+def write_ticket(descriptor, record):
+    data = json.dumps(record, sort_keys=True).encode()
+    require(len(data) <= RECORD_BYTES, 'the queue ticket is too long')
+    # One page in one call: a killed writer leaves the old record or the new one.
+    written = os.pwrite(descriptor, data.ljust(RECORD_BYTES), 0)
+    require(written == RECORD_BYTES, 'the queue ticket was not written')
+
+
+def read_tickets():
+    """The records of all live tickets, in order of arrival. Needs the queue lock."""
+    tickets = []
+    for name in os.listdir(QUEUE_ROOT):
+        if not TICKET_NAME.fullmatch(name):
+            continue
+        path = QUEUE_ROOT / name
+        try:
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            data = os.pread(descriptor, RECORD_BYTES, 0).strip()
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # An empty live ticket belongs to a launcher that failed to register.
+                if data:
+                    tickets.append(dict(json.loads(data), name=name))
+                continue
+            # No process of that run is left. A launcher may be about to register a new ticket.
+            if data or time.time() - os.fstat(descriptor).st_mtime > 3600:
+                path.unlink()
+        finally:
+            os.close(descriptor)
+    return sorted(tickets, key=lambda ticket: (ticket['arrived'], ticket['name']))
+
+
+def update_ticket(path, **changes):
+    with queue_lock():
+        record = next(ticket for ticket in read_tickets() if ticket['name'] == Path(path).name)
+        record.update(changes)
+        descriptor = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            write_ticket(descriptor, record)
+        finally:
+            os.close(descriptor)
+
+
+def running(tickets):
+    """The admitted runs, oldest first."""
+    return sorted((ticket for ticket in tickets if ticket['started'] is not None),
+                  key=lambda ticket: (ticket['started'], ticket['name']))
+
+
+def resident(ticket):
+    """Memory that the run's QEMU has taken, and that MemAvailable therefore lacks already.
+
+    Guest RAM is anonymous or shared memory. MemAvailable counts free pages and file cache, so
+    a page that the guest touches leaves it and enters this sum. Only QEMU is counted: an
+    exporter maps the same guest pages, and counting them twice would hide a reservation.
+    """
+    if ticket['qemu'] is None:
+        return 0
+    pid, start = ticket['qemu']
+    try:
+        status = dict(line.split(':', 1) for line in
+                      Path(f'/proc/{pid}/status').read_text().splitlines())
+        if process_start(pid) != start:
+            return 0
+        return sum(int(status[name].split()[0]) * 1024 for name in ('RssAnon', 'RssShmem'))
+    except (FileNotFoundError, ProcessLookupError, KeyError):
+        return 0
+
+
+def unclaimed(ticket, used):
+    """The part of a reservation that the run may still take out of MemAvailable."""
+    return max(ticket['memory'] - used[ticket['name']], 0)
+
+
+def measure(tickets):
+    """Read what the runs use before what is left. A guest that grows in between makes the
+    second reading smaller, so the error is always towards refusing."""
+    used = {ticket['name']: resident(ticket) for ticket in running(tickets)}
+    return used, available_memory()
+
+
+def arrival(pid):
+    return process_start(pid) / os.sysconf('SC_CLK_TCK')
+
+
+def outside_jobs():
+    """Whether a job holds the whole slot, and the blocked requests for it as (arrival, pid).
+
+    The queue must not overtake those: the kernel grants a new shared lock without regard to an
+    older exclusive request.
+    """
+    held, waiters = False, []
+    name = lock_name(HEAVY_SLOT)
+    for line in Path('/proc/locks').read_text().splitlines():
+        fields = line.split()
+        if 'FLOCK' not in fields or 'WRITE' not in fields or name not in fields:
+            continue
+        if '->' not in fields:
+            held = True
+            continue
+        pid = int(fields[fields.index(name) - 1])
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            waiters.append((arrival(pid), pid))
+    return held, sorted(waiters)
+
+
+def misfit(ticket, tickets, used, available, free):
+    """Why this run cannot start beside the active ones, whatever the queue order; or None."""
+    active = running(tickets)
+    if any(run['writer'] for run in active):
+        return 'a run is changing the shared inputs'
+    if ticket['writer'] and active:
+        return 'it changes the shared inputs and must run alone'
+    if len(active) >= MAX_RUNS:
+        return f'{MAX_RUNS} runs are active'
+    spare = available - sum(unclaimed(run, used) for run in active) - HEADROOM
+    if spare < ticket['memory']:
+        return (f"it needs {ticket['memory'] // MIB} MiB; {max(spare, 0) // MIB} MiB are left after "
+                'other reservations and headroom')
+    if free - sum(run['disk'] for run in active) - STORAGE_HEADROOM < ticket['disk']:
+        return 'the SSD lacks room for its scratch and the headroom'
+    return None
+
+
+def fits_alone(ticket, used, available, free):
+    """Whether this run could start if the active ones were over. If not, it is other projects
+    that keep it out, and it must not hold up anybody."""
+    return misfit(ticket, [], {}, available + sum(used.values()), free) is None
+
+
+def obstacle(ticket, tickets, used, available, free, outside, now):
+    """Why this run may not start now, or None."""
+    if any(arrived < ticket['arrived'] for arrived, _ in outside):
+        return 'an earlier job is waiting for the whole machine'
+    reason = misfit(ticket, tickets, used, available, free)
+    if reason is not None:
+        return reason
+    waiting = [other for other in tickets
+               if other['started'] is None and other['arrived'] < ticket['arrived']]
+    for other in waiting:
+        if misfit(other, tickets, used, available, free) is None:
+            return 'an earlier run starts first'
+    if waiting and waiting[0]['first_since'] is not None \
+            and now - waiting[0]['first_since'] > PASS_SECONDS \
+            and fits_alone(waiting[0], used, available, free):
+        return 'an earlier run has been passed for long enough'
+    return None
+
+
+def free_storage():
+    descriptor = private_root(WORKSPACE_ROOT, storage_device())
+    try:
+        return available_storage(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+OUTSIDE_JOB = 'a job outside the queue holds the whole machine'
+
+
+def try_start(name, slot):
+    """Start the run if it may start now. Return the reason why not, or None."""
+    with queue_lock():
+        held, outside = outside_jobs()
+        if held:
+            return OUTSIDE_JOB
+        tickets = read_tickets()
+        ticket = next(ticket for ticket in tickets if ticket['name'] == name)
+        used, available = measure(tickets)
+        now = uptime()
+        free = free_storage()
+        reason = obstacle(ticket, tickets, used, available, free, outside, now)
+        # A waiting run keeps the slot shared, so that exclusive jobs that came later do not get
+        # in when the active runs end. It lets those in that came earlier.
+        overtakes = any(arrived < ticket['arrived'] for arrived, _ in outside)
+        if reason is None or not overtakes and fits_alone(ticket, used, available, free):
+            try:
+                fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return OUTSIDE_JOB
+        else:
+            fcntl.flock(slot, fcntl.LOCK_UN)
+        if reason is None:
+            ticket['started'] = now
+        elif ticket['first_since'] is None and next(
+                other for other in tickets if other['started'] is None) is ticket:
+            ticket['first_since'] = now
+        else:
+            return reason
+        descriptor = os.open(QUEUE_ROOT / name, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            write_ticket(descriptor, ticket)
+        finally:
+            os.close(descriptor)
+        return reason
+
+
+def preflight(args):
+    """Queue for a turn. On return the run is admitted and its reservation counts."""
     storage_device()
-    # Take the slot first, so that the memory reading cannot race another admitted job.
-    hold(slot, HEAVY_SLOT, '', wait_for_slot)
-    admit(memory_mib, profile)
+    scratch_limit, _ = storage_limits(args.storage_profile, args.memory_mib)
+    # Whoever started this command and holds the slot is waiting for us: never wait back.
+    if any(holds_lock(pid, HEAVY_SLOT) for pid in ancestors()):
+        raise CalledWithSlot(
+            f'VM refused: a caller of this command holds the RAM-heavy slot {HEAVY_SLOT}. '
+            'The launcher takes the slot itself; run it without holding that lock')
+    path = Path(args.ticket)
+    require(path.parent == QUEUE_ROOT and TICKET_NAME.fullmatch(path.name),
+            f'{path} is not a queue ticket')
+    with queue_lock():
+        hold(args.ticket_fd, path, 'the queue ticket belongs to another run')
+        write_ticket(args.ticket_fd, {
+            'arrived': uptime(), 'first_since': None, 'started': None, 'qemu': None,
+            'launcher': args.parent, 'label': args.label, 'checkout': args.checkout,
+            'writer': args.writer, 'memory': args.memory_mib * MIB + OVERHEAD,
+            'disk': scratch_limit + DIAGNOSTIC_LIMIT + RESULT_LIMIT})
+    deadline = uptime() + WAIT_SECONDS
+    announced = None
+
+    def expired(signum=None, frame=None):
+        raise NotAdmitted(f'VM refused: no turn within {WAIT_SECONDS // 60} minutes; '
+                          f'last reason: {announced}')
+
+    signal.signal(signal.SIGALRM, expired)
+    while True:
+        reason = try_start(path.name, args.slot_fd)
+        if reason is None:
+            return
+        kind = re.sub(r'\d+', '', reason)
+        if kind != announced:
+            print(f'waiting up to {int(deadline - uptime()) // 60} minutes for a turn: {reason}',
+                  file=sys.stderr, flush=True)
+            announced = kind
+        if uptime() >= deadline:
+            expired()
+        if reason == OUTSIDE_JOB:
+            # The kernel serves blocked requests for one lock in order, so waiting there keeps
+            # this run's place among the exclusive requests.
+            signal.alarm(max(int(deadline - uptime()), 1))
+            fcntl.flock(args.slot_fd, fcntl.LOCK_SH)
+            signal.alarm(0)
+        else:
+            time.sleep(POLL_SECONDS)
 
 
-def reserve(memory_mib, profile, root):
-    admit(memory_mib, profile)
-    hold(root, WORKSPACE_ROOT, 'VM refused: a live VM run still owns the workspace root')
-    retained = sorted(os.listdir(root))
-    require(not retained,
-            f'VM refused: an earlier workspace remains in {WORKSPACE_ROOT}: {retained[:4]}. '
-            'Its run did not finish its cleanup; see "Interrupted runs" in scripts/README.md')
-    workspace = Path(tempfile.mkdtemp(prefix='run.', dir=WORKSPACE_ROOT))
+def require_room(name, disk):
+    """Check once more, before the guest starts, that an admitted run still fits.
+
+    An older run may count what the younger ones use, because they stop first. What a younger
+    run may still take is its own risk; what an older one may still take is not available.
+    """
+    with queue_lock():
+        active = running(read_tickets())
+        ticket = next(run for run in active if run['name'] == name)
+        used, available = measure(active)
+        older, younger = active[:active.index(ticket)], active[active.index(ticket) + 1:]
+        available += sum(used[run['name']] for run in younger)
+        required = ticket['memory'] + HEADROOM + sum(unclaimed(run, used) for run in older)
+        admit_only(available >= required,
+                   f'VM refused: RAM requires {required // MIB} MiB including overhead, headroom '
+                   f'and older reservations; only {available // MIB} MiB available')
+        required = disk + STORAGE_HEADROOM + sum(run['disk'] for run in active if run is not ticket)
+        available = free_storage()
+        admit_only(available >= required,
+                   f'VM refused: the SSD requires {required // MIB} MiB free including '
+                   f'headroom and other runs; only {available // MIB} MiB available')
+
+
+def younger_guest(name):
+    """Whether a run admitted later has a guest, whose memory comes back when it stops."""
+    with queue_lock():
+        active = running(read_tickets())
+        names = [run['name'] for run in active]
+        return any(run['qemu'] is not None for run in active[names.index(name) + 1:])
+
+
+def reserve(args):
+    scratch_limit, _ = storage_limits(args.storage_profile, args.memory_mib)
+    name = Path(args.ticket).name
+    require_room(name, scratch_limit)
+    # A launcher from before the queue takes this lock exclusively before it deletes leftovers.
+    fcntl.flock(args.root_fd, fcntl.LOCK_SH)
+    with queue_lock():
+        live = {'run.' + ticket['name'].partition('.')[2] for ticket in read_tickets()}
+        retained = sorted(set(os.listdir(WORKSPACE_ROOT)) - live)
+        require(not retained,
+                f'VM refused: an earlier workspace remains in {WORKSPACE_ROOT}: {retained[:4]}. '
+                'Its run did not finish its cleanup; see "Interrupted runs" in scripts/README.md')
+        workspace = WORKSPACE_ROOT / ('run.' + name.partition('.')[2])
+        workspace.mkdir(mode=0o700)
     metadata = workspace.stat()
     print(workspace)
     print(f'{metadata.st_dev}:{metadata.st_ino}')
-    print(allowance(profile, memory_mib))
+    print(allowance(args.storage_profile, args.memory_mib))
 
 
 def reconcile():
     """Remove the workspaces of runs that are certainly over.
 
-    Every process that writes a workspace inherits the root lock, and a reboot ends them
-    all, so holding the lock proves that no such process is left. A workspace is never
-    reused: whatever a crash left in it is only deleted.
+    A workspace is created under the queue lock while its ticket is locked, and every process
+    that writes it inherits that lock. Without a live ticket of its name it has no owner, and it
+    never gets one again. Launchers from before the queue hold the slot exclusively instead, so
+    holding it in shared mode rules them out. A workspace is never reused, only deleted.
     """
     device = storage_device()
-    root = private_root(WORKSPACE_ROOT, device)
+    slot = os.open(HEAVY_SLOT, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        hold(root, WORKSPACE_ROOT, 'a live VM run still owns the workspace root')
-        names = sorted(os.listdir(root))
+        try:
+            fcntl.flock(slot, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(OUTSIDE_JOB) from None
+        with queue_lock():
+            live = {'run.' + ticket['name'].partition('.')[2] for ticket in read_tickets()}
+            names = sorted(set(os.listdir(WORKSPACE_ROOT)) - live)
         foreign = [name for name in names if not WORKSPACE_NAME.fullmatch(name)]
         require(not foreign, f'{WORKSPACE_ROOT} holds entries that are not workspaces: {foreign[:4]}')
         for name in names:
@@ -471,7 +741,59 @@ def reconcile():
                  '--expected-identity', f'{metadata.st_dev}:{metadata.st_ino}'], check=True)
             print(f'VM_WORKSPACE_RECONCILED={workspace}')
     finally:
-        os.close(root)
+        os.close(slot)
+
+
+def show_queue():
+    """Print who runs, who waits, since when, and the reserved and available memory."""
+    gib = lambda amount: f'{amount / GIB:.1f} GiB'
+    clock = lambda moment: time.strftime('%F %T', time.localtime(time.time() - uptime() + moment))
+    with queue_lock():
+        tickets = read_tickets()
+        used, available = measure(tickets)
+        free, (held, outside), now = free_storage(), outside_jobs(), uptime()
+    active = running(tickets)
+    waiting = [ticket for ticket in tickets if ticket['started'] is None]
+    reserved = sum(ticket['memory'] for ticket in active)
+    pending = sum(unclaimed(ticket, used) for ticket in active)
+    print(f'memory: available {gib(available)}, reserved {gib(reserved)}, of which not yet used '
+          f'{gib(pending)}, headroom {gib(HEADROOM)}, left for a new run '
+          f'{gib(max(available - pending - HEADROOM, 0))}')
+
+    def describe(ticket, since):
+        return (f"  {ticket['label']}  {ticket['checkout']}  launcher={ticket['launcher']}  "
+                f"since {clock(since)} ({int(now - since) // 60} min)  "
+                f"memory={gib(ticket['memory'])}")
+
+    def describe_outsider(pid, since):
+        try:
+            command = Path(f'/proc/{pid}/cmdline').read_bytes().decode(errors='replace')
+        except (FileNotFoundError, ProcessLookupError):
+            command = 'gone'
+        return (f"  outside the queue, for the whole machine: pid={pid} since {clock(since)} "
+                f"({int(now - since) // 60} min)  {command.replace(chr(0), ' ')[:160]}")
+
+    exclusive = []
+    for pid in map(int, filter(str.isdigit, os.listdir('/proc'))):
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            if holds_lock(pid, HEAVY_SLOT, 'WRITE'):
+                exclusive.append((arrival(pid), pid))
+    print(f'running: {len(active) + held} of {MAX_RUNS}')
+    for ticket in active:
+        print(describe(ticket, ticket['started']) + f" used={gib(used[ticket['name']])}"
+              + (' alone' if ticket['writer'] else ''))
+    # Every process of an exclusive job holds the lock; the oldest one names it.
+    for since, pid in sorted(exclusive)[:1]:
+        print(describe_outsider(pid, since))
+    queue = [(arrived, describe_outsider(pid, arrived)) for arrived, pid in outside]
+    for ticket in waiting:
+        reason = (OUTSIDE_JOB if held else
+                  obstacle(ticket, tickets, used, available, free, outside, now))
+        queue.append((ticket['arrived'], describe(ticket, ticket['arrived'])
+                      + f": {reason or 'starts now'}"))
+    print(f'waiting: {len(queue)}')
+    for _, line in sorted(queue):
+        print(line)
 
 
 def write_out(path):
@@ -496,8 +818,7 @@ def check(args):
         require(allocation(args.workspace) <= scratch_limit - overlay_limit,
                 'prepared inputs leave insufficient overlay capacity')
         write_out(args.workspace)
-        require_storage(descriptor, overlay_limit)
-        require_memory(args.memory_mib)
+        require_room('ticket.' + Path(args.workspace).name.partition('.')[2], overlay_limit)
     finally:
         os.close(descriptor)
 
@@ -653,6 +974,8 @@ def run_qemu(args):
         child = subprocess.Popen(args.qemu + ['-S'], close_fds=False,
                                  preexec_fn=lambda: die_with(supervisor))
         child_identity = os.pidfd_open(child.pid)
+        # From here on the reservation counts what this process has not taken yet.
+        update_ticket(args.ticket, qemu=[child.pid, process_start(child.pid)])
         deadline = time.monotonic() + 15
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
             qmp_channel = channel
@@ -771,6 +1094,7 @@ def watch(args):
     qemu_io = None
     durable_peak = 0
     result_peak = 0
+    short_since = None
     reason = 'completed'
     try:
         publish(args.ready, {'workspace': args.workspace, 'identity': args.identity,
@@ -786,16 +1110,24 @@ def watch(args):
                 overlay_allocated = overlay.stat().st_blocks * 512
                 overlay_peak = max(overlay_peak, overlay_allocated)
                 overlay_reclaimed = max(overlay_reclaimed, overlay_peak - overlay_allocated)
-            minimum_memory = min(minimum_memory, available_memory())
-            minimum_storage = min(minimum_storage, available_storage(descriptor))
+            memory, storage = available_memory(), available_storage(descriptor)
+            minimum_memory = min(minimum_memory, memory)
+            minimum_storage = min(minimum_storage, storage)
             durable_peak = max(durable_peak, share_allocation(args.run))
             if args.results and os.path.lexists(args.results):
                 result_peak = max(result_peak, share_allocation(args.results))
             samples += 1
+            # The youngest guest stops first when the machine runs short. An older one gives it
+            # time to return its memory, unless half of the headroom is gone as well.
+            short = memory < HEADROOM or storage < STORAGE_HEADROOM
+            short_since = (short_since or time.monotonic()) if short else None
+            stop = short and (memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2
+                              or time.monotonic() - short_since > YIELD_SECONDS
+                              or not younger_guest(Path(args.ticket).name))
             exceeded = [name for name, over in (
                 ('scratch-budget', used > scratch_limit),
-                ('memory-headroom', minimum_memory < HEADROOM),
-                ('storage-headroom', minimum_storage < STORAGE_HEADROOM),
+                ('memory-headroom', stop and memory < HEADROOM),
+                ('storage-headroom', stop and storage < STORAGE_HEADROOM),
                 ('diagnostic-budget', durable_peak > DIAGNOSTIC_LIMIT),
                 ('result-budget', result_peak > RESULT_LIMIT)) if over]
             if exceeded:
@@ -818,7 +1150,7 @@ def watch(args):
         if poll.poll(0):
             # The launcher is dead. The kernel has ended the VM and the exporters with it;
             # end its foreground tools too, and hold the locks until nothing is left.
-            stop_run()
+            stop_run(args.ticket)
         publish(args.receipt, {
             'storage': str(STORAGE_MOUNT), 'workspace': args.workspace,
             'identity': args.identity, 'scratch_limit_bytes': scratch_limit,
@@ -839,6 +1171,8 @@ def watch(args):
         })
         os.close(parent)
         os.close(descriptor)
+    admit_only(reason not in ('memory-headroom', 'storage-headroom'),
+               f'VM stopped to keep the {reason}; its results do not count')
     require(reason == 'completed', f'VM storage guard refused the run: {reason}')
 
 
@@ -846,7 +1180,7 @@ def main():
     require(os.geteuid() != 0 and os.getegid() != 0, 'host root is forbidden')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('locate', 'preflight', 'reserve', 'check', 'watch',
-                                              'run', 'bound', 'joined', 'reconcile'))
+                                              'run', 'bound', 'joined', 'reconcile', 'queue'))
     parser.add_argument('--memory-mib', type=int)
     parser.add_argument('--storage-profile',
                         choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests', 'libyuv-port',
@@ -860,6 +1194,11 @@ def main():
                                  'debian-package-tests', 'protobuf-parser', 'tcp-key-transition',
                                  'gradle-discovery', 'engine-sources'),
                         default='standard')
+    parser.add_argument('--ticket')
+    parser.add_argument('--ticket-fd', type=int)
+    parser.add_argument('--label')
+    parser.add_argument('--checkout')
+    parser.add_argument('--writer', action='store_true')
     parser.add_argument('--slot-fd', type=int)
     parser.add_argument('--root-fd', type=int)
     parser.add_argument('--workspace')
@@ -878,8 +1217,10 @@ def main():
         return locate()
     if args.operation == 'reconcile':
         return reconcile()
+    if args.operation == 'queue':
+        return show_queue()
     if args.operation == 'joined':
-        return joined()
+        return joined(args.ticket)
     if args.operation == 'bound':
         die_with(args.parent)
         # Python ignores these two, and an ignored signal would stay ignored across exec.
@@ -891,9 +1232,9 @@ def main():
     storage_limits(args.storage_profile, args.memory_mib)
     if args.operation == 'preflight':
         die_with(args.parent)
-        preflight(args.memory_mib, args.storage_profile, args.slot_fd)
+        preflight(args)
     elif args.operation == 'reserve':
-        reserve(args.memory_mib, args.storage_profile, args.root_fd)
+        reserve(args)
     elif args.operation == 'check':
         check(args)
     elif args.operation == 'watch':

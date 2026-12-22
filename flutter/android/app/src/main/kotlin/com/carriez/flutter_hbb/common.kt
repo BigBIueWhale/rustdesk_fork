@@ -10,13 +10,11 @@ import android.media.AudioRecord.READ_BLOCKING
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import android.provider.Settings.*
 import android.util.Log
-import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat.getSystemService
 import ffi.FFI
 import java.nio.ByteBuffer
@@ -27,10 +25,9 @@ import java.util.*
 const val ACT_REQUEST_MEDIA_PROJECTION = "REQUEST_MEDIA_PROJECTION"
 const val ACT_INIT_MEDIA_PROJECTION_AND_SERVICE = "INIT_MEDIA_PROJECTION_AND_SERVICE"
 const val ACT_ENSURE_CONTROLLED_SERVICE = "ENSURE_CONTROLLED_SERVICE"
-const val ACT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 const val EXT_INIT_FROM_BOOT = "EXT_INIT_FROM_BOOT"
+const val EXT_FOR_RUNNING_SERVICE = "FOR_RUNNING_SERVICE"
 const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
-const val EXT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 
 // Activity requestCode
 const val REQ_PERMISSION = 102
@@ -53,11 +50,6 @@ val SCREEN_INFO = Info(0, 0, 1, 200)
 data class Info(
     var width: Int, var height: Int, var scale: Int, var dpi: Int
 )
-
-fun isSupportVoiceCall(): Boolean {
-    // https://developer.android.com/reference/android/media/MediaRecorder.AudioSource#VOICE_COMMUNICATION
-    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-}
 
 /** Whether the person has granted [permission], one of the four that this app asks for. */
 internal fun isPermissionGranted(context: Context, permission: String): Boolean =
@@ -119,7 +111,6 @@ class AudioReader(val bufSize: Int, private val maxFrames: Int) {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.M)
     fun readSync(audioRecord: AudioRecord): ByteBuffer? {
         val buffer = bufferPool[currentPos]
         val res = audioRecord.read(buffer, bufSize, READ_BLOCKING)

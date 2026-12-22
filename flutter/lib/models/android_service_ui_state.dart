@@ -3,13 +3,22 @@ enum AndroidScreenSharingCommand {
   stopMainService,
 }
 
+/// One attempt to start screen sharing. It waits for dialogs and system screens, and a Stop can come
+/// in between, so it checks [isCancelled] after every wait.
+class AndroidStartAttempt {
+  bool _cancelled = false;
+
+  bool get isCancelled => _cancelled;
+}
+
 class AndroidServiceUiState {
   bool _observedRunning = false;
-  bool _commandInFlight = false;
+  AndroidStartAttempt? _start;
+  bool _stopping = false;
 
   bool get observedRunning => _observedRunning;
 
-  bool get commandInFlight => _commandInFlight;
+  bool get commandInFlight => _start != null || _stopping;
 
   bool observeRunning(bool running) {
     if (_observedRunning == running) {
@@ -30,16 +39,37 @@ class AndroidServiceUiState {
         : AndroidScreenSharingCommand.requestMediaProjection;
   }
 
-  Future<bool> runCommand(Future<void> Function() command) async {
-    if (_commandInFlight) {
+  /// Runs [command] unless another start or a stop is in flight.
+  Future<bool> runStart(
+      Future<void> Function(AndroidStartAttempt attempt) command) async {
+    if (commandInFlight) {
       return false;
     }
-    _commandInFlight = true;
+    final attempt = AndroidStartAttempt();
+    _start = attempt;
+    try {
+      await command(attempt);
+      return !attempt.isCancelled;
+    } finally {
+      if (identical(_start, attempt)) {
+        _start = null;
+      }
+    }
+  }
+
+  /// Runs [command] unless another stop is in flight. A start that still waits is cancelled first.
+  Future<bool> runStop(Future<void> Function() command) async {
+    if (_stopping) {
+      return false;
+    }
+    _start?._cancelled = true;
+    _start = null;
+    _stopping = true;
     try {
       await command();
       return true;
     } finally {
-      _commandInFlight = false;
+      _stopping = false;
     }
   }
 }

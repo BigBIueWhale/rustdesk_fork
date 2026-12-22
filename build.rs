@@ -35,7 +35,7 @@ fn build_manifest(version: &str) -> Result<(), Box<dyn Error>> {
     let resource_root = env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "CARGO_MANIFEST_DIR is not set"))?;
-    windows_resource::compile(version, &resource_root)
+    windows_resource::compile(version, &resource_root, "res/manifest.xml")
 }
 
 fn install_android_deps() {

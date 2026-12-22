@@ -208,14 +208,13 @@ sessions take no keys.
 - A paste that is pressed right after a copy waits for that copy. Nothing else waits.
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
-- When a folder is copied on Linux, what cannot be read is left out, and the rest can be pasted. Links are followed, except back
-  into a folder that they are in. (tested)
-
-**Open.**
-
+- When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
+  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
+  Windows has the same code, but has not been run there)
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
 - Nobody is told what was left out of a copied folder; only the log says it.
-- A path of more than 260 characters inside of a copied folder is cut (`as_bin` in `libs/clipboard/src/platform/unix/local_file.rs`).
+- A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
+  list is that of Windows and has no more room. The file transfer has no such limit.
 - **First: a controlled phone does not send its own clipboard.** Android shows it only to the app in front. A way that needs
   nobody at the phone: when the peer asks, the accessibility service opens an invisible Activity for a moment and reads it.
 - The iOS viewer gets text only.
@@ -256,6 +255,10 @@ sessions take no keys.
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
   folder ends the item. (tested on Linux for both systems, not yet used)
+- A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
+  Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
+- A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
+  one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
 
 **Open.**
@@ -265,9 +268,6 @@ sessions take no keys.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
 - A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
-- Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
-- A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
-  should get another name, as on Windows.
 - A Windows host refuses a fifth folder listing at the same time (`src/ui_cm_interface.rs`).
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.

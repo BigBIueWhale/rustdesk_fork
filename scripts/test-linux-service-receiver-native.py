@@ -320,6 +320,13 @@ def ready(previous=None, child_replacement=False, uid=4001, serving=False):
     raise RuntimeError(f"installed service child never became ready: {last}\n{journal}")
 
 
+def has_x_authority(record):
+    try:
+        return b"\0XAUTHORITY=" in b"\0" + Path(f"/proc/{record['pid']}/environ").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
 def credential():
     path = Path("/root/.config/rustdesk/RustDesk.toml")
     metadata = path.lstat()
@@ -4731,6 +4738,9 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
             session = opened["session"]
             pam.properties({"process": actor, "session": session, "uid": 4001, "type": "x11"}, "active")
             recovered = ready(second, child_replacement=True)
+            # The first child may start before the session has its X authority. Another one replaces it then.
+            while not has_x_authority(recovered):
+                recovered = ready(recovered, child_replacement=True)
             if recovered["supervisor"] != second["supervisor"]:
                 raise RuntimeError("session recovery replaced the stable supervisor")
             print("LINUX_RECEIVER_SESSION_RECOVERY_OBSERVED=" + json.dumps(

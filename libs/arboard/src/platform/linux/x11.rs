@@ -371,7 +371,7 @@ impl Inner {
 		if self.is_owner(selection)? {
 			let data = self.selection_of(selection).data.read();
 			if let Some(data_list) = &*data {
-				for data in data_list {
+				for data in data_list.iter() {
 					for format in formats {
 						if *format == data.format {
 							let mut bytes = Vec::new();

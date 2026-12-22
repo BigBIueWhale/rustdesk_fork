@@ -1,15 +1,16 @@
 use crate::ipc::Data;
 use hbb_common::tokio::{
     sync::mpsc::Receiver,
-    time::{timeout_at, Duration, Instant},
+    time::{sleep_until, timeout_at, Duration, Instant},
 };
 use std::collections::VecDeque;
 
-/// More than a viewer sends to somebody who is not there.
-const MOST: usize = 64;
+/// More than a person writes to somebody who is not there.
+const MOST: usize = 1000;
 
 /// What a session tells its connection manager. Nobody is logged in after a restart, and then there is none
-/// for a long time. The session goes on meanwhile, and the manager learns the rest when it comes.
+/// for a long time. The session goes on meanwhile, and the manager learns the rest when it comes. Nothing is
+/// left out: what cannot be kept has to wait.
 pub(super) struct CmBacklog {
     receiver: Receiver<Data>,
     waiting: VecDeque<Data>,
@@ -31,9 +32,13 @@ impl CmBacklog {
     /// Waits and takes what comes meanwhile. Returns at once when the session has ended.
     pub(super) async fn sleep(&mut self, seconds: f32) {
         let end = Instant::now() + Duration::from_secs_f32(seconds);
-        while let Ok(Some(data)) = timeout_at(end, self.receiver.recv()).await {
-            self.keep(data);
+        while !self.is_full() {
+            match timeout_at(end, self.receiver.recv()).await {
+                Ok(Some(data)) => self.keep(data),
+                _ => return,
+            }
         }
+        sleep_until(end).await;
     }
 
     pub(super) async fn recv(&mut self) -> Option<Data> {
@@ -43,15 +48,28 @@ impl CmBacklog {
         }
     }
 
+    /// The messages of a file transfer are large, and each of them counts. The first one closes the backlog,
+    /// and the others wait at the session.
+    fn is_full(&self) -> bool {
+        self.waiting.len() >= MOST || self.waiting.back().is_some_and(|last| !is_small(last))
+    }
+
     fn keep(&mut self, data: Data) {
         self.waiting.retain(|earlier| !is_outdated_by(earlier, &data));
-        if self.waiting.len() >= MOST {
-            let is_login = |data: &Data| matches!(data, Data::Login { .. });
-            if let Some(oldest) = self.waiting.iter().position(|data| !is_login(data)) {
-                self.waiting.remove(oldest);
-            }
-        }
         self.waiting.push_back(data);
+    }
+}
+
+fn is_small(data: &Data) -> bool {
+    match data {
+        Data::Login { .. }
+        | Data::ClipboardFileEnabled(_)
+        | Data::ChatMessage { .. }
+        | Data::VoiceCallEvent(_) => true,
+        // There is only one of them, see below.
+        #[cfg(target_os = "windows")]
+        Data::ClipboardFile(clipboard::ClipboardFile::FormatList { .. }) => true,
+        _ => false,
     }
 }
 
@@ -81,14 +99,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_without_a_manager_is_not_held_up() {
+        const CHATS: usize = 300;
         let (sender, receiver) = mpsc::channel(2);
         let mut backlog = CmBacklog::new(receiver);
         let session = tokio::spawn(async move {
-            for number in 0..MOST + 10 {
+            for number in 0..CHATS {
                 sender.send(chat(number)).await.unwrap();
                 sender.send(Data::ClipboardFileEnabled(number % 2 == 0)).await.unwrap();
             }
-            sender
         });
         let start = Instant::now();
         while !session.is_finished() {
@@ -96,10 +114,6 @@ mod tests {
             backlog.sleep(0.02).await;
         }
         backlog.sleep(0.02).await;
-        assert!(!backlog.is_closed());
-        let sender = session.await.unwrap();
-        sender.send(chat(1000)).await.unwrap();
-        drop(sender);
 
         let (mut chats, mut states) = (Vec::new(), Vec::new());
         while let Some(data) = backlog.recv().await {
@@ -110,8 +124,48 @@ mod tests {
             }
         }
         assert_eq!(states, [false]);
-        let expected = (11..MOST + 10).chain([1000]).map(|number| number.to_string());
-        assert_eq!(chats, expected.collect::<Vec<_>>());
+        assert_eq!(chats, (0..CHATS).map(|number| number.to_string()).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn no_message_of_a_file_transfer_is_lost() {
+        const BLOCKS: i32 = 200;
+        let block = |file_num| Data::AuthorizedFS {
+            cm_auth_token: String::new(),
+            fs: crate::ipc::FS::WriteBlock {
+                id: 1,
+                file_num,
+                conn_id: 1,
+                data: Default::default(),
+                compressed: false,
+                generation: 1,
+            },
+        };
+        let (sender, receiver) = mpsc::channel(2);
+        let mut backlog = CmBacklog::new(receiver);
+        let session = tokio::spawn(async move {
+            sender.send(chat(0)).await.unwrap();
+            for number in 0..BLOCKS {
+                sender.send(block(number)).await.unwrap();
+            }
+        });
+        for _ in 0..5 {
+            backlog.sleep(0.02).await;
+        }
+        assert!(!session.is_finished(), "the blocks have to wait at the session");
+        assert_eq!(backlog.waiting.len(), 2);
+
+        assert!(matches!(backlog.recv().await, Some(Data::ChatMessage { .. })));
+        for number in 0..BLOCKS {
+            match backlog.recv().await {
+                Some(Data::AuthorizedFS {
+                    fs: crate::ipc::FS::WriteBlock { file_num, .. },
+                    ..
+                }) => assert_eq!(file_num, number),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(backlog.recv().await.is_none());
     }
 
     #[tokio::test]

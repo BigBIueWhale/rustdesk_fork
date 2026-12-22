@@ -267,7 +267,7 @@ case "$#:${8:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=${13#--}
         ;;
-    1[7-9]:--android-rust-lifecycle-tests|[2-4][0-9]:--android-rust-lifecycle-tests)
+    1[7-9]:--android-rust-lifecycle-tests|[2-9][0-9]:--android-rust-lifecycle-tests)
         [ "${13}" = --named-tests ] || exit 2
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=named-tests
@@ -7914,7 +7914,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         [ "${parent_start_status[1]}" -eq 0 ] && [ "${parent_start_status[2]}" -eq 0 ] \
             || fail 'cannot retain parent-test output and live progress'
         container_status=${parent_start_status[0]}
-    elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
+    elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ] || [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
         local -a fuse_start_status
         if "$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID" 2>&1 | tee "$output"; then
             fuse_start_status=("${PIPESTATUS[@]}")
@@ -7975,7 +7975,8 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         fi
         local failure_lines=200
         if [ "$RUST_TEST_PROFILE" = video-vpx ]; then failure_lines=576; fi
-        if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then failure_lines=1200; fi
+        # The live output already holds every diagnostic; repeat only the verdict.
+        if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then failure_lines=1; fi
         if [ "$RUST_TEST_PROFILE" = control-egress ] \
             && grep -Eq '^CONTROL_EGRESS_ARTIFACT_BEFORE=observed sha256=[0-9a-f]{64} tests=[0-9]+$' "$output"; then
             awk '
@@ -8576,11 +8577,12 @@ PY
             && [ "$(grep -Ec '^test client::tests::r_s11fn_.* \.\.\. ok$' "$output")" -eq 3 ] \
             || fail 'viewer video artifact or named outcomes differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
-        local named_tests_passed named_tests_ignored
+        local named_tests_passed named_tests_ignored named_tests_groups
+        named_tests_groups=$(grep -Ec '^NAMED_TESTS_GROUP=pass ' "$output" || true)
         named_tests_passed=$(grep -Ec '^NAMED_TEST=ok target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+$' "$output" || true)
         named_tests_ignored=$(grep -Ec '^NAMED_TEST=ignored target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+$' "$output" || true)
         [ "$named_tests_passed" -gt 0 ] \
-            && [ "$(grep -Fxc "NAMED_TESTS=pass passed=$named_tests_passed ignored=$named_tests_ignored" "$output")" -eq 1 ] \
+            && [ "$(grep -Fxc "NAMED_TESTS=pass groups=$named_tests_groups passed=$named_tests_passed ignored=$named_tests_ignored" "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^NAMED_TESTS=' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^NAMED_TEST=' "$output")" -eq "$((named_tests_passed + named_tests_ignored))" ] \
             || { tail -n 200 "$output" >&2; fail 'named-test results differ from their receipt'; }
@@ -9508,9 +9510,8 @@ PY
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
-            grep -E '^NAMED_TEST=|^NAMED_TESTS_(BUILD|FILTER|ARTIFACT)[= ]' "$output"
-            printf 'NAMED_TESTS_VM=pass commit=%s tree=%s package=%s targets=%s features=%s passed=%s ignored=%s target=linux-x86_64 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "${NAMED_TEST_ARGUMENTS[@]:0:3}" \
+            printf 'NAMED_TESTS_VM=pass commit=%s tree=%s groups=%s passed=%s ignored=%s target=linux-x86_64 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
+                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$named_tests_groups" \
                 "$named_tests_passed" "$named_tests_ignored" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then

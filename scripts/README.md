@@ -73,26 +73,32 @@ launcher refuses to run from group-writable source.
 runs the tests that the filters match:
 
 ```
-bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER...
+bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER... [+ PACKAGE ...]
 bash scripts/smoke-verifier-vm-authority.sh --named-tests rustdesk lib linux-pkg-config direct_service:: privacy_mode::tests::backend_
-bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all
+bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all + scrap lib linux-pkg-config android_frame
 ```
 
+- `PACKAGE` is a member of the root workspace, or `rustdesk-privacy-cover`, whose workspace is
+  `libs/privacy_cover`. The runner names such separate workspaces in `OWN_WORKSPACES`.
 - `TARGETS` is a comma-separated list of `lib`, `test:NAME` and `bin:NAME`.
 - `FEATURES` is a comma-separated list, or `-` for none. `rustdesk` and `scrap` need
   `linux-pkg-config`. The `flutter` feature is refused, because this mode generates no Rust bridge;
   `src/flutter*.rs` is therefore not compiled.
-- A `FILTER` is a cargo test filter: it matches every test whose name contains it. One run takes up
-  to 25. `--all` alone runs every test of the targets.
+- A `FILTER` is a cargo test filter: it matches every test whose name contains it. `--all` alone runs
+  every test of the targets.
+- `+` starts another group of the same four parts. All groups run in one VM, in order, even after a
+  failure; the run passes only if every group does. Put related packages into one run, because the
+  queue costs more than the build.
 
 The run fails if a filter matches no test that can run, if a target contributes none, if a test
 fails, or if the tests that ran are not exactly the tests that matched. The output has one
-`NAMED_TESTS_FILTER` line with the match count per filter and target, and one `NAMED_TEST=ok` or
-`NAMED_TEST=ignored` line per test. An ignored test never counts as a match. A failed build prints
-the compiler errors.
+`NAMED_TESTS_FILTER` line per filter and target, and one `NAMED_TEST=ok` or `NAMED_TEST=ignored` line
+per test. `matched=` counts only tests that can run; ignored ones are counted in `ignored=`. A failed
+build prints the compiler errors.
 
-It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes; within
-that, the build may take 10 minutes and the tests of each target 2 minutes. The tests run one at a
+It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes, all groups
+together. Within that, the build of a group may take 10 minutes and the tests of each target 2 minutes.
+The whole `rustdesk` library takes about 4 minutes to build. The tests run one at a
 time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
 root. Tests that need more have their own modes.
 

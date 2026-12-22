@@ -2,7 +2,7 @@
 """Build chosen cargo test targets and run exactly the tests that the given filters match.
 
 Usage, only inside the focused-test container of the verifier VM:
-    run-named-tests.py PACKAGE TARGETS FEATURES (FILTER... | --all)
+    run-named-tests.py PACKAGE TARGETS FEATURES (FILTER... | --all) [+ PACKAGE ...]
 
 A filter is a libtest substring filter. The run fails when a filter matches no test that can
 run, when a chosen target contributes no test, or when the tests that libtest reports as run
@@ -29,6 +29,8 @@ RUN_SECONDS = 120
 LIST_SECONDS = 30
 OUTPUT_LIMIT = 4 * 1024 * 1024
 DIAGNOSTIC_LIMIT = 48 * 1024
+# Packages that are a workspace of their own, so that `--package` in the root cannot reach them.
+OWN_WORKSPACES = {"rustdesk-privacy-cover": "libs/privacy_cover/Cargo.toml"}
 LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 
 
@@ -86,16 +88,17 @@ def require_offline():
     print("R-B10 canary: build confirmed network-isolated (offline compile stage).", flush=True)
 
 
-def build(package, targets, features):
+def build(package, targets, features, log):
     """Return {target: (executable, package directory)} for the chosen test targets."""
     command = ["cargo", "test", "--offline", "--locked", "--package", package]
+    if package in OWN_WORKSPACES:
+        command += ["--manifest-path", OWN_WORKSPACES[package]]
     for target in targets:
         kind, _, name = target.partition(":")
         command += [f"--{kind}", name] if name else ["--lib"]
     if features != "-":
         command += ["--features", features]
     command += ["--no-run", "--message-format=json", "--color", "never"]
-    log = TARGET_DIR / "named-tests-build.json"
     started = time.monotonic()
     print(f"NAMED_TESTS_BUILD=started command={' '.join(command)}", flush=True)
     status = run(command, SOURCE, BUILD_SECONDS, log)
@@ -183,22 +186,20 @@ def execute(target, executable, directory, filters, runnable, ignored, work):
           f"ignored={len(skipped)} unchanged=before-after", flush=True)
 
 
-def main():
-    if len(sys.argv) < 5 or os.geteuid() == 0 or Path.cwd() != SOURCE:
-        raise Failure("usage: run-named-tests.py PACKAGE TARGETS FEATURES (FILTER... | --all)")
-    package, targets, features = sys.argv[1], sys.argv[2].split(","), sys.argv[3]
-    filters = [] if sys.argv[4:] == ["--all"] else sys.argv[4:]
+def run_group(number, arguments):
+    """Build one package's targets and run its matched tests; return the counts."""
+    if len(arguments) < 4:
+        raise Failure("a group needs PACKAGE TARGETS FEATURES (FILTER... | --all)")
+    package, targets, features = arguments[0], arguments[1].split(","), arguments[2]
+    filters = [] if arguments[3:] == ["--all"] else arguments[3:]
     if len(set(targets)) != len(targets) or any(name.startswith("-") for name in filters):
         raise Failure("a target is repeated or a filter is an option")
-    require_offline()
-    os.environ.update(CARGO_BUILD_JOBS="2", CARGO_INCREMENTAL="0",
-                      CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0")
-    artifacts = build(package, targets, features)
+    artifacts = build(package, targets, features, TARGET_DIR / f"named-tests-{number}.json")
 
     selected, matches = {}, {name: 0 for name in filters}
-    for number, target in enumerate(targets):
+    for position, target in enumerate(targets):
         executable, directory = artifacts[target]
-        work = TARGET_DIR / f"named-tests-{number}"
+        work = TARGET_DIR / f"named-tests-{number}-{position}"
         work.mkdir(mode=0o700)
         tests = list_tests(executable, directory, work / "list")
         ignored = list_tests(executable, directory, work / "list-ignored", "--ignored")
@@ -207,7 +208,7 @@ def main():
             hits = {test for test in tests if name in test}
             matches[name] += len(hits - ignored)
             print(f"NAMED_TESTS_FILTER target={target} filter={name} "
-                  f"matched={len(hits)} ignored={len(hits & ignored)}")
+                  f"matched={len(hits - ignored)} ignored={len(hits & ignored)}")
         selected[target] = (matched - ignored, matched & ignored, work)
     unmatched = [name for name, count in matches.items() if count == 0]
     empty = [target for target, (runnable, _, _) in selected.items() if not runnable]
@@ -223,8 +224,37 @@ def main():
             failures.append(str(failure))
     if failures:
         raise Failure("; ".join(failures))
-    print(f"NAMED_TESTS=pass passed={sum(len(entry[0]) for entry in selected.values())} "
-          f"ignored={sum(len(entry[1]) for entry in selected.values())}", flush=True)
+    passed = sum(len(entry[0]) for entry in selected.values())
+    skipped = sum(len(entry[1]) for entry in selected.values())
+    print(f"NAMED_TESTS_GROUP=pass package={package} targets={arguments[1]} features={features} "
+          f"passed={passed} ignored={skipped}", flush=True)
+    return passed, skipped
+
+
+def main():
+    if os.geteuid() == 0 or Path.cwd() != SOURCE:
+        raise Failure("the runner needs the read-only source as an ordinary user")
+    groups = [[]]
+    for word in sys.argv[1:]:
+        if word == "+":
+            groups.append([])
+        else:
+            groups[-1].append(word)
+    require_offline()
+    os.environ.update(CARGO_BUILD_JOBS="2", CARGO_INCREMENTAL="0",
+                      CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_TEST_DEBUG="0")
+    totals, failures = [0, 0], []
+    for number, arguments in enumerate(groups):
+        try:
+            passed, skipped = run_group(number, arguments)
+        except Failure as failure:
+            print(f"NAMED_TESTS_GROUP=fail package={arguments[:1]} {failure}", flush=True)
+            failures.append(f"{arguments[:1]}: {failure}")
+            continue
+        totals = [totals[0] + passed, totals[1] + skipped]
+    if failures:
+        raise Failure(" | ".join(failures))
+    print(f"NAMED_TESTS=pass groups={len(groups)} passed={totals[0]} ignored={totals[1]}", flush=True)
 
 
 if __name__ == "__main__":

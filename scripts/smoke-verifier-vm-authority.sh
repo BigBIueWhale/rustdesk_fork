@@ -45,6 +45,7 @@ BASE_READONLY_TEST=0
 FLUTTER_TEST_PROFILE=models
 RUST_TEST_PROFILE=integration
 NAMED_TEST_ARGUMENTS=()
+NAMED_TEST_GROUPS=()
 HBB_LOGIND_NATIVE=0
 HBB_CONFIG_NATIVE=0
 HBB_FUSE_READ_TESTS=0
@@ -345,26 +346,39 @@ case "$#:${1:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=viewer-video
         ;;
-    [5-9]:--named-tests|[12][0-9]:--named-tests)
+    [5-9]:--named-tests|[1-7][0-9]:--named-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'named-test input/run overrides are forbidden' >&2; exit 2; }
-        # The guest command line carries these words unquoted, so their alphabet is closed.
-        [[ "$2" =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
-            && [[ "$3" =~ ^(lib|(test|bin):[A-Za-z0-9_-]+)(,(lib|(test|bin):[A-Za-z0-9_-]+))*$ ]] \
-            && [[ "$4" =~ ^(-|[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*)$ ]] \
-            || { echo 'usage: --named-tests PACKAGE lib|test:NAME|bin:NAME[,...] FEATURE[,...]|- FILTER...|--all' >&2; exit 2; }
-        case ",$4," in
-            *,flutter,*)
-                echo '--named-tests cannot build the flutter feature: it has no generated Rust bridge' >&2
-                exit 2
-                ;;
-        esac
-        if [ "$#" -ne 5 ] || [ "$5" != --all ]; then
-            for named_test_filter in "${@:5}"; do
-                [[ "$named_test_filter" =~ ^[A-Za-z0-9_:]{1,200}$ ]] \
-                    || { echo "invalid test filter: $named_test_filter" >&2; exit 2; }
-            done
-        fi
+        # The guest command line carries these words unquoted, so their alphabet is closed. A name
+        # starts with a letter or digit, so that cargo cannot read it as an option.
+        named_test_name='[A-Za-z0-9][A-Za-z0-9_-]{0,63}'
+        named_test_target="(lib|(test|bin):$named_test_name)"
+        named_test_group=()
+        for named_test_word in "${@:2}" +; do
+            if [ "$named_test_word" != + ]; then
+                named_test_group+=("$named_test_word")
+                continue
+            fi
+            [ "${#named_test_group[@]}" -ge 4 ] \
+                && [[ "${named_test_group[0]}" =~ ^$named_test_name$ ]] \
+                && [[ "${named_test_group[1]}" =~ ^$named_test_target(,$named_test_target){0,15}$ ]] \
+                && [[ "${named_test_group[2]}" =~ ^(-|$named_test_name(,$named_test_name){0,15})$ ]] \
+                || { echo 'usage: --named-tests PACKAGE lib|test:NAME|bin:NAME[,...] FEATURE[,...]|- FILTER...|--all [+ PACKAGE ...]' >&2; exit 2; }
+            case ",${named_test_group[2]}," in
+                *,flutter,*)
+                    echo '--named-tests cannot build the flutter feature: it has no generated Rust bridge' >&2
+                    exit 2
+                    ;;
+            esac
+            if [ "${named_test_group[*]:3}" != --all ]; then
+                for named_test_filter in "${named_test_group[@]:3}"; do
+                    [[ "$named_test_filter" =~ ^[A-Za-z0-9_:]{1,200}$ ]] \
+                        || { echo "invalid test filter: $named_test_filter" >&2; exit 2; }
+                done
+            fi
+            NAMED_TEST_GROUPS+=("package=${named_test_group[0]} targets=${named_test_group[1]} features=${named_test_group[2]}")
+            named_test_group=()
+        done
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=named-tests
         NAMED_TEST_ARGUMENTS=("${@:2}")
@@ -1090,7 +1104,7 @@ readonly FLUTTER_INPUT_LATENCY
 readonly FLUTTER_INPUT_SOAK
 readonly FLUTTER_CREDENTIAL_RESTART
 readonly FLUTTER_TEST_PROFILE
-readonly RUST_TEST_PROFILE NAMED_TEST_ARGUMENTS
+readonly RUST_TEST_PROFILE NAMED_TEST_ARGUMENTS NAMED_TEST_GROUPS
 readonly FLUTTER_APP_ENGINE_COMMIT FLUTTER_APP_ENGINE_ARCHIVE_SHA256 FLUTTER_APP_ENGINE_MANIFEST_SHA256
 FLUTTER_SETTINGS_TEST_COUNT=94
 if [ "$FLUTTER_TEST_PROFILE" = desktop-theme ]; then
@@ -8597,15 +8611,17 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = view
         'viewer video compilation and native result'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'viewer video cloud-init completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
-    named_test_receipt="NAMED_TESTS_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE package=${NAMED_TEST_ARGUMENTS[0]} targets=${NAMED_TEST_ARGUMENTS[1]} features=${NAMED_TEST_ARGUMENTS[2]}"
+    named_test_receipt="NAMED_TESTS_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE groups=${#NAMED_TEST_GROUPS[@]}"
     named_test_scope="target=linux-x86_64 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined"
     mapfile -t named_test_receipts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE "$named_test_receipt passed=[1-9][0-9]* ignored=[0-9]+ $named_test_scope\$"
     )
     mapfile -t named_test_results < <(
-        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE '(NAMED_TEST=(ok|ignored) target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+|NAMED_TESTS_FILTER target=.*)$'
+        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE '(NAMED_TEST=(ok|ignored) target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+|NAMED_TESTS_FILTER target=.*|NAMED_TESTS_GROUP=pass .*)$'
     )
-    [ "${#named_test_receipts[@]}" -eq 1 ] \
+    named_test_groups="$(printf '%s\n' "${named_test_results[@]}" | /usr/bin/sed -nE 's/^NAMED_TESTS_GROUP=pass (.*) passed=[1-9][0-9]* ignored=[0-9]+$/\1/p')"
+    [ "$named_test_groups" = "$(printf '%s\n' "${NAMED_TEST_GROUPS[@]}")" ] \
+        && [ "${#named_test_receipts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'NAMED_TESTS_VM=' "$SERIAL_LOG")" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'NAMED_TEST=FAILED ' "$SERIAL_LOG")" -eq 0 ] \
         && [ "${named_test_receipts[0]}" = "$named_test_receipt passed=$(printf '%s\n' "${named_test_results[@]}" | /usr/bin/grep -Fc 'NAMED_TEST=ok ') ignored=$(printf '%s\n' "${named_test_results[@]}" | /usr/bin/grep -Fc 'NAMED_TEST=ignored ') $named_test_scope" ] \

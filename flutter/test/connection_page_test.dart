@@ -231,7 +231,7 @@ void main() {
           await tester.tap(find.widgetWithText(ElevatedButton, 'Connect'));
         }
         await tester.pump();
-        expect(find.text('Direct address required (IP or host:port)'), findsOneWidget);
+        expect(find.text('This is not an address. Use an IPv4 or IPv6 address or a host name, with or without a port.'), findsOneWidget);
         expect(find.text('123 456 789'), findsOneWidget);
         expect(find.byType(ConnectionPage), findsOneWidget);
         expect(tester.takeException(), isNull);

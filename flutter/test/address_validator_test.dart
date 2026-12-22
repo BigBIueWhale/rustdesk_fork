@@ -519,15 +519,24 @@ void main() {
       expect(isDirectAddress('192.168.1.10:21118'), isTrue);
       expect(isDirectAddress('10.0.0.1'), isTrue);
     });
-    test('accepts domain:port, rejects a bare hostname', () {
-      expect(isDirectAddress('host.example.com:21118'), isTrue);
-      expect(isDirectAddress('host.example.com'),
-          isFalse); // port is required for a domain
-    });
-    test('rejects IPv6 direct targets', () {
-      expect(isDirectAddress('fe80::1'), isFalse);
-      expect(isDirectAddress('[fe80::1]:21118'), isFalse);
-      expect(isDirectAddress('2001:db8::ff00:42:8329'), isFalse);
+    test('a link carries every address', () {
+      for (final address in [
+        '192.0.2.1:5',
+        'office',
+        '2001:db8::1',
+        '[2001:db8::1]:5',
+        '[fe80::1%eth0]:5'
+      ]) {
+        final link = Uri.parse('rustdesk://connect/${addressToLink(address)}');
+        expect(addressFromLink(link.path.substring(1)), address);
+      }
+      expect(addressFromLink(Uri.parse('rustdesk://[2001:db8::1]:5').authority),
+          '[2001:db8::1]:5');
+      expect(
+          addressFromLink(Uri.parse('rustdesk://[fe80::1%25eth0]:5').authority),
+          '[fe80::1%eth0]:5');
+      expect(addressFromLink('%'), isNull);
+      expect(addressFromLink('%ff'), isNull);
     });
     test('requires supplied ports in the nonzero 16-bit range', () {
       for (final host in ['127.0.0.1', 'host.example.com']) {
@@ -541,7 +550,6 @@ void main() {
     test('rejects empty / whitespace / junk', () {
       expect(isDirectAddress(''), isFalse);
       expect(isDirectAddress('   '), isFalse);
-      expect(isDirectAddress('notanaddress'), isFalse);
       expect(
           isDirectAddress('999.999.999.999:1'), isFalse); // out-of-range octets
     });

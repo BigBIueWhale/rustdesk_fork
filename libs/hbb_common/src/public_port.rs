@@ -1,0 +1,141 @@
+//! The public port, for IPv6 and IPv4.
+//!
+//! One socket serves both, so nobody can take the port for only one of them, and whoever hands the
+//! port on has one socket to pass. IPv4 hosts arrive on it as `::ffff:a.b.c.d`.
+
+use crate::tcp::{bind_listener, PUBLIC_BACKLOG};
+use socket2::SockRef;
+use std::{
+    io,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
+};
+use tokio::net::TcpSocket;
+
+/// Binds `port`. `prepare` sees the socket before. A system without IPv6 gets a socket for IPv4.
+pub fn bind(
+    port: u16,
+    prepare: impl Fn(&TcpSocket) -> io::Result<()>,
+) -> io::Result<TcpListener> {
+    let both = bind_listener((Ipv6Addr::UNSPECIFIED, port).into(), |socket| {
+        // Windows, and Linux with `net.ipv6.bindv6only`, would leave IPv4 out.
+        SockRef::from(socket).set_only_v6(false)?;
+        prepare(socket)
+    });
+    match both {
+        Err(without_ipv6) if without_ipv6.kind() != io::ErrorKind::AddrInUse => {
+            let bound = bind_listener((Ipv4Addr::UNSPECIFIED, port).into(), prepare)?;
+            log::warn!("The public port is open for IPv4 only: {without_ipv6}");
+            Ok(bound)
+        }
+        both => both,
+    }
+}
+
+pub fn listen(bound: TcpListener) -> io::Result<TcpListener> {
+    SockRef::from(&bound).listen(PUBLIC_BACKLOG as i32)?;
+    Ok(bound)
+}
+
+pub fn open(port: u16) -> io::Result<TcpListener> {
+    listen(bind(port, |_| Ok(()))?)
+}
+
+/// Whether a socket at `address` is what the public port should be. One for IPv4 only is not, once the
+/// system has IPv6, which can come later than this program, for example when the computer starts.
+pub fn is_right(address: SocketAddr, port: u16) -> bool {
+    address.port() == port && address.ip().is_unspecified() && (address.is_ipv6() || !has_ipv6())
+}
+
+fn has_ipv6() -> bool {
+    bind_listener((Ipv6Addr::UNSPECIFIED, 0).into(), |socket| {
+        SockRef::from(socket).set_only_v6(false)
+    })
+    .is_ok()
+}
+
+/// Where a connection comes from, with an IPv4 host as such. The limits, the log and the window
+/// all get this form.
+pub fn origin(address: SocketAddr) -> SocketAddr {
+    (address.ip().to_canonical(), address.port()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, TcpStream};
+
+    /// Some computers have no IPv6, and some containers only no address for it.
+    fn has_ipv6_loopback() -> bool {
+        TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok()
+    }
+
+    #[test]
+    fn one_socket_serves_both_families() {
+        let host = open(0).unwrap();
+        host.set_nonblocking(false).unwrap();
+        let port = host.local_addr().unwrap().port();
+        let knows_ipv6 = TcpSocket::new_v6().is_ok();
+        assert_eq!(host.local_addr().unwrap().is_ipv6(), knows_ipv6);
+        let ipv6 = has_ipv6_loopback().then_some(IpAddr::from(Ipv6Addr::LOCALHOST));
+        for address in std::iter::once(Ipv4Addr::LOCALHOST.into()).chain(ipv6) {
+            let viewer = TcpStream::connect((address, port)).unwrap();
+            let (_, came_from) = host.accept().unwrap();
+            assert_eq!(origin(came_from), viewer.local_addr().unwrap());
+            assert_eq!(origin(came_from).ip(), address);
+        }
+    }
+
+    #[test]
+    fn nobody_else_gets_the_port_for_one_family() {
+        let host = open(0).unwrap();
+        let port = host.local_addr().unwrap().port();
+        let mut addresses = vec![
+            IpAddr::from(Ipv4Addr::UNSPECIFIED),
+            Ipv4Addr::LOCALHOST.into(),
+        ];
+        if has_ipv6_loopback() {
+            addresses.extend([
+                IpAddr::from(Ipv6Addr::UNSPECIFIED),
+                Ipv6Addr::LOCALHOST.into(),
+            ]);
+        }
+        for address in addresses {
+            let taken = bind_listener((address, port).into(), |_| Ok(())).and_then(listen);
+            assert!(taken.is_err(), "{address}");
+        }
+        assert_eq!(open(port).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    fn a_port_that_is_taken_for_one_family_is_taken() {
+        // This socket goes first, as that of a program which wants to keep the owner out.
+        let other = bind_listener((Ipv4Addr::LOCALHOST, 0).into(), |_| Ok(())).unwrap();
+        let other = listen(other).unwrap();
+        let port = other.local_addr().unwrap().port();
+        assert_eq!(open(port).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        drop(other);
+        open(port).unwrap();
+    }
+
+    #[test]
+    fn a_system_without_ipv6_gets_ipv4() {
+        let refuses_ipv6 = |socket: &TcpSocket| match SockRef::from(socket).only_v6() {
+            Ok(_) => Err(io::ErrorKind::AddrNotAvailable.into()),
+            Err(_) => Ok(()),
+        };
+        let host = bind(0, refuses_ipv6).unwrap();
+        assert!(host.local_addr().unwrap().is_ipv4());
+        // It stays only as long as the system really has none.
+        let address = host.local_addr().unwrap();
+        assert_eq!(is_right(address, address.port()), TcpSocket::new_v6().is_err());
+    }
+
+    #[test]
+    fn a_kept_socket_has_to_fit() {
+        let host = open(0).unwrap().local_addr().unwrap();
+        assert!(is_right(host, host.port()));
+        assert!(!is_right(host, host.port() ^ 1));
+        assert!(!is_right((Ipv4Addr::LOCALHOST, 5).into(), 5));
+        assert!(!is_right((Ipv6Addr::LOCALHOST, 5).into(), 5));
+    }
+}

@@ -3609,7 +3609,7 @@ struct WindowsLaunchedProcess {
 }
 
 struct WindowsConnectionManagerProcessHandle {
-    _job: ServiceOwnedWindowsHandle,
+    job: ServiceOwnedWindowsHandle,
     process: ServiceOwnedWindowsHandle,
 }
 
@@ -3643,6 +3643,13 @@ impl WindowsConnectionManagerProcess {
                 self.identity.pid
             ),
         }
+    }
+
+    pub(crate) fn end(&mut self) -> ResultType<()> {
+        if unsafe { TerminateJobObject(self.handle.job.raw(), 1) } == FALSE {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(())
     }
 }
 
@@ -3918,7 +3925,7 @@ pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnecti
         ServiceOwnedWindowsHandle::new(launched.process, "connection-manager child process")?;
     let identity = windows_process_identity(launched.process_id, process.raw())?;
     Ok(WindowsConnectionManagerProcess {
-        handle: WindowsConnectionManagerProcessHandle { _job: job, process },
+        handle: WindowsConnectionManagerProcessHandle { job, process },
         identity,
         endpoint,
     })

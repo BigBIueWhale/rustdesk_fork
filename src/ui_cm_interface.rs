@@ -158,6 +158,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
     match data {
         Data::Close
         | Data::CmErr(_)
+        | Data::CmLost
         | Data::ChatMessage { .. }
         | Data::CmFileResponse(_)
         | Data::VoiceCallCommand(_) => true,

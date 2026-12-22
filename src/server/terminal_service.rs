@@ -1165,6 +1165,7 @@ pub(crate) struct TerminalServiceLease {
     action_worker: Option<thread::JoinHandle<()>>,
     teardown_permit: Option<Arc<TerminalTeardownPermit>>,
     activated: bool,
+    credential: Option<PermanentPasswordInForce>,
 }
 
 struct TerminalActivationCheckpoint {
@@ -1191,12 +1192,7 @@ impl TerminalServiceLease {
         self.validate_attachment().map(|_| ())
     }
 
-    /// `credential` is what the session of `subscriber` authenticated with.
-    pub(crate) fn activate(
-        &mut self,
-        subscriber: ConnInner,
-        credential: Option<PermanentPasswordInForce>,
-    ) -> Result<()> {
+    pub(crate) fn activate(&mut self, subscriber: ConnInner) -> Result<()> {
         if self.activated {
             return Err(anyhow!("Terminal service lease is already active"));
         }
@@ -1215,7 +1211,7 @@ impl TerminalServiceLease {
         state.validate_attachment(checkpoint.attachment_generation, checkpoint.authority_epoch)?;
         self.worker_state.ensure_authoritative()?;
         state.commit_attachment(self.requested_persistent.load(Ordering::SeqCst));
-        state.credential = credential;
+        state.credential = self.credential;
         self.worker_state
             .subscriber_id
             .store(subscriber.id(), Ordering::Release);
@@ -1311,10 +1307,12 @@ impl Drop for TerminalServiceLease {
     }
 }
 
+/// `credential` is what the session that gets the lease authenticated with.
 pub(crate) fn prepare(
     service_id: String,
     is_persistent: bool,
     launch_authority: TerminalLaunchAuthority,
+    credential: Option<PermanentPasswordInForce>,
 ) -> Result<TerminalServiceLease> {
     let reservation = reserve_service_attachment(service_id.clone(), launch_authority)?;
     let teardown_permit = match acquire_teardown_permit() {
@@ -1418,6 +1416,7 @@ pub(crate) fn prepare(
         action_worker: Some(action_worker),
         teardown_permit: Some(teardown_permit),
         activated: false,
+        credential,
     })
 }
 
@@ -4054,6 +4053,32 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_takes_the_credential_of_a_session_when_its_login_completes() {
+        let service_id = generate_service_id();
+        let credential = PermanentPasswordInForce::Set([3; 32]);
+        let mut lease = prepare(
+            service_id.clone(),
+            true,
+            test_launch_authority(TerminalPrincipal::ProcessOwner),
+            Some(credential),
+        )
+        .unwrap();
+        let service = lease.service.clone();
+        lease.validate_for_activation().unwrap();
+        assert!(service.lock().unwrap().credential.is_none());
+        lease.activate(ConnInner::default()).unwrap();
+        assert!(service.lock().unwrap().credential == Some(credential));
+
+        drop(lease);
+        let now = std::time::Instant::now();
+        let another = PermanentPasswordInForce::Set([4; 32]);
+        stop_services_of_former_password(another, now);
+        assert!(TERMINAL_SERVICES.lock().unwrap().contains_key(&service_id));
+        stop_services_of_former_password(another, now + FORMER_PASSWORD_GRACE * 2);
+        assert!(!TERMINAL_SERVICES.lock().unwrap().contains_key(&service_id));
+    }
+
+    #[test]
     fn detached_monitor_revokes_authority_and_sessions() {
         let service_id = generate_service_id();
         let (authority, valid) = controlled_test_launch_authority(test_principal(3, &[8, 8], 21));
@@ -4214,7 +4239,7 @@ mod tests {
         let service_id = generate_service_id();
         let (authority, valid) =
             controlled_test_launch_authority(test_principal(12, &[3, 1, 4], 29));
-        let lease = prepare(service_id.clone(), true, authority).unwrap();
+        let lease = prepare(service_id.clone(), true, authority, None).unwrap();
         lease.validate_for_activation().unwrap();
         valid.store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(monitor_service_authority_once(&lease.service));
@@ -4395,6 +4420,7 @@ mod tests {
             service_id.clone(),
             false,
             test_launch_authority(TerminalPrincipal::ProcessOwner),
+            None,
         )
         .unwrap();
         let session = TerminalSessionEntry::new(TerminalSession::new(24, 80));
@@ -4408,7 +4434,7 @@ mod tests {
         let session_guard = session.lock().unwrap();
         let (done_tx, done_rx) = std::sync::mpsc::sync_channel(0);
         let activation = std::thread::spawn(move || {
-            let result = lease.activate(ConnInner::default(), None);
+            let result = lease.activate(ConnInner::default());
             done_tx.send((result, lease)).unwrap();
         });
         let (result, lease) = done_rx
@@ -4428,11 +4454,12 @@ mod tests {
             service_id.clone(),
             false,
             test_launch_authority(TerminalPrincipal::ProcessOwner),
+            None,
         )
         .unwrap();
         lease.validate_for_activation().unwrap();
         lease.worker_state.mark_fatal_authority();
-        let error = lease.activate(ConnInner::default(), None).unwrap_err();
+        let error = lease.activate(ConnInner::default()).unwrap_err();
         assert!(is_fatal_authority_error(&error));
         assert!(!lease.service.lock().unwrap().needs_session_sync);
         drop(lease);
@@ -5094,6 +5121,7 @@ mod tests {
             service_id.clone(),
             true,
             test_launch_authority(TerminalPrincipal::ProcessOwner),
+            None,
         )
         .unwrap();
         lease.activated = true;

@@ -8455,7 +8455,7 @@ impl Connection {
                 log::error!("Terminal service lease is missing after authorization");
                 return None;
             };
-            if let Err(err) = lease.activate(self.inner.clone(), self.host_end.credential()) {
+            if let Err(err) = lease.activate(self.inner.clone()) {
                 log::error!("Failed to activate terminal service lease: {}", err);
                 return None;
             }
@@ -13448,6 +13448,7 @@ impl Connection {
             self.terminal_service_id.clone(),
             self.terminal_persistent,
             launch_authority,
+            self.host_end.credential(),
         )?;
         self.terminal_service_id = lease.service_id().to_owned();
         self.terminal_service_lease = Some(lease);

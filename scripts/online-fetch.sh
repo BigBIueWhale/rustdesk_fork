@@ -8031,7 +8031,6 @@ stage_gradle() {
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
         || die "another Gradle output transaction already owns the online root"
     [ -d "$ONLINE_DIR/android-sdk/build-tools" ] || die "android SDK not staged — stage_android_sdk must run first"
-    [ -d "$ONLINE_DIR/vcpkg/installed/arm64-android" ] || die "arm64-android vcpkg not staged — stage_vcpkg_natives_arm64 must run first"
     [ -x "$ONLINE_DIR/cargo-ndk-tool/bin/cargo-ndk" ] || die "cargo-ndk not staged — stage_cargo_ndk must run first"
     prepare_gradle_source
     recover_gradle_output_staging

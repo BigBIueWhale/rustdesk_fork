@@ -105,6 +105,13 @@ pub(crate) fn is_offered(format: &str) -> bool {
 		.is_ok_and(|offered| offered.contains(format))
 }
 
+pub(crate) fn is_empty() -> bool {
+	matches!(
+		paste::get_mime_types(paste::ClipboardType::Regular, Seat::Unspecified),
+		Err(PasteError::ClipboardEmpty)
+	)
+}
+
 impl Clipboard {
 	#[allow(clippy::unnecessary_wraps)]
 	pub(crate) fn new() -> Result<Self, Error> {

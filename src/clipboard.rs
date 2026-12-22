@@ -329,6 +329,15 @@ pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
         .is_some_and(|ctx| ctx.inner.is_set_by_us(RUSTDESK_CLIPBOARD_OWNER_FORMAT))
 }
 
+/// Whether nothing is on the clipboard. This reads nothing.
+#[cfg(not(target_os = "android"))]
+fn is_empty(ctx: &mut Option<ClipboardContext>) -> bool {
+    if ctx.is_none() {
+        *ctx = ClipboardContext::new().ok();
+    }
+    ctx.as_mut().is_some_and(|ctx| ctx.inner.is_empty())
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn check_clipboard(
     ctx: &mut Option<ClipboardContext>,
@@ -862,7 +871,7 @@ fn mark_as_sensitive(data: &mut Vec<ClipboardData>) {
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
     let mut data = vec![ClipboardData::Text(text)];
     mark_as_sensitive(&mut data);
-    age::brings(None);
+    age::brings(age::just_now());
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     let _lock = ARBOARD_MTX.lock().unwrap();
     if ctx.is_none() {
@@ -1013,7 +1022,7 @@ fn handle_clipboard_update_request(copy: u64, request: ClipboardUpdateRequest) {
             owner,
         } => update_clipboard_(multi_clipboards, side, &owner, copy),
         ClipboardUpdateRequest::SetScreenshot { png, completion } => {
-            age::brings(None);
+            age::brings(age::just_now());
             let result = set_native_clipboard_data(
                 vec![ClipboardData::Image(arboard::ImageData::png(
                     png.to_vec().into(),
@@ -2239,13 +2248,19 @@ pub mod clipboard_listener {
         subscribers: Subscribers,
     }
 
+    /// The questions about a change need a connection of their own on Linux, so they are asked only if they matter.
+    static CTX: Mutex<Option<crate::clipboard::ClipboardContext>> = Mutex::new(None);
+
     /// Whether a clip that has just come to the clipboard is one that we have put there.
     fn change_by_somebody() -> Change {
-        static CTX: Mutex<Option<crate::clipboard::ClipboardContext>> = Mutex::new(None);
-        // The question needs a connection of its own on Linux, so it is asked only if we can have been that.
-        let is_ours = age::has_brought()
+        let is_ours = age::is_coming()
             && crate::clipboard::is_set_by_us(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         if is_ours { Change::Brought } else { Change::Copied }
+    }
+
+    /// Whether nothing is there. The listener for X11 is told that with the change.
+    fn is_cleared() -> bool {
+        !is_x11() && crate::clipboard::is_empty(&mut CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     /// The listener for X11 finds out more about a change itself.
@@ -2290,7 +2305,7 @@ pub mod clipboard_listener {
     impl ClipboardHandler for Handler {
         fn on_clipboard_change(&mut self) -> CallbackResult {
             if !is_x11() {
-                age::changed(change_by_somebody());
+                age::changed(if is_cleared() { Change::Gone } else { change_by_somebody() });
             }
             CHANGES.fetch_add(1, Ordering::Relaxed);
             let mut registry = self.subscribers.lock().unwrap();
@@ -2519,7 +2534,7 @@ pub mod clipboard_listener {
                         return;
                     }
                     log::debug!("Clipboard listener started");
-                    age::begins();
+                    if is_cleared() { age::begins_empty() } else { age::begins() }
                     let result = master.run();
                     age::ends();
                     if let Err(err) = result {

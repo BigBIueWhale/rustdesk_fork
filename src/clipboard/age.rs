@@ -73,7 +73,6 @@ pub(crate) enum Change {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     TakenOver,
     /// Its program has ended, or has cleared the clipboard.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Gone,
 }
 
@@ -88,8 +87,8 @@ enum Clip {
 
 struct Watch {
     clip: Clip,
-    /// What a session has brought last, and whether it is still on its way to the clipboard.
-    brought: Option<(Copied, bool)>,
+    /// What a session has brought and is still on its way to the clipboard.
+    brought: Option<Copied>,
 }
 
 impl Watch {
@@ -112,13 +111,8 @@ impl Watch {
             || change == Change::Copied && matches!(self.clip, Clip::Nothing(_)) && last.is_some();
         self.clip = match change {
             Change::Gone => Clip::Nothing(last.map(|copied| (copied, now))),
-            Change::Brought => {
-                let brought = self.brought.as_mut().map(|(copied, is_coming)| {
-                    *is_coming = false;
-                    *copied
-                });
-                Clip::There(brought.unwrap_or(Copied::at(now)))
-            }
+            // On Windows all programs of ours have the same mark, so another one can have put it there.
+            Change::Brought => Clip::There(self.brought.take().unwrap_or(Copied::at(now))),
             // Perhaps it is not that one but a new copy, so it can be this young.
             _ if is_kept => {
                 Clip::There(Copied { earliest: last.and_then(|copied| copied.earliest), latest: now })
@@ -128,14 +122,14 @@ impl Watch {
     }
 
     fn brings(&mut self, copied: Copied) {
-        self.brought = Some((copied, true));
+        self.brought = Some(copied);
     }
 
     /// The clip that is there, or will be in a moment.
     fn clip(&self) -> Clip {
         match (self.clip, self.brought) {
-            (Clip::There(there), Some((coming, true))) if coming.latest < there.latest => self.clip,
-            (_, Some((coming, true))) => Clip::There(coming),
+            (Clip::There(there), Some(coming)) if coming.latest < there.latest => self.clip,
+            (_, Some(coming)) => Clip::There(coming),
             _ => self.clip,
         }
     }
@@ -171,7 +165,6 @@ pub(crate) fn begins() {
 }
 
 /// Nothing was there when the listener began.
-#[cfg(target_os = "linux")]
 pub(crate) fn begins_empty() {
     watch().begins(Clip::Nothing(None));
 }
@@ -194,15 +187,27 @@ pub(crate) fn changed(change: Change) {
     watch().changed(change, now);
 }
 
-/// Whether a session has ever brought something, so that a change can be our own.
-pub(crate) fn has_brought() -> bool {
+/// Whether we are about to put something there, so that a change can be our own.
+pub(crate) fn is_coming() -> bool {
     watch().brought.is_some()
 }
 
-/// What we put on the clipboard from now on is this old. Without an age, it was copied just now.
-pub(crate) fn brings(age: Option<&ClipAge>) {
-    let copied = Copied::told(age, now());
-    watch().brings(copied);
+pub(crate) fn just_now() -> Copied { Copied::at(now()) }
+
+/// Another computer announces a copy, and says how old it is unless it was made just now. Its clip can need
+/// minutes to arrive, so this is the moment that counts.
+pub(crate) fn announced(age: Option<&ClipAge>) -> Copied { Copied::told(age, now()) }
+
+/// What we put on the clipboard next was copied then.
+pub(crate) fn brings(copied: Copied) { watch().brings(copied); }
+
+/// The age of the clip here if it was copied after `moment`.
+pub(crate) fn of_clip_since(moment: &Copied) -> Option<ClipAge> {
+    let now = now();
+    match watch().clip() {
+        Clip::There(copied) if copied.earliest.is_some_and(|earliest| earliest >= moment.latest) => Some(copied.age(now)),
+        _ => None,
+    }
 }
 
 /// The age of the clip on this computer, or `None` if nothing is there or nobody knows.
@@ -224,7 +229,7 @@ pub(crate) fn of_own_clip() -> ClipAge {
     }
 }
 
-/// A clip that the host has. The viewer has asked for it.
+/// A clip that the host has, and that was not copied just now.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HostClip(Copied);
 
@@ -235,13 +240,30 @@ impl HostClip {
         watch().wants(Some(host)).then_some(Self(host))
     }
 
-    /// Whether nothing newer was copied here since it was asked for.
+    /// The host brings it without having been asked.
+    pub(crate) fn told(age: &ClipAge) -> Self { Self(announced(Some(age))) }
+
+    /// Whether nothing newer was copied here meanwhile.
     pub(crate) fn is_still_wanted(&self) -> bool {
         watch().wants(Some(self.0))
     }
 
+    pub(crate) fn copied(&self) -> Copied { self.0 }
+
     pub(crate) fn age(&self) -> ClipAge {
         self.0.age(now())
+    }
+
+    /// Whether the user has not been told of this clip of `host` yet. It can come again after a reconnect.
+    pub(crate) fn is_new_to_user(&self, host: &str) -> bool {
+        static TOLD: Mutex<Vec<(String, Copied)>> = Mutex::new(Vec::new());
+        let mut told = TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let is_known = told.iter().any(|(name, copied)| {
+            name == host && copied.latest.abs_diff(self.0.latest) <= MARGIN as u64
+        });
+        told.retain(|(name, _)| name != host);
+        told.push((host.to_owned(), self.0));
+        !is_known
     }
 }
 
@@ -306,7 +328,7 @@ mod tests {
             copied.earliest = copied.earliest.map(|time| time + OTHER_CLOCK);
         };
         if let Clip::There(copied) = &mut viewer.clip { shift(copied); }
-        if let Some((copied, _)) = &mut viewer.brought { shift(copied); }
+        if let Some(copied) = &mut viewer.brought { shift(copied); }
         viewer.wants(told.map(|age| Copied::told(Some(&age), now + OTHER_CLOCK + delay)))
     }
 
@@ -360,6 +382,36 @@ mod tests {
         viewer.brings(Copied::told(Some(&Copied::at(HOUR).age(3 * HOUR)), 3 * HOUR));
         viewer.changed(Change::Brought, 3 * HOUR);
         assert!(takes(&viewer, &newer, 3 * HOUR, 200));
+    }
+
+    #[test]
+    fn a_clip_that_was_withdrawn_is_asked_for_again() {
+        // The network is gone, and the viewer takes the files of the host from its clipboard.
+        let mut viewer = copied(0);
+        viewer.brings(Copied::at(HOUR));
+        viewer.changed(Change::Brought, 2 * HOUR);
+        assert!(!takes(&viewer, &copied(HOUR), 3 * HOUR, 200));
+        viewer.changed(Change::Gone, 3 * HOUR);
+        assert!(takes(&viewer, &copied(HOUR), 3 * HOUR, 200));
+    }
+
+    #[test]
+    fn only_what_is_on_its_way_can_be_ours() {
+        let mut watch = copied(0);
+        watch.brings(Copied::at(HOUR));
+        watch.changed(Change::Brought, 2 * HOUR);
+        assert_eq!(watch.clip(), Clip::There(Copied::at(HOUR)));
+        // Another program of ours on this computer has put something there.
+        watch.changed(Change::Brought, 3 * HOUR);
+        assert_eq!(watch.clip(), Clip::There(Copied::at(3 * HOUR)));
+    }
+
+    #[test]
+    fn the_user_is_told_of_a_clip_once() {
+        let clip = |at| HostClip(Copied::at(at));
+        assert!(clip(HOUR).is_new_to_user("office") && clip(HOUR).is_new_to_user("server"));
+        assert!(!clip(HOUR + 300).is_new_to_user("office") && !clip(HOUR).is_new_to_user("server"));
+        assert!(clip(2 * HOUR).is_new_to_user("office") && !clip(2 * HOUR).is_new_to_user("office"));
     }
 
     #[test]

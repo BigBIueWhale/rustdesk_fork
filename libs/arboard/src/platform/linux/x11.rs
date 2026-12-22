@@ -969,6 +969,10 @@ impl Clipboard {
 		Ok(Self { inner: ctx })
 	}
 
+	pub(crate) fn is_empty(&self) -> bool {
+		self.inner.owner(LinuxClipboardKind::Clipboard).is_ok_and(|owner| owner == NONE)
+	}
+
 	/// Whether the X server names us as the owner. If it does not answer, nobody can say.
 	pub(crate) fn is_set_by_us(&self) -> bool {
 		self.inner.is_owner(LinuxClipboardKind::Clipboard).unwrap_or(false)

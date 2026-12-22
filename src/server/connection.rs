@@ -6,6 +6,8 @@ use crate::clipboard::{ClipboardSide, ClipboardWriteOwner};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
 use crate::clipboard::{gate::Gate, wire};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use crate::clipboard::age;
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
 use crate::platform::linux_desktop_manager;
@@ -64,6 +66,8 @@ mod session_place_tests;
 mod tunnel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
+#[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
+mod first_clip_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod last_remote;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4781,8 +4785,12 @@ pub struct Connection {
     clipboard_writes: ClipboardWriteOwner,
     clips_out: wire::Outbox,
     clips_in: wire::Inbox,
-    /// Of the copy that the viewer has announced. `None` stands for just now.
-    age_of_copy: Option<ClipAge>,
+    /// When the copy was made that the viewer has announced. A large one needs minutes to arrive.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    announced_copy: Option<age::Copied>,
+    /// When the viewer has logged in.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    login_time: age::Copied,
     /// What a paste of the viewer waits for.
     clip_gate: Gate,
     audio: bool,
@@ -6363,7 +6371,10 @@ impl Connection {
             clipboard_writes: ClipboardWriteOwner::controlled(),
             clips_out: Default::default(),
             clips_in: wire::Inbox::new(clip_gate.clone()),
-            age_of_copy: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            announced_copy: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            login_time: age::just_now(),
             clip_gate,
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
@@ -6859,9 +6870,7 @@ impl Connection {
                                         crate::clipboard::android_host::viewer_copied();
                                     }
                                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                                    if let Some(age) = wire::age_of_copy(&msg_in) {
-                                        conn.age_of_copy = age;
-                                    }
+                                    conn.note_announced_copy(&msg_in);
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
                                     match conn.clips_in.receive(msg_in) {
@@ -7926,6 +7935,7 @@ impl Connection {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if auth_conn_type == AuthConnType::Remote && self.can_sub_clipboard_service() {
             pi.clipboard_age = super::clipboard_service::age_of_clip().into();
+            self.login_time = age::just_now();
         }
 
         #[cfg(not(target_os = "android"))]
@@ -8424,6 +8434,14 @@ impl Connection {
         Ok(())
     }
 
+    /// The viewer has copied something, and it can take minutes until that is here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn note_announced_copy(&mut self, message: &Message) {
+        if let Some(age) = wire::age_of_copy(message) {
+            self.announced_copy = Some(age::announced(age.as_ref()));
+        }
+    }
+
     /// The viewer wants the clip that was here before it came.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn answer_with_clip(&mut self) {
@@ -8444,6 +8462,26 @@ impl Connection {
         #[cfg(not(feature = "unix-file-copy-paste"))]
         let files = false;
         super::clipboard_service::answer_with_clip(self.inner.id(), files);
+    }
+
+    /// Copying files was switched on. What was copied here during the session comes now. The viewer hears how old
+    /// it is, because it may have something newer.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    async fn offer_files_copied_meanwhile(&mut self) {
+        #[cfg(target_os = "windows")]
+        let may_have = self.can_sub_clipboard_service() && self.file_transfer_enabled() && crate::clipboard::has_local_files();
+        #[cfg(feature = "unix-file-copy-paste")]
+        let may_have = self.can_sub_file_clipboard_service() && crate::is_support_file_copy_paste(&self.lr.version);
+        // At the login, the viewer asks if it wants something.
+        if !may_have || !self.services_subed || !self.is_authed_remote_conn() {
+            return;
+        }
+        let Some(age) = age::of_clip_since(&self.login_time) else { return };
+        self.send(wire::news_of_copy(age)).await;
+        #[cfg(target_os = "windows")]
+        self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+        #[cfg(feature = "unix-file-copy-paste")]
+        super::clipboard_service::offer_files(self.inner.id());
     }
 
     /// Whether this computer asks for the list of files at once when the viewer has copied some.
@@ -9678,7 +9716,7 @@ impl Connection {
                     // self.clipboard, and this sink also checks the type itself.
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                        crate::clipboard::age::brings(self.age_of_copy.take().as_ref());
+                        age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
                             .writer()
@@ -9698,7 +9736,7 @@ impl Connection {
                     // R-S19: host clipboard-TEXT write is Remote-only (see the Clipboard arm above).
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     if self.clipboard && self.is_authed_remote_conn() {
-                        crate::clipboard::age::brings(self.age_of_copy.take().as_ref());
+                        age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                         self.clipboard_writes
                             .writer()
                             .update_controlled(_mcb.clipboards);
@@ -9723,7 +9761,7 @@ impl Connection {
                             && self.clipboard_enabled()
                             && self.file_transfer_enabled()
                         {
-                            crate::clipboard::age::brings(self.age_of_copy.take().as_ref());
+                            age::brings(self.announced_copy.take().unwrap_or_else(age::just_now));
                             crate::clipboard::files_were_copied();
                         }
                         // R-S19: only a Remote session exchanges files with the Windows clipboard; the
@@ -11590,6 +11628,7 @@ impl Connection {
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         if let Ok(q) = o.enable_file_transfer.enum_value() {
             if q != BoolOption::NotSet {
+                let was_on = self.file_transfer_enabled();
                 self.enable_file_transfer = q == BoolOption::Yes;
                 #[cfg(target_os = "windows")]
                 self.send_to_cm(ipc::Data::ClipboardFileEnabled(
@@ -11607,6 +11646,9 @@ impl Connection {
                         self.inner.clone(),
                         self.can_sub_file_clipboard_service(),
                     );
+                }
+                if !was_on {
+                    self.offer_files_copied_meanwhile().await;
                 }
             }
         }

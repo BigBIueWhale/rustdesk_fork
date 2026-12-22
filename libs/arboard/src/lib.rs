@@ -212,6 +212,11 @@ impl Clipboard {
 		self.platform.is_set_by_us(mark)
 	}
 
+	/// Whether nothing at all is there, as far as the system says it. This reads nothing.
+	pub fn is_empty(&mut self) -> bool {
+		self.platform.is_empty()
+	}
+
 	pub fn set_formats(&mut self, data: &[ClipboardData]) -> Result<(), Error> {
 		self.set().formats(data)
 	}

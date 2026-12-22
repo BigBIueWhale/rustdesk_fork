@@ -786,6 +786,9 @@ pub struct Remote<T: InvokeUiSession> {
     /// for it, and has time until then.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     asked_clip: Option<(HostClip, Instant)>,
+    /// A copy that the host brings without having been asked, and that was made some time ago.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    told_clip: Option<HostClip>,
     /// When the user may be told next that a clip is still on its way.
     clip_hint_at: Option<Instant>,
     // Stop sending local audio to remote client.
@@ -1339,6 +1342,8 @@ impl<T: InvokeUiSession> Remote<T> {
             offered_copy: 0,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             asked_clip: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            told_clip: None,
             clip_hint_at: None,
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
@@ -2149,7 +2154,7 @@ impl<T: InvokeUiSession> Remote<T> {
             clipboard::ClipboardFile::Files { .. } => {}
             clip => {
                 // Files that are older than the clip of the host wait until that is here.
-                let waits = self.asked_clip.is_some() && matches!(clip, clipboard::ClipboardFile::FormatList { .. });
+                let waits = self.waits_for_asked_clip() && matches!(clip, clipboard::ClipboardFile::FormatList { .. });
                 if self.is_connected && self.file_clipboard_open() && !waits {
                     #[cfg(target_os = "windows")]
                     if let Err(e) = ContextSend::make_sure_enabled() {
@@ -2206,7 +2211,7 @@ impl<T: InvokeUiSession> Remote<T> {
             self.file_clipboard_open_since = None;
             return;
         }
-        if self.asked_clip.is_some() {
+        if self.waits_for_asked_clip() {
             return;
         }
         let since = self
@@ -2614,27 +2619,35 @@ impl<T: InvokeUiSession> Remote<T> {
     /// A clip or files come from the host. Returns whether they may replace what is here.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn takes_copy(&mut self) -> bool {
+        let asked = self.asked_clip.take().map(|(clip, _)| clip);
+        let told = self.told_clip.take();
         // What this session may not put on the clipboard changes nothing here.
-        let is_open = self.handler.get_permission_config().waits_for_copy(true);
-        let Some((clip, _)) = self.asked_clip.take().filter(|_| is_open) else {
-            if is_open { crate::clipboard::age::brings(None); }
+        if !self.handler.get_permission_config().waits_for_copy(true) {
             return true;
-        };
-        if !clip.is_still_wanted() {
-            log::info!("something was copied here while the older clip of the host was on its way");
+        }
+        let older = asked.or(told);
+        if older.is_some_and(|clip| !clip.is_still_wanted()) {
+            log::info!("something newer than the clip of the host was copied here");
             return false;
         }
-        // Copied before that.
+        // The files that wait here were copied before that.
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         {
             self.unannounced_files = None;
         }
-        let age = clip.age();
-        crate::clipboard::age::brings(Some(&age));
-        let ago = crate::clipboard::age::in_words(&age).map_or(String::new(), |age| format!(" {age} ago"));
-        self.handler
-            .toast(&format!("What was copied on the remote computer{ago} can be pasted here now."));
+        crate::clipboard::age::brings(older.map_or_else(crate::clipboard::age::just_now, |clip| clip.copied()));
+        if let Some(clip) = asked.filter(|clip| clip.is_new_to_user(&self.handler.get_id())) {
+            let ago = crate::clipboard::age::in_words(&clip.age()).map_or(String::new(), |age| format!(" {age} ago"));
+            self.handler
+                .toast(&format!("What was copied on the remote computer{ago} can be pasted here now."));
+        }
         true
+    }
+
+    /// Whether files that are announced here now are older than the clip that the host was asked for.
+    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+    fn waits_for_asked_clip(&self) -> bool {
+        self.asked_clip.as_ref().is_some_and(|(clip, _)| clip.is_still_wanted())
     }
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
@@ -3968,7 +3981,10 @@ impl<T: InvokeUiSession> Remote<T> {
         };
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if wire::is_nothing(&msg_in) {
+            self.told_clip = None;
             self.give_up_asked_clip();
+        } else if let (None, Some(Some(age))) = (&self.asked_clip, wire::age_of_copy(&msg_in)) {
+            self.told_clip = Some(HostClip::told(&age));
         } else if let Some((_, until)) = self.asked_clip.as_mut() {
             if wire::age_of_copy(&msg_in).is_some() {
                 *until = Instant::now() + READ_CLIP;

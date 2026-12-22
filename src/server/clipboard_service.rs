@@ -16,8 +16,16 @@ use std::{io, sync::Mutex, time::Duration};
 #[cfg(windows)]
 use tokio::runtime::Runtime;
 
-/// The viewers that have asked for the clip that is on this computer, and whether they may have files.
-static WANTED: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+/// What a viewer gets of the clip that is on this computer.
+#[derive(Clone, Copy, PartialEq)]
+enum Wanted {
+    Files,
+    AllButFiles,
+    All,
+}
+
+/// The viewers that get it.
+static WANTED: Mutex<Vec<(i32, Wanted)>> = Mutex::new(Vec::new());
 
 /// A viewer asks for the clip that was here when it came, because it has an older one or none. The thread of
 /// the clipboard answers with the clip or with "nothing": a program can take a while to give its clip.
@@ -25,7 +33,16 @@ pub(super) fn answer_with_clip(conn_id: i32, files: bool) {
     let mut wanted = WANTED.lock().unwrap();
     // One answer is enough for somebody who asks again and again.
     wanted.retain(|(id, _)| *id != conn_id);
-    wanted.push((conn_id, files));
+    wanted.push((conn_id, if files { Wanted::All } else { Wanted::AllButFiles }));
+}
+
+/// A viewer may have files from now on.
+#[cfg(feature = "unix-file-copy-paste")]
+pub(super) fn offer_files(conn_id: i32) {
+    let mut wanted = WANTED.lock().unwrap();
+    if !wanted.iter().any(|(id, wanted)| *id == conn_id && *wanted != Wanted::AllButFiles) {
+        wanted.push((conn_id, Wanted::Files));
+    }
 }
 
 /// How old the clip is that a viewer can ask for. What was copied at the login screen belongs to nobody.
@@ -105,8 +122,8 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
             None => {}
         }
         if sp.name() == NAME {
-            for (conn_id, files) in std::mem::take(&mut *WANTED.lock().unwrap()) {
-                handler.answer(sp, conn_id, files);
+            for (conn_id, wanted) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+                handler.answer(sp, conn_id, wanted);
             }
         }
     }
@@ -123,9 +140,13 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
 // removed — nothing self-injects clipboard text any more, so there is no echo to suppress.
 
 impl Handler {
-    fn answer(&mut self, sp: &GenericService, conn_id: i32, _files: bool) {
+    fn answer(&mut self, sp: &GenericService, conn_id: i32, wanted: Wanted) {
         #[cfg(feature = "unix-file-copy-paste")]
-        if _files && self.announce_files_to(conn_id) {
+        if wanted != Wanted::AllButFiles && self.announce_files_to(conn_id) {
+            return;
+        }
+        if wanted == Wanted::Files {
+            sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
             return;
         }
         #[cfg(not(target_os = "windows"))]

@@ -3,11 +3,16 @@
 For people who use the program. How to read the numbers is in [docs/VERSIONING.md](docs/VERSIONING.md), what works today in
 [HARDENING_STATUS.md](HARDENING_STATUS.md).
 
-### In the source, not released yet
+## 1.4.7-hardened.7 - 2026-12-22
 
-**Getting in.** The host stays reachable for you while strangers flood its port. A viewer that has connected before is served first and is not
-stopped by the wrong passwords of others. The viewer says why a connection failed and how long to wait. A changed password ends all
-sessions of the old one. A damaged settings file does not lose the password.
+How to update, what is different and what does not work yet: [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md).
+
+**Getting in.** The host stays reachable for you while strangers flood its port, by IPv4 and IPv6. A viewer that has connected before is served
+first and is not stopped by the wrong passwords of others. The viewer says why a connection failed and how long to wait. A changed password ends
+all sessions of the old one. A damaged settings file does not lose the password.
+
+**When the network goes away.** The window says so within seconds, and nothing that you type meanwhile is carried out later. As soon as the network
+is back, the session goes on where it was: picture, files, terminal, tunnels, a call.
 
 **Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have
 any size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question.
@@ -19,20 +24,19 @@ large clip no longer ends the session. A paste waits for the copy that belongs t
 Touch screens and viewers in virtual machines work.
 
 **Linux.** The service runs on ordinary Ubuntu and Debian desktops, no longer limits what you do in the terminal (`sudo`, network tools, mounts),
-and can be updated from its own terminal.
+and can be updated from its own terminal. Wayland works with GNOME, the login screen included.
 
-**Windows.** The service comes back after every fault. Privacy mode is new and covers the login screen as well. Files and pipes of the service are
-protected against other users. Not finished yet.
+**Windows.** The service comes back after every fault and keeps its port. Files and pipes of the service are protected against other users.
+Privacy mode is new, and nobody has tried it on a real computer yet.
 
-**Android.** The app shows whether the phone can be reached and why not, keeps recordings and logs private, and is closed against other apps. Not
-finished yet.
+**Android.** A phone can be reached again by itself after a restart, also before its PIN. The app shows whether it can be reached and why not, keeps
+recordings and logs private, and is closed against other apps. It has a new signature.
 
 **Libraries.** New versions of the video, sound and encryption libraries, built from source. Many unused ones are gone.
 
-**Updating to it.** Update a Linux computer once outside of the RustDesk terminal ([how](docs/DEPLOYMENT.md#update)). Then update the
-viewer as well: for the picture, both sides need this version.
-
 ## 1.4.7-hardened.6 - 2026-07-14
+
+Never published. Only whoever has built it has it.
 
 - The password of an installed computer belongs to its system service. Other programs of the user can no longer replace it.
 - Windows is installed by Windows Installer only.

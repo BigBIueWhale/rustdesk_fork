@@ -12,7 +12,7 @@ import stat
 import sys
 
 LIMIT = 16
-MANIFESTS = {"linux-x86_64-peer": "peer-manifest.json", "linux-x86_64-flutter-app": "app-manifest.json"}
+MANIFESTS = {"linux-x86_64-peer": "peer-manifest.json"}
 FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 

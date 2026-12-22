@@ -235,9 +235,7 @@ readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
-readonly WINDOWS_ENGINE_OUTPUT_HELPER="$SCRIPT_DIR/online-windows-engine-output.py"
 readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
-readonly WIX_NUGET_RETIRE_HELPER="$SCRIPT_DIR/online-wix-nuget-retire.py"
 readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
 readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
 readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
@@ -679,274 +677,24 @@ chmod 0600 "$ONLINE_FETCH_DOCKER_CONFIG/config.json"
 export DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST"
 export DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG"
 
-assert_online_fetch_docker_authority() {
-    [ "$(stat -c '%u:%g:%a:%h' -- "$DOCKER_BIN")" = "0:0:755:1" ] \
-        || die "trusted Docker client metadata changed"
-    [ -S /var/run/docker.sock ] || die "the fixed local Docker socket changed"
-    [ -d "$ONLINE_FETCH_DOCKER_CONFIG" ] && [ ! -L "$ONLINE_FETCH_DOCKER_CONFIG" ] \
-        || die "private Docker configuration directory changed"
-    [ "$(stat -c '%u:%g:%a' -- "$ONLINE_FETCH_DOCKER_CONFIG")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Docker configuration directory metadata changed"
-    [ -f "$ONLINE_FETCH_DOCKER_CONFIG/config.json" ] \
-        && [ ! -L "$ONLINE_FETCH_DOCKER_CONFIG/config.json" ] \
-        || die "private Docker configuration file changed"
-    [ "$(stat -c '%u:%g:%a:%h' -- "$ONLINE_FETCH_DOCKER_CONFIG/config.json")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:600:1" ] \
-        || die "private Docker configuration file metadata changed"
-    [ "$(cat "$ONLINE_FETCH_DOCKER_CONFIG/config.json")" = "{}" ] \
-        || die "private Docker configuration bytes changed"
-    [ -d "$ONLINE_FETCH_BUILDX_DIR" ] && [ ! -L "$ONLINE_FETCH_BUILDX_DIR" ] \
-        && [ "$(stat -c '%u:%g:%a' -- "$ONLINE_FETCH_BUILDX_DIR")" = \
-             "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Buildx plugin directory changed"
-    [ -f "$ONLINE_FETCH_BUILDX_PLUGIN" ] && [ ! -L "$ONLINE_FETCH_BUILDX_PLUGIN" ] \
-        && [ "$(stat -c '%u:%g:%a:%h:%s' -- "$ONLINE_FETCH_BUILDX_PLUGIN")" = \
-             "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:500:1:$SIZE_VERIFIER_VM_BUILDX" ] \
-        || die "private Buildx plugin metadata changed"
-    [ "$(/usr/bin/sha256sum "$ONLINE_FETCH_BUILDX_PLUGIN" | /usr/bin/awk '{print $1}')" = \
-      "$SHA256_VERIFIER_VM_BUILDX" ] \
-        || die "private Buildx plugin bytes changed"
-    [ "$(/usr/bin/find "$ONLINE_FETCH_BUILDX_DIR" -mindepth 1 -maxdepth 1 \
-          -printf '%f\n')" = docker-buildx ] \
-        || die "private Docker CLI plugin inventory changed"
-}
-
+# This Docker belongs to the VM of this one run.
 online_docker() {
-    local status=0
-    assert_online_fetch_docker_authority
-    env -i \
-        PATH=/usr/bin:/bin \
-        HOME="$ONLINE_FETCH_TMP" \
-        DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-        "$DOCKER_BIN" \
-        --host "$ONLINE_FETCH_DOCKER_HOST" \
-        --config "$ONLINE_FETCH_DOCKER_CONFIG" \
-        "$@" || status=$?
-    assert_online_fetch_docker_authority
-    return "$status"
-}
-
-online_docker_without_vcs() {
-    local status=0
-    assert_online_fetch_docker_authority
-    env -i \
-        PATH=/usr/bin:/bin \
-        HOME="$ONLINE_FETCH_TMP" \
-        DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-        BUILDX_GIT_INFO=false \
-        "$DOCKER_BIN" \
-        --host "$ONLINE_FETCH_DOCKER_HOST" \
-        --config "$ONLINE_FETCH_DOCKER_CONFIG" \
-        "$@" || status=$?
-    assert_online_fetch_docker_authority
-    return "$status"
-}
-
-assert_online_fetch_buildx_version() {
-    local version
-    assert_online_fetch_docker_authority
-    version="$(
-        env -i \
-            PATH=/usr/bin:/bin \
-            HOME="$ONLINE_FETCH_TMP" \
-            DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-            DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-            "$DOCKER_BIN" \
-            --host "$ONLINE_FETCH_DOCKER_HOST" \
-            --config "$ONLINE_FETCH_DOCKER_CONFIG" \
-            buildx version
-    )" || die "cannot execute the exact private Buildx plugin"
-    [ "$version" = \
-      "github.com/docker/buildx v${VERIFIER_VM_BUILDX_VERSION} ${VERIFIER_VM_BUILDX_COMMIT}" ] \
-        || die "private Buildx plugin version differs: $version"
-    assert_online_fetch_docker_authority
-}
-
-assert_no_buildx_container_driver() {
-    local names
-    names="$(online_docker ps -a --format '{{.Names}}')" \
-        || die "cannot inspect the guest container inventory"
-    if /usr/bin/grep -Eq '^buildx_buildkit_' <<<"$names"; then
-        die "a Buildx-managed builder container exists"
-    fi
-}
-
-assert_online_fetch_containerd_image_store() {
-    local driver_status
-    driver_status="$(online_docker info --format '{{json .DriverStatus}}')" \
-        || die "cannot inspect the guest Docker image store"
-    [ "$driver_status" = '[["driver-type","io.containerd.snapshotter.v1"]]' ] \
-        || die "the guest Docker daemon is not using its separate containerd image store: $driver_status"
-}
-
-create_online_fetch_buildx_builder() {
-    local builder
-    assert_online_fetch_containerd_image_store
-    assert_no_buildx_container_driver
-    builder="$(
-        online_docker_without_vcs buildx create \
-            --name "$ONLINE_FETCH_BUILDX_BUILDER" \
-            --driver remote "$ONLINE_FETCH_BUILDKIT_ENDPOINT"
-    )" || die "cannot create the exact remote Buildx builder"
-    [ "$builder" = "$ONLINE_FETCH_BUILDX_BUILDER" ] \
-        || die "remote Buildx builder creation returned an unexpected identity: $builder"
-    assert_no_buildx_container_driver
-}
-
-assert_online_fetch_buildx_driver() {
-    local inspect driver endpoint status buildkit_version worker_labels label
-    local -a names=()
-    assert_online_fetch_containerd_image_store
-    assert_no_buildx_container_driver
-    inspect="$(
-        online_docker_without_vcs buildx \
-            --builder "$ONLINE_FETCH_BUILDX_BUILDER" inspect --bootstrap
-    )" || die "cannot inspect and bootstrap the exact remote Buildx builder"
-    mapfile -t names < <(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "Name") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )
-    driver="$(
-        /usr/bin/awk -F ':' '
-            $1 == "Driver" {
-                value=substr($0, index($0, ":") + 1)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                print value
-            }
-        ' <<<"$inspect"
-    )"
-    endpoint="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "Endpoint") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    status="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "Status") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    buildkit_version="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key == "BuildKit version") {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    worker_labels="$(
-        /usr/bin/awk -F ':' '
-            {
-                key=$1
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
-                if (key ~ /^org[.]mobyproject[.]buildkit[.]worker[.]/) {
-                    value=substr($0, index($0, ":") + 1)
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
-                    print key "=" value
-                }
-            }
-        ' <<<"$inspect"
-    )"
-    [ "${#names[@]}" -eq 2 ] \
-        && [ "${names[0]}" = "$ONLINE_FETCH_BUILDX_BUILDER" ] \
-        && [ "${names[1]}" = "${ONLINE_FETCH_BUILDX_BUILDER}0" ] \
-        || die "remote Buildx builder or node identity differs"
-    [ "$driver" = remote ] \
-        || die "the exact Buildx builder is not using the remote driver: $driver"
-    [ "$endpoint" = "$ONLINE_FETCH_BUILDKIT_ENDPOINT" ] \
-        || die "the exact Buildx builder endpoint differs: $endpoint"
-    [ "$status" = running ] \
-        || die "the exact Buildx builder is not running: $status"
-    [ "$buildkit_version" = "v${VERIFIER_VM_BUILDKIT_VERSION}" ] \
-        || die "the exact remote BuildKit version differs: $buildkit_version"
-    for label in \
-        'org.mobyproject.buildkit.worker.executor=oci' \
-        'org.mobyproject.buildkit.worker.network=cni' \
-        'org.mobyproject.buildkit.worker.oci.process-mode=sandbox' \
-        'org.mobyproject.buildkit.worker.snapshotter=overlayfs'; do
-        [ "$(/usr/bin/grep -Fxc "$label" <<<"$worker_labels")" -eq 1 ] \
-            || die "the exact remote BuildKit worker label differs: $label"
-    done
-    assert_no_buildx_container_driver
+    env -i PATH=/usr/bin:/bin HOME="$ONLINE_FETCH_TMP" DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
+        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" BUILDX_GIT_INFO=false "$DOCKER_BIN" "$@"
 }
 
 online_buildx_build() {
-    local status=0
-    assert_online_fetch_buildx_driver
-    online_docker_without_vcs buildx \
-        --builder "$ONLINE_FETCH_BUILDX_BUILDER" build "$@" || status=$?
-    assert_online_fetch_buildx_driver
-    return "$status"
+    online_docker buildx --builder "$ONLINE_FETCH_BUILDX_BUILDER" build "$@"
 }
 
-assert_online_fetch_buildx_version
-create_online_fetch_buildx_builder
-assert_online_fetch_buildx_driver
-printf 'ONLINE_FETCH_BUILDX_AUTHORITY=pass version=%s commit=%s plugin=private driver=remote buildkit=%s endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=%s managed_container=absent image_store=separate\n' \
-    "$VERIFIER_VM_BUILDX_VERSION" "$VERIFIER_VM_BUILDX_COMMIT" \
-    "$VERIFIER_VM_BUILDKIT_VERSION" "$ONLINE_FETCH_BUILDX_BUILDER"
+online_docker buildx create --name "$ONLINE_FETCH_BUILDX_BUILDER" --driver remote "$ONLINE_FETCH_BUILDKIT_ENDPOINT" >/dev/null \
+    && online_docker buildx --builder "$ONLINE_FETCH_BUILDX_BUILDER" inspect --bootstrap >/dev/null \
+    || die "BuildKit does not answer"
 if [ "$ONLINE_FETCH_VM_AUTHORITY_PROBE" -eq 1 ]; then
     exit 0
 fi
 
-online_image_provenance() {
-    local status=0
-    assert_online_fetch_docker_authority
-    env -i \
-        PATH=/usr/bin:/bin \
-        HOME="$ONLINE_FETCH_TMP" \
-        DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
-        DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" \
-        /usr/bin/python3 "$LIB_DIR/offline-image-provenance.py" "$@" || status=$?
-    assert_online_fetch_docker_authority
-    return "$status"
-}
-
-assert_online_fetch_source_tools() {
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$GIT_BIN")" = \
-      "0:0:555:1:$SIZE_VERIFIER_VM_GIT_BINARY" ] \
-        || die "trusted Git client metadata changed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$TAR_BIN")" = "0:0:755:1" ] \
-        || die "trusted tar client metadata changed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$FLOCK_BIN")" = "0:0:755:1" ] \
-        || die "trusted flock client metadata changed"
-}
-
 online_source_git() {
-    local status=0
-    assert_online_fetch_source_tools
     /usr/bin/env -i \
         PATH=/usr/bin:/bin \
         HOME="$ONLINE_FETCH_TMP" \
@@ -963,9 +711,7 @@ online_source_git() {
         -c core.attributesFile=/dev/null \
         -c core.fsmonitor=false \
         -C "$REPO_ROOT" \
-        "$@" || status=$?
-    assert_online_fetch_source_tools
-    return "$status"
+        "$@"
 }
 
 verify_gradle_live_checkout_state() {
@@ -1244,7 +990,6 @@ reconcile_retired_online_input_archives() {
     done
     retire_empty_online_input_root
 }
-assert_online_fetch_docker_authority
 
 # The installed-systemd behavior gate needs a real PID-1/cgroup environment but
 # must never borrow the host manager or host cgroup tree. Keep its immutable,
@@ -1457,8 +1202,7 @@ vendor_cargo() {
     local output_status=0 semantic_status=0 publication_status=0
     local lock_fd staging staging_id candidate work
     local output_args=()
-    require_online_fetch_builder_image deb-builder "$builder"
-    assert_online_fetch_source_tools
+    load_image deb-builder
     [ -f "$CARGO_VENDOR_OUTPUT_HELPER" ] && [ ! -L "$CARGO_VENDOR_OUTPUT_HELPER" ] \
         || die "Cargo vendor output helper is not one real source file"
     verify_sha256 \
@@ -1829,8 +1573,7 @@ stage_archive_bundle() {
     local builder_role="${6:-android-builder}"
     local lock_fd helper_sha256 staging staging_identity action
     local producer_status=0 verification_status=0 publication_status=0
-    verify_or_load_online_fetch_builder_image "$builder_role" "$builder"
-    require_online_fetch_builder_image "$builder_role" "$builder"
+    load_image "$builder_role"
     [ -f "$FIXED_ARCHIVE_HELPER" ] && [ ! -L "$FIXED_ARCHIVE_HELPER" ] \
         || die "fixed-archive helper is not one real source file"
     helper_sha256="$(/usr/bin/sha256sum "$FIXED_ARCHIVE_HELPER" | /usr/bin/awk '{print $1}')"
@@ -1968,17 +1711,17 @@ stage_next_rust() {
 }
 
 stage_rust_test_inputs() {
-    verify_or_load_deb_builder_image
+    load_image deb-builder
     stage_archive_bundle rust-test "$ONLINE_DIR" .rustdesk-rust-test-archive \
         "pinned Rust test toolchain archive" "$DEB_BUILDER_CONFIG_ID" deb-builder
     vendor_cargo
 }
 
 stage_flutter_test_inputs() {
-    verify_or_load_android_builder_image
+    load_image android-builder
     stage_archive_bundle flutter-test "$ONLINE_DIR" .rustdesk-flutter-test-archive \
         "pinned Flutter test toolchain archive" "$ANDROID_BUILDER_CONFIG_ID" android-builder
-    verify_or_load_deb_builder_image
+    load_image deb-builder
     vendor_cargo
     build_frb_codegen reproduce
     stage_pub_cache
@@ -1991,7 +1734,9 @@ stage_flutter_inputs() {
         \( -name 'flutter-[0-9]*.tar.xz' ! -name "flutter-$FLUTTER_VERSION.tar.xz" \
            -o -name 'flutter-windows-[0-9]*.zip' ! -name "flutter-windows-$FLUTTER_VERSION.zip" \) -printf '%f ')"
     [ -z "$superseded" ] || die "move the superseded SDKs out of ./online/inputs first: $superseded"
-    load_builder_images
+    load_image deb-builder
+    load_image android-builder
+    load_image win-helper
     # This one refuses a stale tree, so it comes before the long downloads.
     stage_android_sdk
     stage_fixed_archives
@@ -2060,18 +1805,18 @@ stage_flutter_peer_archives() {
 
 stage_flutter_peer_inputs() {
     stage_flutter_peer_archives
-    verify_or_load_deb_builder_image
+    load_image deb-builder
     stage_vcpkg_distfiles
     log "Linux full-peer acquisition inputs are exact and no-clobber published"
 }
 
 stage_android_build_inputs() {
-    verify_or_load_android_builder_image
+    load_image android-builder
     stage_archive_bundle android-build "$ONLINE_DIR" \
         .rustdesk-android-build-archives \
         "pinned Android build toolchain archives" \
         "$ANDROID_BUILDER_CONFIG_ID" android-builder
-    verify_or_load_deb_builder_image
+    load_image deb-builder
     vendor_cargo
     build_frb_codegen reproduce
     stage_pub_cache
@@ -2084,8 +1829,7 @@ stage_android_build_inputs() {
 
 maintenance_discover_android_emulator_inputs() {
     local builder="$ANDROID_BUILDER_CONFIG_ID"
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
+    load_image android-builder
     [ -f "$ANDROID_EMULATOR_DISCOVERY_HELPER" ] \
         && [ ! -L "$ANDROID_EMULATOR_DISCOVERY_HELPER" ] \
         || die "Android Emulator discovery helper is absent or ambiguous"
@@ -2103,8 +1847,7 @@ maintenance_discover_android_emulator_inputs() {
 
 maintenance_discover_rust_android_x86_input() {
     local builder="$ANDROID_BUILDER_CONFIG_ID"
-    verify_or_load_online_fetch_builder_image android-builder "$builder"
-    require_online_fetch_builder_image android-builder "$builder"
+    load_image android-builder
     [ -f "$RUST_ANDROID_X86_DISCOVERY_HELPER" ] \
         && [ ! -L "$RUST_ANDROID_X86_DISCOVERY_HELPER" ] \
         || die "Rust Android x86 discovery helper is absent or ambiguous"
@@ -2127,9 +1870,7 @@ maintenance_discover_gradle_dependencies() {
     local work="$ONLINE_FETCH_TMP/gradle-discovery" checks="$ONLINE_FETCH_TMP/gradle-checks"
     local output="$ONLINE_CANDIDATE_ROOT/gradle-dependencies"
     local -a sdk_args=() pub_cache_mounts=()
-    verify_or_load_android_builder_image
-    require_online_fetch_builder_image android-builder "$builder"
-    assert_online_fetch_source_tools
+    load_image android-builder
     runtime="$(online_fetch_builder_runtime_ref "$builder")"
     prepare_gradle_source
     verify_sha256 "$sdk" "$SHA256_FLUTTER_LINUX"
@@ -2202,618 +1943,120 @@ require_image_pin() {
     [ "$value" != "$SHA_PENDING" ] || die "$name is not established"
 }
 
-deb_builder_certification_candidate_spec_args() {
-    printf '%s\0' \
-        --role deb-builder \
-        --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-        --dockerfile-sha "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE" \
-        --recipe-sha "$SHA256_DEB_BUILDER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST" \
-        --bootstrap-image-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID" \
-        --bootstrap-manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-        --source-date-epoch "$SOURCE_DATE_EPOCH_PIN"
-}
-
-deb_builder_certification_spec_args() {
-    deb_builder_certification_candidate_spec_args
-    printf '%s\0' \
-        --config-id "$DEB_BUILDER_CONFIG_ID" \
-        --manifest-id "$DEB_BUILDER_MANIFEST_ID"
-}
-
-deb_builder_image_spec_args() {
-    printf '%s\0' --expected-id "$DEB_BUILDER_IMAGE_ID"
-    deb_builder_certification_spec_args
-}
-
-deb_builder_bootstrap_spec_args() {
-    printf '%s\0' \
-        --role deb-builder-bootstrap \
-        --expected-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID" \
-        --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-        --dockerfile-sha "$SHA256_DEB_BUILDER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST" \
-        --config-id "$DEB_BUILDER_BOOTSTRAP_CONFIG_ID" \
-        --manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID"
-}
-
-require_deb_builder_bootstrap_pins() {
-    local names=(
-        SHA256_BASEIMAGE_UBUNTU_1804
-        SHA256_DEB_BUILDER_DOCKERFILE
-        SHA256_DEB_BUILDER_DPKG_MANIFEST
-        DEB_BUILDER_BOOTSTRAP_IMAGE_ID
-        DEB_BUILDER_BOOTSTRAP_CONFIG_ID
-        DEB_BUILDER_BOOTSTRAP_MANIFEST_ID
-        DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE
-        SHA256_DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE
-        SHA256_DEB_BUILDER_BOOTSTRAP_OCI_LAYOUT
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-require_deb_builder_certification_input_pins() {
-    require_deb_builder_bootstrap_pins
-    require_image_pin SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE
-    require_image_pin SOURCE_DATE_EPOCH_PIN
-}
-
-require_deb_builder_image_pins() {
-    local names=(
-        DEB_BUILDER_IMAGE_ID
-        DEB_BUILDER_CONFIG_ID
-        DEB_BUILDER_MANIFEST_ID
-        DEB_BUILDER_IMAGE_ARCHIVE_SIZE
-        SHA256_DEB_BUILDER_IMAGE_ARCHIVE
-        SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE
-        SHA256_DEB_BUILDER_DOCKERFILE
-        SHA256_DEB_BUILDER_DPKG_MANIFEST
-        DEB_BUILDER_BOOTSTRAP_IMAGE_ID
-        DEB_BUILDER_BOOTSTRAP_CONFIG_ID
-        DEB_BUILDER_BOOTSTRAP_MANIFEST_ID
-        DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE
-        SHA256_DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE
-        SHA256_DEB_BUILDER_BOOTSTRAP_OCI_LAYOUT
-        SOURCE_DATE_EPOCH_PIN
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-android_builder_certification_candidate_spec_args() {
-    printf '%s\0' \
-        --role android-builder \
-        --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-        --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-        --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-        --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-        --source-date-epoch "$SOURCE_DATE_EPOCH_PIN"
-}
-
-android_builder_certification_spec_args() {
-    android_builder_certification_candidate_spec_args
-    printf '%s\0' \
-        --config-id "$ANDROID_BUILDER_CONFIG_ID" \
-        --manifest-id "$ANDROID_BUILDER_MANIFEST_ID"
-}
-
-android_builder_image_spec_args() {
-    printf '%s\0' --expected-id "$ANDROID_BUILDER_IMAGE_ID"
-    android_builder_certification_spec_args
-}
-
-android_builder_bootstrap_spec_args() {
-    printf '%s\0' \
-        --role android-builder-bootstrap \
-        --expected-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-        --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        --dockerfile-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-        --config-id "$ANDROID_BUILDER_BOOTSTRAP_CONFIG_ID" \
-        --manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID"
-}
-
-require_android_builder_bootstrap_pins() {
-    local names=(
-        SHA256_BASEIMAGE_UBUNTU_2404
-        SHA256_ANDROID_BUILDER_DOCKERFILE
-        SHA256_ANDROID_BUILDER_DPKG_MANIFEST
-        ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID
-        ANDROID_BUILDER_BOOTSTRAP_CONFIG_ID
-        ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID
-        ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE
-        SHA256_ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE
-        SHA256_ANDROID_BUILDER_BOOTSTRAP_OCI_LAYOUT
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-require_android_builder_certification_input_pins() {
-    require_android_builder_bootstrap_pins
-    require_image_pin SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE
-    require_image_pin SOURCE_DATE_EPOCH_PIN
-}
-
-require_android_builder_image_pins() {
-    local names=(
-        ANDROID_BUILDER_IMAGE_ID
-        ANDROID_BUILDER_CONFIG_ID
-        ANDROID_BUILDER_MANIFEST_ID
-        ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE
-        SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE
-        SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE
-        SHA256_ANDROID_BUILDER_DOCKERFILE
-        SHA256_ANDROID_BUILDER_DPKG_MANIFEST
-        ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID
-        ANDROID_BUILDER_BOOTSTRAP_CONFIG_ID
-        ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID
-        ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE
-        SHA256_ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE
-        SHA256_ANDROID_BUILDER_BOOTSTRAP_OCI_LAYOUT
-        SOURCE_DATE_EPOCH_PIN
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-win_helper_certification_candidate_spec_args() {
-    printf '%s\0' \
-        --role win-helper \
-        --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        --dockerfile-sha "$SHA256_WIN_HELPER_CERTIFICATION_DOCKERFILE" \
-        --recipe-sha "$SHA256_WIN_HELPER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_WIN_HELPER_DPKG_MANIFEST" \
-        --bootstrap-image-id "$WIN_HELPER_BOOTSTRAP_IMAGE_ID" \
-        --bootstrap-manifest-id "$WIN_HELPER_BOOTSTRAP_MANIFEST_ID" \
-        --source-date-epoch "$SOURCE_DATE_EPOCH_PIN"
-}
-
-win_helper_certification_spec_args() {
-    win_helper_certification_candidate_spec_args
-    printf '%s\0' \
-        --config-id "$WIN_HELPER_CONFIG_ID" \
-        --manifest-id "$WIN_HELPER_MANIFEST_ID"
-}
-
-win_helper_image_spec_args() {
-    printf '%s\0' --expected-id "$WIN_HELPER_IMAGE_ID"
-    win_helper_certification_spec_args
-}
-
-win_helper_bootstrap_spec_args() {
-    printf '%s\0' \
-        --role win-helper-bootstrap \
-        --expected-id "$WIN_HELPER_BOOTSTRAP_IMAGE_ID" \
-        --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        --dockerfile-sha "$SHA256_WIN_HELPER_DOCKERFILE" \
-        --dpkg-sha "$SHA256_WIN_HELPER_DPKG_MANIFEST" \
-        --config-id "$WIN_HELPER_BOOTSTRAP_CONFIG_ID" \
-        --manifest-id "$WIN_HELPER_BOOTSTRAP_MANIFEST_ID"
-}
-
-require_win_helper_bootstrap_pins() {
-    local names=(
-        SHA256_BASEIMAGE_UBUNTU_2404
-        SHA256_WIN_HELPER_DOCKERFILE
-        SHA256_WIN_HELPER_DPKG_MANIFEST
-        WIN_HELPER_BOOTSTRAP_IMAGE_ID
-        WIN_HELPER_BOOTSTRAP_CONFIG_ID
-        WIN_HELPER_BOOTSTRAP_MANIFEST_ID
-        WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE
-        SHA256_WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE
-        SHA256_WIN_HELPER_BOOTSTRAP_OCI_LAYOUT
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-require_win_helper_certification_input_pins() {
-    require_win_helper_bootstrap_pins
-    require_image_pin SHA256_WIN_HELPER_CERTIFICATION_DOCKERFILE
-    require_image_pin SOURCE_DATE_EPOCH_PIN
-}
-
-require_win_helper_image_pins() {
-    local names=(
-        WIN_HELPER_IMAGE_ID
-        WIN_HELPER_CONFIG_ID
-        WIN_HELPER_MANIFEST_ID
-        WIN_HELPER_IMAGE_ARCHIVE_SIZE
-        SHA256_WIN_HELPER_IMAGE_ARCHIVE
-        SHA256_WIN_HELPER_CERTIFICATION_DOCKERFILE
-        SHA256_WIN_HELPER_DOCKERFILE
-        SHA256_WIN_HELPER_DPKG_MANIFEST
-        WIN_HELPER_BOOTSTRAP_IMAGE_ID
-        WIN_HELPER_BOOTSTRAP_CONFIG_ID
-        WIN_HELPER_BOOTSTRAP_MANIFEST_ID
-        WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE
-        SHA256_WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE
-        SHA256_WIN_HELPER_BOOTSTRAP_OCI_LAYOUT
-        SOURCE_DATE_EPOCH_PIN
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-verify_or_load_deb_builder_image() {
-    require_deb_builder_image_pins
-    local args=()
-    mapfile -d '' args < <(deb_builder_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/build-images/deb-builder.docker.tar.gz" \
-        --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" \
-        --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}"
-    online_image_provenance verify-local \
-        --publication-index-runtime \
-        --image-ref "$DEB_BUILDER_IMAGE_ID" \
-        "${args[@]}"
-}
-
-verify_or_load_android_builder_image() {
-    require_android_builder_image_pins
-    local args=()
-    mapfile -d '' args < <(android_builder_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/build-images/android-builder.docker.tar.gz" \
-        --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-        --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}"
-    online_image_provenance verify-local \
-        --publication-index-runtime \
-        --image-ref "$ANDROID_BUILDER_IMAGE_ID" \
-        "${args[@]}"
-}
-
-verify_or_load_win_helper_image() {
-    require_win_helper_image_pins
-    local args=()
-    mapfile -d '' args < <(win_helper_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/build-images/win-helper.docker.tar.gz" \
-        --archive-sha "$SHA256_WIN_HELPER_IMAGE_ARCHIVE" \
-        --archive-size "$WIN_HELPER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}"
-    online_image_provenance verify-local \
-        --publication-index-runtime \
-        --image-ref "$WIN_HELPER_IMAGE_ID" \
-        "${args[@]}"
-}
-
-verify_or_load_online_fetch_builder_image() {
-    [ "$#" -eq 2 ] \
-        || die "online builder loading requires ROLE CONFIG_ID"
-    case "$1:$2" in
-        "deb-builder:$DEB_BUILDER_CONFIG_ID")
-            verify_or_load_deb_builder_image
-            ;;
-        "android-builder:$ANDROID_BUILDER_CONFIG_ID")
-            verify_or_load_android_builder_image
-            ;;
-        "win-helper:$WIN_HELPER_CONFIG_ID")
-            verify_or_load_win_helper_image
-            ;;
-        *) die "online builder role/config pair is outside the closed certified set" ;;
+# What an image is called, below ./online/inputs, with the SHA-256 of that archive and the ID of the image.
+image() {
+    case "$1" in
+        deb-builder) printf '%s\n' build-images/deb-builder "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" "$DEB_BUILDER_IMAGE_ID" ;;
+        android-builder) printf '%s\n' build-images/android-builder "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_IMAGE_ID" ;;
+        win-helper) printf '%s\n' build-images/win-helper "$SHA256_WIN_HELPER_IMAGE_ARCHIVE" "$WIN_HELPER_IMAGE_ID" ;;
+        devcheck) printf '%s\n' verifier-images/devcheck "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_ID" ;;
+        apple-check) printf '%s\n' verifier-images/apple-check "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" "$APPLE_CHECK_IMAGE_ID" ;;
+        *) die "there is no image $1" ;;
     esac
 }
 
-load_builder_images() {
-    verify_or_load_deb_builder_image
-    verify_or_load_android_builder_image
-    verify_or_load_win_helper_image
+load_image() {
+    local pins
+    mapfile -t pins < <(image "$1")
+    [ "${#pins[@]}" -eq 3 ] || die "there is no image $1"
+    online_docker image inspect "${pins[2]}" >/dev/null 2>&1 \
+        || env -i PATH=/usr/bin:/bin HOME="$ONLINE_FETCH_TMP" DOCKER_HOST="$ONLINE_FETCH_DOCKER_HOST" \
+            DOCKER_CONFIG="$ONLINE_FETCH_DOCKER_CONFIG" /usr/bin/python3 -B -I -S "$SCRIPT_DIR/load-image.py" \
+            "$ONLINE_DIR/${pins[0]}.docker.tar.gz" "${pins[1]}" "${pins[2]}" \
+        || die "the image $1 cannot be loaded"
 }
 
-devcheck_image_spec_args() {
-    printf '%s\0' \
-        --role devcheck \
-        --expected-id "$DEV_CHECK_IMAGE_ID" \
-        --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-        --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-        --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-        --cargo-sha "$SHA256_DEV_CHECK_CARGO" \
-        --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-        --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-        --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-        --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-}
-
-require_devcheck_recipe_pins() {
-    local names=(
-        DEV_CHECK_BASE_IMAGE_ID DEV_CHECK_DEBIAN_SNAPSHOT
-        DEV_CHECK_SECURITY_SNAPSHOT DEV_CHECK_SOURCE_DATE_EPOCH
-        SHA256_DEV_CHECK_DOCKERFILE SHA256_DEV_CHECK_CARGO
-        SHA256_DEV_CHECK_RUSTC
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.devcheck" | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_DEV_CHECK_DOCKERFILE" ] \
-        || die "current devcheck Dockerfile differs from its acquisition pin"
-    [[ "$DEV_CHECK_DEBIAN_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
-        && [[ "$DEV_CHECK_SECURITY_SNAPSHOT" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] \
-        || die "devcheck Debian snapshot timestamps are malformed"
-    [[ "$DEV_CHECK_SOURCE_DATE_EPOCH" =~ ^[1-9][0-9]*$ ]] \
-        || die "devcheck source-date epoch is malformed"
-}
-
-require_devcheck_image_pins() {
-    require_devcheck_recipe_pins
-    local names=(
-        DEV_CHECK_IMAGE_ID DEV_CHECK_IMAGE_CONFIG_ID
-        DEV_CHECK_IMAGE_MANIFEST_ID SHA256_DEV_CHECK_DPKG_MANIFEST
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-}
-
-devcheck_candidate_spec_args() {
-    [ "$#" -eq 1 ] || die "internal devcheck candidate specification error"
-    printf '%s\0' \
-        --role devcheck-candidate \
-        --expected-id "$1" \
-        --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-        --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-        --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-        --cargo-sha "$SHA256_DEV_CHECK_CARGO" \
-        --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-        --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH"
-}
-
-verify_or_load_devcheck_image() {
-    require_devcheck_image_pins
-    require_image_pin SHA256_DEV_CHECK_IMAGE_ARCHIVE
-    require_image_pin SIZE_DEV_CHECK_IMAGE_ARCHIVE
-    case "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_DEV_CHECK_IMAGE_ARCHIVE is not one positive decimal integer" ;;
+# Make an image from its Dockerfile, with the network, and store it as a candidate. It is used when its archive lies where image()
+# says and its values are in pins.env. The first three take the packages that Ubuntu has today, the others those of a fixed day.
+build_image() {
+    local role="$1" directory="$ONLINE_CANDIDATE_ROOT/images" archive config arguments=()
+    archive="$directory/$role.docker.tar.gz"
+    [ ! -e "$archive" ] || die "there is one already: $archive"
+    case "$role" in
+        deb-builder)
+            arguments=(--build-arg "BASE_DIGEST=$SHA256_BASEIMAGE_UBUNTU_1804" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_PIN") ;;
+        android-builder | win-helper)
+            arguments=(--build-arg "BASE_DIGEST=$SHA256_BASEIMAGE_UBUNTU_2404" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_PIN") ;;
+        devcheck)
+            arguments=(--build-arg "BASE_IMAGE_REF=rust:1.75-slim@$DEV_CHECK_BASE_IMAGE_ID"
+                --build-arg "DEV_CHECK_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT"
+                --build-arg "DEV_CHECK_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT"
+                --build-arg "DEV_CHECK_DOCKERFILE_SHA256=$SHA256_DEV_CHECK_DOCKERFILE"
+                --build-arg "DEV_CHECK_DPKG_MANIFEST_SHA256=$SHA256_DEV_CHECK_DPKG_MANIFEST"
+                --build-arg "SOURCE_DATE_EPOCH=$DEV_CHECK_SOURCE_DATE_EPOCH") ;;
+        apple-check)
+            # It stands on the other image, whose archive has the layout that BuildKit reads.
+            load_image devcheck
+            /usr/bin/mkdir "$ONLINE_FETCH_TMP/devcheck"
+            /usr/bin/tar -xzf "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" -C "$ONLINE_FETCH_TMP/devcheck"
+            arguments=(--build-context
+                "rd-devcheck@$DEV_CHECK_IMAGE_ID=oci-layout://$ONLINE_FETCH_TMP/devcheck@$DEV_CHECK_IMAGE_MANIFEST_ID"
+                --build-arg "DEV_CHECK_IMAGE_REF=rd-devcheck@$DEV_CHECK_IMAGE_ID"
+                --build-arg "DEV_CHECK_IMAGE_ID=$DEV_CHECK_IMAGE_ID"
+                --build-arg "DEV_CHECK_IMAGE_MANIFEST_ID=$DEV_CHECK_IMAGE_MANIFEST_ID"
+                --build-arg "APPLE_CHECK_DOCKERFILE_SHA256=$SHA256_APPLE_CHECK_DOCKERFILE"
+                --build-arg "APPLE_CHECK_DPKG_MANIFEST_SHA256=$SHA256_APPLE_CHECK_DPKG_MANIFEST"
+                --build-arg "APPLE_TOOLCHAIN_RELEASE_HELPER_SHA256=$SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER"
+                --build-arg "APPLE_TOOLCHAIN_PROVENANCE_HELPER_SHA256=$SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER"
+                --build-arg "APPLE_TOOLCHAIN_TREE_SHA256=$APPLE_TOOLCHAIN_TREE_SHA256"
+                --build-arg "APPLE_TOOLCHAIN_FILES=$APPLE_TOOLCHAIN_FILES"
+                --build-arg "APPLE_TOOLCHAIN_DIRECTORIES=$APPLE_TOOLCHAIN_DIRECTORIES"
+                --build-arg "APPLE_TOOLCHAIN_CONTENT_BYTES=$APPLE_TOOLCHAIN_CONTENT_BYTES"
+                --build-arg "SOURCE_DATE_EPOCH=$APPLE_CHECK_SOURCE_DATE_EPOCH") ;;
+        *) die "there is no image $role" ;;
     esac
-    local args=()
-    mapfile -d '' args < <(devcheck_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" \
-        --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-        "${args[@]}"
+    # Without a record of the build in it, the same content gives the same ID.
+    online_buildx_build --network=default --no-cache --platform=linux/amd64 --provenance=false \
+        --output=type=docker,rewrite-timestamp=true "${arguments[@]}" --tag "rustdesk-$role" \
+        --file "$SCRIPT_DIR/Dockerfile.$role" "$SCRIPT_DIR" || die "the image $role cannot be built"
+    /usr/bin/install -d -m 0700 -- "$ONLINE_CANDIDATE_ROOT" "$directory"
+    online_docker image save "rustdesk-$role" | /usr/bin/gzip -n >"$archive.part" || die "the image $role cannot be stored"
+    /usr/bin/chmod 0400 "$archive.part"
+    /usr/bin/mv -T -- "$archive.part" "$archive"
+    config="$(/usr/bin/tar -xzOf "$archive" manifest.json \
+        | /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)[0]["Config"].rpartition("/")[2])')"
+    printf '%s\n' "$archive" "the values for pins.env:" "archive  $(/usr/bin/sha256sum "$archive" | /usr/bin/cut -d' ' -f1)" \
+        "bytes    $(/usr/bin/stat -c %s "$archive")" "image    $(online_docker image inspect --format '{{.Id}}' "rustdesk-$role")" \
+        "config   sha256:$config"
 }
 
-prepare_devcheck_build_context() {
-    [ "$#" -eq 1 ] || die "internal devcheck context preparation error"
-    local context="$1"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private devcheck build context already exists"
-    /usr/bin/install -d -m 0700 "$context"
-    /usr/bin/install -m 0400 "$SCRIPT_DIR/Dockerfile.devcheck" "$context/Dockerfile"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$context/Dockerfile")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        || die "private devcheck build context metadata differs"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f \
-        | /usr/bin/wc -l)" -eq 1 ] \
-        && [ -f "$context/Dockerfile" ] && [ ! -L "$context/Dockerfile" ] \
-        && [ -z "$({ /usr/bin/find "$context" -mindepth 1 -maxdepth 1 \
-            ! -type f -print -quit; })" ] \
-        || die "private devcheck build context inventory differs"
-}
-
-build_devcheck_image() {
-    [ "$#" -eq 3 ] || die "internal devcheck build error"
-    local context="$1" tag="$2" dpkg_sha="$3"
-    online_buildx_build \
-        --network=default --pull=false --no-cache \
-        --platform=linux/amd64 --provenance=mode=max \
-        --output=type=docker,rewrite-timestamp=true \
-        --build-arg "BASE_IMAGE_REF=rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-        --build-arg "DEV_CHECK_DEBIAN_SNAPSHOT=${DEV_CHECK_DEBIAN_SNAPSHOT}" \
-        --build-arg "DEV_CHECK_SECURITY_SNAPSHOT=${DEV_CHECK_SECURITY_SNAPSHOT}" \
-        --build-arg "DEV_CHECK_DOCKERFILE_SHA256=${SHA256_DEV_CHECK_DOCKERFILE}" \
-        --build-arg "DEV_CHECK_DPKG_MANIFEST_SHA256=${dpkg_sha}" \
-        --build-arg "SOURCE_DATE_EPOCH=${DEV_CHECK_SOURCE_DATE_EPOCH}" \
-        --tag "$tag" --file "$context/Dockerfile" "$context"
-}
-
-maintenance_discover_devcheck_image() {
-    require_devcheck_recipe_pins
-    local context="$ONLINE_FETCH_TMP/devcheck-discovery-context"
-    local tag="rd-devcheck-discovery:non-authoritative"
-    local image_id result
-    prepare_devcheck_build_context "$context"
-    build_devcheck_image "$context" "$tag" \
-        0000000000000000000000000000000000000000000000000000000000000000
-    image_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the devcheck discovery image"
-    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        || die "devcheck discovery image identity is malformed"
-    result="$(
-        online_docker run --rm --pull=never --network=none --read-only \
-            --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
-            --cap-drop=ALL --security-opt=no-new-privileges \
-            --pids-limit=32 --memory=256m --memory-swap=256m --cpus=1 \
-            "$tag" /bin/bash --noprofile --norc -euo pipefail -c \
-            'sha256sum /usr/local/share/rustdesk-devcheck-provenance/dpkg-manifest.tsv | cut -d " " -f 1'
-    )" || die "cannot derive the devcheck package-manifest identity"
-    [[ "$result" =~ ^[0-9a-f]{64}$ ]] \
-        || die "derived devcheck package-manifest identity is malformed"
-    printf 'SHA256_DEV_CHECK_DPKG_MANIFEST="%s"\n' "$result"
-    printf 'discovery_image_id=%s\n' "$image_id"
-}
-
-maintenance_stage_ledger_tokenizer() {
-    require_android_builder_image_pins
-    require_image_pin LEDGER_TOKENIZER_WHEEL_URL
-    require_image_pin SHA256_LEDGER_TOKENIZER_WHEEL
-    require_image_pin LEDGER_TOKENIZER_RANKS_URL
-    require_image_pin SHA256_LEDGER_TOKENIZER_RANKS
-    local output="$ONLINE_FETCH_TMP/ledger-tokenizer-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/ledger-tokenizer"
-    local part="$parent/.ledger-tokenizer-inputs.tar.gz.part"
-    local candidate="$parent/ledger-tokenizer-inputs.tar.gz"
-    local archive_size archive_sha
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" \
-                = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "ledger tokenizer directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'ledger tokenizer candidate or staging already exists'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_android_builder_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-ledger-tokenizer.sh,target=/stage-ledger-tokenizer.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "TOKENIZER_UID=$ONLINE_FETCH_UID" \
-        --env "TOKENIZER_GID=$ONLINE_FETCH_GID" \
-        --env "TOKENIZER_WHEEL_URL=$LEDGER_TOKENIZER_WHEEL_URL" \
-        --env "TOKENIZER_WHEEL_SHA256=$SHA256_LEDGER_TOKENIZER_WHEEL" \
-        --env "TOKENIZER_RANKS_URL=$LEDGER_TOKENIZER_RANKS_URL" \
-        --env "TOKENIZER_RANKS_SHA256=$SHA256_LEDGER_TOKENIZER_RANKS" \
-        "$ANDROID_BUILDER_IMAGE_ID" \
-        /bin/bash --noprofile --norc /stage-ledger-tokenizer.sh /outputs \
-        || die 'ledger tokenizer candidate acquisition failed'
-    [ "$(/usr/bin/find "$output" -mindepth 1 -maxdepth 1 -printf x)" = xx ] \
-        && [ -z "$(/usr/bin/find "$output" -mindepth 1 ! -type f -print -quit)" ] \
-        || die 'ledger tokenizer output inventory differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu \
-            --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner \
-            -cf - tiktoken-0.12.0-cp311-cp311-manylinux_2_28_x86_64.whl cl100k_base.tiktoken
-    ) | /usr/bin/gzip -n >"$part" \
-        || die 'ledger tokenizer candidate archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 8388608 ] \
-        || die 'ledger tokenizer archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d' ' -f1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$part" --destination "$candidate" \
-        || die 'ledger tokenizer candidate publication failed'
-    printf 'LEDGER_TOKENIZER_CANDIDATE=staged files=2 bytes=%s sha256=%s execution=absent path=%s\n' \
-        "$archive_size" "$archive_sha" "$candidate"
-}
-
-maintenance_stage_debian_runtime_candidate() {
-    require_devcheck_image_pins
-    local kind=${1:-debian-runtime} limit=536870912 receipt=DEBIAN_RUNTIME_CANDIDATE
-    local -a source_mounts=() profiler_pins=()
-    case "$kind" in
-        debian-runtime)
-            source_mounts=(
-                --mount "type=bind,source=$REPO_ROOT/build.py,target=/source/build.py,readonly,bind-recursive=disabled"
-                --mount "type=bind,source=$REPO_ROOT/Cargo.toml,target=/source/Cargo.toml,readonly,bind-recursive=disabled")
-            ;;
-        heaptrack)
-            require_image_pin HEAPTRACK_VERSION
-            require_image_pin HEAPTRACK_SIZE
-            require_image_pin HEAPTRACK_SHA256
-            profiler_pins=(--env "HEAPTRACK_VERSION=$HEAPTRACK_VERSION"
-                --env "HEAPTRACK_SIZE=$HEAPTRACK_SIZE" --env "HEAPTRACK_SHA256=$HEAPTRACK_SHA256")
-            limit=134217728 receipt=HEAPTRACK_CANDIDATE
-            ;;
-        *) die 'unknown Debian dependency closure' ;;
-    esac
-    local output="$ONLINE_FETCH_TMP/$kind-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/$kind"
-    local part="$parent/.$kind-candidate.tar.gz.part"
-    local candidate="$parent/$kind-candidate.tar.gz"
-    local archive_size archive_sha package_count directory
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "Debian runtime candidate directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'Debian runtime candidate already exists; inspect it before another acquisition'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-debian-runtime-candidate.py,target=/stage-debian-runtime-candidate.py,readonly,bind-recursive=disabled" \
-        "${source_mounts[@]}" "${profiler_pins[@]}" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "RUNTIME_KIND=$kind" \
-        --env "RUNTIME_UID=$ONLINE_FETCH_UID" --env "RUNTIME_GID=$ONLINE_FETCH_GID" \
-        --env "RUNTIME_BASE=$DEV_CHECK_IMAGE_ID" \
-        --env "RUNTIME_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --env "RUNTIME_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT" \
-        "$DEV_CHECK_IMAGE_ID" \
-        /usr/bin/python3 -B -I -S /stage-debian-runtime-candidate.py /outputs \
-        || die 'signed Debian runtime dependency acquisition failed'
-    for name in contract control manifest.tsv plan.json; do
-        [ -f "$output/$name" ] && [ ! -L "$output/$name" ] \
-            || die 'Debian runtime candidate metadata is absent or ambiguous'
-    done
-    [ -d "$output/packages" ] && [ ! -L "$output/packages" ] \
-        || die 'Debian runtime candidate package directory differs'
-    package_count="$(/usr/bin/find "$output/packages" -maxdepth 1 -type f -name '*.deb' | /usr/bin/wc -l)"
-    [ "$package_count" -gt 0 ] && [ "$package_count" -le 512 ] \
-        && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
-        || die 'Debian runtime candidate cardinality differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner -cf - contract control manifest.tsv plan.json packages/*.deb
-    ) | /usr/bin/gzip -n >"$part" || die 'Debian runtime candidate archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le "$limit" ] \
-        || die 'Debian dependency candidate archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d ' ' -f 1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace --source "$part" --destination "$candidate" \
-        || die 'Debian runtime candidate publication failed'
-    printf '%s=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
-        "$receipt" "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
+# Put one file into ./online/inputs under its name. MAKE is a function; it fills the file whose path it gets, in a private folder.
+# Only the pinned checksum decides, SHA-256 or SHA-512 by its length, and the size where one is pinned. One run at a time has
+# ./online, so a folder that is there already is from a run that was interrupted.
+acquire_file() {
+    local name="$1" checksum="$2" make="$3" size="${4:-}" folder="$ONLINE_DIR/.rustdesk-file" file
+    file="$ONLINE_DIR/$name"
+    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+        log "making $name"
+        /usr/bin/rm -rf -- "$folder"
+        /usr/bin/install -d -m 0700 -- "$folder"
+        /usr/bin/install -m 0600 /dev/null "$folder/file"
+        "$make" "$folder/file"
+        file="$folder/file"
+    fi
+    [ -f "$file" ] && [ ! -L "$file" ] || die "$file is not a file"
+    [ -z "$size" ] || [ "$(/usr/bin/stat -c %s -- "$file")" = "$size" ] || die "$name has another size than its pin"
+    printf '%s  %s\n' "$checksum" "$file" | "/usr/bin/sha$((${#checksum} * 4))sum" --check --strict --status \
+        || die "$name differs from its pin"
+    if [ "$file" != "$ONLINE_DIR/$name" ]; then
+        /usr/bin/chmod 0400 "$file"
+        /usr/bin/sync "$file"
+        /usr/bin/mv -T -- "$file" "$ONLINE_DIR/$name"
+        /usr/bin/rmdir "$folder"
+    fi
+    log "$name is there and equals its pin"
 }
 
 maintenance_stage_polkit_runtime_candidate() {
-    require_devcheck_image_pins
-    local kind=${1:-runtime} package version size sha limit receipt=POLKIT_RUNTIME_CANDIDATE
-    case "$kind" in
-        runtime)
-            require_image_pin POLKIT_RUNTIME_VERSION
-            require_image_pin POLKIT_RUNTIME_SIZE
-            require_image_pin POLKIT_RUNTIME_SHA256
-            package=polkitd version=$POLKIT_RUNTIME_VERSION size=$POLKIT_RUNTIME_SIZE sha=$POLKIT_RUNTIME_SHA256
-            limit=134217728
-            [ "$size" = 112024 ] || die 'polkitd size differs from publisher discovery'
-            ;;
-        agent)
-            require_image_pin POLKIT_AGENT_VERSION
-            require_image_pin POLKIT_AGENT_SIZE
-            require_image_pin POLKIT_AGENT_SHA256
-            package=policykit-1-gnome version=$POLKIT_AGENT_VERSION size=$POLKIT_AGENT_SIZE sha=$POLKIT_AGENT_SHA256
-            limit=1048576
-            receipt=POLKIT_AGENT_CANDIDATE
-            [ "$size" = 64908 ] || die 'polkit agent size differs from publisher discovery'
-            ;;
-        *) die 'unknown polkit candidate kind' ;;
-    esac
-    local output="$ONLINE_FETCH_TMP/polkit-$kind-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/polkit-$kind"
-    local part="$parent/.polkit-$kind-candidate.tar.gz.part"
-    local candidate="$parent/polkit-$kind-candidate.tar.gz"
+    require_image_pin POLKIT_RUNTIME_VERSION
+    require_image_pin POLKIT_RUNTIME_SIZE
+    require_image_pin POLKIT_RUNTIME_SHA256
+    local output="$ONLINE_FETCH_TMP/polkit-runtime-output"
+    local parent="$ONLINE_CANDIDATE_ROOT/polkit-runtime"
+    local part="$parent/.polkit-runtime-candidate.tar.gz.part"
+    local candidate="$parent/polkit-runtime-candidate.tar.gz"
     local archive_size archive_sha package_count
-    [[ "$version" =~ ^[0-9A-Za-z.+:~\-]+$ ]] \
+    [[ "$POLKIT_RUNTIME_VERSION" =~ ^[0-9A-Za-z.+:~\-]+$ ]] \
         || die 'polkit package version or size pin differs from publisher discovery'
     for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
         if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
@@ -2828,7 +2071,7 @@ maintenance_stage_polkit_runtime_candidate() {
         && [ ! -e "$part" ] && [ ! -L "$part" ] \
         || die 'polkit candidate or staging already exists; inspect it before another acquisition'
     /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
+    load_image devcheck
     online_docker_run_archive_acquisition \
         --mount "type=bind,source=$SCRIPT_DIR/stage-polkit-runtime-candidate.sh,target=/stage-polkit-runtime-candidate.sh,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
@@ -2837,10 +2080,10 @@ maintenance_stage_polkit_runtime_candidate() {
         --env "POLKIT_DEV_CHECK_IMAGE_ID=$DEV_CHECK_IMAGE_ID" \
         --env "POLKIT_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT" \
         --env "POLKIT_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --env "POLKIT_PACKAGE=$package" \
-        --env "POLKIT_VERSION=$version" \
-        --env "POLKIT_SIZE=$size" \
-        --env "POLKIT_SHA256=$sha" \
+        --env "POLKIT_PACKAGE=polkitd" \
+        --env "POLKIT_VERSION=$POLKIT_RUNTIME_VERSION" \
+        --env "POLKIT_SIZE=$POLKIT_RUNTIME_SIZE" \
+        --env "POLKIT_SHA256=$POLKIT_RUNTIME_SHA256" \
         "$DEV_CHECK_IMAGE_ID" \
         /bin/bash --noprofile --norc /stage-polkit-runtime-candidate.sh /outputs \
         || die 'signed polkit package candidate acquisition failed'
@@ -2853,8 +2096,6 @@ maintenance_stage_polkit_runtime_candidate() {
     [ "$package_count" -gt 0 ] && [ "$package_count" -le 96 ] \
         && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
         || die 'polkit candidate manifest cardinality differs'
-    [ "$kind" = runtime ] || [ "$package_count" -eq 1 ] \
-        || die 'polkit agent candidate contains more than its fixed package'
     (
         cd "$output"
         /usr/bin/tar --sort=name --format=gnu \
@@ -2864,148 +2105,17 @@ maintenance_stage_polkit_runtime_candidate() {
     ) | /usr/bin/gzip -n >"$part" \
         || die 'polkit candidate archive creation failed'
     archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le "$limit" ] \
+    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 134217728 ] \
         || die 'polkit candidate archive size is outside its bound'
     archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d' ' -f1)"
     /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$part" --destination "$candidate" \
+    /usr/bin/mv -T -- "$part" "$candidate" \
         || die 'polkit candidate publication failed'
-    /usr/bin/printf '%s=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
-        "$receipt" "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
-}
-
-maintenance_stage_window_manager_candidate() {
-    require_devcheck_image_pins
-    require_image_pin WINDOW_MANAGER_VERSION
-    require_image_pin WINDOW_MANAGER_SIZE
-    require_image_pin WINDOW_MANAGER_SHA256
-    local output="$ONLINE_FETCH_TMP/window-manager-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/window-manager"
-    local part="$parent/.window-manager-candidate.tar.gz.part"
-    local candidate="$parent/window-manager-candidate.tar.gz"
-    local archive_size archive_sha package_count directory
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "window-manager candidate directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'window-manager candidate already exists; inspect it before another acquisition'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-window-manager-candidate.sh,target=/stage-window-manager-candidate.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "WM_UID=$ONLINE_FETCH_UID" --env "WM_GID=$ONLINE_FETCH_GID" \
-        --env "WM_BASE=$DEV_CHECK_IMAGE_ID" \
-        --env "WM_DPKG_MANIFEST_SHA256=$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-        --env "WM_DEBIAN_SNAPSHOT=$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --env "WM_SECURITY_SNAPSHOT=$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --env "WM_VERSION=$WINDOW_MANAGER_VERSION" \
-        --env "WM_SIZE=$WINDOW_MANAGER_SIZE" \
-        --env "WM_SHA256=$WINDOW_MANAGER_SHA256" \
-        "$DEV_CHECK_IMAGE_ID" \
-        /bin/bash --noprofile --norc /stage-window-manager-candidate.sh /outputs \
-        || die 'signed window-manager candidate acquisition failed'
-    [ -f "$output/manifest.tsv" ] && [ ! -L "$output/manifest.tsv" ] \
-        && [ -f "$output/contract" ] && [ ! -L "$output/contract" ] \
-        && [ -d "$output/packages" ] && [ ! -L "$output/packages" ] \
-        || die 'window-manager candidate output differs'
-    package_count="$(/usr/bin/find "$output/packages" -maxdepth 1 -type f -name '*.deb' | /usr/bin/wc -l)"
-    [ "$package_count" -gt 0 ] && [ "$package_count" -le 64 ] \
-        && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
-        || die 'window-manager candidate manifest cardinality differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner -cf - contract manifest.tsv packages/*.deb
-    ) | /usr/bin/gzip -n >"$part" || die 'window-manager archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 67108864 ] \
-        || die 'window-manager candidate archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d ' ' -f 1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace --source "$part" --destination "$candidate" \
-        || die 'window-manager candidate publication failed'
-    printf 'WINDOW_MANAGER_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
-        "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
-}
-
-maintenance_stage_xrandr_runtime_candidate() {
-    require_devcheck_image_pins
-    require_image_pin XRANDR_RUNTIME_VERSION
-    require_image_pin XRANDR_RUNTIME_SIZE
-    require_image_pin XRANDR_RUNTIME_SHA256
-    require_image_pin XRANDR_RUNTIME_SNAPSHOT
-    require_image_pin XRANDR_XEPHYR_VERSION
-    require_image_pin XRANDR_XEPHYR_SIZE
-    require_image_pin XRANDR_XEPHYR_SHA256
-    local output="$ONLINE_FETCH_TMP/xrandr-runtime-output"
-    local parent="$ONLINE_CANDIDATE_ROOT/xrandr-runtime"
-    local part="$parent/.xrandr-rotation-candidate.tar.gz.part"
-    local candidate="$parent/xrandr-rotation-candidate.tar.gz"
-    local archive_size archive_sha package_count directory
-    for directory in "$ONLINE_CANDIDATE_ROOT" "$parent"; do
-        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-            /usr/bin/install -d -m 0700 -- "$directory"
-        fi
-        [ -d "$directory" ] && [ ! -L "$directory" ] \
-            && [ "$(/usr/bin/stat -c '%u:%g:%a' "$directory")" = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-            || die "xrandr candidate directory authority differs: $directory"
-    done
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ ! -e "$part" ] && [ ! -L "$part" ] \
-        || die 'xrandr candidate already exists; inspect it before another acquisition'
-    /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
-    online_docker_run_archive_acquisition \
-        --mount "type=bind,source=$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh,target=/stage-xrandr-runtime-candidate.sh,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
-        --env "XRANDR_UID=$ONLINE_FETCH_UID" --env "XRANDR_GID=$ONLINE_FETCH_GID" \
-        --env "XRANDR_BASE=$DEV_CHECK_IMAGE_ID" \
-        --env "XRANDR_DPKG_MANIFEST_SHA256=$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-        --env "XRANDR_DEBIAN_SNAPSHOT=$XRANDR_RUNTIME_SNAPSHOT" \
-        --env "XRANDR_SECURITY_SNAPSHOT=$XRANDR_RUNTIME_SNAPSHOT" \
-        --env "XRANDR_VERSION=$XRANDR_RUNTIME_VERSION" \
-        --env "XRANDR_SIZE=$XRANDR_RUNTIME_SIZE" \
-        --env "XRANDR_SHA256=$XRANDR_RUNTIME_SHA256" \
-        --env "XEPHYR_VERSION=$XRANDR_XEPHYR_VERSION" \
-        --env "XEPHYR_SIZE=$XRANDR_XEPHYR_SIZE" \
-        --env "XEPHYR_SHA256=$XRANDR_XEPHYR_SHA256" \
-        "$DEV_CHECK_IMAGE_ID" \
-        /bin/bash --noprofile --norc /stage-xrandr-runtime-candidate.sh /outputs \
-        || die 'signed xrandr package candidate acquisition failed'
-    [ -f "$output/manifest.tsv" ] && [ ! -L "$output/manifest.tsv" ] \
-        && [ -f "$output/contract" ] && [ ! -L "$output/contract" ] \
-        && [ -d "$output/packages" ] && [ ! -L "$output/packages" ] \
-        || die 'xrandr candidate output differs'
-    package_count="$(/usr/bin/find "$output/packages" -maxdepth 1 -type f -name '*.deb' | /usr/bin/wc -l)"
-    [ "$package_count" -ge 2 ] && [ "$package_count" -le 64 ] \
-        && [ "$package_count" -eq "$(/usr/bin/wc -l < "$output/manifest.tsv")" ] \
-        || die 'xrandr candidate manifest cardinality differs'
-    (
-        cd "$output"
-        /usr/bin/tar --sort=name --format=gnu --mtime="@$DEV_CHECK_SOURCE_DATE_EPOCH" \
-            --owner=0 --group=0 --numeric-owner -cf - contract manifest.tsv packages/*.deb
-    ) | /usr/bin/gzip -n >"$part" || die 'xrandr candidate archive creation failed'
-    archive_size="$(/usr/bin/stat -c '%s' "$part")"
-    [ "$archive_size" -gt 0 ] && [ "$archive_size" -le 67108864 ] \
-        || die 'xrandr candidate archive exceeds its bound'
-    archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d ' ' -f 1)"
-    /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace --source "$part" --destination "$candidate" \
-        || die 'xrandr candidate publication failed'
-    printf 'XRANDR_RUNTIME_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
+    /usr/bin/printf 'POLKIT_RUNTIME_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
         "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
 }
 
 maintenance_stage_pa_runtime_candidate() {
-    require_devcheck_image_pins
     require_image_pin PA_RUNTIME_PULSEAUDIO_VERSION
     require_image_pin PA_RUNTIME_PULSEAUDIO_SIZE
     require_image_pin PA_RUNTIME_PULSEAUDIO_SHA256
@@ -3030,7 +2140,7 @@ maintenance_stage_pa_runtime_candidate() {
         && [ ! -e "$part" ] && [ ! -L "$part" ] \
         || die 'PulseAudio candidate or staging already exists; inspect it before another acquisition'
     /usr/bin/install -d -m 0700 -- "$output"
-    verify_or_load_devcheck_image
+    load_image devcheck
     online_docker_run_archive_acquisition \
         --mount "type=bind,source=$SCRIPT_DIR/stage-pa-runtime-candidate.sh,target=/stage-pa-runtime-candidate.sh,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$output,target=/outputs,bind-recursive=disabled" \
@@ -3067,260 +2177,10 @@ maintenance_stage_pa_runtime_candidate() {
         || die 'PulseAudio candidate archive size is outside its bound'
     archive_sha="$(/usr/bin/sha256sum "$part" | /usr/bin/cut -d' ' -f1)"
     /usr/bin/chmod 0400 -- "$part"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$part" --destination "$candidate" \
+    /usr/bin/mv -T -- "$part" "$candidate" \
         || die 'PulseAudio candidate publication failed'
     /usr/bin/printf 'PA_RUNTIME_CANDIDATE=staged base=%s packages=%s bytes=%s sha256=%s path=%s\n' \
         "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
-}
-
-capture_devcheck_rebuild() {
-    [ "$#" -eq 2 ] || die "internal devcheck rebuild capture error"
-    local output="$1" expected_id="$2"
-    local args=()
-    mapfile -d '' args < <(devcheck_candidate_spec_args "$expected_id")
-    online_image_provenance maintenance-capture \
-        --output "$output" "${args[@]}"
-}
-
-image_capture_field() {
-    [ "$#" -eq 2 ] || die "internal image capture parsing error"
-    local result="$1" field="$2"
-    [ "$({ /usr/bin/grep -c "^${field}=" <<<"$result"; })" -eq 1 ] \
-        || die "image capture result has no unique ${field}"
-    /usr/bin/sed -n "s/^${field}=//p" <<<"$result"
-}
-
-maintenance_build_devcheck_image_candidate() {
-    require_devcheck_recipe_pins
-    require_image_pin SHA256_DEV_CHECK_DPKG_MANIFEST
-    local directory="$ONLINE_DIR/verifier-images"
-    local context="$ONLINE_FETCH_TMP/devcheck-build-context"
-    local first_archive="$ONLINE_FETCH_TMP/devcheck-rebuild-a.docker.tar.gz"
-    local second_archive="$directory/.devcheck-candidate.docker.tar.gz.part"
-    local candidate="$directory/devcheck-candidate.docker.tar.gz"
-    local tag="rd-devcheck:authenticated-v2"
-    local first_id second_id first_result second_result
-    local first_manifest second_manifest first_config second_config
-    local archive_sha archive_size lock_fd
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "devcheck image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the devcheck image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another devcheck image archive transaction owns the archive root"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "devcheck candidate archive already exists"
-    [ ! -e "$second_archive" ] && [ ! -L "$second_archive" ] \
-        || die "stale devcheck candidate publication staging exists"
-    prepare_devcheck_build_context "$context"
-
-    build_devcheck_image "$context" "$tag" "$SHA256_DEV_CHECK_DPKG_MANIFEST"
-    first_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the first devcheck rebuild"
-    first_result="$(capture_devcheck_rebuild "$first_archive" "$first_id")" \
-        || die "first devcheck rebuild capture failed"
-
-    build_devcheck_image "$context" "$tag" "$SHA256_DEV_CHECK_DPKG_MANIFEST"
-    second_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the second devcheck rebuild"
-    second_result="$(capture_devcheck_rebuild "$second_archive" "$second_id")" \
-        || die "second devcheck rebuild capture failed"
-
-    first_manifest="$(image_capture_field "$first_result" manifest_id)"
-    second_manifest="$(image_capture_field "$second_result" manifest_id)"
-    first_config="$(image_capture_field "$first_result" config_id)"
-    second_config="$(image_capture_field "$second_result" config_id)"
-    [ "$first_manifest:$first_config" = "$second_manifest:$second_config" ] \
-        || die "independent devcheck rebuilds produced different runtime identities"
-    archive_sha="$(image_capture_field "$second_result" sha256)"
-    archive_size="$(image_capture_field "$second_result" bytes)"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$second_archive" --destination "$candidate" \
-        || die "devcheck candidate publication failed"
-    /usr/bin/rm -f -- "$first_archive" \
-        || die "cannot retire the first verified devcheck rebuild archive"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the devcheck image archive lock"
-    exec {lock_fd}<&-
-    printf 'DEV_CHECK_IMAGE_ID="%s"\n' "$second_id"
-    printf 'DEV_CHECK_IMAGE_CONFIG_ID="%s"\n' "$second_config"
-    printf 'DEV_CHECK_IMAGE_MANIFEST_ID="%s"\n' "$second_manifest"
-    printf 'SHA256_DEV_CHECK_IMAGE_ARCHIVE="%s"\n' "$archive_sha"
-    printf 'SIZE_DEV_CHECK_IMAGE_ARCHIVE="%s"\n' "$archive_size"
-    printf 'reproducible_runtime=%s\n' "$second_manifest:$second_config"
-    printf 'candidate=%s\n' "$candidate"
-}
-
-maintenance_promote_devcheck_image_candidate() {
-    require_devcheck_image_pins
-    require_image_pin SHA256_DEV_CHECK_IMAGE_ARCHIVE
-    require_image_pin SIZE_DEV_CHECK_IMAGE_ARCHIVE
-    local directory="$ONLINE_DIR/verifier-images"
-    local candidate="$directory/devcheck-candidate.docker.tar.gz"
-    local final="$directory/devcheck.docker.tar.gz"
-    local lock_fd args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "devcheck image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the devcheck image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another devcheck image archive transaction owns the archive root"
-    [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "devcheck candidate archive is absent or unsafe"
-    [ ! -e "$final" ] && [ ! -L "$final" ] \
-        || die "final devcheck archive already exists"
-    mapfile -d '' args < <(devcheck_image_spec_args)
-    online_image_provenance verify-archive \
-        --archive "$candidate" \
-        --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-        "${args[@]}" \
-        || die "devcheck candidate differs from the final pins"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$candidate" --destination "$final" \
-        || die "devcheck candidate promotion failed"
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$final" \
-        --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-        "${args[@]}" \
-        || die "promoted devcheck archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the devcheck image archive lock"
-    exec {lock_fd}<&-
-    printf 'promoted=%s\n' "$final"
-}
-
-apple_check_image_spec_args() {
-    printf '%s\0' \
-        --role apple-check \
-        --expected-id "$APPLE_CHECK_IMAGE_ID"
-    apple_check_contract_spec_args
-    printf '%s\0' \
-        --config-id "$APPLE_CHECK_IMAGE_CONFIG_ID" \
-        --manifest-id "$APPLE_CHECK_IMAGE_MANIFEST_ID"
-}
-
-apple_check_contract_spec_args() {
-    printf '%s\0' \
-        --base "rd-devcheck@${DEV_CHECK_IMAGE_ID}" \
-        --base-manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID" \
-        --devcheck-base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-        --devcheck-dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-        --devcheck-debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-        --devcheck-security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-        --devcheck-source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-        --dockerfile-sha "$SHA256_APPLE_CHECK_DOCKERFILE" \
-        --source-date-epoch "$APPLE_CHECK_SOURCE_DATE_EPOCH" \
-        --release-helper-sha "$SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER" \
-        --provenance-helper-sha "$SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER" \
-        --rust-version "$APPLE_RUST_RELEASE_VERSION" \
-        --release-date "$APPLE_RUST_RELEASE_DATE" \
-        --signing-fingerprint "$APPLE_RUST_RELEASE_SIGNING_FINGERPRINT" \
-        --release-public-key-sha "$SHA256_APPLE_RUST_RELEASE_PUBLIC_KEY" \
-        --release-manifest-sha "$SHA256_APPLE_RUST_RELEASE_MANIFEST" \
-        --release-manifest-signature-sha "$SHA256_APPLE_RUST_RELEASE_MANIFEST_SIGNATURE" \
-        --rustc-host-sha "$SHA256_APPLE_RUSTC_HOST_COMPONENT" \
-        --cargo-host-sha "$SHA256_APPLE_CARGO_HOST_COMPONENT" \
-        --rust-std-host-sha "$SHA256_APPLE_RUST_STD_HOST_COMPONENT" \
-        --rust-std-aarch64-darwin-sha "$SHA256_APPLE_RUST_STD_AARCH64_DARWIN_COMPONENT" \
-        --rust-std-x86-64-darwin-sha "$SHA256_APPLE_RUST_STD_X86_64_DARWIN_COMPONENT" \
-        --rust-std-aarch64-ios-sha "$SHA256_APPLE_RUST_STD_AARCH64_IOS_COMPONENT" \
-        --cargo-sha "$SHA256_APPLE_CHECK_CARGO" \
-        --rustc-sha "$SHA256_APPLE_CHECK_RUSTC" \
-        --dpkg-sha "$SHA256_APPLE_CHECK_DPKG_MANIFEST" \
-        --toolchain-tree-sha "$APPLE_TOOLCHAIN_TREE_SHA256" \
-        --toolchain-files "$APPLE_TOOLCHAIN_FILES" \
-        --toolchain-directories "$APPLE_TOOLCHAIN_DIRECTORIES" \
-        --toolchain-content-bytes "$APPLE_TOOLCHAIN_CONTENT_BYTES"
-}
-
-apple_check_candidate_spec_args() {
-    [ "$#" -eq 1 ] || die "internal Apple check candidate specification error"
-    printf '%s\0' \
-        --role apple-check-candidate \
-        --expected-id "$1"
-    apple_check_contract_spec_args
-}
-
-require_apple_check_contract_pins() {
-    local names=(
-        DEV_CHECK_IMAGE_ID DEV_CHECK_IMAGE_MANIFEST_ID
-        DEV_CHECK_BASE_IMAGE_ID SHA256_DEV_CHECK_DOCKERFILE
-        DEV_CHECK_DEBIAN_SNAPSHOT DEV_CHECK_SECURITY_SNAPSHOT
-        DEV_CHECK_SOURCE_DATE_EPOCH
-        SHA256_APPLE_CHECK_DOCKERFILE
-        APPLE_CHECK_SOURCE_DATE_EPOCH
-        SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER
-        SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER
-        APPLE_RUST_RELEASE_VERSION APPLE_RUST_RELEASE_DATE
-        APPLE_RUST_RELEASE_SIGNING_FINGERPRINT
-        SHA256_APPLE_RUST_RELEASE_PUBLIC_KEY
-        SHA256_APPLE_RUST_RELEASE_MANIFEST
-        SHA256_APPLE_RUST_RELEASE_MANIFEST_SIGNATURE
-        SHA256_APPLE_RUSTC_HOST_COMPONENT
-        SHA256_APPLE_CARGO_HOST_COMPONENT
-        SHA256_APPLE_RUST_STD_HOST_COMPONENT
-        SHA256_APPLE_RUST_STD_AARCH64_DARWIN_COMPONENT
-        SHA256_APPLE_RUST_STD_X86_64_DARWIN_COMPONENT
-        SHA256_APPLE_RUST_STD_AARCH64_IOS_COMPONENT
-        SHA256_APPLE_CHECK_CARGO SHA256_APPLE_CHECK_RUSTC
-        SHA256_APPLE_CHECK_DPKG_MANIFEST
-        APPLE_TOOLCHAIN_TREE_SHA256 APPLE_TOOLCHAIN_FILES
-        APPLE_TOOLCHAIN_DIRECTORIES APPLE_TOOLCHAIN_CONTENT_BYTES
-    )
-    local name
-    for name in "${names[@]}"; do require_image_pin "$name"; done
-    for name in APPLE_TOOLCHAIN_FILES APPLE_TOOLCHAIN_DIRECTORIES \
-        APPLE_TOOLCHAIN_CONTENT_BYTES; do
-        case "${!name}" in
-            0|*[!0-9]*|'') die "$name is not one positive decimal integer" ;;
-        esac
-    done
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.apple-check" \
-        | /usr/bin/awk '{print $1}')" = "$SHA256_APPLE_CHECK_DOCKERFILE" ] \
-        || die "current Apple check Dockerfile differs from the archived image recipe"
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/apple-toolchain-release.py" \
-        | /usr/bin/awk '{print $1}')" = "$SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER" ] \
-        || die "current Apple release helper differs from the archived image input"
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/apple-toolchain-provenance.py" \
-        | /usr/bin/awk '{print $1}')" = "$SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER" ] \
-        || die "current Apple provenance helper differs from the archived image input"
-}
-
-require_apple_check_image_pins() {
-    require_apple_check_contract_pins
-    local name
-    for name in APPLE_CHECK_IMAGE_ID APPLE_CHECK_IMAGE_CONFIG_ID \
-        APPLE_CHECK_IMAGE_MANIFEST_ID; do
-        require_image_pin "$name"
-    done
-}
-
-verify_or_load_apple_check_image() {
-    require_apple_check_image_pins
-    require_image_pin SHA256_APPLE_CHECK_IMAGE_ARCHIVE
-    require_image_pin SIZE_APPLE_CHECK_IMAGE_ARCHIVE
-    case "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_APPLE_CHECK_IMAGE_ARCHIVE is not one positive decimal integer" ;;
-    esac
-    local args=()
-    mapfile -d '' args < <(apple_check_image_spec_args)
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$ONLINE_DIR/verifier-images/apple-check.docker.tar.gz" \
-        --archive-sha "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" \
-        "${args[@]}"
 }
 
 # Networked bootstrap acquisition produces a private, non-authoritative
@@ -3328,1145 +2188,6 @@ verify_or_load_apple_check_image() {
 # to the exact bootstrap name is a separate pin-reviewed operation, and the
 # promoted bootstrap still requires the networkless nonroot certification
 # transaction before it can become release authority.
-BUILT_BOOTSTRAP_IMAGE_ID=
-BUILT_BOOTSTRAP_DPKG_SHA256=
-BUILT_BOOTSTRAP_RECIPE_SHA256=
-
-builder_bootstrap_candidate_spec_args() {
-    [ "$#" -eq 5 ] || die "internal bootstrap candidate specification error"
-    local role="$1" target_id="$2" base="$3" dockerfile_sha="$4" dpkg_sha="$5"
-    printf '%s\0' \
-        --role "${role}-bootstrap-candidate" \
-        --expected-id "$target_id" \
-        --base "$base" \
-        --dockerfile-sha "$dockerfile_sha" \
-        --dpkg-sha "$dpkg_sha"
-}
-
-capture_builder_bootstrap_candidate() {
-    [ "$#" -eq 8 ] || die "internal bootstrap candidate capture error"
-    local display="$1" prefix="$2" filename="$3" role="$4"
-    local target_id="$5" base="$6" dockerfile_sha="$7" dpkg_sha="$8"
-    local directory="$ONLINE_DIR/build-images"
-    local output="$directory/$filename"
-    local layout="$ONLINE_FETCH_TMP/${filename%.docker.tar.gz}.oci"
-    local result archive_sha archive_size manifest_id config_id
-    local layout_sha captured_image captured_path args=()
-    [ ! -e "$output" ] && [ ! -L "$output" ] \
-        || die "$display bootstrap candidate archive already exists"
-    [ ! -e "$layout" ] && [ ! -L "$layout" ] \
-        || die "$display bootstrap candidate OCI workspace already exists"
-    mapfile -d '' args < <(
-        builder_bootstrap_candidate_spec_args \
-            "$role" "$target_id" "$base" "$dockerfile_sha" "$dpkg_sha"
-    )
-    /usr/bin/install -d -m 0700 "$layout"
-    result="$(
-        online_image_provenance maintenance-capture-bootstrap-candidate \
-            --output "$output" \
-            --layout-output "$layout" \
-            "${args[@]}"
-    )" || die "$display bootstrap candidate archive capture failed"
-    local field
-    for field in image_id manifest_id config_id layout_sha256 archive sha256 bytes; do
-        [ "$(/usr/bin/grep -c "^${field}=" <<<"$result")" -eq 1 ] \
-            || die "$display bootstrap candidate capture result is malformed"
-    done
-    captured_image="$(/usr/bin/sed -n 's/^image_id=//p' <<<"$result")"
-    manifest_id="$(/usr/bin/sed -n 's/^manifest_id=//p' <<<"$result")"
-    config_id="$(/usr/bin/sed -n 's/^config_id=//p' <<<"$result")"
-    captured_path="$(/usr/bin/sed -n 's/^archive=//p' <<<"$result")"
-    archive_sha="$(/usr/bin/sed -n 's/^sha256=//p' <<<"$result")"
-    archive_size="$(/usr/bin/sed -n 's/^bytes=//p' <<<"$result")"
-    layout_sha="$(/usr/bin/sed -n 's/^layout_sha256=//p' <<<"$result")"
-    [ "$captured_image" = "$config_id" ] \
-        && [ "$captured_image" != "$target_id" ] \
-        && [ "$captured_path" = "$output" ] \
-        && [[ "$manifest_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$config_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]] \
-        && [[ "$archive_size" =~ ^[1-9][0-9]*$ ]] \
-        && [[ "$layout_sha" =~ ^[0-9a-f]{64}$ ]] \
-        || die "$display bootstrap candidate capture identities are malformed"
-    printf '%s_BOOTSTRAP_IMAGE_ID="%s"\n' "$prefix" "$captured_image"
-    printf '%s_BOOTSTRAP_CONFIG_ID="%s"\n' "$prefix" "$config_id"
-    printf '%s_BOOTSTRAP_MANIFEST_ID="%s"\n' "$prefix" "$manifest_id"
-    printf '%s_BOOTSTRAP_IMAGE_ARCHIVE_SIZE="%s"\n' "$prefix" "$archive_size"
-    printf 'SHA256_%s_DOCKERFILE="%s"\n' "$prefix" "$dockerfile_sha"
-    printf 'SHA256_%s_DPKG_MANIFEST="%s"\n' "$prefix" "$dpkg_sha"
-    printf 'SHA256_%s_BOOTSTRAP_IMAGE_ARCHIVE="%s"\n' "$prefix" "$archive_sha"
-    printf 'SHA256_%s_BOOTSTRAP_OCI_LAYOUT="%s"\n' "$prefix" "$layout_sha"
-    printf 'acquisition_target_id=%s\n' "$target_id"
-    printf 'candidate=%s\n' "$output"
-}
-
-build_builder_bootstrap_image() {
-    [ "$#" -eq 4 ] || die "internal bootstrap discovery specification error"
-    local display="$1" role="$2" base="$3" dockerfile_name="$4"
-    local dockerfile="$LIB_DIR/$dockerfile_name"
-    local seal_dockerfile="$LIB_DIR/Dockerfile.builder-bootstrap-seal"
-    local discovery_tag="rustdesk-fork-harness-bootstrap-discovery:local"
-    local candidate_tag="${HARNESS_PREFIX:-rustdesk-fork-harness}-${role}-bootstrap-candidate"
-    local recipe_sha discovery_id discovery_result observed_discovery_id
-    local dpkg_sha candidate_id
-    case "$role" in
-        android-builder|deb-builder|win-helper) ;;
-        *) die "unsupported bootstrap discovery role: $role" ;;
-    esac
-    [ -f "$dockerfile" ] && [ ! -L "$dockerfile" ] \
-        || die "$display bootstrap discovery Dockerfile is absent or unsafe"
-    [ -f "$seal_dockerfile" ] && [ ! -L "$seal_dockerfile" ] \
-        || die "$display bootstrap seal Dockerfile is absent or unsafe"
-    recipe_sha="$(/usr/bin/sha256sum "$dockerfile" | /usr/bin/awk '{print $1}')"
-    [[ "$recipe_sha" =~ ^[0-9a-f]{64}$ ]] \
-        || die "$display bootstrap discovery Dockerfile identity is malformed"
-    online_docker build \
-        --network=default --pull=false --no-cache --platform=linux/amd64 \
-        --build-arg "BASE_DIGEST=${base#*@}" \
-        --build-arg "DOCKERFILE_SHA256=${recipe_sha}" \
-        -t "$discovery_tag" -f "$dockerfile" "$LIB_DIR"
-    discovery_id="$(
-        online_docker image inspect --format '{{.Id}}' "$discovery_tag"
-    )" || die "cannot resolve the $display bootstrap discovery image"
-    [[ "$discovery_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        || die "$display bootstrap discovery image identity is malformed"
-    discovery_result="$(
-        online_image_provenance maintenance-inspect-bootstrap-discovery \
-            --image-ref "$discovery_tag" \
-            --role "${role}-bootstrap-candidate" \
-            --expected-id "$discovery_id" \
-            --base "$base" \
-            --dockerfile-sha "$recipe_sha"
-    )" || die "$display bootstrap discovery inspection failed"
-    [ "$(/usr/bin/grep -c '^discovery_image_id=' <<<"$discovery_result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^dpkg_sha256=' <<<"$discovery_result")" -eq 1 ] \
-        && [ "$(/usr/bin/wc -l <<<"$discovery_result")" -eq 2 ] \
-        || die "$display bootstrap discovery result is malformed"
-    observed_discovery_id="$(
-        /usr/bin/sed -n 's/^discovery_image_id=//p' <<<"$discovery_result"
-    )"
-    dpkg_sha="$(/usr/bin/sed -n 's/^dpkg_sha256=//p' <<<"$discovery_result")"
-    [ "$observed_discovery_id" = "$discovery_id" ] \
-        && [[ "$dpkg_sha" =~ ^[0-9a-f]{64}$ ]] \
-        || die "$display bootstrap discovery identities are malformed"
-    observed_discovery_id="$(
-        online_docker image inspect --format '{{.Id}}' "$discovery_tag"
-    )" || die "cannot re-resolve the $display bootstrap discovery image"
-    [ "$observed_discovery_id" = "$discovery_id" ] \
-        || die "$display bootstrap discovery handle changed before sealing"
-    online_docker build \
-        --network=none --pull=false --no-cache --platform=linux/amd64 \
-        --build-arg "DPKG_MANIFEST_SHA256=${dpkg_sha}" \
-        -t "$candidate_tag" - <"$seal_dockerfile"
-    candidate_id="$(
-        online_docker image inspect --format '{{.Id}}' "$candidate_tag"
-    )" || die "cannot resolve the $display bootstrap candidate"
-    [[ "$candidate_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        || die "$display bootstrap candidate identity is malformed"
-    online_image_provenance maintenance-verify-bootstrap-seal \
-        --discovery-image-ref "$discovery_tag" \
-        --discovery-id "$discovery_id" \
-        --image-ref "$candidate_tag" \
-        --role "${role}-bootstrap-candidate" \
-        --expected-id "$candidate_id" \
-        --base "$base" \
-        --dockerfile-sha "$recipe_sha" \
-        --dpkg-sha "$dpkg_sha" \
-        || die "$display bootstrap metadata seal verification failed"
-    BUILT_BOOTSTRAP_IMAGE_ID="$candidate_id"
-    BUILT_BOOTSTRAP_DPKG_SHA256="$dpkg_sha"
-    BUILT_BOOTSTRAP_RECIPE_SHA256="$recipe_sha"
-}
-
-build_deb_builder_bootstrap_image() {
-    build_builder_bootstrap_image \
-        "Debian builder" deb-builder \
-        "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-        Dockerfile.deb-builder
-}
-
-# Explicit networked bootstrap acquisition only. This image is not release
-# authority; maintenance_build_android_builder_certified_candidate authenticates
-# an exact captured bootstrap through a separate networkless nonroot build.
-build_android_builder_bootstrap_image() {
-    build_builder_bootstrap_image \
-        "Android builder" android-builder \
-        "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        Dockerfile.android-builder
-}
-
-# ── The Windows VM helper bootstrap: genisoimage + libguestfs + MSI tooling ──
-# The Windows artifact path uses host-side helper containers for UDF media creation,
-# libguestfs inspection/extraction, and MSI canonicalization. Those helpers are build
-# inputs, so their apt installs belong HERE (the one networked phase), not inside
-# build-windows-vm.sh/provision-windows-vm.sh/verify-windows-golden.sh.
-# This acquisition result is bootstrap material only; a separate networkless
-# certification transaction creates the release helper.
-build_windows_helper_bootstrap_image() {
-    build_builder_bootstrap_image \
-        "Windows helper" win-helper \
-        "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        Dockerfile.win-helper
-}
-
-maintenance_build_deb_builder_bootstrap_candidate() {
-    require_cmd python3
-    local directory="$ONLINE_DIR/build-images" lock_fd result
-    /usr/bin/install -d -m 0700 "$directory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ ! -e "$directory/deb-builder-bootstrap-candidate.docker.tar.gz" ] \
-        && [ ! -L "$directory/deb-builder-bootstrap-candidate.docker.tar.gz" ] \
-        || die "Debian builder bootstrap candidate archive already exists"
-    online_docker pull "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}"
-    BUILT_BOOTSTRAP_IMAGE_ID=
-    BUILT_BOOTSTRAP_DPKG_SHA256=
-    BUILT_BOOTSTRAP_RECIPE_SHA256=
-    build_deb_builder_bootstrap_image
-    result="$(capture_builder_bootstrap_candidate \
-        "Debian builder" DEB_BUILDER \
-        deb-builder-bootstrap-candidate.docker.tar.gz \
-        deb-builder "$BUILT_BOOTSTRAP_IMAGE_ID" \
-        "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-        "$BUILT_BOOTSTRAP_RECIPE_SHA256" \
-        "$BUILT_BOOTSTRAP_DPKG_SHA256")"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf '%s\n' "$result"
-}
-
-maintenance_build_android_builder_bootstrap_candidate() {
-    require_cmd python3
-    local directory="$ONLINE_DIR/build-images" lock_fd result
-    /usr/bin/install -d -m 0700 "$directory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ ! -e "$directory/android-builder-bootstrap-candidate.docker.tar.gz" ] \
-        && [ ! -L "$directory/android-builder-bootstrap-candidate.docker.tar.gz" ] \
-        || die "Android builder bootstrap candidate archive already exists"
-    online_docker pull "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}"
-    BUILT_BOOTSTRAP_IMAGE_ID=
-    BUILT_BOOTSTRAP_DPKG_SHA256=
-    BUILT_BOOTSTRAP_RECIPE_SHA256=
-    build_android_builder_bootstrap_image
-    result="$(capture_builder_bootstrap_candidate \
-        "Android builder" ANDROID_BUILDER \
-        android-builder-bootstrap-candidate.docker.tar.gz \
-        android-builder "$BUILT_BOOTSTRAP_IMAGE_ID" \
-        "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        "$BUILT_BOOTSTRAP_RECIPE_SHA256" \
-        "$BUILT_BOOTSTRAP_DPKG_SHA256")"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf '%s\n' "$result"
-}
-
-maintenance_build_win_helper_bootstrap_candidate() {
-    require_cmd python3
-    local directory="$ONLINE_DIR/build-images" lock_fd result
-    /usr/bin/install -d -m 0700 "$directory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ ! -e "$directory/win-helper-bootstrap-candidate.docker.tar.gz" ] \
-        && [ ! -L "$directory/win-helper-bootstrap-candidate.docker.tar.gz" ] \
-        || die "Windows helper bootstrap candidate archive already exists"
-    online_docker pull "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}"
-    BUILT_BOOTSTRAP_IMAGE_ID=
-    BUILT_BOOTSTRAP_DPKG_SHA256=
-    BUILT_BOOTSTRAP_RECIPE_SHA256=
-    build_windows_helper_bootstrap_image
-    result="$(capture_builder_bootstrap_candidate \
-        "Windows helper" WIN_HELPER \
-        win-helper-bootstrap-candidate.docker.tar.gz \
-        win-helper "$BUILT_BOOTSTRAP_IMAGE_ID" \
-        "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-        "$BUILT_BOOTSTRAP_RECIPE_SHA256" \
-        "$BUILT_BOOTSTRAP_DPKG_SHA256")"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf '%s\n' "$result"
-}
-
-maintenance_build_deb_builder_certified_candidate() {
-    require_deb_builder_certification_input_pins
-    local archive="$ONLINE_DIR/build-images/deb-builder-bootstrap.docker.tar.gz"
-    local directory="$ONLINE_DIR/build-images"
-    local context="$ONLINE_FETCH_TMP/deb-builder-certification-context"
-    local layout="$ONLINE_FETCH_TMP/deb-builder-bootstrap-oci"
-    local candidate_oci="$ONLINE_FETCH_TMP/deb-builder-certified-candidate.oci.tar"
-    local candidate_archive="$directory/deb-builder-certified-candidate.docker.tar.gz"
-    local export_name="rd-deb-builder-certified:authenticated-v1"
-    local materialization layout_sha image_id manifest_id config_id
-    local archive_sha archive_size result
-    local lock_fd bootstrap_args=() contract_args=() candidate_args=()
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.deb-builder-certify" \
-        | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE" ] \
-        || die "Debian builder certification Dockerfile differs from its pin"
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private Debian builder certification context already exists"
-    [ ! -e "$layout" ] && [ ! -L "$layout" ] \
-        || die "private Debian builder bootstrap OCI layout already exists"
-    [ ! -e "$candidate_oci" ] && [ ! -L "$candidate_oci" ] \
-        || die "private certified Debian builder OCI export already exists"
-    [ ! -e "$candidate_archive" ] && [ ! -L "$candidate_archive" ] \
-        || die "private certified Debian builder archive already exists"
-    /usr/bin/install -d -m 0700 "$context" "$layout"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/Dockerfile.deb-builder-certify" \
-        "$context/Dockerfile"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Debian builder certification context metadata differs"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$context/Dockerfile")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        || die "private Debian builder certification Dockerfile metadata differs"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f \
-        -name Dockerfile | /usr/bin/wc -l)" -eq 1 ] \
-        && [ -z "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 \
-            ! -type f -print -quit)" ] \
-        || die "private Debian builder certification context inventory differs"
-    mapfile -d '' bootstrap_args < <(deb_builder_bootstrap_spec_args)
-    materialization="$(
-        online_image_provenance materialize-oci-layout \
-            --archive "$archive" \
-            --archive-sha "$SHA256_DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE" \
-            --archive-size "$DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE" \
-            --output "$layout" \
-            "${bootstrap_args[@]}"
-    )" || die "Debian builder bootstrap OCI materialization failed"
-    layout_sha="$(printf '%s\n' "$materialization" \
-        | /usr/bin/sed -n 's/^layout_sha256=//p')"
-    [ "$layout_sha" = "$SHA256_DEB_BUILDER_BOOTSTRAP_OCI_LAYOUT" ] \
-        || die "Debian builder bootstrap OCI layout differs from its pin"
-    online_image_provenance verify-oci-layout \
-        --layout "$layout" \
-        --layout-sha "$SHA256_DEB_BUILDER_BOOTSTRAP_OCI_LAYOUT" \
-        >/dev/null \
-        || die "Debian builder bootstrap OCI layout verification failed"
-    (
-        umask 077
-        online_buildx_build \
-            --network=none --pull=false --no-cache \
-            --platform=linux/amd64 --provenance=mode=max \
-            --output="type=oci,name=${export_name},dest=${candidate_oci},tar=true,compression=gzip,oci-mediatypes=true,rewrite-timestamp=true" \
-            --build-context \
-            "deb-builder-bootstrap=oci-layout://${layout}@${DEB_BUILDER_BOOTSTRAP_MANIFEST_ID}" \
-            --build-arg "DEB_BUILDER_BOOTSTRAP_IMAGE_ID=${DEB_BUILDER_BOOTSTRAP_IMAGE_ID}" \
-            --build-arg "DEB_BUILDER_BOOTSTRAP_MANIFEST_ID=${DEB_BUILDER_BOOTSTRAP_MANIFEST_ID}" \
-            --build-arg "DEB_BUILDER_RECIPE_SHA256=${SHA256_DEB_BUILDER_DOCKERFILE}" \
-            --build-arg "DEB_BUILDER_DPKG_MANIFEST_SHA256=${SHA256_DEB_BUILDER_DPKG_MANIFEST}" \
-            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH_PIN}" \
-            --file "$context/Dockerfile" \
-            "$context"
-    ) || die "certified Debian builder candidate build failed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$candidate_oci")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:600:1" ] \
-        || die "private certified Debian builder OCI export metadata differs"
-    online_image_provenance verify-oci-layout \
-        --layout "$layout" \
-        --layout-sha "$SHA256_DEB_BUILDER_BOOTSTRAP_OCI_LAYOUT" \
-        >/dev/null \
-        || die "Debian builder bootstrap OCI layout changed during the build"
-    mapfile -d '' contract_args \
-        < <(deb_builder_certification_candidate_spec_args)
-    result="$(
-        online_image_provenance maintenance-normalize-certified-oci \
-            --input "$candidate_oci" \
-            --output "$candidate_archive" \
-            --bootstrap-layout "$layout" \
-            "${contract_args[@]}"
-    )" || die "certified Debian builder candidate OCI normalization failed"
-    [ "$(/usr/bin/grep -c '^image_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^manifest_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^config_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^sha256=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^bytes=' <<<"$result")" -eq 1 ] \
-        || die "certified Debian builder normalization result is malformed"
-    image_id="$(/usr/bin/sed -n 's/^image_id=//p' <<<"$result")"
-    manifest_id="$(/usr/bin/sed -n 's/^manifest_id=//p' <<<"$result")"
-    config_id="$(/usr/bin/sed -n 's/^config_id=//p' <<<"$result")"
-    archive_sha="$(/usr/bin/sed -n 's/^sha256=//p' <<<"$result")"
-    archive_size="$(/usr/bin/sed -n 's/^bytes=//p' <<<"$result")"
-    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$manifest_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$config_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]] \
-        && [[ "$archive_size" =~ ^[1-9][0-9]*$ ]] \
-        || die "certified Debian builder normalization identities are malformed"
-    candidate_args=(
-        --expected-id "$image_id"
-        "${contract_args[@]}"
-        --config-id "$config_id"
-        --manifest-id "$manifest_id"
-    )
-    online_image_provenance verify-load \
-        --archive "$candidate_archive" \
-        --archive-sha "$archive_sha" \
-        --archive-size "$archive_size" \
-        "${candidate_args[@]}" \
-        || die "certified Debian builder candidate load/runtime verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'DEB_BUILDER_IMAGE_ID="%s"\n' "$image_id"
-    printf '%s\n' "$result"
-}
-
-maintenance_build_android_builder_certified_candidate() {
-    require_android_builder_certification_input_pins
-    local archive="$ONLINE_DIR/build-images/android-builder-bootstrap.docker.tar.gz"
-    local directory="$ONLINE_DIR/build-images"
-    local context="$ONLINE_FETCH_TMP/android-builder-certification-context"
-    local layout="$ONLINE_FETCH_TMP/android-builder-bootstrap-oci"
-    local candidate_oci="$ONLINE_FETCH_TMP/android-builder-certified-candidate.oci.tar"
-    local candidate_archive="$directory/android-builder-certified-candidate.docker.tar.gz"
-    local export_name="rd-android-builder-certified:authenticated-v1"
-    local materialization layout_sha image_id manifest_id config_id
-    local archive_sha archive_size result
-    local lock_fd bootstrap_args=() contract_args=() candidate_args=()
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.android-builder-certify" \
-        | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" ] \
-        || die "Android builder certification Dockerfile differs from its pin"
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private Android builder certification context already exists"
-    [ ! -e "$layout" ] && [ ! -L "$layout" ] \
-        || die "private Android builder bootstrap OCI layout already exists"
-    [ ! -e "$candidate_oci" ] && [ ! -L "$candidate_oci" ] \
-        || die "private certified Android builder OCI export already exists"
-    [ ! -e "$candidate_archive" ] && [ ! -L "$candidate_archive" ] \
-        || die "private certified Android builder archive already exists"
-    /usr/bin/install -d -m 0700 "$context" "$layout"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/Dockerfile.android-builder-certify" \
-        "$context/Dockerfile"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Android builder certification context metadata differs"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$context/Dockerfile")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        || die "private Android builder certification Dockerfile metadata differs"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f \
-        -name Dockerfile | /usr/bin/wc -l)" -eq 1 ] \
-        && [ -z "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 \
-            ! -type f -print -quit)" ] \
-        || die "private Android builder certification context inventory differs"
-    mapfile -d '' bootstrap_args < <(android_builder_bootstrap_spec_args)
-    materialization="$(
-        online_image_provenance materialize-oci-layout \
-            --archive "$archive" \
-            --archive-sha "$SHA256_ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE" \
-            --archive-size "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE" \
-            --output "$layout" \
-            "${bootstrap_args[@]}"
-    )" || die "Android builder bootstrap OCI materialization failed"
-    layout_sha="$(printf '%s\n' "$materialization" \
-        | /usr/bin/sed -n 's/^layout_sha256=//p')"
-    [ "$layout_sha" = "$SHA256_ANDROID_BUILDER_BOOTSTRAP_OCI_LAYOUT" ] \
-        || die "Android builder bootstrap OCI layout differs from its pin"
-    online_image_provenance verify-oci-layout \
-        --layout "$layout" \
-        --layout-sha "$SHA256_ANDROID_BUILDER_BOOTSTRAP_OCI_LAYOUT" \
-        >/dev/null \
-        || die "Android builder bootstrap OCI layout verification failed"
-    (
-        umask 077
-        online_buildx_build \
-            --network=none --pull=false --no-cache \
-            --platform=linux/amd64 --provenance=mode=max \
-            --output="type=oci,name=${export_name},dest=${candidate_oci},tar=true,compression=gzip,oci-mediatypes=true,rewrite-timestamp=true" \
-            --build-context \
-            "android-builder-bootstrap=oci-layout://${layout}@${ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID}" \
-            --build-arg "ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID=${ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID}" \
-            --build-arg "ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID=${ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID}" \
-            --build-arg "ANDROID_BUILDER_RECIPE_SHA256=${SHA256_ANDROID_BUILDER_DOCKERFILE}" \
-            --build-arg "ANDROID_BUILDER_DPKG_MANIFEST_SHA256=${SHA256_ANDROID_BUILDER_DPKG_MANIFEST}" \
-            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH_PIN}" \
-            --file "$context/Dockerfile" \
-            "$context"
-    ) || die "certified Android builder candidate build failed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$candidate_oci")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:600:1" ] \
-        || die "private certified Android builder OCI export metadata differs"
-    online_image_provenance verify-oci-layout \
-        --layout "$layout" \
-        --layout-sha "$SHA256_ANDROID_BUILDER_BOOTSTRAP_OCI_LAYOUT" \
-        >/dev/null \
-        || die "Android builder bootstrap OCI layout changed during the build"
-    mapfile -d '' contract_args \
-        < <(android_builder_certification_candidate_spec_args)
-    result="$(
-        online_image_provenance maintenance-normalize-certified-oci \
-            --input "$candidate_oci" \
-            --output "$candidate_archive" \
-            --bootstrap-layout "$layout" \
-            "${contract_args[@]}"
-    )" || die "certified Android builder candidate OCI normalization failed"
-    [ "$(/usr/bin/grep -c '^image_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^manifest_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^config_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^sha256=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^bytes=' <<<"$result")" -eq 1 ] \
-        || die "certified Android builder normalization result is malformed"
-    image_id="$(/usr/bin/sed -n 's/^image_id=//p' <<<"$result")"
-    manifest_id="$(/usr/bin/sed -n 's/^manifest_id=//p' <<<"$result")"
-    config_id="$(/usr/bin/sed -n 's/^config_id=//p' <<<"$result")"
-    archive_sha="$(/usr/bin/sed -n 's/^sha256=//p' <<<"$result")"
-    archive_size="$(/usr/bin/sed -n 's/^bytes=//p' <<<"$result")"
-    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$manifest_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$config_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]] \
-        && [[ "$archive_size" =~ ^[1-9][0-9]*$ ]] \
-        || die "certified Android builder normalization identities are malformed"
-    candidate_args=(
-        --expected-id "$image_id"
-        "${contract_args[@]}"
-        --config-id "$config_id"
-        --manifest-id "$manifest_id"
-    )
-    online_image_provenance verify-load \
-        --archive "$candidate_archive" \
-        --archive-sha "$archive_sha" \
-        --archive-size "$archive_size" \
-        "${candidate_args[@]}" \
-        || die "certified Android builder candidate load/runtime verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'ANDROID_BUILDER_IMAGE_ID="%s"\n' "$image_id"
-    printf '%s\n' "$result"
-}
-
-maintenance_build_win_helper_certified_candidate() {
-    require_win_helper_certification_input_pins
-    local archive="$ONLINE_DIR/build-images/win-helper-bootstrap.docker.tar.gz"
-    local directory="$ONLINE_DIR/build-images"
-    local context="$ONLINE_FETCH_TMP/win-helper-certification-context"
-    local layout="$ONLINE_FETCH_TMP/win-helper-bootstrap-oci"
-    local candidate_oci="$ONLINE_FETCH_TMP/win-helper-certified-candidate.oci.tar"
-    local candidate_archive="$directory/win-helper-certified-candidate.docker.tar.gz"
-    local export_name="rd-win-helper-certified:authenticated-v1"
-    local materialization layout_sha image_id manifest_id config_id
-    local archive_sha archive_size result
-    local lock_fd bootstrap_args=() contract_args=() candidate_args=()
-    [ "$(/usr/bin/sha256sum "$SCRIPT_DIR/Dockerfile.win-helper-certify" \
-        | /usr/bin/awk '{print $1}')" \
-       = "$SHA256_WIN_HELPER_CERTIFICATION_DOCKERFILE" ] \
-        || die "Windows helper certification Dockerfile differs from its pin"
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private Windows helper certification context already exists"
-    [ ! -e "$layout" ] && [ ! -L "$layout" ] \
-        || die "private Windows helper bootstrap OCI layout already exists"
-    [ ! -e "$candidate_oci" ] && [ ! -L "$candidate_oci" ] \
-        || die "private certified Windows helper OCI export already exists"
-    [ ! -e "$candidate_archive" ] && [ ! -L "$candidate_archive" ] \
-        || die "private certified Windows helper archive already exists"
-    /usr/bin/install -d -m 0700 "$context" "$layout"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/Dockerfile.win-helper-certify" \
-        "$context/Dockerfile"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Windows helper certification context metadata differs"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$context/Dockerfile")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-        || die "private Windows helper certification Dockerfile metadata differs"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f \
-        -name Dockerfile | /usr/bin/wc -l)" -eq 1 ] \
-        && [ -z "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 \
-            ! -type f -print -quit)" ] \
-        || die "private Windows helper certification context inventory differs"
-    mapfile -d '' bootstrap_args < <(win_helper_bootstrap_spec_args)
-    materialization="$(
-        online_image_provenance materialize-oci-layout \
-            --archive "$archive" \
-            --archive-sha "$SHA256_WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE" \
-            --archive-size "$WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE" \
-            --output "$layout" \
-            "${bootstrap_args[@]}"
-    )" || die "Windows helper bootstrap OCI materialization failed"
-    layout_sha="$(printf '%s\n' "$materialization" \
-        | /usr/bin/sed -n 's/^layout_sha256=//p')"
-    [ "$layout_sha" = "$SHA256_WIN_HELPER_BOOTSTRAP_OCI_LAYOUT" ] \
-        || die "Windows helper bootstrap OCI layout differs from its pin"
-    online_image_provenance verify-oci-layout \
-        --layout "$layout" \
-        --layout-sha "$SHA256_WIN_HELPER_BOOTSTRAP_OCI_LAYOUT" \
-        >/dev/null \
-        || die "Windows helper bootstrap OCI layout verification failed"
-    (
-        umask 077
-        online_buildx_build \
-            --network=none --pull=false --no-cache \
-            --platform=linux/amd64 --provenance=mode=max \
-            --output="type=oci,name=${export_name},dest=${candidate_oci},tar=true,compression=gzip,oci-mediatypes=true,rewrite-timestamp=true" \
-            --build-context \
-            "win-helper-bootstrap=oci-layout://${layout}@${WIN_HELPER_BOOTSTRAP_MANIFEST_ID}" \
-            --build-arg "WIN_HELPER_BOOTSTRAP_IMAGE_ID=${WIN_HELPER_BOOTSTRAP_IMAGE_ID}" \
-            --build-arg "WIN_HELPER_BOOTSTRAP_MANIFEST_ID=${WIN_HELPER_BOOTSTRAP_MANIFEST_ID}" \
-            --build-arg "WIN_HELPER_RECIPE_SHA256=${SHA256_WIN_HELPER_DOCKERFILE}" \
-            --build-arg "WIN_HELPER_DPKG_MANIFEST_SHA256=${SHA256_WIN_HELPER_DPKG_MANIFEST}" \
-            --build-arg "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH_PIN}" \
-            --file "$context/Dockerfile" \
-            "$context"
-    ) || die "certified Windows helper candidate build failed"
-    [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$candidate_oci")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:600:1" ] \
-        || die "private certified Windows helper OCI export metadata differs"
-    online_image_provenance verify-oci-layout \
-        --layout "$layout" \
-        --layout-sha "$SHA256_WIN_HELPER_BOOTSTRAP_OCI_LAYOUT" \
-        >/dev/null \
-        || die "Windows helper bootstrap OCI layout changed during the build"
-    mapfile -d '' contract_args \
-        < <(win_helper_certification_candidate_spec_args)
-    result="$(
-        online_image_provenance maintenance-normalize-certified-oci \
-            --input "$candidate_oci" \
-            --output "$candidate_archive" \
-            --bootstrap-layout "$layout" \
-            "${contract_args[@]}"
-    )" || die "certified Windows helper candidate OCI normalization failed"
-    [ "$(/usr/bin/grep -c '^image_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^manifest_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^config_id=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^sha256=' <<<"$result")" -eq 1 ] \
-        && [ "$(/usr/bin/grep -c '^bytes=' <<<"$result")" -eq 1 ] \
-        || die "certified Windows helper normalization result is malformed"
-    image_id="$(/usr/bin/sed -n 's/^image_id=//p' <<<"$result")"
-    manifest_id="$(/usr/bin/sed -n 's/^manifest_id=//p' <<<"$result")"
-    config_id="$(/usr/bin/sed -n 's/^config_id=//p' <<<"$result")"
-    archive_sha="$(/usr/bin/sed -n 's/^sha256=//p' <<<"$result")"
-    archive_size="$(/usr/bin/sed -n 's/^bytes=//p' <<<"$result")"
-    [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$manifest_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$config_id" =~ ^sha256:[0-9a-f]{64}$ ]] \
-        && [[ "$archive_sha" =~ ^[0-9a-f]{64}$ ]] \
-        && [[ "$archive_size" =~ ^[1-9][0-9]*$ ]] \
-        || die "certified Windows helper normalization identities are malformed"
-    candidate_args=(
-        --expected-id "$image_id"
-        "${contract_args[@]}"
-        --config-id "$config_id"
-        --manifest-id "$manifest_id"
-    )
-    online_image_provenance verify-load \
-        --archive "$candidate_archive" \
-        --archive-sha "$archive_sha" \
-        --archive-size "$archive_size" \
-        "${candidate_args[@]}" \
-        || die "certified Windows helper candidate load/runtime verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'WIN_HELPER_IMAGE_ID="%s"\n' "$image_id"
-    printf '%s\n' "$result"
-}
-
-maintenance_promote_deb_builder_certified_candidate() {
-    require_deb_builder_image_pins
-    local directory="$ONLINE_DIR/build-images"
-    local candidate="$directory/deb-builder-certified-candidate.docker.tar.gz"
-    local final="$directory/deb-builder.docker.tar.gz"
-    local lock_fd args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "certified Debian builder candidate archive is absent or unsafe"
-    [ ! -e "$final" ] && [ ! -L "$final" ] \
-        || die "final certified Debian builder archive already exists"
-    mapfile -d '' args < <(deb_builder_image_spec_args)
-    online_image_provenance verify-archive \
-        --archive "$candidate" \
-        --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" \
-        --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}" \
-        || die "certified Debian builder candidate differs from the final pins"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$candidate" \
-        --destination "$final" \
-        || die "certified Debian builder candidate promotion failed"
-    online_image_provenance verify-load \
-        --archive "$final" \
-        --archive-sha "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" \
-        --archive-size "$DEB_BUILDER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}" \
-        || die "promoted Debian builder archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'promoted=%s\n' "$final"
-}
-
-maintenance_promote_android_builder_certified_candidate() {
-    require_android_builder_image_pins
-    local directory="$ONLINE_DIR/build-images"
-    local candidate="$directory/android-builder-certified-candidate.docker.tar.gz"
-    local final="$directory/android-builder.docker.tar.gz"
-    local lock_fd args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "certified Android builder candidate archive is absent or unsafe"
-    [ ! -e "$final" ] && [ ! -L "$final" ] \
-        || die "final certified Android builder archive already exists"
-    mapfile -d '' args < <(android_builder_image_spec_args)
-    online_image_provenance verify-archive \
-        --archive "$candidate" \
-        --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-        --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}" \
-        || die "certified Android builder candidate differs from the final pins"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$candidate" \
-        --destination "$final" \
-        || die "certified Android builder candidate promotion failed"
-    online_image_provenance verify-load \
-        --archive "$final" \
-        --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-        --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}" \
-        || die "promoted Android builder archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'promoted=%s\n' "$final"
-}
-
-maintenance_promote_win_helper_certified_candidate() {
-    require_win_helper_image_pins
-    local directory="$ONLINE_DIR/build-images"
-    local candidate="$directory/win-helper-certified-candidate.docker.tar.gz"
-    local final="$directory/win-helper.docker.tar.gz"
-    local lock_fd args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "certified Windows helper candidate archive is absent or unsafe"
-    [ ! -e "$final" ] && [ ! -L "$final" ] \
-        || die "final certified Windows helper archive already exists"
-    mapfile -d '' args < <(win_helper_image_spec_args)
-    online_image_provenance verify-archive \
-        --archive "$candidate" \
-        --archive-sha "$SHA256_WIN_HELPER_IMAGE_ARCHIVE" \
-        --archive-size "$WIN_HELPER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}" \
-        || die "certified Windows helper candidate differs from the final pins"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$candidate" \
-        --destination "$final" \
-        || die "certified Windows helper candidate promotion failed"
-    online_image_provenance verify-load \
-        --archive "$final" \
-        --archive-sha "$SHA256_WIN_HELPER_IMAGE_ARCHIVE" \
-        --archive-size "$WIN_HELPER_IMAGE_ARCHIVE_SIZE" \
-        "${args[@]}" \
-        || die "promoted Windows helper archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'promoted=%s\n' "$final"
-}
-
-build_apple_check_image() {
-    [ "$#" -eq 3 ] || die "internal Apple check build error"
-    local context="$1" base_layout="$2" tag="$3"
-    online_buildx_build \
-        --network=default --pull=false --no-cache \
-        --platform=linux/amd64 --provenance=mode=max \
-        --output=type=docker,rewrite-timestamp=true \
-        --build-context \
-        "rd-devcheck@${DEV_CHECK_IMAGE_ID}=oci-layout://${base_layout}@${DEV_CHECK_IMAGE_MANIFEST_ID}" \
-        --build-arg "DEV_CHECK_IMAGE_REF=rd-devcheck@${DEV_CHECK_IMAGE_ID}" \
-        --build-arg "DEV_CHECK_IMAGE_ID=${DEV_CHECK_IMAGE_ID}" \
-        --build-arg "DEV_CHECK_IMAGE_MANIFEST_ID=${DEV_CHECK_IMAGE_MANIFEST_ID}" \
-        --build-arg "SOURCE_DATE_EPOCH=${APPLE_CHECK_SOURCE_DATE_EPOCH}" \
-        --build-arg "APPLE_CHECK_DOCKERFILE_SHA256=${SHA256_APPLE_CHECK_DOCKERFILE}" \
-        --build-arg "APPLE_CHECK_DPKG_MANIFEST_SHA256=${SHA256_APPLE_CHECK_DPKG_MANIFEST}" \
-        --build-arg "APPLE_TOOLCHAIN_RELEASE_HELPER_SHA256=${SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER}" \
-        --build-arg "APPLE_TOOLCHAIN_PROVENANCE_HELPER_SHA256=${SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER}" \
-        --build-arg "APPLE_TOOLCHAIN_TREE_SHA256=${APPLE_TOOLCHAIN_TREE_SHA256}" \
-        --build-arg "APPLE_TOOLCHAIN_FILES=${APPLE_TOOLCHAIN_FILES}" \
-        --build-arg "APPLE_TOOLCHAIN_DIRECTORIES=${APPLE_TOOLCHAIN_DIRECTORIES}" \
-        --build-arg "APPLE_TOOLCHAIN_CONTENT_BYTES=${APPLE_TOOLCHAIN_CONTENT_BYTES}" \
-        --tag "$tag" \
-        --file "$context/Dockerfile" \
-        "$context"
-}
-
-maintenance_build_apple_check_image_candidate() {
-    require_devcheck_image_pins
-    require_apple_check_contract_pins
-    verify_or_load_devcheck_image
-    local directory="$ONLINE_DIR/verifier-images"
-    local context="$ONLINE_FETCH_TMP/apple-check-build-context"
-    local base_layout="$ONLINE_FETCH_TMP/apple-check-base-oci"
-    local first_archive="$ONLINE_FETCH_TMP/apple-check-rebuild-a.docker.tar.gz"
-    local second_archive="$directory/.apple-check-candidate.docker.tar.gz.part"
-    local candidate="$directory/apple-check-candidate.docker.tar.gz"
-    local tag="rd-apple-check:authenticated-v1"
-    local base_identity base_materialization base_layout_sha
-    local first_id second_id first_result second_result
-    local first_manifest second_manifest first_config second_config
-    local archive_sha archive_size lock_fd
-    local base_args=()
-    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
-        /usr/bin/install -d -m 0700 "$directory"
-    fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "Apple check image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the Apple check image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Apple check image archive transaction owns the archive root"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "Apple check candidate archive already exists"
-    [ ! -e "$second_archive" ] && [ ! -L "$second_archive" ] \
-        || die "stale Apple check candidate publication staging exists"
-    [ ! -e "$context" ] && [ ! -L "$context" ] \
-        || die "private Apple check build context already exists"
-    [ ! -e "$base_layout" ] && [ ! -L "$base_layout" ] \
-        || die "private Apple check base OCI layout already exists"
-    [ ! -e "$first_archive" ] && [ ! -L "$first_archive" ] \
-        || die "private first Apple check rebuild archive already exists"
-    /usr/bin/install -d -m 0700 "$context" "$base_layout"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/Dockerfile.apple-check" "$context/Dockerfile"
-    /usr/bin/install -m 0400 \
-        "$SCRIPT_DIR/apple-toolchain-release.py" \
-        "$SCRIPT_DIR/apple-toolchain-provenance.py" \
-        "$context/"
-    [ "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 -type f \
-        | /usr/bin/wc -l)" -eq 3 ] \
-        && [ -z "$(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 \
-            ! -type f -print -quit)" ] \
-        || die "private Apple check build context has an unexpected inventory"
-    [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$context")" \
-       = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "private Apple check build context metadata differs"
-    while IFS= read -r input; do
-        [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$input")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:400:1" ] \
-            || die "private Apple check input metadata differs: $input"
-    done < <(/usr/bin/find "$context" -mindepth 1 -maxdepth 1 \
-        -type f -print | LC_ALL=C /usr/bin/sort)
-    [ "$(/usr/bin/sha256sum "$context/Dockerfile" \
-        | /usr/bin/awk '{print $1}')" = "$SHA256_APPLE_CHECK_DOCKERFILE" ] \
-        || die "private Apple check Dockerfile bytes differ"
-    [ "$(/usr/bin/sha256sum "$context/apple-toolchain-release.py" \
-        | /usr/bin/awk '{print $1}')" = "$SHA256_APPLE_TOOLCHAIN_RELEASE_HELPER" ] \
-        || die "private Apple release helper bytes differ"
-    [ "$(/usr/bin/sha256sum "$context/apple-toolchain-provenance.py" \
-        | /usr/bin/awk '{print $1}')" = "$SHA256_APPLE_TOOLCHAIN_PROVENANCE_HELPER" ] \
-        || die "private Apple provenance helper bytes differ"
-    base_identity="$(
-        online_docker image inspect --format '{{.Id}}|{{.Os}}|{{.Architecture}}' \
-            "$DEV_CHECK_IMAGE_ID"
-    )" || die "the exact Apple check base image is not already present"
-    [ "$base_identity" = "$DEV_CHECK_IMAGE_ID|linux|amd64" ] \
-        || die "the local Apple check base image differs from its exact Linux/amd64 pin"
-    mapfile -d '' base_args < <(devcheck_image_spec_args)
-    base_materialization="$(
-        online_image_provenance materialize-oci-layout \
-            --archive "$ONLINE_DIR/verifier-images/devcheck.docker.tar.gz" \
-            --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-            --output "$base_layout" \
-            "${base_args[@]}"
-    )" || die "Apple check base OCI materialization failed"
-    base_layout_sha="$(printf '%s\n' "$base_materialization" \
-        | /usr/bin/sed -n 's/^layout_sha256=//p')"
-    [[ "$base_layout_sha" =~ ^[0-9a-f]{64}$ ]] \
-        || die "Apple check base OCI layout identity is malformed"
-    online_image_provenance verify-oci-layout \
-        --layout "$base_layout" --layout-sha "$base_layout_sha" \
-        >/dev/null \
-        || die "Apple check base OCI layout verification failed"
-    build_apple_check_image "$context" "$base_layout" "$tag"
-    online_image_provenance verify-oci-layout \
-        --layout "$base_layout" --layout-sha "$base_layout_sha" \
-        >/dev/null \
-        || die "Apple check base OCI layout changed during the build"
-    first_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the first Apple check rebuild"
-    first_result="$(capture_apple_check_rebuild "$first_archive" "$first_id")" \
-        || die "first Apple check rebuild capture failed"
-
-    build_apple_check_image "$context" "$base_layout" "$tag"
-    online_image_provenance verify-oci-layout \
-        --layout "$base_layout" --layout-sha "$base_layout_sha" \
-        >/dev/null \
-        || die "Apple check base OCI layout changed during the second build"
-    second_id="$(online_docker image inspect --format '{{.Id}}' "$tag")" \
-        || die "cannot resolve the second Apple check rebuild"
-    second_result="$(capture_apple_check_rebuild "$second_archive" "$second_id")" \
-        || die "second Apple check rebuild capture failed"
-
-    first_manifest="$(image_capture_field "$first_result" manifest_id)"
-    second_manifest="$(image_capture_field "$second_result" manifest_id)"
-    first_config="$(image_capture_field "$first_result" config_id)"
-    second_config="$(image_capture_field "$second_result" config_id)"
-    [ "$first_manifest:$first_config" = "$second_manifest:$second_config" ] \
-        || die "independent Apple check rebuilds produced different runtime identities"
-    archive_sha="$(image_capture_field "$second_result" sha256)"
-    archive_size="$(image_capture_field "$second_result" bytes)"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$second_archive" --destination "$candidate" \
-        || die "Apple check candidate publication failed"
-    /usr/bin/rm -f -- "$first_archive" \
-        || die "cannot retire the first verified Apple check rebuild archive"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Apple check image archive lock"
-    exec {lock_fd}<&-
-    printf 'APPLE_CHECK_IMAGE_ID="%s"\n' "$second_id"
-    printf 'APPLE_CHECK_IMAGE_CONFIG_ID="%s"\n' "$second_config"
-    printf 'APPLE_CHECK_IMAGE_MANIFEST_ID="%s"\n' "$second_manifest"
-    printf 'SHA256_APPLE_CHECK_IMAGE_ARCHIVE="%s"\n' "$archive_sha"
-    printf 'SIZE_APPLE_CHECK_IMAGE_ARCHIVE="%s"\n' "$archive_size"
-    printf 'reproducible_runtime=%s\n' "$second_manifest:$second_config"
-    printf 'candidate=%s\n' "$candidate"
-}
-
-capture_apple_check_rebuild() {
-    [ "$#" -eq 2 ] || die "internal Apple check rebuild capture error"
-    local output="$1" expected_id="$2"
-    local args=()
-    mapfile -d '' args < <(apple_check_candidate_spec_args "$expected_id")
-    online_image_provenance maintenance-capture \
-        --publication-index-runtime \
-        --output "$output" \
-        "${args[@]}"
-}
-
-maintenance_promote_apple_check_image_candidate() {
-    require_apple_check_image_pins
-    require_image_pin SHA256_APPLE_CHECK_IMAGE_ARCHIVE
-    require_image_pin SIZE_APPLE_CHECK_IMAGE_ARCHIVE
-    case "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" in
-        0|*[!0-9]*|'') die "SIZE_APPLE_CHECK_IMAGE_ARCHIVE is not one positive decimal integer" ;;
-    esac
-    local directory="$ONLINE_DIR/verifier-images"
-    local candidate="$directory/apple-check-candidate.docker.tar.gz"
-    local final="$directory/apple-check.docker.tar.gz"
-    local lock_fd promotion_state args=()
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "Apple check image archive root is not current-user-private mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the Apple check image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Apple check image archive transaction owns the archive root"
-    mapfile -d '' args < <(apple_check_image_spec_args)
-    if [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-       && [ ! -e "$final" ] && [ ! -L "$final" ]; then
-        online_image_provenance verify-archive \
-            --archive "$candidate" \
-            --archive-sha "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" \
-            --archive-size "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" \
-            "${args[@]}" \
-            || die "Apple check candidate differs from the final pins"
-        online_image_provenance maintenance-rename-noreplace \
-            --source "$candidate" --destination "$final" \
-            || die "Apple check candidate promotion failed"
-        promotion_state=renamed
-    elif [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-         && [ -f "$final" ] && [ ! -L "$final" ]; then
-        promotion_state=resumed
-    else
-        die "Apple check promotion requires exactly one safe candidate or final archive"
-    fi
-    online_image_provenance verify-load \
-        --publication-index-runtime \
-        --archive "$final" \
-        --archive-sha "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" \
-        --archive-size "$SIZE_APPLE_CHECK_IMAGE_ARCHIVE" \
-        "${args[@]}" \
-        || die "promoted Apple check archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Apple check image archive lock"
-    exec {lock_fd}<&-
-    printf 'promotion_state=%s\n' "$promotion_state"
-    printf 'promoted=%s\n' "$final"
-}
-
-promote_builder_bootstrap_candidate() {
-    [ "$#" -ge 7 ] || die "internal bootstrap candidate promotion error"
-    local display="$1" candidate_name="$2" final_name="$3"
-    local archive_sha="$4" archive_size="$5" expected_layout_sha="$6"
-    shift 6
-    local directory="$ONLINE_DIR/build-images"
-    local candidate="$directory/$candidate_name"
-    local final="$directory/$final_name"
-    local layout="$ONLINE_FETCH_TMP/${candidate_name%.docker.tar.gz}-promotion.oci"
-    local materialization observed_layout_sha lock_fd
-    local args=("$@")
-    [ -d "$directory" ] && [ ! -L "$directory" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$directory")" \
-           = "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID:700" ] \
-        || die "builder image archive root must be current-user-owned mode 0700"
-    exec {lock_fd}<"$directory" \
-        || die "cannot open the builder image archive root for locking"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another builder image archive transaction owns the archive root"
-    [ -f "$candidate" ] && [ ! -L "$candidate" ] \
-        || die "$display bootstrap candidate archive is absent or unsafe"
-    [ ! -e "$final" ] && [ ! -L "$final" ] \
-        || die "$display final bootstrap archive already exists"
-    [ ! -e "$layout" ] && [ ! -L "$layout" ] \
-        || die "$display bootstrap promotion OCI workspace already exists"
-    online_image_provenance verify-archive \
-        --archive "$candidate" \
-        --archive-sha "$archive_sha" \
-        --archive-size "$archive_size" \
-        "${args[@]}" \
-        || die "$display bootstrap candidate differs from the reviewed pins"
-    /usr/bin/install -d -m 0700 "$layout"
-    materialization="$(
-        online_image_provenance materialize-oci-layout \
-            --archive "$candidate" \
-            --archive-sha "$archive_sha" \
-            --archive-size "$archive_size" \
-            --output "$layout" \
-            "${args[@]}"
-    )" || die "$display bootstrap candidate layout verification failed"
-    [ "$(/usr/bin/grep -c '^layout_sha256=' <<<"$materialization")" -eq 1 ] \
-        || die "$display bootstrap candidate layout result is malformed"
-    observed_layout_sha="$(
-        /usr/bin/sed -n 's/^layout_sha256=//p' <<<"$materialization"
-    )"
-    [ "$observed_layout_sha" = "$expected_layout_sha" ] \
-        || die "$display bootstrap candidate layout differs from the reviewed pin"
-    online_image_provenance maintenance-rename-noreplace \
-        --source "$candidate" \
-        --destination "$final" \
-        || die "$display bootstrap candidate promotion failed"
-    online_image_provenance verify-archive \
-        --archive "$final" \
-        --archive-sha "$archive_sha" \
-        --archive-size "$archive_size" \
-        "${args[@]}" \
-        || die "$display promoted bootstrap archive verification failed"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the builder image archive lock"
-    exec {lock_fd}<&-
-    printf 'promoted=%s\n' "$final"
-}
-
-maintenance_promote_deb_builder_bootstrap_candidate() {
-    require_deb_builder_bootstrap_pins
-    local args=()
-    mapfile -d '' args < <(deb_builder_bootstrap_spec_args)
-    promote_builder_bootstrap_candidate \
-        "Debian builder" \
-        deb-builder-bootstrap-candidate.docker.tar.gz \
-        deb-builder-bootstrap.docker.tar.gz \
-        "$SHA256_DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE" \
-        "$DEB_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE" \
-        "$SHA256_DEB_BUILDER_BOOTSTRAP_OCI_LAYOUT" \
-        "${args[@]}"
-}
-
-maintenance_promote_android_builder_bootstrap_candidate() {
-    require_android_builder_bootstrap_pins
-    local args=()
-    mapfile -d '' args < <(android_builder_bootstrap_spec_args)
-    promote_builder_bootstrap_candidate \
-        "Android builder" \
-        android-builder-bootstrap-candidate.docker.tar.gz \
-        android-builder-bootstrap.docker.tar.gz \
-        "$SHA256_ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE" \
-        "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE" \
-        "$SHA256_ANDROID_BUILDER_BOOTSTRAP_OCI_LAYOUT" \
-        "${args[@]}"
-}
-
-maintenance_promote_win_helper_bootstrap_candidate() {
-    require_win_helper_bootstrap_pins
-    local args=()
-    mapfile -d '' args < <(win_helper_bootstrap_spec_args)
-    promote_builder_bootstrap_candidate \
-        "Windows helper" \
-        win-helper-bootstrap-candidate.docker.tar.gz \
-        win-helper-bootstrap.docker.tar.gz \
-        "$SHA256_WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE" \
-        "$WIN_HELPER_BOOTSTRAP_IMAGE_ARCHIVE_SIZE" \
-        "$SHA256_WIN_HELPER_BOOTSTRAP_OCI_LAYOUT" \
-        "${args[@]}"
-}
 
 online_fetch_builder_runtime_ref() {
     [ "$#" -eq 1 ] || die "online builder runtime selection requires one config ID"
@@ -4476,29 +2197,6 @@ online_fetch_builder_runtime_ref() {
         "$WIN_HELPER_CONFIG_ID") printf '%s\n' "$WIN_HELPER_IMAGE_ID" ;;
         *) die "online builder config ID is outside the closed certified set" ;;
     esac
-}
-
-require_online_fetch_builder_image() {
-    local role="$1" config_id="$2" runtime_ref
-    local args=()
-    case "$role:$config_id" in
-        "deb-builder:$DEB_BUILDER_CONFIG_ID")
-            mapfile -d '' args < <(deb_builder_image_spec_args)
-            ;;
-        "android-builder:$ANDROID_BUILDER_CONFIG_ID")
-            mapfile -d '' args < <(android_builder_image_spec_args)
-            ;;
-        "win-helper:$WIN_HELPER_CONFIG_ID")
-            mapfile -d '' args < <(win_helper_image_spec_args)
-            ;;
-        *) die "online builder role/config pair is outside the closed certified set" ;;
-    esac
-    runtime_ref="$(online_fetch_builder_runtime_ref "$config_id")"
-    assert_online_fetch_docker_authority
-    online_image_provenance verify-local \
-        --publication-index-runtime --image-ref "$runtime_ref" \
-        "${args[@]}" >/dev/null
-    assert_online_fetch_docker_authority
 }
 
 cargo_tool_output_tool() {
@@ -4584,7 +2282,7 @@ stage_cargo_installed_tool() {
     local existing=0 reproduced_sha256= reproduced_size=
     local lock_fd staging staging_id output_id
     local semantic_args=()
-    require_online_fetch_builder_image "$role" "$builder"
+    load_image "$role"
     exec {lock_fd}<"$ONLINE_DIR" \
         || die "cannot open the online root for $kind Cargo tool serialization"
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
@@ -4992,8 +2690,7 @@ stage_pub_cache() {
     local pin_status=0 publication_status=0
     local lock_fd receipt="" seal_receipt="" digest="" reproduction_receipt="" reproduction_digest=""
     local reproduction="" current=0 replace_existing=0
-    require_online_fetch_builder_image deb-builder "$builder"
-    assert_online_fetch_source_tools
+    load_image deb-builder
     exec {lock_fd}<"$ONLINE_DIR" \
         || die "cannot open the online root for Pub-cache output serialization"
     "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
@@ -5169,113 +2866,14 @@ stage_libvpx_distfiles() {
     log "native port sources and Windows build tools are exact"
 }
 
-# googlesource builds a different archive of the same commit on every request, so its URL cannot be
-# pinned. Instead, the pinned commit is captured with `git archive --format=tar | gzip -n` and checked
-# against its SHA512. The bytes depend on the git version in the builder image (2.17.1): re-pin if
-# that changes. The libyuv port accepts only this capture, on every platform, so it must exist before
-# any native library is built.
-libyuv_distfile_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-libyuv-distfile-output.py" "$@"
-}
-
-libyuv_distfile_output_args() {
-    printf '%s\0' \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --commit "$LIBYUV_COMMIT" \
-        --sha512 "$SHA512_LIBYUV"
-}
-
-retire_libyuv_distfile_staging() {
-    local staging="$1" staging_id="$2" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(libyuv_distfile_output_args)
-    disposition="$(
-        libyuv_distfile_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private libyuv distfile staging"
-    log "libyuv distfile staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private libyuv distfile staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private libyuv distfile staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private libyuv distfile staging survived retirement"
-}
-
-recover_libyuv_distfile_staging() {
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-libyuv-distfile.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved libyuv distfile staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_libyuv_distfile_staging "$staging" "$staging_id"
-    done
-}
-
-stage_vcpkg_distfiles() {
-    stage_libvpx_distfiles
-    local builder="$DEB_BUILDER_CONFIG_ID"
-    local status=0 output_status=0 publication_status=0
-    local lock_fd staging staging_id
-    local output_args=()
-    require_online_fetch_builder_image deb-builder "$builder"
-    case "$SHA512_LIBYUV" in
-        *"${SHA_PENDING}"*) die "libyuv distfile SHA512 is the R-B12 sentinel — record it in pins.env first" ;;
-    esac
-    mapfile -d '' output_args < <(libyuv_distfile_output_args)
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for libyuv distfile serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another libyuv distfile output transaction already owns the online root"
-    recover_libyuv_distfile_staging
-    if [ -e "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" ] \
-       || [ -L "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" ]; then
-        libyuv_distfile_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing libyuv distfile is incomplete or structurally unsafe"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the libyuv distfile transaction lock"
-        exec {lock_fd}<&-
-        log "vcpkg distfile (libyuv) already captured and structurally verified"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-libyuv-distfile.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private libyuv distfile staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! libyuv_distfile_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed libyuv preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed libyuv preparation left non-retirable private staging"
-        die "cannot prepare private libyuv distfile staging"
-    fi
-    log "capturing the pinned libyuv Git tree into one private checked output"
+# googlesource builds a different archive of the same commit on every request, so its URL cannot be pinned. We make ours with
+# `git archive | gzip -n`. Its bytes depend on the Git in the builder image (2.17.1). The port of libyuv takes only this one.
+make_libyuv_archive() {
     online_docker_run \
         --env LIBYUV_COMMIT="$LIBYUV_COMMIT" \
         --env SHA512_LIBYUV="$SHA512_LIBYUV" \
-        --mount "type=bind,source=$staging/output,target=/outputs/libyuv.tar.gz" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
+        --mount "type=bind,source=$1,target=/outputs/libyuv.tar.gz" \
+        "$DEB_BUILDER_IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
             export HOME=/tmp/home
             export GIT_CONFIG_NOSYSTEM=1
             export GIT_CONFIG_GLOBAL=/dev/null
@@ -5305,25 +2903,13 @@ stage_vcpkg_distfiles() {
                 echo "R-B12(a) libyuv SHA512 mismatch: got $got want $SHA512_LIBYUV" >&2
                 exit 1
             }
-        ' || status=$?
-    libyuv_distfile_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        libyuv_distfile_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_libyuv_distfile_staging "$staging" "$staging_id"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the libyuv distfile transaction lock"
-    exec {lock_fd}<&-
-    [ "$output_status" -eq 0 ] || die "networked libyuv distfile output postcondition failed"
-    [ "$status" -eq 0 ] || die "networked libyuv distfile producer failed"
-    [ "$publication_status" -eq 0 ] || die "networked libyuv distfile publication failed"
-    log "vcpkg distfile captured (libyuv, SHA512-verified and checked-published)"
+        '
+}
+
+stage_vcpkg_distfiles() {
+    stage_libvpx_distfiles
+    load_image deb-builder
+    acquire_file "libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV" make_libyuv_archive
 }
 
 # ── The Android NDK r28c, extracted for the cargo-ndk JNI cross-compile ─────────
@@ -5389,7 +2975,7 @@ stage_android_ndk() {
     local lock_fd staging staging_id
     local output_args=()
     local archive="$ONLINE_DIR/android-ndk-${ANDROID_NDK_VERSION}.zip"
-    require_online_fetch_builder_image android-builder "$builder"
+    load_image android-builder
     verify_sha256 "$archive" "$SHA256_ANDROID_NDK_R28C"
     mapfile -d '' output_args < <(android_ndk_output_args "$builder")
     exec {lock_fd}<"$ONLINE_DIR" \
@@ -5550,7 +3136,7 @@ stage_android_sdk() {
     local lock_fd staging staging_id
     local output_args=() container_pins=()
     local cmdline_archive="$ONLINE_DIR/android-cmdline-tools.zip"
-    require_online_fetch_builder_image android-builder "$builder"
+    load_image android-builder
     [ -f "$cmdline_archive" ] && [ ! -L "$cmdline_archive" ] \
         || die "Android command-line-tools archive is absent or unsafe"
     verify_sha256 "$cmdline_archive" "$SHA256_ANDROID_CMDLINE_TOOLS"
@@ -5907,133 +3493,15 @@ retire_gradle_jvm_input_projections() {
         || die "guest-local Android SDK projection survived retirement"
 }
 
-# ── The windows flutter ENGINE (precache --windows): ~780MB of windows-x64{,-profile,-release} ──
-windows_engine_output_tool() {
-    /usr/bin/python3 -I -S "$WINDOWS_ENGINE_OUTPUT_HELPER" "$@"
-}
-
-windows_engine_output_args() {
-    printf '%s\0' \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --flutter-version "$FLUTTER_VERSION" \
-        --builder "$ANDROID_BUILDER_CONFIG_ID" \
-        --source-sha256 "$SHA256_FLUTTER_LINUX" \
-        --sha256 "$SHA256_FLUTTER_WIN_ENGINE" \
-        --size "$SIZE_FLUTTER_WIN_ENGINE"
-}
-
-verify_windows_engine_source() {
-    local phase="$1"
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    [ -f "$source" ] && [ ! -L "$source" ] \
-        || die "$phase: Flutter source archive is not one real file"
-    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_LINUX" ] \
-        || die "$phase: Flutter source archive length changed"
-    verify_sha256 "$source" "$SHA256_FLUTTER_LINUX"
-}
-
-retire_windows_engine_staging() {
-    local staging="$1" staging_id="$2" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(windows_engine_output_args)
-    disposition="$(
-        windows_engine_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Windows-engine staging"
-    log "Windows-engine staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Windows-engine staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Windows-engine staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Windows-engine staging survived retirement"
-}
-
-recover_windows_engine_staging() {
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-windows-engine.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Windows-engine staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_windows_engine_staging "$staging" "$staging_id"
-    done
-}
-
-# ── The Windows Flutter engine (`precache --windows`) ────────
-# The §12.2 golden provision's in-VM download stalls over guest slirp NAT, so the
-# pinned Linux SDK acquires the host-independent Windows engine here.
-# The networked tool sees the source archive read-only and one private output inode
-# writable. It never sees the online root or the durable output name. An independent
-# networkless process verifies the exact digest and closed 73-file tar contract
-# before descriptor-relative, durable, no-clobber publication.
-stage_windows_engine() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 source_status=0 output_status=0 semantic_status=0
-    local publication_status=0 lock_fd staging staging_id
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    local destination="$ONLINE_DIR/flutter-windows-engine.tar.gz"
-    local output_args=()
-    require_online_fetch_builder_image android-builder "$builder"
-    [ -f "$WINDOWS_ENGINE_OUTPUT_HELPER" ] \
-        && [ ! -L "$WINDOWS_ENGINE_OUTPUT_HELPER" ] \
-        || die "Windows-engine output helper is not one real source file"
-    (verify_windows_engine_source "before Windows-engine transaction")
-    mapfile -d '' output_args < <(windows_engine_output_args)
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Windows-engine serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another online-output transaction already owns the online root"
-    recover_windows_engine_staging
-    if [ -e "$destination" ] || [ -L "$destination" ]; then
-        windows_engine_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Windows-engine archive is incomplete or unsafe"
-        (verify_windows_engine_source "after Windows-engine occupied-output validation")
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Windows-engine transaction lock"
-        exec {lock_fd}<&-
-        log "Windows Flutter engine already staged and exactly validated"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-windows-engine.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Windows-engine staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! windows_engine_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Windows-engine preparation left non-restorable staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Windows-engine preparation left non-retirable staging"
-        die "cannot prepare private Windows-engine staging"
-    fi
-    log "acquiring the pinned Windows Flutter engine into one private output"
+# The Windows part of the Flutter engine, which the pinned Linux SDK downloads: 73 files. The Windows VM has no network for it.
+make_windows_engine() {
     online_docker_run \
         --env FLUTTER_VERSION="$FLUTTER_VERSION" \
         --env SHA256_FLUTTER_WIN_ENGINE="$SHA256_FLUTTER_WIN_ENGINE" \
         --env SIZE_FLUTTER_WIN_ENGINE="$SIZE_FLUTTER_WIN_ENGINE" \
-        --mount "type=bind,source=$source,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$staging/output,target=/outputs/engine.tar.gz" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
+        --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$1,target=/outputs/engine.tar.gz" \
+        "$ANDROID_BUILDER_IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
             umask 077
             /usr/bin/mkdir -p /tmp/toolchain /tmp/home
             /usr/bin/tar -C /tmp/toolchain -xf /inputs/flutter.tar.xz
@@ -6102,50 +3570,13 @@ if written != limit:
                 echo "Windows engine SHA-256 mismatch: got $got" >&2
                 exit 1
             }
-        ' || status=$?
-    (verify_windows_engine_source "after Windows-engine producer") \
-        || source_status=$?
-    windows_engine_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ]; then
-        online_docker_run_offline \
-            --mount "type=bind,source=$WINDOWS_ENGINE_OUTPUT_HELPER,target=/authority/online-windows-engine-output.py,readonly,bind-recursive=disabled" \
-            --mount "type=bind,source=$staging/output,target=/inputs/engine.tar.gz,readonly,bind-recursive=disabled" \
-            "$(online_fetch_builder_runtime_ref "$builder")" /usr/bin/python3 -I -S \
-                /authority/online-windows-engine-output.py verify-archive \
-                --archive /inputs/engine.tar.gz \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                --sha256 "$SHA256_FLUTTER_WIN_ENGINE" \
-                --size "$SIZE_FLUTTER_WIN_ENGINE" \
-                || semantic_status=$?
-    else
-        semantic_status=1
-    fi
-    (verify_windows_engine_source "after Windows-engine semantic validation") \
-        || source_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ] \
-       && [ "$semantic_status" -eq 0 ]; then
-        windows_engine_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_windows_engine_staging "$staging" "$staging_id"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Windows-engine transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "Windows-engine source postcondition failed"
-    [ "$output_status" -eq 0 ] || die "Windows-engine output postcondition failed"
-    [ "$status" -eq 0 ] || die "Windows-engine acquisition producer failed"
-    [ "$semantic_status" -eq 0 ] || die "Windows-engine semantic replay failed"
-    [ "$publication_status" -eq 0 ] || die "Windows-engine publication failed"
-    log "Windows Flutter engine acquired, independently validated, and checked-published"
+        '
+}
+
+stage_windows_engine() {
+    load_image android-builder
+    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
+    acquire_file flutter-windows-engine.tar.gz "$SHA256_FLUTTER_WIN_ENGINE" make_windows_engine "$SIZE_FLUTTER_WIN_ENGINE"
 }
 
 # ── The Windows flutter_tools Pub cache (§12.2): exact hosted closure ───────────
@@ -6303,8 +3734,7 @@ stage_flutter_pub_cache() {
     local destination="$ONLINE_DIR/flutter-pub-cache.tar.gz"
     local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
     local output_args=()
-    require_online_fetch_builder_image android-builder "$builder"
-    assert_online_fetch_source_tools
+    load_image android-builder
     prepare_gradle_source
     retire_gradle_source_build
     [ -f "$FLUTTER_PUB_CACHE_OUTPUT_HELPER" ] \
@@ -6471,20 +3901,6 @@ stage_flutter_pub_cache() {
 stage_windows_wix_nuget() {
     stage_archive_bundle wix "$ONLINE_DIR" .rustdesk-wix-nuget-packages \
         "fixed signed WiX NuGet packages"
-    /usr/bin/python3 -I -S "$WIX_NUGET_RETIRE_HELPER" retire \
-        --online "$ONLINE_DIR" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        --package "wix-nuget-packages/wixtoolset.firewall.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_FIREWALL" "$SHA256_WIX_NUGET_FIREWALL" \
-        --package "wix-nuget-packages/wixtoolset.heat.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_HEAT" "$SHA256_WIX_NUGET_HEAT" \
-        --package "wix-nuget-packages/wixtoolset.netfx.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_NETFX" "$SHA256_WIX_NUGET_NETFX" \
-        --package "wix-nuget-packages/wixtoolset.sdk.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_SDK" "$SHA256_WIX_NUGET_SDK" \
-        --package "wix-nuget-packages/wixtoolset.ui.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_UI" "$SHA256_WIX_NUGET_UI" \
-        --package "wix-nuget-packages/wixtoolset.util.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_UTIL" "$SHA256_WIX_NUGET_UTIL" \
-        --legacy-six-size "$SIZE_WIX_NUGET_LEGACY_SIX" \
-        --legacy-six-sha256 "$SHA256_WIX_NUGET_LEGACY_SIX" \
-        --legacy-eight-size "$SIZE_WIX_NUGET_LEGACY_EIGHT" \
-        --legacy-eight-sha256 "$SHA256_WIX_NUGET_LEGACY_EIGHT"
-    log "exact signed WiX local-feed packages staged; obsolete expanded-cache archive absent"
 }
 
 main() {
@@ -6527,131 +3943,14 @@ main() {
             stage_windows_wix_nuget
             return 0
             ;;
-        --maintenance-build-deb-builder-bootstrap-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-build-deb-builder-bootstrap-candidate takes no arguments"
-            maintenance_build_deb_builder_bootstrap_candidate
-            return 0
-            ;;
-        --maintenance-build-android-builder-bootstrap-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-build-android-builder-bootstrap-candidate takes no arguments"
-            maintenance_build_android_builder_bootstrap_candidate
-            return 0
-            ;;
-        --maintenance-build-win-helper-bootstrap-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-build-win-helper-bootstrap-candidate takes no arguments"
-            maintenance_build_win_helper_bootstrap_candidate
-            return 0
-            ;;
-        --maintenance-promote-deb-builder-bootstrap-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-promote-deb-builder-bootstrap-candidate takes no arguments"
-            maintenance_promote_deb_builder_bootstrap_candidate
-            return 0
-            ;;
-        --maintenance-promote-android-builder-bootstrap-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-promote-android-builder-bootstrap-candidate takes no arguments"
-            maintenance_promote_android_builder_bootstrap_candidate
-            return 0
-            ;;
-        --maintenance-promote-win-helper-bootstrap-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-promote-win-helper-bootstrap-candidate takes no arguments"
-            maintenance_promote_win_helper_bootstrap_candidate
-            return 0
-            ;;
-        --maintenance-build-deb-builder-certified-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-build-deb-builder-certified-candidate takes no arguments"
-            maintenance_build_deb_builder_certified_candidate
-            return 0
-            ;;
-        --maintenance-promote-deb-builder-certified-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-promote-deb-builder-certified-candidate takes no arguments"
-            maintenance_promote_deb_builder_certified_candidate
-            return 0
-            ;;
-        --maintenance-build-android-builder-certified-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-build-android-builder-certified-candidate takes no arguments"
-            maintenance_build_android_builder_certified_candidate
-            return 0
-            ;;
-        --maintenance-promote-android-builder-certified-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-promote-android-builder-certified-candidate takes no arguments"
-            maintenance_promote_android_builder_certified_candidate
-            return 0
-            ;;
-        --maintenance-build-win-helper-certified-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-build-win-helper-certified-candidate takes no arguments"
-            maintenance_build_win_helper_certified_candidate
-            return 0
-            ;;
-        --maintenance-promote-win-helper-certified-candidate)
-            [ "$#" -eq 1 ] \
-                || die "--maintenance-promote-win-helper-certified-candidate takes no arguments"
-            maintenance_promote_win_helper_certified_candidate
-            return 0
-            ;;
-        --maintenance-build-apple-check-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-build-apple-check-image-candidate takes no arguments"
-            maintenance_build_apple_check_image_candidate
-            return 0
-            ;;
-        --maintenance-promote-apple-check-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-promote-apple-check-image-candidate takes no arguments"
-            maintenance_promote_apple_check_image_candidate
-            return 0
-            ;;
-        --maintenance-discover-devcheck-image)
-            [ "$#" -eq 1 ] || die "--maintenance-discover-devcheck-image takes no arguments"
-            maintenance_discover_devcheck_image
-            return 0
-            ;;
-        --maintenance-stage-window-manager-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-window-manager-candidate takes no arguments"
-            maintenance_stage_window_manager_candidate
-            return 0
-            ;;
-        --maintenance-stage-xrandr-runtime-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-xrandr-runtime-candidate takes no arguments"
-            maintenance_stage_xrandr_runtime_candidate
-            return 0
-            ;;
         --maintenance-stage-pa-runtime-candidate)
             [ "$#" -eq 1 ] || die "--maintenance-stage-pa-runtime-candidate takes no arguments"
             maintenance_stage_pa_runtime_candidate
             return 0
             ;;
-        --maintenance-stage-debian-runtime-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-debian-runtime-candidate takes no arguments"
-            maintenance_stage_debian_runtime_candidate
-            return 0
-            ;;
-        --maintenance-stage-heaptrack-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-heaptrack-candidate takes no arguments"
-            maintenance_stage_debian_runtime_candidate heaptrack
-            return 0
-            ;;
         --maintenance-stage-polkit-runtime-candidate)
             [ "$#" -eq 1 ] || die "--maintenance-stage-polkit-runtime-candidate takes no arguments"
             maintenance_stage_polkit_runtime_candidate
-            return 0
-            ;;
-        --maintenance-stage-polkit-agent-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-polkit-agent-candidate takes no arguments"
-            maintenance_stage_polkit_runtime_candidate agent
-            return 0
-            ;;
-        --maintenance-stage-ledger-tokenizer)
-            [ "$#" -eq 1 ] || die "--maintenance-stage-ledger-tokenizer takes no arguments"
-            maintenance_stage_ledger_tokenizer
             return 0
             ;;
         --maintenance-discover-android-emulator-inputs)
@@ -6681,16 +3980,6 @@ main() {
             [ "$#" -eq 1 ] \
                 || die "--maintenance-stage-rust-android-x86-input takes no arguments"
             stage_rust_android_x86_input_candidate
-            return 0
-            ;;
-        --maintenance-build-devcheck-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-build-devcheck-image-candidate takes no arguments"
-            maintenance_build_devcheck_image_candidate
-            return 0
-            ;;
-        --maintenance-promote-devcheck-image-candidate)
-            [ "$#" -eq 1 ] || die "--maintenance-promote-devcheck-image-candidate takes no arguments"
-            maintenance_promote_devcheck_image_candidate
             return 0
             ;;
         --rust-test-inputs)
@@ -6724,14 +4013,20 @@ main() {
             stage_android_build_inputs
             return 0
             ;;
+        --build-*-image)
+            [ "$#" -eq 1 ] || die "$1 takes no arguments"
+            request=${1#--build-}
+            build_image "${request%-image}"
+            return 0
+            ;;
         --devcheck-image)
             [ "$#" -eq 1 ] || die "--devcheck-image takes no arguments"
-            verify_or_load_devcheck_image
+            load_image devcheck
             return 0
             ;;
         --apple-check-image)
             [ "$#" -eq 1 ] || die "--apple-check-image takes no arguments"
-            verify_or_load_apple_check_image
+            load_image apple-check
             return 0
             ;;
         --maintenance-print-online-closure)
@@ -6753,9 +4048,11 @@ main() {
         --verify-offline-inputs)
             [ "$#" -eq 1 ] || die "--verify-offline-inputs takes no arguments"
             verify_online_pinned_archives
-            load_builder_images
-            verify_or_load_devcheck_image
-            verify_or_load_apple_check_image
+            load_image deb-builder
+            load_image android-builder
+            load_image win-helper
+            load_image devcheck
+            load_image apple-check
             require_online_complete
             return 0
             ;;
@@ -6765,12 +4062,14 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
-    load_builder_images
-    verify_or_load_devcheck_image
-    verify_or_load_apple_check_image
+    load_image deb-builder
+    load_image android-builder
+    load_image win-helper
+    load_image devcheck
+    load_image apple-check
     stage_fixed_archives
     vendor_cargo
     verify_online_glob_cardinality

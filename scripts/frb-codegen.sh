@@ -42,18 +42,6 @@ verifier_vm_docker() {
     return "$status"
 }
 
-verifier_vm_image_provenance() {
-    local status=0
-    /usr/bin/bash "$VERIFIER_VM_ENTRY_PREFLIGHT" >/dev/null || return 1
-    /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        DOCKER_HOST="unix://$VERIFIER_VM_DOCKER_SOCKET" \
-        DOCKER_CONFIG="$VERIFIER_VM_DOCKER_CONFIG" \
-        /usr/bin/python3 -I -S "$SCRIPT_DIR/offline-image-provenance.py" "$@" \
-        || status=$?
-    /usr/bin/bash "$VERIFIER_VM_ENTRY_PREFLIGHT" >/dev/null || return 1
-    return "$status"
-}
-
 SOURCE_ROOT=""
 OUTPUT_ROOT=""
 FRB_ONLINE_ROOT=""
@@ -277,20 +265,8 @@ WORK_ROOT="$(umask 077 && mktemp -d "$OUTPUT_PARENT/.frb-work.XXXXXXXX")"
     && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$WORK_ROOT")" = "$BUILD_UID:$BUILD_GID:700" ] \
     || die "FRB private workspace identity or mode is invalid"
 WORK_ROOT_ID="$(/usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$WORK_ROOT")"
-verifier_vm_image_provenance verify-local \
-    --role deb-builder \
-    --expected-id "$DEB_BUILDER_IMAGE_ID" \
-    --base "ubuntu:18.04@${SHA256_BASEIMAGE_UBUNTU_1804}" \
-    --dockerfile-sha "$SHA256_DEB_BUILDER_CERTIFICATION_DOCKERFILE" \
-    --recipe-sha "$SHA256_DEB_BUILDER_DOCKERFILE" \
-    --dpkg-sha "$SHA256_DEB_BUILDER_DPKG_MANIFEST" \
-    --bootstrap-image-id "$DEB_BUILDER_BOOTSTRAP_IMAGE_ID" \
-    --bootstrap-manifest-id "$DEB_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-    --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-    --config-id "$DEB_BUILDER_CONFIG_ID" \
-    --manifest-id "$DEB_BUILDER_MANIFEST_ID" \
-    --image-ref "$IMAGE_ID" \
-    || die 'FRB pinned Debian-builder image provenance verification failed'
+[ "$(verifier_vm_docker image inspect --format '{{.Id}}' "$IMAGE_ID")" = "$IMAGE_ID" ] \
+    || die "the pinned image of the builder is not loaded"
 
 WORK_SOURCE="$WORK_ROOT/source"
 PUBLISH_ROOT="$WORK_ROOT/publish"

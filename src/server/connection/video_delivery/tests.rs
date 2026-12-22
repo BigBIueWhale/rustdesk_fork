@@ -141,14 +141,33 @@ async fn line(host: SocketAddr, delay: Duration, speed: f64) -> SocketAddr {
     address
 }
 
+/// Which receipts a viewer sends.
+#[derive(PartialEq)]
+enum Viewer {
+    Present,
+    /// Up to 1.4.7-hardened.6. It sends none, and returns each `TestDelay` as all viewers do.
+    Old,
+}
+
 /// What the viewer got of each display from the third second on: pictures per second, and the usual age in milliseconds.
-async fn watch(id: i32, first_display: usize, displays: usize, delay: Duration, speed: f64, bytes: usize) -> Vec<(f64, u128)> {
+async fn watch(
+    id: i32,
+    viewer: Viewer,
+    first_display: usize,
+    displays: usize,
+    delay: Duration,
+    speed: f64,
+    bytes: usize,
+) -> Vec<(f64, u128)> {
     const SECONDS: f64 = 4.0;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = line(listener.local_addr().unwrap(), delay, speed).await;
     let (mut peer, stream) = keyed_pair_by(listener, address, hbb_common::cpace::MAX_SESSION_PACKET).await;
     let (mut conn, mailboxes) = connection_over(stream, id);
     conn.authorized = true;
+    if viewer == Viewer::Present {
+        conn.lr.video_frame_receipt_version = VIDEO_FRAME_RECEIPT_VERSION;
+    }
     let mut remote = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
     // The rate control takes part, as in every session with pictures.
     remote.open_video_peer(None);
@@ -198,8 +217,10 @@ async fn watch(id: i32, first_display: usize, displays: usize, delay: Duration, 
                 if began.elapsed().as_secs_f64() >= 2.0 {
                     ages[display - first_display].push(age.as_millis());
                 }
-                message.set_video_frame_receipt(receipt(frame.display, frame.generation));
-                peer.send(&message).await.unwrap();
+                if viewer == Viewer::Present {
+                    message.set_video_frame_receipt(receipt(frame.display, frame.generation));
+                    peer.send(&message).await.unwrap();
+                }
             }
             Some(message::Union::TestDelay(question)) => {
                 message.set_test_delay(question);
@@ -228,9 +249,10 @@ async fn a_far_viewer_gets_every_picture_of_two_displays() {
     let _turn = SHARED_VIDEO_TEST.lock().unwrap();
     // 80 ms there and back. One picture per round trip would be six per second for each display. The computer that runs this
     // may be busy, so the exact limits are those of the simulated line (`frame_pacer`).
-    let seen = watch(5_500_002, 10_020, 2, Duration::from_millis(40), 12_500_000.0, 10_000).await;
-    for (rate, age) in seen {
-        assert!(rate >= 15.0 && age <= 80 + 150, "{} pictures per second, {} ms old", rate, age);
+    for (id, viewer) in [(5_500_002, Viewer::Present), (5_500_005, Viewer::Old)] {
+        for (rate, age) in watch(id, viewer, 10_020, 2, Duration::from_millis(40), 12_500_000.0, 10_000).await {
+            assert!(rate >= 15.0 && age <= 80 + 150, "{}: {} pictures per second, {} ms old", id, rate, age);
+        }
     }
 }
 
@@ -238,7 +260,7 @@ async fn a_far_viewer_gets_every_picture_of_two_displays() {
 async fn a_slow_line_does_not_make_the_picture_old() {
     let _turn = SHARED_VIDEO_TEST.lock().unwrap();
     // The line needs 80 ms for a picture, so it carries twelve of the thirty that the encoder could make.
-    let seen = watch(5_500_003, 10_030, 1, Duration::from_millis(40), 125_000.0, 10_000).await;
+    let seen = watch(5_500_003, Viewer::Present, 10_030, 1, Duration::from_millis(40), 125_000.0, 10_000).await;
     let (rate, age) = seen[0];
     assert!(rate >= 8.0 && age <= 40 + 80 + 150, "{} pictures per second, {} ms old", rate, age);
 }

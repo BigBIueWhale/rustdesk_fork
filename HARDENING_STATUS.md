@@ -8298,22 +8298,30 @@ SSD for overlays, input/seed media, source archives and tool temporary files. Th
 names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
 guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
 of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
-headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
-the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
-their own callers holds it. Exit status 75 means that resources were unavailable, and 2 that a caller holds the slot; neither tested
-anything. The source is checked before the wait and again once the slot is taken.
+headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. Exit status 75 means
+that resources were unavailable, and 2 that a caller holds the slot; neither result counts. The source is
+checked before the wait and again on admission.
+
+At most two runs overlap. Each owns a ticket that all of its processes keep locked: its place in the queue,
+then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
+MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
+reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
+a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
+what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
+the queue, overlaps with no run.
 
 No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
-run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
+run inherits the lock on its ticket. The kernel kills the
 deadline process, exporters and captures when the launcher dies, the supervisor when the deadline process
 dies, and QEMU when the supervisor dies; each checks its parent after arming that signal. The supervisor
 stops QEMU when the monitor exits. When the launcher dies, the monitor stays until it has killed every
-other process that holds the run's own workspace lock. A launcher deletes its workspace only when no other
-process holds that lock.
+other process that holds the ticket. A launcher deletes its workspace only when no other process holds it.
 
 The workspace survives a crash or reboot, so it is itself a durable marker. A leftover workspace blocks new
-runs, and `reconcile` deletes only `run.*` workspaces and only while holding the workspace-root lock, which
-proves that no process of the run is left. A failed run whose cleanup is complete keeps its diagnostics
+runs, and `reconcile` deletes only `run.*` workspaces whose ticket nobody holds, which proves that no process
+of the run is left; another run may be active meanwhile. A failed run whose cleanup is complete keeps its diagnostics
 without blocking the next run (the newest sixteen); uncertain cleanup still blocks. Builds publish to the
 SSD, and a lane cannot write the shared boot cache.
 
@@ -8332,8 +8340,27 @@ Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/
 - At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
   (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
 
-No retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real
-reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
+Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evidence/vm-slots/`:
+
+- `round-2/probe-2.log` (SHA-256 `4ecea3389ede72f0cfa3539afc55f17e069ff9b18bda4521a0c739d5ef3ab849`, lane commit `e5243077`): two
+  guests ran at once while fourteen launchers waited. One SIGKILL each of a waiting launcher and its helper, a
+  launcher with a workspace, and the launcher, monitor, supervisor and deadline process of a run with a guest.
+  Each time the reservation ended with the last process, within 0.9 s, and the run beside it went on and
+  passed. `reconcile` removed the dead workspace while that run was active.
+- `round-3/probe-3.log` (SHA-256 `db2f2386e4ac4f238511733055f277840b9537839b7fb15d32e58c4e19a87421`, lane commit `f18ceb42`): SIGKILL
+  between admission and the marker, and between the marker and the workspace. With a test-only commit that
+  subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
+  When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
+  its launcher ended with 75; the older one passed.
+- Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
+  test fixture itself; both races are corrected.
+
+These runs waited behind up to thirteen launchers from before the queue and never overlapped with one. No
+retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real reboot,
+the acquisition launcher with the queue, a real shortage of host memory, and a guest that exceeds a share limit
+in a real run. A run that an outsider starves of memory between its admission and its guest's start ends with
+75 and loses its place. `online-fetch.sh --verifier-vm-inputs` runs on the host without a ticket; it only adds
+absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
 The default authority workload stopped before its admission cases, because a string check of the Flutter

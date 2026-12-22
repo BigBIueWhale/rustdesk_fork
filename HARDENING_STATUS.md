@@ -12331,12 +12331,35 @@ Microsoft publishes, and a Build Tools 17.14.47 layout made from 647 listed file
 library for a type check of the Windows code on Linux. A research download outside the acquisition VM
 matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects the old media:
 a product key for Windows 11 Pro, recommended components that the layout omits, and a vcpkg bootstrap that
-downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested. The
-signature of the Build Tools catalog must be verified before the image is built, or stay recorded as
-"publisher only".
+downloads. Whether Visual Studio setup accepts a layout that its own program did not write is untested.
 
-The evaluation copy is for compile checks and tests. Release builds stay out of that image until its licence
-terms have been read; they may need a licensed Windows. Its clock and activation are never touched.
+*Origin of the Build Tools files, checked 2026-12-22.* `authenticate-windows-vs-layout.py` accepted 645 of the 647
+files. Microsoft's roots were compared with the certificate store on the Windows medium, not taken from the host that
+served the files. The tool refused all 12 altered files that it was given, and good files when the right root was missing. Its record is
+`research/windows-build/auth-data/record.tsv` on the SSD, SHA-256 `71d8681b…`.
+
+- 640 files have a valid signature by Microsoft with a time stamp: 316 Authenticode, 324 packages in which every part
+  is signed. Seven of them sign only a SHA-1 of the file: six Windows 7 and 8 updates and the Universal CRT MSI of 2015.
+- Three SDK MSIs (Application Verifier x64 and x86, WinAppDeploy) carry a valid signature that does not fit their
+  contents. Their size and SHA-1 are in the list inside the signed `winsdksetup.exe`, as for all 256 SDK payloads.
+- Two .NET archives are unsigned. Their SHA-512 is in .NET's release metadata, which came over TLS.
+- Product and version agree with the catalog, or with a version noted in the tool for four programs. Four scripts
+  name no version. For the WebView2 installer only the version of its updater is visible.
+- Not proven: the catalog and the channel manifest. The catalog says which of these files setup runs and how, so
+  a false one could still misuse genuine files. Revocation was not checked.
+
+*Licence of the evaluation copy, read 2026-12-22* (`license.rtf` in `install.wim`, "Last updated April 2024").
+OPEN, a person has to decide before the image is built:
+
+- Section 5: "You are authorized to use this software only if you are properly licensed and the software has been
+  properly activated with a genuine product key or by other authorized method." Our guest has no network, so the
+  copy would never be activated. This concerns compile checks and tests too.
+- Section 14.d: no use "for commercial, non-profit, or revenue-generating activities"; for evaluation, "you may not
+  sell the software, use it in a live operating environment, or use it after the evaluation period".
+- Section 2.d(iv): one instance on one device, physical or virtual.
+
+Until then the plan stays: compile checks and tests only, no release build in this image, and its clock and
+activation are never touched. A licensed Windows would settle all three points.
 
 OPEN: how long a golden image stays usable. Microsoft says that the copy shuts down every hour when it is not
 activated or its 90 days are over, and our guest has no network to activate it. So 90 days after its installation

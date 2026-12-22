@@ -54,7 +54,7 @@ def load(helper, base):
     memory = base / 'available'
     subject.available_memory = lambda: (int(memory.read_text()) if memory.exists()
                                         else 64 * subject.GIB)
-    subject.available_storage = lambda descriptor: 128 * subject.GIB
+    subject.available_storage = lambda descriptor: 256 * subject.GIB
     # The fixture itself takes the place of the deadline process.
     subject.deadline_owner = os.getppid
     return subject

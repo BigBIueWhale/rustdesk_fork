@@ -36,7 +36,7 @@ ignore = [
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: the names of zbus 3; see zvariant, RUSTSEC-2026-0370." },
   { id = "RUSTSEC-2026-0221", reason = "event-listener lets a tag cross threads through its StackSlot. Only zbus 3 brings it, which we do not compile; see RUSTSEC-2026-0370." },
   { id = "RUSTSEC-2024-0384", reason = "instant is std::time::Instant on every target that we build. tao uses it; fastrand 1 (under zbus 3) does so only on wasm32." },
-  { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the whiteboard and for window titles on Wayland. No font comes from a peer." },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the names on the whiteboard. No font comes from a peer." },
   { id = "RUSTSEC-2025-0075", reason = "unic-char-range: Unicode tables for piet, which only the macOS whiteboard uses." },
   { id = "RUSTSEC-2025-0080", reason = "unic-common: Unicode tables for piet, which only the macOS whiteboard uses." },
   { id = "RUSTSEC-2025-0081", reason = "unic-char-property: Unicode tables for piet, which only the macOS whiteboard uses." },

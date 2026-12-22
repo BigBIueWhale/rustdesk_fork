@@ -312,6 +312,8 @@ fn explore(script: &[Step], refusals: usize) -> usize {
             .map(|(session, _, is_press, _)| (id(*session), *is_press))
             .collect();
         assert_eq!(got, expected, "{:?}: {:?}", world.script, world.sent);
+        // A session that vanished loses the keyboard with the next key.
+        assert_eq!(world.grabbed, !expected.is_empty(), "{:?}", world.script);
 
         runs += 1;
         // The next path: the last step that did not happen at its point happens there.
@@ -331,22 +333,24 @@ fn explore(script: &[Step], refusals: usize) -> usize {
     }
 }
 
+const SCRIPTS: &[&[Step]] = &[
+    // The windows hand the pointer over in order, while a key is down.
+    &[Enter(A), Down(Key::KeyX), Leave(A), Enter(B), Up(Key::KeyX), Leave(B)],
+    // The new window is faster than the old one.
+    &[Enter(A), Down(Key::ControlLeft), Enter(B), Leave(A), Down(Key::KeyY), Leave(B)],
+    // The pointer crosses an edge back and forth.
+    &[Enter(A), Leave(A), Enter(A), Down(Key::KeyX), Leave(A), Down(Key::KeyY)],
+    &[Enter(A), Enter(B), Enter(A), Leave(B), Down(Key::KeyX), Up(Key::KeyX)],
+    // A session ends while it has the keyboard.
+    &[Enter(A), Down(Key::KeyX), Close(A), Up(Key::KeyX), Enter(B), Down(Key::KeyY)],
+    &[Enter(A), Down(Key::KeyX), Vanish(A), Down(Key::KeyY), Leave(A)],
+    &[Enter(A), Down(Key::KeyX), Vanish(A)],
+    &[Vanish(A), Enter(A), Down(Key::KeyX), Leave(A)],
+];
+
 #[test]
 fn a_key_never_reaches_a_session_that_was_left() {
-    use Key::{ControlLeft, KeyX, KeyY};
-    for script in [
-        // The windows hand the pointer over in order, while a key is down.
-        &[Enter(A), Down(KeyX), Leave(A), Enter(B), Up(KeyX), Leave(B)][..],
-        // The new window is faster than the old one.
-        &[Enter(A), Down(ControlLeft), Enter(B), Leave(A), Down(KeyY), Leave(B)],
-        // The pointer crosses an edge back and forth.
-        &[Enter(A), Leave(A), Enter(A), Down(KeyX), Leave(A), Down(KeyY)],
-        &[Enter(A), Enter(B), Enter(A), Leave(B), Down(KeyX), Up(KeyX)],
-        // A session ends while it has the keyboard.
-        &[Enter(A), Down(KeyX), Close(A), Up(KeyX), Enter(B), Down(KeyY)],
-        &[Enter(A), Down(KeyX), Vanish(A), Down(KeyY), Leave(A)],
-        &[Vanish(A), Enter(A), Down(KeyX), Leave(A)],
-    ] {
+    for script in SCRIPTS {
         assert!(explore(script, 0) > 1);
     }
 }

@@ -437,7 +437,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
-  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  The local sockets lie where only root can create something, and not in `/tmp`, where another account could take the name first
+  and keep the server from starting. (used: with a program of another account that takes these names all the time, also at the
+  start of the computer) Those of the service belong to the user of the desktop, so no other account can connect to
+  them. While sixteen of his
   own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
   Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
@@ -471,6 +474,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Without the service, the sockets lie in `/tmp/RustDesk-UID`. Another account that creates this folder first keeps the windows of
+  a viewer from working together. (read)
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)

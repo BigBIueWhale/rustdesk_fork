@@ -104,6 +104,15 @@ pub(crate) fn is_new_input(message: &Message) -> bool {
     }
 }
 
+/// Keys, the pointer, and what is typed into a terminal.
+pub(crate) fn is_input(message: &Message) -> bool {
+    let is_key_or_pointer = matches!(
+        &message.union,
+        Some(Union::KeyEvent(_) | Union::MouseEvent(_) | Union::PointerDeviceEvent(_))
+    );
+    is_key_or_pointer || is_new_input(message)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

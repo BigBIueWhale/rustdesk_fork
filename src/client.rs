@@ -1323,6 +1323,8 @@ impl VideoHandler {
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, None);
+        // The next picture makes it anew. The display may have been left for good.
+        self.rgb.raw = Vec::new();
     }
 
 }

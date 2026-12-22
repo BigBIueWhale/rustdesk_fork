@@ -12800,7 +12800,8 @@ sandbox implementation and checker-repair history remain in Git.
   2026-12-22; the audit journal has the derivation.
   - *Whose a clip is.* A host received text that was copied before its login, such as the password that was needed for
     another host. `src/clipboard/viewer_clip.rs` now owns the decision. A session is one connection round that is
-    logged in and whose permissions allow text; view-only mode allows none (`clipboard_session.rs`). It gets only
+    logged in and whose permissions allow text; `text_clipboard_allowed`, which the desktop uses too, refuses view-only
+    mode. It gets only
     clips copied after it opened, through the command channel of that round, and a waiting clip is dropped when the
     round or the permission ends. A clip that was read or refused for one session is old for all. Kotlin keeps no
     clip and reads the content only when Rust asks for it. Clips marked sensitive, and clips that a peer put on the
@@ -12837,8 +12838,7 @@ sandbox implementation and checker-repair history remain in Git.
   - *Desktop viewers, OPEN.* They do not follow the rule yet. `send_clipboard_msg` (`src/flutter.rs`) sends a clip to
     every session whose permission flags allow it. That includes a session that is still connecting, because its flags
     start as allowed, and `src/client/io_loop.rs` sends the clip as soon as the connection is keyed, before the login
-    is answered. View-only mode does not stop clips either until the change of lane viewer-hostile-host lands. The
-    marks that password managers set on Windows, macOS and KDE are ignored.
+    is answered. The marks that password managers set on Windows, macOS and KDE are ignored.
 
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key

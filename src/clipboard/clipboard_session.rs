@@ -31,17 +31,10 @@ impl ClipboardSession {
             .connection_round_owner
             .with_connected(|| ())
             .is_some();
-        if !is_connected
-            || !sender.is_open()
-            || !session.is_default()
-            || !session.is_text_clipboard_required()
-        {
+        if !is_connected || !sender.is_open() || !session.is_text_clipboard_required() {
             return None;
         }
         let config = session.lc.read().unwrap();
-        if config.view_only.v {
-            return None;
-        }
         let peer = config.peer_info.as_ref()?;
         Some(Self {
             sender,

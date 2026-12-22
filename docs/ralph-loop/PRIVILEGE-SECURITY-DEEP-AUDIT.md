@@ -155536,7 +155536,8 @@ viewer does not send what was on the clipboard at login, unless the setting `syn
 the rule for all viewers; the desktop is recorded as open.
 
 **Review.** The independent review of `1c21e96b` found that view-only mode did not stop clips: no permission flag changes
-with it, and the session list asked only the flags. The list is now `ClipboardSession::of`, which tests can call on Linux.
+with it, and the session list asked only the flags. Both viewers now share the predicate `text_clipboard_allowed`, and each session of
+the list is checked by `ClipboardSession::of`, which tests can call on Linux.
 The review also found the second clipboard of Android 14, a refused clip that was remembered for one session only, two
 more logs of typed characters in `KeyboardKeyEventMapper.kt`, the missing budget checks above, and a size count that
 refused plain text at half the stated limit. All are corrected.

@@ -3,6 +3,7 @@ package com.carriez.flutter_hbb
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
@@ -12,6 +13,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.OutputStream
@@ -50,29 +52,17 @@ internal object Recordings {
             .setType(MIME_TYPE)
             .putExtra(Intent.EXTRA_TITLE, name)
 
-    fun copy(context: Context, name: String, target: Uri): CopyOutcome {
-        val recording = finished(context, name)
-        if (recording == null) {
-            return discard(context, target)
-        }
+    /** Without a finished recording [name] this only clears away the empty file that Android made. */
+    fun copy(context: Context, name: String?, target: Uri): CopyOutcome {
+        val recording = name?.let { finished(context, it) }
         val outcome = copyRecording(
-            recording::inputStream, recording.length(), DocumentTarget(context.contentResolver, target),
+            { recording?.inputStream() ?: throw FileNotFoundException("the recording is gone") },
+            recording?.length() ?: 0L,
+            DocumentTarget(context.contentResolver, target),
         )
-        if (outcome != CopyOutcome.SAVED) {
-            Log.e(TAG, "Could not save a copy of a recording: $outcome")
-        }
+        Log.i(TAG, "Copy of a recording: $outcome")
         return outcome
     }
-
-    /** Deletes the empty file that Android made for a copy that will not come. */
-    fun discard(context: Context, target: Uri): CopyOutcome =
-        try {
-            DocumentTarget(context.contentResolver, target).delete()
-            CopyOutcome.FAILED
-        } catch (e: Exception) {
-            Log.e(TAG, "Could not delete the file of an abandoned copy", e)
-            CopyOutcome.LEFTOVER
-        }
 
     private fun files(context: Context): List<File> {
         val own = context.getExternalFilesDir(null) ?: return emptyList()
@@ -94,33 +84,28 @@ private class DocumentTarget(
     private val resolver: ContentResolver,
     private var document: Uri,
 ) : CopyTarget {
-    private var finalName: String? = null
+    private var ownName: String? = null
+    private var written: Long? = null
+
+    override fun sizeBefore(): Long? = query(Document.COLUMN_SIZE) { if (it.isNull(0)) null else it.getLong(0) }
 
     override fun markUnfinished() {
-        val columns = arrayOf(Document.COLUMN_DISPLAY_NAME, Document.COLUMN_FLAGS)
-        val (name, flags) = resolver.query(document, columns, null, null, null)?.use {
-            if (it.moveToFirst()) Pair(it.getString(0), it.getInt(1)) else null
-        } ?: throw FileNotFoundException("the target of the copy is gone")
+        val flags = query(Document.COLUMN_FLAGS) { it.getInt(0) }
         if ((flags and Document.FLAG_SUPPORTS_RENAME) != 0) {
+            val name = query(Document.COLUMN_DISPLAY_NAME) { it.getString(0) }
             rename("$name.part")
-            finalName = name
+            ownName = name
         }
     }
 
     override fun open(): OutputStream {
-        val descriptor = resolver.openFileDescriptor(document, "w")
+        // "w" alone would keep what an older, longer file has behind the end of the copy.
+        val descriptor = resolver.openFileDescriptor(document, "wt")
             ?: throw FileNotFoundException("the target of the copy cannot be opened")
         return object : ParcelFileDescriptor.AutoCloseOutputStream(descriptor) {
             override fun close() {
                 try {
-                    if (descriptor.fileDescriptor.valid()) {
-                        Os.fsync(descriptor.fileDescriptor)
-                    }
-                } catch (e: ErrnoException) {
-                    // A provider without local files hands out a pipe, which cannot be synchronized.
-                    if (e.errno != OsConstants.EINVAL) {
-                        throw IOException(e)
-                    }
+                    finish(descriptor.fileDescriptor)
                 } finally {
                     super.close()
                 }
@@ -128,8 +113,24 @@ private class DocumentTarget(
         }
     }
 
-    override fun markFinished() {
-        finalName?.let { rename(it) }
+    /** Only a regular file has a size and can be synchronized. A cloud service can hand out a pipe. */
+    private fun finish(file: FileDescriptor) {
+        try {
+            val stat = Os.fstat(file)
+            if (OsConstants.S_ISREG(stat.st_mode)) {
+                Os.fsync(file)
+                written = stat.st_size
+            }
+        } catch (e: ErrnoException) {
+            throw IOException(e)
+        }
+    }
+
+    override fun sizeWritten(): Long? = written
+
+    override fun restoreName() {
+        ownName?.let { rename(it) }
+        ownName = null
     }
 
     override fun delete() {
@@ -141,5 +142,16 @@ private class DocumentTarget(
     private fun rename(name: String) {
         document = DocumentsContract.renameDocument(resolver, document, name)
             ?: throw IOException("the target of the copy cannot be renamed")
+    }
+
+    private fun <T> query(column: String, read: (Cursor) -> T): T {
+        val cursor = resolver.query(document, arrayOf(column), null, null, null)
+            ?: throw FileNotFoundException("the place of the copy does not answer")
+        return cursor.use {
+            if (!it.moveToFirst()) {
+                throw FileNotFoundException("the target of the copy is gone")
+            }
+            read(it)
+        }
     }
 }

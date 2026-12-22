@@ -11,6 +11,7 @@ import ffi.FFI
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -23,6 +24,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.MotionEvent
 import android.view.WindowManager
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -94,8 +96,11 @@ class MainActivity : FlutterActivity() {
     private var permissionRequest: PermissionRequest? = null
     private var coveredTouchTime: Long? = null
 
-    /** The recording that is being copied, and who waits for the outcome. */
-    private var recordingCopy: Pair<String, MethodChannel.Result>? = null
+    /** The recording to copy while Android asks where to. It survives a new instance of this Activity. */
+    private var recordingToCopy: String? = null
+
+    /** The page that waits for the outcome of a copy. A new instance has none. */
+    private var copyListener: MethodChannel.Result? = null
 
     // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
@@ -207,42 +212,66 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** Answers with the name of a [CopyOutcome], or with "CANCELLED". */
+    /** Answers with the text of a [CopyOutcome]. */
     private fun saveRecordingCopy(name: String?, result: MethodChannel.Result) {
-        if (name == null || recordingCopy != null || Recordings.finished(this, name) == null) {
-            result.success(CopyOutcome.FAILED.name)
+        if (name == null || copyListener != null || Recordings.finished(this, name) == null) {
+            result.success(CopyOutcome.FAILED.text)
             return
         }
-        recordingCopy = Pair(name, result)
         try {
             startActivityForResult(Recordings.chooseTarget(name), REQ_SAVE_RECORDING)
+            recordingToCopy = name
+            copyListener = result
         } catch (e: ActivityNotFoundException) {
             Log.e(logTag, "This device has no screen to save a file", e)
-            recordingCopy = null
-            result.success(CopyOutcome.FAILED.name)
+            result.success(CopyOutcome.FAILED.text)
         }
     }
 
     private fun copyRecordingTo(target: Uri?) {
-        val copy = recordingCopy
+        val name = recordingToCopy
+        val listener = copyListener
+        recordingToCopy = null
         if (target == null) {
-            recordingCopy = null
-            copy?.second?.success("CANCELLED")
+            tellCopyOutcome(CopyOutcome.CANCELLED, listener)
             return
         }
         val context = applicationContext
         thread(name = "save-recording") {
-            if (copy == null) {
-                // Android has recreated this Activity meanwhile, and nobody waits for the copy.
-                Recordings.discard(context, target)
-            } else {
-                val outcome = Recordings.copy(context, copy.first, target)
-                runOnUiThread {
-                    recordingCopy = null
-                    copy.second.success(outcome.name)
-                }
-            }
+            val outcome = Recordings.copy(context, name, target)
+            runOnUiThread { tellCopyOutcome(outcome, listener) }
         }
+    }
+
+    /**
+     * Tells the page that started the copy. That page is gone if Android has recreated this Activity
+     * since, or if the person has closed it.
+     */
+    private fun tellCopyOutcome(outcome: CopyOutcome, listener: MethodChannel.Result?) {
+        if (listener != null && !isDestroyed) {
+            copyListener = null
+            listener.success(outcome.text)
+            return
+        }
+        if (outcome == CopyOutcome.CANCELLED) {
+            return
+        }
+        val text = translate(outcome.text)
+        val activity = running?.takeUnless { it.isFinishing || it.isDestroyed }
+        if (activity == null) {
+            Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
+        } else {
+            // Not a toast, which Android cuts after two lines.
+            AlertDialog.Builder(activity)
+                .setMessage(text)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(KEY_RECORDING_TO_COPY, recordingToCopy)
     }
 
     override fun onRequestPermissionsResult(
@@ -300,6 +329,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         running = this
+        recordingToCopy = savedInstanceState?.getString(KEY_RECORDING_TO_COPY)
         // Android gives a recreated Activity its first Intent again. Its link was already offered.
         if (savedInstanceState != null ||
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0

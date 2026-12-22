@@ -364,10 +364,15 @@ private fun startsWaitOnlyForAnEndingListener() {
     expectOwner(!worker.isEnding, "a new listener inherited the stop request")
 }
 
-/** Records every step and fails at [failing]. */
-private class FakeCopyTarget(private val failing: Set<String> = emptySet()) : CopyTarget {
+/** A file with [before] bytes that records every step and fails at [failing]. */
+private class FakeCopyTarget(
+    private val before: Long?,
+    private val failing: Set<String> = emptySet(),
+    private val tellsSize: Boolean = true,
+    private val keepsOldContent: Boolean = false,
+) : CopyTarget {
     val steps = mutableListOf<String>()
-    val content = ByteArrayOutputStream()
+    val content = ByteArrayOutputStream().apply { repeat((before ?: 0L).toInt()) { write(0) } }
 
     private fun step(name: String) {
         steps.add(name)
@@ -376,11 +381,20 @@ private class FakeCopyTarget(private val failing: Set<String> = emptySet()) : Co
         }
     }
 
+    override fun sizeBefore(): Long? {
+        step("size")
+        return before
+    }
+
     override fun markUnfinished() = step("unfinished")
-    override fun markFinished() = step("finished")
+    override fun sizeWritten(): Long? = if (tellsSize) content.size().toLong() else null
+    override fun restoreName() = step("name")
     override fun delete() = step("delete")
     override fun open(): OutputStream {
         step("open")
+        if (!keepsOldContent) {
+            content.reset()
+        }
         return object : OutputStream() {
             override fun write(byte: Int) {
                 step("write")
@@ -394,42 +408,64 @@ private class FakeCopyTarget(private val failing: Set<String> = emptySet()) : Co
 
 private fun aCopyOfARecordingIsWholeOrGone() {
     val recording = byteArrayOf(7)
-    val whole = FakeCopyTarget()
-    expectOwner(copyRecording(recording::inputStream, 1, whole) == CopyOutcome.SAVED, "a whole copy was not saved")
-    expectOwner(whole.content.toByteArray().contentEquals(recording), "the copy differs from the recording")
-    expectOwner(
-        whole.steps == listOf("unfinished", "open", "write", "close", "finished"),
-        "a copy got its name before it was whole: ${whole.steps}",
-    )
+    val order = listOf("size", "unfinished", "open", "write", "close", "name")
+    fun copyTo(target: FakeCopyTarget): CopyOutcome = copyRecording(recording::inputStream, 1, target)
 
-    for (failing in listOf("unfinished", "open", "write", "close", "finished")) {
-        val target = FakeCopyTarget(setOf(failing))
-        expectOwner(
-            copyRecording(recording::inputStream, 1, target) == CopyOutcome.FAILED,
-            "a copy that failed at $failing was reported as something else",
-        )
-        expectOwner(
-            target.steps.last() == "delete" && ("finished" !in target.steps || failing == "finished"),
-            "a copy that failed at $failing stayed or got its name: ${target.steps}",
-        )
+    // A new file, a file that is replaced, and a place that does not tell the size.
+    for (target in listOf(FakeCopyTarget(0), FakeCopyTarget(5), FakeCopyTarget(null, tellsSize = false))) {
+        expectOwner(copyTo(target) == CopyOutcome.WRITTEN, "a whole copy was not reported as written")
+        expectOwner(target.steps == order, "a copy got its name before it was whole: ${target.steps}")
+        expectOwner(target.content.toByteArray().contentEquals(recording), "the copy differs from the recording")
     }
 
-    // The recording ends early, or cannot be read at all.
-    val short = FakeCopyTarget()
-    expectOwner(copyRecording(recording::inputStream, 2, short) == CopyOutcome.FAILED, "a short copy was saved")
-    expectOwner("finished" !in short.steps && short.steps.last() == "delete", "a short copy stayed")
-    val unreadable = FakeCopyTarget()
-    expectOwner(
-        copyRecording({ throw IOException("unreadable") }, 1, unreadable) == CopyOutcome.FAILED,
-        "an unreadable recording was saved",
-    )
-    expectOwner(unreadable.steps == listOf("unfinished", "delete"), "an empty file stayed: ${unreadable.steps}")
+    // Whatever fails, a new file does not stay.
+    for (failing in order.drop(1)) {
+        val target = FakeCopyTarget(0, setOf(failing))
+        expectOwner(copyTo(target) == CopyOutcome.FAILED, "a copy that failed at $failing was reported wrongly")
+        expectOwner(target.steps.last() == "delete", "a copy that failed at $failing stayed: ${target.steps}")
+    }
 
-    val stuck = FakeCopyTarget(setOf("write", "delete"))
+    // The person's own file stays, with its name, until writing has begun.
+    for (failing in listOf("unfinished", "open")) {
+        val target = FakeCopyTarget(5, setOf(failing))
+        expectOwner(copyTo(target) == CopyOutcome.FAILED, "a kept file was reported as gone at $failing")
+        expectOwner(
+            "delete" !in target.steps && target.steps.last() == "name" && target.content.size() == 5,
+            "a file was given up for a copy that failed at $failing: ${target.steps}",
+        )
+    }
+    for (failing in listOf("write", "close", "name")) {
+        val target = FakeCopyTarget(5, setOf(failing))
+        expectOwner(copyTo(target) == CopyOutcome.DELETED, "the loss of a file was not reported at $failing")
+        expectOwner(target.steps.last() == "delete", "a broken file stayed at $failing: ${target.steps}")
+    }
+
+    // A place that keeps the end of the old file, and a recording that ends early.
     expectOwner(
-        copyRecording(recording::inputStream, 1, stuck) == CopyOutcome.LEFTOVER,
-        "an incomplete file that could not be deleted was not reported",
+        copyTo(FakeCopyTarget(5, keepsOldContent = true)) == CopyOutcome.DELETED,
+        "a copy with the end of an old file was reported as written",
     )
+    val short = FakeCopyTarget(0)
+    expectOwner(copyRecording(recording::inputStream, 2, short) == CopyOutcome.FAILED, "a short copy was written")
+    expectOwner(short.steps.last() == "delete", "a short copy stayed: ${short.steps}")
+
+    // The recording is gone: only a file that is known to be empty may be deleted.
+    fun copyNothingTo(target: FakeCopyTarget): CopyOutcome =
+        copyRecording({ throw IOException("gone") }, 0, target)
+    val empty = FakeCopyTarget(0)
+    expectOwner(copyNothingTo(empty) == CopyOutcome.FAILED, "a missing recording was reported wrongly")
+    expectOwner(empty.steps == listOf("size", "delete"), "an empty file stayed: ${empty.steps}")
+    val own = FakeCopyTarget(5)
+    expectOwner(copyNothingTo(own) == CopyOutcome.FAILED, "a kept file was reported as gone")
+    expectOwner("delete" !in own.steps, "a file was deleted for a missing recording: ${own.steps}")
+    val unknown = FakeCopyTarget(null)
+    expectOwner(copyNothingTo(unknown) == CopyOutcome.LEFTOVER, "a file of unknown size was not mentioned")
+    expectOwner("delete" !in unknown.steps, "a file of unknown size was deleted: ${unknown.steps}")
+
+    // What cannot be cleaned up is reported.
+    for (failing in listOf(setOf("write", "delete"), setOf("open", "name"), setOf("size"))) {
+        expectOwner(copyTo(FakeCopyTarget(5, failing)) == CopyOutcome.LEFTOVER, "a leftover was not reported: $failing")
+    }
 }
 
 fun main() {
@@ -444,6 +480,6 @@ fun main() {
     injectedInputNeverReachesConsent()
     startsWaitOnlyForAnEndingListener()
     aCopyOfARecordingIsWholeOrGone()
-    check(ownerAssertions == 281) { "owner-state assertion inventory changed: $ownerAssertions" }
+    check(ownerAssertions == 304) { "owner-state assertion inventory changed: $ownerAssertions" }
     println("ANDROID_OWNER_STATE_TEST=pass scenarios=11 assertions=$ownerAssertions kotlin=2.0.21")
 }

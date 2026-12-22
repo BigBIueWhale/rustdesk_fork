@@ -12731,8 +12731,8 @@ sandbox implementation and checker-repair history remain in Git.
   of `deactivateServer` followed by a second Stop.
 
 - **Android privacy: logs, recordings, windows and private files (R-D7a, R-S11ei) — OPEN; corrected in source; the
-  path rule has Rust unit tests; no Kotlin compiled, no device evidence.** Findings 10, 13, 15 and 18 of the Android
-  audit of 2026-12-22. A JVM test covers the order of a copy.
+  path rule has Rust unit tests; of the Kotlin code only `RecordingCopy.kt` compiled and tested; no device evidence.**
+  Findings 10, 13, 15 and 18 of the Android audit of 2026-12-22.
   - *Logs.* The text of key events was gone already. The coordinates of every tap were still logged, which spell out a
     PIN on the lock screen; they and the cursor positions in other apps' fields are gone.
   - *Files that others could read.* Recordings and log files went to `RustDesk/` on the shared storage, where every app
@@ -12742,7 +12742,9 @@ sandbox implementation and checker-repair history remain in Git.
     deletes them with the app and that older ones lie in the shared folder. A peer with a file transfer reaches the new
     directory as well: recordings and log files, which name addresses and times of connections.
     An incomplete copy is deleted, and carries `.part` until it is whole. A storage provider that cannot rename does not
-    show this; if the process ends during such a copy, an incomplete file keeps its final name.
+    show this; if the process ends during such a copy, an incomplete file keeps its final name. The app sees only that a
+    copy left it: a cloud service can still fail to upload it, and the text on the page says to check that. A file that
+    the person chose to replace is kept until writing begins. If the copy fails later, it is gone, and the page says so.
   - *Windows of other apps.* From Android 13 on the accessibility service no longer asks for their content.
   - *Private files.* A file-transfer peer could delete or replace the configuration of the app and the envelope of its
     storage key. `phone_files.rs` now refuses every path outside the shared storage, which includes USB drives.
@@ -12753,8 +12755,9 @@ sandbox implementation and checker-repair history remain in Git.
     not show the clipboard to an app in the background.
 
   Open in an emulator: typing on Android 11, 12, 13 and 16; a peer removed while an app delays its accessibility nodes; a
-  recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, cancelled, and cut
-  short by a full storage and by the end of the process; a clip and a file transfer after a reboot without opening the app; a
+  recording, incoming and outgoing, listed, saved to the phone, to a USB drive and to a cloud provider, over a
+  longer existing file, cancelled, and cut short by a full storage and by the end of the process; the Activity recreated
+  while the dialog is open; a clip and a file transfer after a reboot without opening the app; a
   path outside the shared storage; and an SD card and a USB drive.
 
 - **Android storage access refused (R-X6, R-D7a) — OPEN; corrected in source; not compiled, no device evidence.**

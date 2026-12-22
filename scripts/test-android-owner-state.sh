@@ -125,11 +125,11 @@ owner_result="$(
             com.carriez.flutter_hbb.AndroidOwnerStateTestKt
 )"
 [ "$owner_result" = \
-  'ANDROID_OWNER_STATE_TEST=pass scenarios=11 assertions=281 kotlin=2.0.21' ] \
+  'ANDROID_OWNER_STATE_TEST=pass scenarios=11 assertions=304 kotlin=2.0.21' ] \
     || { echo "Android owner-state result differs: $owner_result" >&2; exit 1; }
 printf '%s\n' "$voice_result" "$owner_result"
 /usr/bin/timeout --signal=TERM --kill-after=2s 10s \
     /usr/bin/java -ea -Xms16m -Xmx64m -Djava.io.tmpdir="$WORK_ROOT" \
         -cp "$WORK_ROOT/classes:$TEST_CLASSPATH" \
         com.carriez.flutter_hbb.ExternalLinkTestKt
-printf 'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=18 assertions=380 kotlin=2.0.21\n'
+printf 'ANDROID_OWNER_STATE_SUITE=pass classes=11 scenarios=18 assertions=403 kotlin=2.0.21\n'

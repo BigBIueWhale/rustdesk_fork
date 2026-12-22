@@ -14,7 +14,7 @@ class _Recording {
   final int size;
   final DateTime time;
 
-  /// Whether a recorder may still write to it.
+  /// Whether a recorder still writes to it, or a copy still reads it.
   final bool isOpen;
 }
 
@@ -57,21 +57,15 @@ class _RecordingsPageState extends State<RecordingsPage> {
 
   Future<void> _saveCopy(_Recording recording) async {
     setState(() => _copying = recording.name);
-    String? outcome;
+    // Kotlin answers with the text for the person, and with none if the dialog was cancelled.
+    var outcome = 'The copy was not saved.';
     try {
       outcome = await platformFFI.invokeMethod(
-          'save_recording_copy', recording.name) as String?;
+          'save_recording_copy', recording.name) as String;
     } catch (error) {
       debugPrint('Failed to save a copy of a recording: $error');
     }
-    if (outcome != 'CANCELLED') {
-      showToast(translate(switch (outcome) {
-        'SAVED' => 'The copy was saved.',
-        'LEFTOVER' =>
-          'The copy was not saved. Delete the incomplete file that is left.',
-        _ => 'The copy was not saved.',
-      }));
-    }
+    if (outcome.isNotEmpty) showToast(translate(outcome));
     if (!mounted) return;
     setState(() => _copying = null);
     await _load();
@@ -112,7 +106,7 @@ class _RecordingsPageState extends State<RecordingsPage> {
     return ListTile(
       title: Text(recording.name, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text(recording.isOpen
-          ? translate('Still recording')
+          ? translate('In use')
           : '${time.formatShortDate(recording.time)}, '
               '${time.formatTimeOfDay(TimeOfDay.fromDateTime(recording.time))}, '
               '${readableFileSize(recording.size.toDouble())}'),

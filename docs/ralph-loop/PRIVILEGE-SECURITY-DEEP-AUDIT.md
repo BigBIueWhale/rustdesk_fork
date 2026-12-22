@@ -155602,13 +155602,23 @@ log files alike; it already has the full control that R-S16 gives it.
 | dialog cancelled | no file, nothing is said |
 | recorder still writes to the file | refused; `/proc/self/fd` shows it exactly, and no recorder opens a closed file again |
 | copy runs | the target is called `….part`; a renamed document gets a grant of its own (`DocumentsProvider`, 11 and 14) |
-| all bytes written, `fsync` and close succeeded | renamed to its final name, "saved" |
-| any step fails, or fewer bytes than the recording has | the target is deleted, "not saved"; if that fails too, the text says that a file is left |
-| Activity recreated while the dialog was open | nobody waits for the copy, so the empty target is deleted |
+| all bytes written, `fsync` and close succeeded, and a regular file has exactly that size | its own name again, "written" |
+| fails before the target was opened for writing | a target known to be empty is deleted; any other keeps its content and gets its name back |
+| fails later, or the sizes differ | the target is deleted; if it had content, the text says that the file is gone |
+| the target cannot be deleted or renamed, or its size was never known | the text says to check the file |
+| Activity recreated while the dialog was open | the name of the recording survives in the instance state, the copy is made, and a dialog tells the outcome |
 | process ends during the copy | the `.part` file stays; without renaming, an incomplete file with its final name |
 
-`copyRecording` holds this order without Android types, and the JVM test fails it at every step. The copy runs on its own
-thread. Deleting asks first and refuses a file that is open.
+The person may pick an existing file and agree to replace it. The first version opened the target with mode "w", which
+keeps what a longer old file has behind the copy (`FileUtils.translateModeStringToPosix` sets `O_TRUNC` only for "t"), and
+it deleted the target after any failure, also when nothing had been written yet. Now opening with "wt" is the moment at
+which the old content is given up, and `fstat` compares the size before the descriptor closes.
+
+"Written" is all that the app can know. A cloud service can hand out a pipe, which has no size and cannot be
+synchronized, or a local file that it uploads later. The text therefore asks the person to check the upload.
+
+`copyRecording` holds this order without Android types, and the JVM test fails it at every step, for a new file, an
+existing one and one of unknown size. The copy runs on its own thread. Deleting asks first and refuses an open file.
 
 `MainApplication` names the shared storage before any component runs. Dart used to do that, so in a service that started
 at boot it was empty, and file transfers had no start directory. The app's own directory can come later than such a

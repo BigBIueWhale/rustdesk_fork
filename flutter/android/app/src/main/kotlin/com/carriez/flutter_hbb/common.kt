@@ -47,6 +47,9 @@ const val KEY_IS_SUPPORT_VOICE_CALL = "KEY_IS_SUPPORT_VOICE_CALL"
 // Activity preference
 const val KEY_MICROPHONE_REFUSED = "microphone_refused"
 
+// Activity state
+const val KEY_RECORDING_TO_COPY = "recording_to_copy"
+
 @SuppressLint("ConstantLocale")
 val LOCAL_NAME = Locale.getDefault().toString()
 val SCREEN_INFO = Info(0, 0, 1, 200)

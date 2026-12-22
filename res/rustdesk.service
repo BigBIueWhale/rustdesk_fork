@@ -11,9 +11,11 @@ StartLimitIntervalSec=0
 Type=notify
 NotifyAccess=main
 ExecStart=/usr/bin/rustdesk --service
-# The supervisor drains admitted IPC before retiring its exact child. Only it
-# receives the initial stop signal; the whole cgroup remains the kill backstop.
-KillMode=mixed
+# A stop ends the supervisor, which drains admitted IPC and retires its server child;
+# the child and its helpers also die with their parent. What the owner has started in
+# the terminal goes on, as with sshd: `apt install ./rustdesk.deb` stops this service
+# and has to live to start it again.
+KillMode=process
 TimeoutStopSec=30
 User=root
 # The portable supervisor protocol owns this directory on every init system. It
@@ -24,44 +26,24 @@ User=root
 RuntimeDirectory=rustdesk
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# R-T1: launcher limits supplement in-process fd/session and pre-key bounds. The descriptors
-# are for thousands of connections that strangers may hold open without the password.
-# Percentage memory ceilings supplement finite application admission.
-# Failure recovery may repeat while failures persist; a deliberate stop stays stopped.
-LimitNOFILE=16384
-TasksMax=512
-MemoryAccounting=yes
-MemoryHigh=50%
-MemoryMax=65%
+# The server bounds its own connections, sessions and descriptors (R-T1). It has room for
+# thousands of strangers that have not proved the password. The hard limit stays at
+# systemd's usual value for the programs of the owner's terminal.
+LimitNOFILE=16384:524288
+# The owner's programs count as tasks of this service; systemd's default would limit them.
+TasksMax=infinity
+# A program of the terminal that runs out of memory must not end the service.
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=2
 Environment="PULSE_LATENCY_MSEC=60" "PIPEWIRE_LATENCY=1024/48000"
 
-# ── R-D3a: systemd confinement the upstream unit lacked ───────────────────────
-# The service MUST run as root — input injection, virtual display, login-screen
-# capture, and the native credential drop to the --server child all need it (R-D3). So
-# NoNewPrivileges is DELIBERATELY NOT set (it would break that drop). The §8
-# excisions remove the reachable escalation paths; these directives shrink the
-# blast radius of anything missed, each compatible with the root + capture reality.
-#
-# Drop capabilities the service never uses (the spec's named set + obvious peers).
-# CAP_SYS_PTRACE is intentionally retained: the root supervisor revalidates the exact
-# executable object and launch environment of its non-root child through protected procfs.
-CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_NET_ADMIN CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_AUDIT_WRITE CAP_MAC_ADMIN CAP_MAC_OVERRIDE
-# v4-only at the kernel-policy layer — the twin of R-D5's v4-only bind. Keep
-# AF_UNIX (local IPC) and AF_INET (the one direct port, 21118); drop AF_INET6 and
-# AF_NETLINK.
-RestrictAddressFamilies=AF_UNIX AF_INET
-ProtectKernelModules=yes
-ProtectKernelTunables=yes
-RestrictRealtime=yes
-LockPersonality=yes
-SystemCallArchitectures=native
-# @system-service plus mount/umount for the authenticated owner's root terminal.
-# Linux file clipboard uses fixed-path fusermount fd passing, not RustDesk mount(2).
-# Keep reboot/swap and the broader @mount namespace/root-changing set out.
-SystemCallFilter=@system-service mount umount umount2 pidfd_open pidfd_send_signal renameat2
-SystemCallFilter=~@reboot @swap
+# R-D3a: nothing here may limit what the owner's terminal and file clipboard can do;
+# they are children of this service. NoNewPrivileges and capability, system-call,
+# address-family, task or memory limits break `sudo`, `ip`, IPv6 or a large job, and a
+# mount namespace (Protect*, Private*) hides pasted files from the desktop. None of
+# them confines an attacker: root can start programs outside of this unit, and so can
+# the server child, which runs as the account of the desktop.
 
 [Install]
 WantedBy=multi-user.target

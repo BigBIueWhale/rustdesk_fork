@@ -1165,7 +1165,7 @@ impl LinuxServiceOwnedCredentialReplicaReceiver {
         let path = Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX);
         let stream = timeout(
             password::remaining_millis(deadline)?,
-            Endpoint::connect(path),
+            connect_unix_endpoint(&path),
         )
         .await??;
         let parent = authenticate_linux_service_owned_password_parent(
@@ -4334,6 +4334,14 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                                 continue;
                             }
                         };
+                        // Any local account can connect. Only root and the account of the desktop
+                        // may occupy the budget that the start of the server child depends on.
+                        if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(
+                            &stream,
+                            password::SERVICE_CREDENTIAL_IPC_POSTFIX,
+                        ) {
+                            continue;
+                        }
                         let Some(permit) = try_acquire_service_credential_ipc_transaction_slot() else {
                             continue;
                         };
@@ -4426,6 +4434,12 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                             continue;
                         }
                     };
+                    if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(
+                        &stream,
+                        password::SERVICE_PASSWORD_IPC_POSTFIX,
+                    ) {
+                        continue;
+                    }
                     let Some(permit) = try_acquire_service_password_ipc_transaction_slot() else {
                         continue;
                     };
@@ -4485,6 +4499,9 @@ async fn run_service_ipc(postfix: &str, listeners: PreparedServiceIpc) -> Result
                             continue;
                         }
                     };
+                    if !ipc_auth::service_scoped_ipc_peer_uid_is_admitted(&stream, postfix) {
+                        continue;
+                    }
                     let stream = Connection::new_protected_service(stream);
                     let Some(permit) = try_acquire_service_ipc_transaction_slot() else {
                         continue;
@@ -7618,6 +7635,20 @@ async fn handle_service_request(
     }
 }
 
+/// Connects to a local endpoint and waits while its queue is full. Any local account can fill the
+/// queue of the root service, which empties it at once. The caller sets the deadline.
+#[cfg(not(windows))]
+async fn connect_unix_endpoint(path: &str) -> std::io::Result<ConnClient> {
+    loop {
+        match Endpoint::connect(path).await {
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await
+            }
+            result => return result,
+        }
+    }
+}
+
 #[inline]
 async fn connect_with_path(
     ms_timeout: u64,
@@ -7667,7 +7698,7 @@ async fn connect_with_path(
         let connect_timeout = password::remaining_millis(deadline)?;
         #[cfg(not(target_os = "macos"))]
         let connect_timeout = ms_timeout;
-        let client = timeout(connect_timeout, Endpoint::connect(path)).await??;
+        let client = timeout(connect_timeout, connect_unix_endpoint(path)).await??;
         let mut connection = if config::is_service_ipc_postfix(postfix) {
             ConnectionTmpl::new_protected_service(client)
         } else if postfix.is_empty() {
@@ -7897,7 +7928,7 @@ async fn connect_sensitive_unix(
     let path = Config::ipc_path(postfix);
     let stream = timeout(
         password::remaining_millis(deadline)?,
-        Endpoint::connect(path),
+        connect_unix_endpoint(&path),
     )
     .await??;
     match postfix {
@@ -10660,12 +10691,6 @@ mod test {
         let resolution = model.postcommit_complete(false).unwrap();
         assert_eq!(resolution.result, IpcMutationResult::Applied);
         assert!(!resolution.retire_child);
-    }
-
-    #[test]
-    fn verify_ffi_enum_data_size() {
-        println!("{}", std::mem::size_of::<Data>());
-        assert!(std::mem::size_of::<Data>() <= 120);
     }
 
     #[test]

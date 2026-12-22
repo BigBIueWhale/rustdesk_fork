@@ -16,7 +16,7 @@ use tokio::sync::Semaphore;
 static WRITER: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static OPERATIONS: Mutex<VecDeque<Operation>> = Mutex::new(VecDeque::new());
 static REFRESH: Semaphore = Semaphore::const_new(1);
-// A service child must obtain the policy from its exact root parent before capture.
+// A service child obtains the policy from its exact root parent.
 // Zero is unavailable, one is disabled, and two is enabled.
 static RUNTIME_POLICY: AtomicU8 = AtomicU8::new(0);
 
@@ -294,6 +294,33 @@ pub(crate) async fn refresh_for_server() -> ResultType<()> {
     }).await?
 }
 
+/// Learns the setting when a service child starts. Neither the login nor the picture waits for it:
+/// if the root service does not answer at once, nothing is recorded until it does.
+pub(crate) async fn obtain_for_server() {
+    let Err(err) = refresh_for_server().await else {
+        return;
+    };
+    log::error!("The recording setting is not available, nothing is recorded until it is: {err}");
+    tokio::spawn(async {
+        let shutdown = crate::server::shutdown_token();
+        let mut pause = Duration::from_secs(1);
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(pause) => {}
+            }
+            match refresh_for_server().await {
+                Ok(()) => {
+                    log::info!("The recording setting is available");
+                    return;
+                }
+                Err(err) => log::debug!("The recording setting is still not available: {err}"),
+            }
+            pause = (pause * 2).min(Duration::from_secs(60));
+        }
+    });
+}
+
 async fn refresh_from_parent() -> ResultType<()> {
     let mut stream = super::connect_service(SERVICE_IPC_REQUEST_TIMEOUT_MS).await?;
     let parent = super::authenticate_linux_service_owned_password_parent(
@@ -353,6 +380,12 @@ pub(crate) fn enabled_for_server() -> ResultType<bool> {
         2 => Ok(true),
         _ => bail!("Incoming recording policy has not been authenticated"),
     }
+}
+
+/// Whether the capture records at this moment. An unknown setting must not cost the owner the
+/// picture; the capture starts again as soon as this value changes.
+pub(crate) fn records_now() -> bool {
+    enabled_for_server().unwrap_or(false)
 }
 
 pub(crate) async fn client_setting() -> ResultType<IncomingRecordingSetting> {

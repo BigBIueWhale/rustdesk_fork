@@ -85,23 +85,32 @@ async fn only_the_peer_of_an_accepted_call_hears_the_microphone() {
     assert_eq!(microphone(), nobody);
 }
 
-/// On Android the recorder keeps the microphone until the connection manager has been told.
+/// Whatever still has to be told or joined, the microphone is off first.
 #[tokio::test]
-async fn a_call_gives_up_the_recorder_only_after_its_end_was_announced() {
+async fn a_call_gives_up_the_microphone_before_anything_that_can_wait() {
     let server = server();
-    let id = 6_200_001;
+    for (id, conn_type) in [
+        (6_200_001, AuthConnType::Remote),
+        (6_200_002, AuthConnType::ViewCamera),
+    ] {
+        let mut caller = session(&server, id, conn_type).await;
+        answer_call(&mut caller, true).await;
+        assert!(hears_the_microphone(id) && !hears_system_sound(&server, id));
+
+        // The queue holds the start of the call and now one more message, so the end has to wait.
+        caller.tx_to_cm.try_send(ipc::Data::Close).unwrap();
+        let waiting = time::timeout(Duration::from_millis(50), caller.close_voice_call()).await;
+        assert!(waiting.is_err());
+        assert!(!hears_the_microphone(id) && caller.voice_call_input.is_none());
+
+        caller.on_close("test", false).await;
+        assert!(!hears_the_microphone(id) && !hears_system_sound(&server, id));
+    }
+
+    let id = 6_200_003;
     let mut caller = session(&server, id, AuthConnType::Remote).await;
     answer_call(&mut caller, true).await;
-    assert!(hears_the_microphone(id) && audio_service::system_sound_is_paused());
-
-    // The queue holds the start of the call and now one more message, so the end has to wait.
-    caller.tx_to_cm.try_send(ipc::Data::Close).unwrap();
-    let waiting = time::timeout(Duration::from_millis(50), caller.close_voice_call()).await;
-    assert!(waiting.is_err());
-    assert!(!hears_the_microphone(id));
-    assert!(audio_service::system_sound_is_paused());
-
+    assert!(hears_the_microphone(id));
     caller.on_close("test", false).await;
-    assert!(!audio_service::system_sound_is_paused());
-    assert!(!hears_the_microphone(id) && !hears_system_sound(&server, id));
+    assert!(!hears_the_microphone(id));
 }

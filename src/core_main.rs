@@ -440,7 +440,12 @@ pub fn core_main() -> Option<Vec<String>> {
                 hbb_common::allow_err!(crate::platform::check_autostart_config());
                 // The tray owns its same-user singleton check in the `--tray` receiver.
                 // Only a non-root user-session server may create this independent UI role.
-                match crate::run_me(vec!["--tray"]) {
+                // It ends with this process: a stop of the service ends only the supervisor and
+                // its server child, and after an update the new server starts the new tray.
+                match crate::common::run_me_with_env_and_parent_death(
+                    vec!["--tray"],
+                    std::iter::empty::<(&str, &str)>(),
+                ) {
                     Ok(child) => crate::server::CHILD_PROCESS.lock().unwrap().push(child),
                     Err(error) => log::error!("Failed to start user-session tray: {error}"),
                 }

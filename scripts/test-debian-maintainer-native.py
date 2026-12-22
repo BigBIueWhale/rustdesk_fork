@@ -8,7 +8,9 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
+import time
 
 
 REPO = Path('/mnt/rustdesk-verifier-inputs/repo')
@@ -173,6 +175,91 @@ def refusals(work, sources, candidate):
         'upgrade', 'remove', 'purge']}), flush=True)
 
 
+# What the unit set until 2026-12-22.
+FORMER_LIMITS = '''CapabilityBoundingSet=~CAP_SYS_MODULE CAP_SYS_BOOT CAP_SYS_RAWIO CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service mount umount umount2 pidfd_open pidfd_send_signal renameat2
+'''
+OWNER = 4005
+AS_OWNER = ['/usr/bin/setpriv', f'--reuid={OWNER}', f'--regid={OWNER}', '--clear-groups']
+
+
+def inside_unit(label):
+    """In the place of the service: root and the account of the desktop each mount a file system."""
+    result = dict(line.split(':\t', 1) for line in Path('/proc/self/status').read_text().splitlines()
+                  if line.startswith(('Seccomp:', 'NoNewPrivs:')))
+    for who, prefix in (('root', []), ('owner', [*AS_OWNER, '/usr/bin/sudo', '-n'])):
+        place = Path(f'/mnt/unit-{label}-{who}')
+        done = subprocess.run([*prefix, '/usr/bin/mount', '-t', 'tmpfs', '-o', 'mode=755', 'unit', str(place)],
+                              env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        if done.returncode == 0:
+            (place / 'pasted.txt').write_text('pasted\n')
+        result[who] = {'mount_exit': done.returncode, 'error': done.stderr[-300:],
+                       'inside': (place / 'pasted.txt').exists()}
+    report = Path(f'/run/unit-{label}.json')
+    report.with_suffix('.new').write_text(json.dumps(result))
+    report.with_suffix('.new').rename(report)
+    time.sleep(60)
+
+
+def unit_mounts():
+    """A file that the server child mounts has to reach the file manager. The former unit hid it."""
+    source = (REPO / 'res/rustdesk.service').read_text()
+    sudoers = Path('/etc/sudoers.d/rustdesk-unit-owner')
+    require(shutil.which('sudo', path=ENV['PATH']) is not None and not sudoers.exists(), 'requires sudo')
+    run(['useradd', '--uid', str(OWNER), '--user-group', '--create-home', 'rdunitowner'])
+    write(sudoers, b'rdunitowner ALL=(ALL) NOPASSWD: ALL\n', 0o440)
+    observed = {}
+    try:
+        for label, limits in (('former', FORMER_LIMITS), ('shipped', '')):
+            unit = Path(f'/run/systemd/system/rustdesk-unit-{label}.service')
+            text = source.replace('Type=notify\nNotifyAccess=main\n', 'Type=exec\n').replace(
+                'ExecStart=/usr/bin/rustdesk --service\n',
+                f'ExecStart=/usr/bin/python3 -B -I -S {Path(__file__)} --inside-unit {label}\n')
+            require(text.count('--inside-unit') == 1 and 'Type=notify' not in text, 'the shipped unit differs')
+            write(unit, text.replace('[Install]\n', limits + '\n[Install]\n').encode())
+            places = [Path(f'/mnt/unit-{label}-{who}') for who in ('root', 'owner')]
+            for place in places:
+                place.mkdir()
+            report = Path(f'/run/unit-{label}.json')
+            try:
+                run(['systemctl', 'daemon-reload'])
+                run(['systemctl', 'start', unit.name])
+                deadline = time.monotonic() + 30
+                while not report.exists() and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                require(report.exists(), f'the {label} unit gave no report')
+                observed[label] = json.loads(report.read_text())
+                for who, place in zip(('root', 'owner'), places):
+                    seen = subprocess.run([*AS_OWNER, '/usr/bin/cat', str(place / 'pasted.txt')], env=ENV,
+                                          capture_output=True, text=True, timeout=10)
+                    observed[label][who]['desktop'] = seen.returncode == 0 and seen.stdout == 'pasted\n'
+            finally:
+                run(['systemctl', 'stop', unit.name])
+                for place in places:
+                    if os.path.ismount(place):
+                        run(['umount', str(place)])
+                    place.rmdir()
+                unit.unlink()
+                report.unlink(missing_ok=True)
+                run(['systemctl', 'daemon-reload'])
+    finally:
+        sudoers.unlink()
+        run(['userdel', '--remove', 'rdunitowner'])
+    print('DEBIAN_UNIT_MOUNT_OBSERVED=' + json.dumps(observed, sort_keys=True), flush=True)
+    former, shipped = observed['former'], observed['shipped']
+    require(former['root']['inside'] and not former['root']['desktop'], 'the former unit did not hide the file')
+    require(all(shipped[who]['inside'] and shipped[who]['desktop'] for who in ('root', 'owner'))
+            and shipped['Seccomp'].strip() == shipped['NoNewPrivs'].strip() == '0',
+            'the shipped unit hides what its processes mount, or limits them')
+    print('DEBIAN_UNIT_MOUNT_NATIVE=pass former=hidden shipped=visible sudo=root systemd=actual', flush=True)
+
+
 def main():
     require(os.geteuid() == os.getegid() == 0, 'requires disposable VM root')
     require(REPO.is_dir() and os.statvfs(REPO).f_flag & os.ST_RDONLY,
@@ -289,8 +376,12 @@ def main():
         'candidate_disabled_links': disabled_links, 'candidate_purged_links': {},
         'init_system_helpers': tool_version, 'baseline_commit':
         'a5d3fb539999e11bb2a15543fbc70366c1a3df41'}, sort_keys=True), flush=True)
+    unit_mounts()
     print(RECEIPT, flush=True)
 
 
 if __name__ == '__main__':
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--inside-unit':
+        inside_unit(sys.argv[2])
+    else:
+        main()

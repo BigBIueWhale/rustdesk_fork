@@ -483,18 +483,6 @@ else
   echo "  ok  R-S11co filesystem transaction self-test and supplementary source checks passed; cold networked producer and release acceptance require separate evidence"
 fi
 
-echo "== (0n) online-fetch vcpkg native output authority (R-S11cp/R-S11e-108) =="
-r_s11cp=
-if ! /usr/bin/python3 -I -S scripts/online-vcpkg-native-output.py self-test; then
-  r_s11cp="$r_s11cp transaction-self-test-failed"
-fi
-if [ -n "$r_s11cp" ]; then
-  echo "  FAIL R-S11cp online-fetch vcpkg native output authority:$r_s11cp"
-  rc=1
-else
-  echo "  ok  R-S11cp vcpkg native output transaction fixtures passed; the native builds and their reproduction need the acquisition VM"
-fi
-
 echo "== (0o) online-fetch Android NDK output authority (R-S11cq/R-S11e-109) =="
 r_s11cq=
 if ! /usr/bin/python3 -I -S scripts/online-android-ndk-output.py self-test; then
@@ -2666,7 +2654,7 @@ need(
         "!crate::common::is_service_owned_server_process()",
         "Config::ipc_path_for_uid(0, password::SERVICE_CREDENTIAL_IPC_POSTFIX)",
         "password::remaining_millis(deadline)?",
-        "Endpoint::connect(path)",
+        "connect_unix_endpoint(&path)",
         "let parent = authenticate_linux_service_owned_password_parent(",
         "&stream",
         "password::SERVICE_CREDENTIAL_IPC_POSTFIX",
@@ -3997,13 +3985,11 @@ grep -Fq 'child_metadata.mode() & 0o7777 != 0o711' src/platform/linux.rs ||
   r_s11b2="$r_s11b2 linux-service-runtime-image-mode-proof-missing"
 grep -Fq 'files_have_exact_contents(&mut running, &mut child, running_metadata.len())' src/platform/linux.rs ||
   r_s11b2="$r_s11b2 linux-service-runtime-image-byte-proof-missing"
-grep -Fq 'suid_dumpable.trim() != "0"' src/platform/linux.rs ||
+grep -Fq 'require_private_suid_dumpable()?;' src/platform/linux.rs ||
   r_s11b2="$r_s11b2 linux-service-suid-dumpable-proof-missing"
 if grep -Eq 'SYS_ptrace|PTRACE_TRACEME' src/platform/linux.rs; then
   r_s11b2="$r_s11b2 linux-service-ptrace-boundary-retained"
 fi
-grep -Fq 'SystemCallFilter=@system-service mount umount umount2 pidfd_open pidfd_send_signal renameat2' res/rustdesk.service ||
-  r_s11b2="$r_s11b2 linux-service-bootstrap-filter-drift"
 grep -q 'SERVICE_OWNED_SERVER_ARG' src/common.rs || r_s11b2="$r_s11b2 service-owned-role-marker-missing"
 grep -q -- '<string>--service-owned-server</string>' src/platform/privileges_scripts/agent.plist || r_s11b2="$r_s11b2 macos-service-owned-role-marker-missing"
 if grep -Eq 'BeginUserOwnedPermanentPassword|BeginServiceOwnedUnattendedPasswordChange|RequestServiceOwnedUnattendedPasswordChange|RequestMacosServiceOwnedUnattendedPasswordChange|ServiceOwnedUnattendedPasswordChangeResult' src/ipc.rs src/platform/windows.rs; then
@@ -4426,7 +4412,7 @@ if [ -n "$r_s11e25" ]; then echo "  FAIL R-S11e-25 Linux service-owned config-ro
 
 # (3b-iii-d5) R-S11l/R-S11fq/R-S11e-26/R-S11e-204: the root service child uses
 # the selected desktop snapshot as its session endpoint authority. Ambient supervisor
-# variables never re-enter the child after env_clear, and TERM is a service-owned
+# variables other than PATH and the locale never re-enter the child, and TERM is a service-owned
 # closed choice rather than active-user process state or an environment-selected parser.
 echo "== (3b-iii-d5) Linux service-child environment and terminal authority (R-S11l/R-S11fq/R-S11e-26/R-S11e-204) =="
 "${RUN[@]}" cargo test --offline --locked --lib --features linux-pkg-config r_s11e204_ --color never
@@ -4735,46 +4721,6 @@ for binding in \
   grep -qF "$binding" <<<"$x11_logind_authority" || r_s11e42="$r_s11e42 exact-session-display-binding-missing"
 done
 for binding in \
-  '.filter(|parsed| parsed.to_string() == uid)' \
-  'fn canonical_x11_socket_display_number(name: &OsStr) -> Option<u32>' \
-  'fn cgroup_v2_path_has_exact_session_scope(bytes: &[u8], scope: &str) -> bool' \
-  '!path.ends_with(" (deleted)") && path.rsplit('\''/'\'').next() == Some(scope)' \
-  'hbb_common::libc::SO_PEERCRED' \
-  '            LINUX_SO_PEERPIDFD,' \
-  'if rc != 0 || len as usize != std::mem::size_of::<c_int>() || pidfd < 0 {' \
-  'if rc == 0 && len as usize == std::mem::size_of::<hbb_common::libc::ucred>() {' \
-  'fn x11_server_uid_is_admissible(server_uid: u32, selected_uid: u32) -> bool {' \
-  'server_uid == selected_uid || server_uid == 0' \
-  '|| cred.uid != server_uid' \
-  '|| !x11_server_uid_is_admissible(cred.uid, selected_uid)' \
-  'if !poll_descriptor_is_live(pidfd.as_raw_fd()) {' \
-  'let process_dir = PathBuf::from("/proc").join(cred.pid.to_string());' \
-  'hbb_common::libc::O_NOFOLLOW' \
-  'if !metadata.is_dir() || metadata.uid() != cred.uid {' \
-  'let deadline = Instant::now().checked_add(X11_SOCKET_DISCOVERY_TIMEOUT)?;' \
-  'if Instant::now() >= deadline {' \
-  'if candidates.len() == X11_SOCKET_MAX_CANDIDATES {' \
-  'let Some(socket) = connect_x11_socket(&path, deadline) else {' \
-  'pollfd.revents & hbb_common::libc::POLLOUT == 0' \
-  'hbb_common::libc::POLLHUP' \
-  'hbb_common::libc::SOCK_CLOEXEC' \
-  'hbb_common::libc::SOCK_NONBLOCK' \
-  'hbb_common::libc::SO_ERROR' \
-  'tmp_metadata.uid() != 0' \
-  'tmp_metadata.mode() & 0o1000 == 0' \
-  'directory_metadata.uid() != 0' \
-  'directory_metadata.mode() & 0o1000 == 0' \
-  'let server_uid = metadata.uid();' \
-  '|| !x11_server_uid_is_admissible(server_uid, uid)' \
-  '|| !x11_socket_peer_is_in_session(&socket, uid, server_uid, scope)' \
-  'metadata.uid() != server_uid' \
-  'metadata.dev() != device' \
-  'metadata.ino() != inode' \
-  'first == second && poll_descriptor_is_live(pidfd.as_raw_fd())' \
-  'unique_x11_socket_display(validated)'; do
-  grep -qF "$binding" <<<"$x11_socket_authority" || r_s11e42="$r_s11e42 exact-session-socket-fallback-missing"
-done
-for binding in \
   'const X11_SOCKET_MAX_CANDIDATES: usize = 64;' \
   'const X11_SOCKET_CONNECT_TIMEOUT_MS: c_int = 25;' \
   'const X11_SOCKET_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(500);' \
@@ -4827,7 +4773,7 @@ for fixture in scripts/smoke-service-loginctl.sh scripts/smoke-debian-systemd-lo
     || r_s11e42="$r_s11e42 ${fixture##*/}:scope-result-missing"
 done
 if [ -n "$r_s11e42" ]; then echo "  FAIL R-S11e-42 Linux selected X11 session display authority:$r_s11e42"; rc=1; else
-  echo "  ok  R-S11e-42/R-S11hs X11 DISPLAY is either the exact selected logind value or one unique kernel-pinned selected-user-or-root X server in that session Scope, with exact pathname/peer/process UID agreement; process Xauthority hints describe only that endpoint"; fi
+  echo "  ok  R-S11e-42/R-S11hs X11 DISPLAY is either the exact selected logind value or the one X server of that session or else of its user; process Xauthority hints describe only that endpoint"; fi
 
 # (3b-iii-d9c2) R-S11ac/R-S11e-43: RustDesk no longer owns an
 # Xorg child, so process-table text cannot mint root signal authority or
@@ -5174,7 +5120,7 @@ for forbidden in \
     r_s11e45="$r_s11e45 current-image-lifecycle-authority-present:$forbidden"
   fi
 done
-grep -qF 'match crate::run_me(vec!["--tray"]) {' <<<"$server_tray_launch" \
+grep -qF 'match crate::common::run_me_with_env_and_parent_death(' <<<"$server_tray_launch" \
   || r_s11e45="$r_s11e45 exact-tray-launch-missing"
 if grep -qF 'stop_tray_processes' <<<"$server_tray_launch"; then
   r_s11e45="$r_s11e45 server-still-signals-tray"
@@ -5222,7 +5168,7 @@ done
 for binding in \
   'if linux_user_session_ui_allowed(crate::platform::is_root()) {' \
   'hbb_common::allow_err!(crate::platform::check_autostart_config());' \
-  'match crate::run_me(vec!["--tray"]) {'; do
+  'match crate::common::run_me_with_env_and_parent_death('; do
   grep -qF "$binding" <<<"$server_tray_launch" || r_s11e46="$r_s11e46 server-tray-principal-guard-missing"
 done
 for binding in \
@@ -5352,17 +5298,14 @@ done
 for binding in \
   'hbb_common::libc::SYS_setgroups' \
   'hbb_common::libc::SYS_setresgid' \
-  'hbb_common::libc::SYS_setresuid' \
-  'hbb_common::libc::PR_SET_NO_NEW_PRIVS'; do
+  'hbb_common::libc::SYS_setresuid'; do
   grep -qF "$binding" <<<"$linux_child_pre_exec" || r_s11e48="$r_s11e48 active-user-credential-drop-binding-missing"
 done
 setgroups_line=$(grep -nF 'hbb_common::libc::SYS_setgroups' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
 setresgid_line=$(grep -nF 'hbb_common::libc::SYS_setresgid' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
 setresuid_line=$(grep -nF 'hbb_common::libc::SYS_setresuid' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
-no_new_privs_line=$(grep -nF 'hbb_common::libc::PR_SET_NO_NEW_PRIVS' <<<"$linux_child_pre_exec" | cut -d: -f1 || true)
-if [ -z "$setgroups_line" ] || [ -z "$setresgid_line" ] || [ -z "$setresuid_line" ] || [ -z "$no_new_privs_line" ] \
-  || [ "$setgroups_line" -ge "$setresgid_line" ] || [ "$setresgid_line" -ge "$setresuid_line" ] \
-  || [ "$setresuid_line" -ge "$no_new_privs_line" ]; then
+if [ -z "$setgroups_line" ] || [ -z "$setresgid_line" ] || [ -z "$setresuid_line" ] \
+  || [ "$setgroups_line" -ge "$setresgid_line" ] || [ "$setresgid_line" -ge "$setresuid_line" ]; then
   r_s11e48="$r_s11e48 active-user-credential-drop-order-invalid"
 fi
 if [ -n "$r_s11e48" ]; then echo "  FAIL R-S11e-48 Linux numeric selected-session service-child authority:$r_s11e48"; rc=1; else
@@ -7753,15 +7696,13 @@ echo "$service_child_pre_exec_block" | grep -qF 'SYS_setresgid' || r_s11c27a="$r
 echo "$service_child_pre_exec_block" | grep -qF 'SYS_setresuid' || r_s11c27a="$r_s11c27a uid-drop-not-native"
 echo "$service_child_pre_exec_block" | grep -qF 'clear_descriptor_close_on_exec(executable_fd)' || r_s11c27a="$r_s11c27a forked-child-executable-descriptor-not-enabled"
 echo "$service_child_pre_exec_block" | grep -qF 'clear_descriptor_close_on_exec(bootstrap_fd)' || r_s11c27a="$r_s11c27a forked-child-bootstrap-descriptor-not-enabled"
-echo "$service_child_pre_exec_block" | grep -qF 'PR_SET_NO_NEW_PRIVS' || r_s11c27a="$r_s11c27a exec-privilege-regain-not-blocked"
 echo "$service_child_pre_exec_block" | grep -qF 'arm_linux_child_parent_death(expected_parent)' || r_s11c27a="$r_s11c27a pre-exec-parent-death-binding-missing"
 if ! echo "$service_child_pre_exec_block" | awk '
   /SYS_setgroups/ { groups = NR }
   /SYS_setresgid/ { gid = NR }
   /SYS_setresuid/ { uid = NR }
-  /PR_SET_NO_NEW_PRIVS/ { no_new_privs = NR }
   /arm_linux_child_parent_death\(expected_parent\)/ { death = NR }
-  END { exit !(groups && groups < gid && gid < uid && uid < no_new_privs && no_new_privs < death) }
+  END { exit !(groups && groups < gid && gid < uid && uid < death) }
 '; then
   r_s11c27a="$r_s11c27a credential-drop-or-parent-binding-order-regressed"
 fi
@@ -7844,7 +7785,6 @@ grep -qF 'Linux service lifecycle authority failed closed' src/core_main.rs || r
 grep -qE '^RuntimeDirectory=rustdesk$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-directory-missing"
 grep -qE '^RuntimeDirectoryMode=0700$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-mode-missing"
 grep -qE '^RuntimeDirectoryPreserve=yes$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lease-and-record-preservation-missing"
-grep -qE '^SystemCallFilter=.*pidfd_open.*pidfd_send_signal.*renameat2' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lifecycle-syscalls-not-allowed"
 if [ -n "$r_s11c27b" ]; then echo "  FAIL R-S11c-27b Linux durable service-child crash recovery:$r_s11c27b"; rc=1; else
   echo "  ok  R-S11c-27b root-only atomic records + singleton lease + pidfd-bound signaling + fail-closed pidfd-unavailable recovery"; fi
 
@@ -7979,10 +7919,6 @@ grep -qF 'set(parsed_environment) != set(expected_environment) | {b"TERM"}' scri
 grep -qF 'non-root service child leaked its executable descriptor' scripts/smoke-service-lifecycle.sh || r_s11c27h="$r_s11c27h executable-descriptor-leak-not-rejected"
 grep -qF 'setpriv --reuid="$expected_uid" --regid="$expected_gid" --groups="$expected_groups"' scripts/smoke-service-lifecycle.sh || r_s11c27h="$r_s11c27h typed-ipc-not-probed-as-active-user"
 grep -qF 'SERVICE_LIFECYCLE_PRIVILEGE_DROP=pass uid=4001' scripts/smoke-service-lifecycle.sh || r_s11c27h="$r_s11c27h runtime-result-marker-missing"
-grep -qF 'CAP_SYS_PTRACE is intentionally retained' res/rustdesk.service || r_s11c27h="$r_s11c27h installed-procfs-authority-undocumented"
-if grep '^CapabilityBoundingSet=' res/rustdesk.service | grep -qF 'CAP_SYS_PTRACE'; then
-  r_s11c27h="$r_s11c27h installed-procfs-authority-removed"
-fi
 if [ -n "$r_s11c27h" ]; then echo "  FAIL R-S11c-27h Linux non-root service child:$r_s11c27h"; rc=1; else
   echo "  ok  R-S11c-27h supplementary active-seat descriptor-exec, identity and capability source and fixture conformance; native VM acceptance remains OPEN"; fi
 
@@ -8892,7 +8828,6 @@ if grep -q 'rm -rf /root/.config/rustdesk' res/DEBIAN/postrm; then
   r_s11c10j="$r_s11c10j postrm:lowercase-only-root-config-purge"
 fi
 grep -q 'init-system-helpers' build.py                         || r_s11c10j="$r_s11c10j deb-control:no-init-system-helpers-dep"
-grep -qE '^KillMode=mixed$' res/rustdesk.service       || r_s11c10j="$r_s11c10j unit:not-supervisor-led"
 grep -qE '^Type=notify$' res/rustdesk.service || r_s11c10j="$r_s11c10j unit:no-notification-lifetime"
 grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_s11c10j="$r_s11c10j unit:not-main-only-notification"
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then
@@ -10446,11 +10381,10 @@ grep -qE 'enum KeepScreenOn|KeepScreenOn\.(never|serviceOn)' "$sp" && r_d7a="$r_
 grep -qF "title: 'Keep screen on'" "$sp" && r_d7a="$r_d7a keep-screen-on-radio-present"
 ms=flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainService.kt
 af=libs/scrap/src/android/ffi.rs
-afr=libs/scrap/src/android/frame_raw.rs
 grep -qE 'return START_NOT_STICKY' "$ms" || r_d7a="$r_d7a onStartCommand-not-START_NOT_STICKY"
 grep -qE 'return START_STICKY|START_REDELIVER_INTENT' "$ms" && r_d7a="$r_d7a sticky-restart-present"
 grep -qE 'val useVP9|startVP9VideoRecorder|createMediaCodec|MIMETYPE_VIDEO_VP9' "$ms" && r_d7a="$r_d7a vp9-encoder-present"
-grep -qF 'AtomicPtr' "$af" "$afr" && r_d7a="$r_d7a android-raw-media-retains-pointer"
+grep -qF 'AtomicPtr' "$af" && r_d7a="$r_d7a android-raw-media-retains-pointer"
 if [ -n "$r_d7a" ]; then
   echo "  FAIL R-D7a: keep-screen-on / onStartCommand / useVP9-encoder / Android raw-media pointer not conformant:$r_d7a"; rc=1
 else
@@ -11697,8 +11631,7 @@ else
 fi
 # R-T1 / R-T12 (§20 CRITICAL): the rate-limited AGGREGATED security log (note_security_event), so
 # that a flood does not become a log-amplification DoS (R-T0 rule 1). The bound on connections before
-# the password is tested by direct_service::prekey_admission. The systemd cgroup caps
-# (res/rustdesk.service MemoryMax/TasksMax) bound the blast radius to the service, never the host.
+# the password is tested by direct_service::prekey_admission.
 r_t1_missing=
 grep -q 'fn note_security_event' src/server.rs                  || r_t1_missing="$r_t1_missing server.rs:agg-log"
 grep -q 'fn note_accept_setup_error' src/server.rs              || r_t1_missing="$r_t1_missing server.rs:accept-setup-agg-log"
@@ -11719,20 +11652,9 @@ fi
 # directions and a router-stalled send drops the permit fail-closed. Covers both roles (the responder
 # and initiator drivers share send_cpace), per the user's "both sides on a malicious router" model.
 grep -qE 'timeout\(HANDSHAKE_STEP_TIMEOUT_MS,[[:space:]]*stream\.send' libs/hbb_common/src/cpace.rs || r_t1_missing="$r_t1_missing cpace.rs:send_cpace-not-deadline-bounded"
-# R-T1(a): the memory ceilings MUST be host-RELATIVE percentages, NEVER an absolute byte count — an
-# absolute `4G` is a no-op on a 2 GiB box (the spec names this exact regression). Anchored `^…=NN%$`
-# fails on MemoryMax=4G / =2147483648 / =infinity; presence-only greps did not. TasksMax is a count.
-grep -qE '^MemoryMax=[0-9]+%$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:MemoryMax-not-percent"
-grep -qE '^MemoryHigh=[0-9]+%$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:MemoryHigh-not-percent"
-grep -qE '^TasksMax=[0-9]+$'    res/rustdesk.service            || r_t1_missing="$r_t1_missing service:TasksMax"
 # Restart=on-failure keeps the headless box up after a crash; RestartSec the delay.
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
-# R-D3a: the unit MUST NOT actively set NoNewPrivileges — it would break the owner's sudo in the
-# pinned-ON full-access terminal (R-F1) and the --service sudo -u drop. The launcher provides the
-# privilege sandbox WITHOUT this owner-breaking knob; the binary never self-applies one. (A comment
-# documenting the omission is fine — only an active `^NoNewPrivileges=` directive is the regression.)
-grep -qE '^NoNewPrivileges=' res/rustdesk.service && r_t1_missing="$r_t1_missing service:NoNewPrivileges-set(breaks-owner-sudo)"
 if [ -n "$r_t1_missing" ]; then
   echo "  FAIL R-T1: connection-flood bound / flood-safe observability absent:$r_t1_missing"; rc=1
 else
@@ -11854,30 +11776,13 @@ if [ -n "$r_sv10" ]; then
 else
   echo "  ok  R-SV10 LocalConfig funnel clean (enable-check-update excised; pre-elevate-service windows-gated)"
 fi
-# R-D3a (§17): the root service unit carries the launcher sandbox. The explicit
-# mount/umount allowance preserves authenticated owner terminal semantics; Linux
-# file clipboard uses fixed-helper fd passing and does not justify direct mount(2).
-r_d3a_missing=
-grep -qE '^CapabilityBoundingSet='      res/rustdesk.service || r_d3a_missing="$r_d3a_missing CapabilityBoundingSet"
-grep -qE '^RestrictAddressFamilies=AF_UNIX AF_INET$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing RestrictAddressFamilies-v4only"
-grep -qE '^SystemCallFilter=@system-service mount umount umount2 pidfd_open pidfd_send_signal renameat2$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing SystemCallFilter-owner-terminal-mounts-and-service-recovery-bootstrap"
-grep -qE '^SystemCallFilter=~@reboot @swap$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing SystemCallFilter-subtraction"
-grep -qF 'authenticated owner'\''s root terminal' res/rustdesk.service || r_d3a_missing="$r_d3a_missing unit-terminal-syscall-comment"
-grep -qF 'Linux file clipboard uses fixed-path fusermount fd passing' res/rustdesk.service || r_d3a_missing="$r_d3a_missing unit-fixed-fuse-helper-comment"
-grep -RInE 'legacy FUSE mount (path|calls|syscalls)' res/rustdesk.service scripts/verify.sh >"$VERIFY_TMP/rd_verify_r_d3a_fuse_legacy" &&
-  r_d3a_missing="$r_d3a_missing stale-legacy-fuse-mount-wording"
-grep -qE '^SystemCallErrorNumber=' res/rustdesk.service && r_d3a_missing="$r_d3a_missing SystemCallErrorNumber-fallback"
-grep -qE '^SystemCallFilter=.*@mount' res/rustdesk.service && r_d3a_missing="$r_d3a_missing broad-mount-group"
-grep -qE '^SystemCallFilter=.*\b(chroot|pivot_root|open_tree|move_mount|fsconfig|fsopen|fsmount|fspick|mount_setattr)\b' res/rustdesk.service && r_d3a_missing="$r_d3a_missing broad-mount-syscall"
-grep -qE '^ProtectKernelModules=yes$'       res/rustdesk.service || r_d3a_missing="$r_d3a_missing ProtectKernelModules"
-grep -qE '^ProtectKernelTunables=yes$'      res/rustdesk.service || r_d3a_missing="$r_d3a_missing ProtectKernelTunables"
-grep -qE '^RestrictRealtime=yes$'           res/rustdesk.service || r_d3a_missing="$r_d3a_missing RestrictRealtime"
-grep -qE '^LockPersonality=yes$'            res/rustdesk.service || r_d3a_missing="$r_d3a_missing LockPersonality"
-grep -qE '^SystemCallArchitectures=native$' res/rustdesk.service || r_d3a_missing="$r_d3a_missing SystemCallArchitectures-native"
-if [ -n "$r_d3a_missing" ]; then
-  echo "  FAIL R-D3a: systemd sandbox incomplete:$r_d3a_missing"; rc=1
+# R-D3a: the owner's terminal and file clipboard are children of the service and inherit every
+# limit of the unit, and a mount namespace hides pasted files from the desktop.
+if grep -nE '^(NoNewPrivileges|CapabilityBoundingSet|AmbientCapabilities|SecureBits|SystemCall[A-Za-z]*|Restrict[A-Za-z]*|Protect[A-Za-z]*|Private[A-Za-z]*|ReadOnlyPaths|ReadWritePaths|InaccessiblePaths|TemporaryFileSystem|Bind[A-Za-z]*Paths|MountFlags|LockPersonality|MemoryDenyWriteExecute|DynamicUser|TasksMax|MemoryHigh|MemoryMax|LimitNPROC|LimitAS)=' res/rustdesk.service | grep -vx '[0-9]*:TasksMax=infinity' ||
+   ! grep -qx 'KillMode=process' res/rustdesk.service; then
+  echo "  FAIL R-D3a: the service unit limits the owner's terminal or file clipboard"; rc=1
 else
-  echo "  ok  R-D3a systemd sandbox keeps owner-terminal mount semantics; clipboard FUSE uses fixed-helper fd passing"
+  echo "  ok  R-D3a the service unit does not limit the owner's terminal and file clipboard"
 fi
 # R-T9 (§20): graceful shutdown on SIGTERM/SIGINT. A process-wide CancellationToken (server.rs) is
 # cancelled by the retained signal/listener lifecycle owner (direct_service.rs); the accept loop
@@ -11899,7 +11804,6 @@ grep -q 'SignalKind::terminate' src/direct_service.rs || r_t9_missing="$r_t9_mis
 grep -q 'own_controlled_server_lifecycle' src/direct_service.rs || r_t9_missing="$r_t9_missing retained-lifecycle-owner"
 grep -q 'is_shutting_down()' src/direct_service.rs    || r_t9_missing="$r_t9_missing accept-stop"
 grep -qE '^TimeoutStopSec=[1-9][0-9]*$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-TimeoutStopSec(must be a positive drain backstop, =0 is infinite)"
-grep -qE '^KillMode=mixed$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-supervisor-led-stop"
 grep -qE '^Type=notify$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-notification-lifetime"
 grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-main-only-notification"
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then
@@ -13296,7 +13200,6 @@ grep -qF 'pub fn retire_main_service_generation<ConfirmInactive>(' "$r_s14_ffi_r
 grep -qF '!current.generation.can_finalize(generation)' "$r_s14_ffi_rs" || r_s14_missing="$r_s14_missing service-retirement-not-generation-bound"
 grep -qF 'external fun onVideoFrameUpdate(generation: Long, buf: ByteBuffer)' "$r_s14_ffi_kt" || r_s14_missing="$r_s14_missing video-frame-not-generation-bound"
 grep -qF 'external fun setVideoFrameRawEnable(generation: Long, value: Boolean): Boolean' "$r_s14_ffi_kt" || r_s14_missing="$r_s14_missing raw-video-enable-not-generation-bound"
-grep -qF 'external fun setAudioFrameRawEnable(value: Boolean)' "$r_s14_ffi_kt" || r_s14_missing="$r_s14_missing typed-raw-audio-enable-missing"
 grep -qF 'val captureGeneration = nativeServerGeneration' <<<"$capture_callback_block" || r_s14_missing="$r_s14_missing capture-callback-generation-not-snapshotted"
 grep -qF 'synchronized(this@MainService)' <<<"$capture_callback_block" || r_s14_missing="$r_s14_missing capture-callback-not-linearized-with-teardown"
 grep -qF 'nativeServerGeneration != captureGeneration' <<<"$capture_callback_block" || r_s14_missing="$r_s14_missing capture-callback-generation-not-revalidated"

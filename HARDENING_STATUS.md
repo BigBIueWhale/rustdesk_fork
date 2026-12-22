@@ -11455,6 +11455,19 @@ online-output transaction. Actual Pub and Gradle state machines passed as UID/GI
 this is output-publication/finality evidence only, not a complete canonical input closure, product build, package,
 installed lifecycle, native presentation, cold R-B2/R-B10, or independent-reproduction result.
 
+### Linux viewer without a graphics driver — a crash in old Mesa; known limit
+
+- **Seen once** (package of `2970ef462`, Debian 12, no graphics driver): the host rebooted, two viewer windows
+  showed "Connecting", and the viewer ended with a segmentation fault. Every window was gone.
+- **Cause, outside of this project:** Mesa's llvmpipe asks the scenes of all GL contexts of a process whether they
+  use a texture (`lp_flush.c`, `llvmpipe_flush_resource`), while the thread of another context frees the list of its
+  scene without the same lock. Each Flutter window draws with a context and a thread of its own.
+- **Support:** a C program with two threads and two contexts, without Flutter or RustDesk, crashes at the same
+  instruction in three of three runs, with freed blocks returned to the system at once. One thread runs clean.
+- **Affected:** Mesa 22.3.6 of Debian 12, and by its source 23.1.0. Mesa 23.2.1 has the lock and names the fault in
+  its release notes. Drivers for graphics cards do not use this code.
+- **Decision (2026-12-22):** no change in the program. A newer Mesa or a graphics driver removes the crash.
+
 ### Authoritative native/runtime evidence retained
 
 These are observations of the named source/artifact generations. They do not establish
@@ -17965,8 +17978,8 @@ or release closure follows.
 
 ### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
 
-**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; LINUX COMPILED AND ITS COMPONENT TESTS PASS;
-FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
+**CORRECTED; THE LAST CHANGES (NAMES, TRANSFERS, ANNOUNCEMENTS) AWAIT REVIEW; WINDOWS, macOS AND
+INSTALLED EVIDENCE OPEN.**
 Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
 chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
 the source, adapts it to the system that will create it, and joins it. Uploads, nested empty
@@ -17976,9 +17989,7 @@ before its extension, and files that would share a name are numbered. Only an em
 `..` still end the item, because no honest host lists one.
 
 Transfers: at most 32 run at a time in each direction, which is what a host accepts. The others wait
-in the viewer (`src/client/io_loop/transfer_queue.rs`) and are saved for a reconnect. From `377d73774`
-until this correction every finished upload, remote delete, rename and new folder was reported as an
-error.
+in the viewer (`src/client/io_loop/transfer_queue.rs`) and are saved for a reconnect.
 
 Clipboard: only a Remote session with the live view-only, option and host-permission state open
 exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
@@ -17995,14 +18006,13 @@ is used once, by the connection the paste belongs to. On Windows a pasted file l
 the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
 object.
 
-Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
-(`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
-tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
-messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
-`flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
+Passed at `26c251db` in the sandbox of `scripts/fast`: the clipboard library (81 tests), the viewer,
+clipboard and transfer tests of the main library, the file manager's Dart tests (84), the bridge
+generator and the type check for Linux, Flutter, Windows and Android. Earlier, in the VM at
+`200a56f0`: 44 FUSE tests.
 
-Open: a compile and focused tests on Windows (C and Rust) and macOS; the Linux FUSE and CLIPRDR
-processes after the last corrections; installed file copy in both directions with a hostile peer on
+Open: the C code and tests on a real Windows, and macOS; the Linux FUSE and CLIPRDR processes after
+the last corrections; installed file copy in both directions with a hostile peer on
 each platform; the `src/server` follow-ups named in the audit entry. The control-egress harness no
 longer compiles since `f4f544cf` and `51d63ac1` (its scaffold lacks two new fields of the product).
 Following the host's current display and the terminal-tab limit are separate work.
@@ -19953,7 +19963,10 @@ guard only against another local account that changes names while a privileged r
    of root and of the receiving user are followed. A link of another user is followed only to a
    directory of that user which he can reach himself. In the names that the peer sends, no link is
    followed. On Windows, a process without administrator rights opens the selected path as the system
-   does, including shares, junctions and mapped drives; one with these rights follows no link.
+   does, including shares, junctions and mapped drives. One with these rights follows a junction, a
+   volume mounted in a folder or a symbolic link if no other account can change it, or if each
+   account that can may also change the directory to which it leads (`fs/windows_links.rs`). The second
+   case is the usual one: most folders at the top of a drive let every account change what is in them.
 2. *The part* `<name>.<key>.rustdesk.part` is created exclusively in this directory and written only
    through its descriptor. The key is a hash of the name, size and time that the sender states. The
    name is in front so that a filesystem refuses a character it does not allow before the first byte
@@ -19982,9 +19995,10 @@ stays. Creating, renaming and removing in the file manager use the same rule for
 filesystem cannot rename without replacing (NFS, many FUSE mounts), a file that is there already is
 still refused, but in two steps. On Windows, removal and rename also work on FAT and on shares.
 
-*Still refused.* A privileged Windows process and a path through a junction or symbolic link: other
-accounts can usually change these, because directories inherit that permission. On Unix, another
-user's link to a directory that is not his, or that he cannot reach. In both cases the real path works.
+*Still refused.* On Windows, a process with administrator rights and a link that other accounts can
+change, to a directory that they cannot. On Unix, another user's link to a directory that is not his,
+or that he cannot reach. In both cases that account could lead the receiver elsewhere, and the real
+path works.
 
 *Evidence.* With `scripts/fast` (Rust 1.75, one unprivileged account, no VM) the main crate compiles for
 Linux with and without Flutter, Windows and Android. All `fs::` tests of `hbb_common` pass, among them a

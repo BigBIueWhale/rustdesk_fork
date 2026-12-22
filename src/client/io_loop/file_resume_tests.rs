@@ -425,6 +425,7 @@ async fn start_live_resume(
 }
 
 #[tokio::test]
+#[cfg_attr(not(feature = "flutter"), ignore = "needs an inotify watch, which an account has few of; the viewer-resume profile runs it")]
 async fn live_resume_round_keeps_control_and_joins_pending_hashes() {
     for upload in [true, false] {
         let fixture = Fixture::new();

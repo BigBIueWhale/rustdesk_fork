@@ -38,6 +38,8 @@ use latency_probe::LatencyProbe;
 mod idle_timeout_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_type_tests;
+#[cfg(any(target_os = "android", test))]
+mod phone_files;
 mod host_end;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) use host_end::settled_password;
@@ -8607,6 +8609,8 @@ impl Connection {
             // login-time ordering window the old in-branch clears left open (a peer's
             // LoginRequest.option{block_input:Yes} fired once before the clear landed). This branch
             // keeps only its non-capability action: the initial directory read.
+            #[cfg(target_os = "android")]
+            self.explain_limited_file_access().await;
             let dir = if !dir.is_empty() && std::path::Path::new(&dir).is_dir() {
                 &dir
             } else {
@@ -9375,23 +9379,6 @@ impl Connection {
                         sleep(1.).await;
                         return false;
                     }
-                    // Without this access the peer would see folders that only look empty.
-                    #[cfg(target_os = "android")]
-                    if !call_main_service_has_file_access_for_generation(
-                        self.android_server_generation,
-                    )
-                    .unwrap_or_else(|err| {
-                        log::error!("Cannot ask for the file access of this phone: {err}");
-                        false
-                    }) {
-                        self.send_login_error(
-                            "No permission of file transfer: RustDesk may not access all files \
-                             on the phone. Allow it there on the page \"Share screen\".",
-                        )
-                        .await;
-                        sleep(1.).await;
-                        return false;
-                    }
                     self.file_transfer = Some((ft.dir, ft.show_hidden));
                 }
                 Some(login_request::Union::ViewCamera(_vc)) => {
@@ -10083,6 +10070,11 @@ impl Connection {
                                     .await;
                                 return true;
                             }
+                        }
+                        #[cfg(target_os = "android")]
+                        if let Some(refusal) = phone_files::refuse(&fa) {
+                            self.send(refusal).await;
+                            return true;
                         }
                         match fa.union {
                             Some(file_action::Union::ReadEmptyDirs(rd)) => {
@@ -11138,6 +11130,30 @@ impl Connection {
         self.authed_conn_id
             .as_mut()
             .and_then(raii::AuthedConnID::video_peer_mut)
+    }
+
+    /// Without access to all files a phone shows only a part of them, and folders look empty.
+    #[cfg(target_os = "android")]
+    async fn explain_limited_file_access(&mut self) {
+        match call_main_service_has_file_access_for_generation(self.android_server_generation) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(err) => {
+                log::error!("Cannot ask for the file access of this phone: {err}");
+                return;
+            }
+        }
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: "Transfer file".to_owned(),
+            text: "The phone shows only a part of its files, because RustDesk may not access all of \
+                   them. You can still send files to folders such as Download. To see all files, \
+                   allow the access on the phone, on the page \"Share screen\"."
+                .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
     }
 
     /// Tells a viewer once that no codec is left for it, so that it does not wait for a picture.

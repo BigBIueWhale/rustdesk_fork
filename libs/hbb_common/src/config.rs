@@ -1995,6 +1995,13 @@ lazy_static::lazy_static! {
     pub static ref APP_HOME_DIR: RwLock<String> = Default::default();
 }
 
+#[cfg(target_os = "android")]
+lazy_static::lazy_static! {
+    /// The app's own directory on the shared storage of a phone. No other app can read it, and
+    /// Android deletes it with the app. Empty until `scrap::android::own_storage_dir` has found it.
+    pub static ref ANDROID_OWN_DIR: RwLock<String> = Default::default();
+}
+
 lazy_static::lazy_static! {
     pub static ref HELPER_URL: HashMap<&'static str, &'static str> = HashMap::new();
 }
@@ -4949,8 +4956,7 @@ impl Config {
         }
         #[cfg(target_os = "android")]
         {
-            let mut path = Self::get_home();
-            path.push(format!("{}/Logs", *APP_NAME.read().unwrap()));
+            let path = Path::new(ANDROID_OWN_DIR.read().unwrap().as_str()).join("Logs");
             std::fs::create_dir_all(&path).ok();
             return path;
         }

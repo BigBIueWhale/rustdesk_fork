@@ -122,6 +122,11 @@ class InputService : AccessibilityService() {
     /** For the clipboard: Android shows it only to the app that has the focus. */
     internal val momentOfFocus by lazy { MomentOfFocus(this) }
 
+    /** For the PIN on the lock screen. */
+    private val pinPad by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) PinPad(this) else null
+    }
+
     private val volumeController: VolumeController by lazy { VolumeController(applicationContext.getSystemService(AUDIO_SERVICE) as AudioManager) }
 
     private data class PendingOwnedAction(
@@ -532,6 +537,7 @@ class InputService : AccessibilityService() {
     }
 
     private fun performClick(x: Int, y: Int, duration: Long) {
+        pinPad?.touched()
         val path = Path()
         path.moveTo(x.toFloat(), y.toFloat())
         try {
@@ -549,6 +555,7 @@ class InputService : AccessibilityService() {
     }
 
     private fun startGesture(x: Int, y: Int) {
+        pinPad?.touched()
         touchPath.reset()
         touchPath.moveTo(x.toFloat(), y.toFloat())
         lastTouchGestureStartTime = System.currentTimeMillis()
@@ -696,6 +703,15 @@ class InputService : AccessibilityService() {
             return
         }
         if (Build.VERSION.SDK_INT >= 33) {
+            val pad = pinPad
+            if (pad != null && getInputMethod()?.getCurrentInputConnection() == null && pad.isLocked()) {
+                if (textToCommit != null) {
+                    pad.type(textToCommit)
+                } else if (keyEvent.getDown() || keyEvent.getPress()) {
+                    ke?.let { pad.press(it.keyCode) }
+                }
+                return
+            }
             getInputMethod()?.let { inputMethod ->
                 inputMethod.getCurrentInputConnection()?.let { inputConnection ->
                     if (textToCommit != null) {
@@ -1048,6 +1064,7 @@ class InputService : AccessibilityService() {
         // Size here doesn't matter, we won't show this view.
         fakeEditTextForTextStateCalculation?.layoutParams = LayoutParams(100, 100)
         fakeEditTextForTextStateCalculation?.onPreDraw()
+        pinPad?.start()
         MainService.inputControlStarted()
         Log.d(logTag, "onServiceConnected!")
     }
@@ -1074,6 +1091,7 @@ class InputService : AccessibilityService() {
             mainHandler.removeCallbacks(keyDrain)
         }
         momentOfFocus.end()
+        pinPad?.end()
         if (ctx === this) {
             ctx = null
         }

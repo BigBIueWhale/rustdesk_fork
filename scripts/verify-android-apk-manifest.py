@@ -281,6 +281,10 @@ def check_component_shape(errors, components):
             errors.append("activity:MainActivity: must not have intent filters")
         if main_activity.attrs.get("launchMode") != LAUNCH_MODE_SINGLE_TASK:
             errors.append("activity:MainActivity: launchMode must be singleTask")
+        deep_linking = [node.attrs.get("value") for node in children(main_activity, "meta-data")
+                        if node.attrs.get("name") == "flutter_deeplinking_enabled"]
+        if deep_linking != [False]:
+            errors.append("activity:MainActivity: flutter_deeplinking_enabled must be false")
 
     permission_activity = by_name.get((f"{PACKAGE}.PermissionRequestTransparentActivity", "activity"))
     if permission_activity and children(permission_activity, "intent-filter"):

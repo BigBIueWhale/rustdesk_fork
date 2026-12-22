@@ -105,7 +105,13 @@
             android:launchMode="singleTask"
             android:taskAffinity="com.carriez.flutter_hbb"
             android:theme="@style/LaunchTheme"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustResize">
+            <!-- Links reach Dart through uni_links, which checks them. Since 3.27 Flutter
+                 would also make each one its initial route or push it as a new one. -->
+            <meta-data
+                android:name="flutter_deeplinking_enabled"
+                android:value="false" />
+        </activity>
 
         <activity
             android:name=".PermissionRequestTransparentActivity"

@@ -935,7 +935,7 @@ def superseded_child(value, old, record, probe_sha):
     another process of that user imitates its role."""
     before, listener = credential(), direct_listener(record)
     supervisor_start, unit, cursor = service_authority(record)
-    sockets = Path("/tmp/RustDesk-4001")
+    sockets = Path("/run/RustDesk-service/4001")
     child_fd = os.pidfd_open(record["pid"])
     imitator = client = None
     try:
@@ -1668,7 +1668,7 @@ def installed_file_transfer(value, record, probe_sha):
         probe(4002, "cmfiletransfer", [])
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(5)
-            peer.connect("/tmp/RustDesk-4001/ipc_cm")
+            peer.connect("/run/RustDesk-service/4001/ipc_cm")
             pid, uid, gid = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             cm_fd = os.pidfd_open(pid)
             proc = Path(f"/proc/{pid}")

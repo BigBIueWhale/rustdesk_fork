@@ -287,7 +287,7 @@ mod file_list_test {
     use hbb_common::bytes::{BufMut, BytesMut};
 
     use crate::{
-        platform::unix::filetype::{FileDescription, MAX_FILE_DESCRIPTORS},
+        platform::unix::filetype::FileDescription,
         CliprdrError,
     };
 
@@ -443,10 +443,22 @@ mod file_list_test {
     }
 
     #[test]
-    fn rejects_too_many_file_descriptors_before_allocation() {
-        let mut pdu = BytesMut::with_capacity(4);
-        pdu.put_u32_le((MAX_FILE_DESCRIPTORS + 1) as u32);
+    fn a_list_may_be_long_but_must_be_there() {
+        let file = &generate_tree("")[1];
+        let descriptor = file.as_bin().unwrap();
+        // A copied source tree easily has this many.
+        const FILES: usize = 60_000;
+        let mut pdu = BytesMut::with_capacity(4 + FILES * descriptor.len());
+        pdu.put_u32_le(FILES as u32);
+        for _ in 0..FILES {
+            pdu.put(descriptor.as_slice());
+        }
+        let files = FileDescription::parse_file_descriptors(pdu.to_vec(), 0).unwrap();
+        assert_eq!(files.len(), FILES);
 
-        assert!(FileDescription::parse_file_descriptors(pdu.to_vec(), 0).is_err());
+        for count in [FILES as u32 - 1, FILES as u32 + 1, u32::MAX, 0] {
+            pdu[..4].copy_from_slice(&count.to_le_bytes());
+            assert!(FileDescription::parse_file_descriptors(pdu.to_vec(), 0).is_err());
+        }
     }
 }

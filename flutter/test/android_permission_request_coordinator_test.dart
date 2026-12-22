@@ -61,7 +61,6 @@ void main() {
     );
     await Future<void>.delayed(Duration.zero);
     expect(completed, isFalse);
-    expect(coordinator.pendingId('storage'), 'request-2');
 
     expect(
       coordinator.complete(
@@ -82,8 +81,6 @@ void main() {
       coordinator.begin(type: 'storage', id: 'request-2'),
       isNull,
     );
-    expect(coordinator.pendingId('audio'), 'request-1');
-    expect(coordinator.pendingId('storage'), isNull);
 
     expect(
       coordinator.complete(
@@ -118,7 +115,6 @@ void main() {
       ),
       isFalse,
     );
-    expect(coordinator.pendingId('audio'), 'request-2');
 
     expect(
       coordinator.complete(

@@ -7,7 +7,6 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
-import com.hjq.permissions.XXPermissions
 
 class BootReceiver : BroadcastReceiver() {
     private val logTag = "tagBootReceiver"
@@ -26,7 +25,7 @@ class BootReceiver : BroadcastReceiver() {
             // a toggle, so this is "re-homed, not left silently broken".
             // (R-X6: the old SYSTEM_ALERT_WINDOW dependency was already severed with the
             // excised floating window.)
-            if (!XXPermissions.isGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)){
+            if (!isPermissionGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)) {
                 Log.d(logTag, "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS is not granted")
                 return
             }

@@ -52,7 +52,9 @@ import kotlin.math.min
 const val DEFAULT_NOTIFY_TITLE = "RustDesk Hardened Fork"
 const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
-const val NOTIFY_ID_OFFSET = 100
+private const val NOTIFY_ID_OFFSET = 100
+
+internal fun clientNotificationId(clientId: Int): Int = clientId + NOTIFY_ID_OFFSET
 
 // video const
 
@@ -362,7 +364,6 @@ class MainService : Service() {
     }
 
     private val logTag = "LOG_SERVICE"
-    private val binder = LocalBinder()
 
     private var reuseVirtualDisplay = Build.VERSION.SDK_INT > 33
 
@@ -827,9 +828,10 @@ class MainService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // Android also reports the capture prompt's own task, which it removes as soon as the person
-        // leaves it. Only the task of MainActivity has outgoing sessions.
-        if (rootIntent?.component?.className != MainActivity::class.java.name) {
+        // Android reports every task of the app: also the one of the capture prompt, which it removes
+        // as soon as the person leaves it, and an old card of MainActivity. The sessions belong to the
+        // running instance and end only with its task.
+        if (MainActivity.runningTask(this) != null) {
             return
         }
         // Removing the Android task does not stop this foreground service, and therefore does not
@@ -921,18 +923,8 @@ class MainService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent): IBinder {
-        Log.d(logTag, "service onBind")
-        return binder
-    }
-
-    inner class LocalBinder : Binder() {
-        init {
-            Log.d(logTag, "LocalBinder init")
-        }
-
-        fun getService(): MainService = this@MainService
-    }
+    // Started only. A binding could keep the service alive after Stop.
+    override fun onBind(intent: Intent): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
@@ -1379,7 +1371,7 @@ class MainService : Service() {
             // .addAction(R.drawable.check_blue, "check", genLoginRequestPendingIntent(true))
             // .addAction(R.drawable.close_red, "close", genLoginRequestPendingIntent(false))
             .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
+        notificationManager.notify(clientNotificationId(clientID), notification)
     }
 
     private fun onClientAuthorizedNotification(
@@ -1395,7 +1387,7 @@ class MainService : Service() {
             .setContentTitle("$type ${translate("Established")}")
             .setContentText("$username - $peerId")
             .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
+        notificationManager.notify(clientNotificationId(clientID), notification)
     }
 
     private fun voiceCallRequestNotification(
@@ -1410,15 +1402,11 @@ class MainService : Service() {
             .setContentTitle(translate("Do you accept?"))
             .setContentText("$type:$username-$peerId")
             .build()
-        notificationManager.notify(getClientNotifyID(clientID), notification)
+        notificationManager.notify(clientNotificationId(clientID), notification)
     }
 
-    private fun getClientNotifyID(clientID: Int): Int {
-        return clientID + NOTIFY_ID_OFFSET
-    }
-
-    fun cancelNotification(clientID: Int) {
-        notificationManager.cancel(getClientNotifyID(clientID))
+    private fun cancelNotification(clientID: Int) {
+        notificationManager.cancel(clientNotificationId(clientID))
     }
 
     @SuppressLint("UnspecifiedImmutableFlag")

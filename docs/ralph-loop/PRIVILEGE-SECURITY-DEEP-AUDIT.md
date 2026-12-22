@@ -154596,6 +154596,164 @@ runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: W
 the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
 unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
 
+## 2026-12-21 — Windows privacy mode without injection: one owned cover process on every desktop
+
+**Defect.** Both default Windows backends needed `WindowInjection.dll`. Nothing built or staged it, activation
+returned `Ok(false)`, and the host still advertised privacy mode.
+
+**What the DLL was.** `rustdesk-org/RustDeskTempTopMostWindow`, MIT, derived from ADeltaX's MobileShell. The deleted
+workflow built commit `53b548a5` with MSBuild. The server, as LocalSystem, copied `RuntimeBroker.exe` into the
+install directory, started the copy suspended on the logged-on user's token, and queued an APC that made it load the
+DLL. The reason was one private function: `CreateWindowInBand` with `ZBID_ABOVELOCK_UX` works only in a process
+whose image Microsoft has signed for it. The DLL then showed one click-through window that was left out of captures.
+At the pinned commit the window covered only the monitor nearest to the origin; other monitors stayed visible. It ran
+as the user, so any program of that user could end or change it. It covered nothing on the secure desktop.
+
+**Which windows an ordinary topmost window does not cover.** Windows 8 and later sort windows into bands that never
+mix. From low to high: desktop (every ordinary window, topmost included), Start menu and search, picture-in-picture,
+notifications and volume, Task Manager "always on top" and Alt+Tab, lock, above-lock, touch keyboard, "Activate
+Windows", UIAccess. An ordinary topmost window would therefore leave everything from the Start menu upward visible at
+the machine. The old band, above-lock, still left the touch keyboard visible. The UIAccess band covers all of them
+(sources: ADeltaX, "Window z-order in Windows 10"; `killtimer0/uiaccess`; Microsoft's UI Automation security overview,
+which says that such a process can be topmost "at any time"). It needs no private function: a topmost window of a
+process whose token has `TokenUIAccess` is placed there.
+
+**Why the token is the server's own.** Setting that flag needs `SeTcbPrivilege`, which the service-owned server has. A
+UIAccess token of the logged-on user would be an escalation: a program of the same user can duplicate it and automate
+elevated windows (J. Forshaw, "Accessing Access Tokens for UIAccess", 2019). Standard users cannot open a LocalSystem
+process, and UIPI keeps their window messages out. Microsoft reserves UIAccess for assistive programs; this is guidance
+for signed manifests, not a check on the token, and it is a compatibility risk.
+
+**The authority that remains.** The cover's token keeps no privilege but `SeChangeNotifyPrivilege`, holds
+Administrators only to deny, and its job admits no second process. Extension points are off from creation, which keeps
+out AppInit DLLs, global window hooks and old input methods, and `ImmDisableIME(-1)` precedes the first window. None of
+this makes the cover harmless. **Code that runs in it controls the machine:** it is LocalSystem with a UIAccess token,
+can write what is granted to SYSTEM, and can drive any window. What protects it is its small surface: no arguments,
+files, pipes or requests, only window messages that UIPI admits from equal integrity.
+
+A lesser account is conceivable but not done. The process must attach to `winsta0` and `Default`, which admit SYSTEM,
+Administrators and the logon of the present user. `LogonUserExExW` lets a holder of `SeTcbPrivilege` add that logon's
+group to the token of, say, a service account, and a duplicated handle could then bring a thread to `Winlogon`. The
+function is not declared in a public header, the step to the secure desktop is undocumented, and the UIAccess flag would
+still let such a process drive elevated windows. It is a candidate for a later reduction, after native tests exist. The
+logged-on user's own token stays excluded.
+
+**Design.** `libs/privacy_cover` links only the locked `winapi`. `src/privacy_mode/win_topmost_window.rs` owns it: fixed
+install path and reparse check, null command line, environment of its own token, no inherited handles, and creation
+inside an unnamed kill-on-close job. It is ready when the first thread of that exact process owns the ready window and
+the process is still running. Privacy on is the running process; privacy off is `TerminateJobObject` and a wait for its
+end. There is no hidden window or idle helper to adopt, replay or forget.
+
+**The secure desktop.** A window belongs to one desktop. UAC prompts, the lock screen and Ctrl+Alt+Del use `Winlogon`,
+so the old cover left them visible. That also exposed the session: the UAC prompt shows a dimmed picture of the user's
+desktop, and a window left out of captures should be missing from that picture. The cover therefore has a thread and
+windows on both desktops and reports ready only when both are covered. Any other desktop that comes to the screens (a
+password manager's, a locked screen saver, "Disconnect") is covered within about 100 ms. An error while asking which
+desktop is on the screens counts as a failed check, whatever its reason.
+
+**Cases.**
+
+| Case | Result |
+| --- | --- |
+| Installed service, build 19041 and later | Covered; `WDA_EXCLUDEFROMCAPTURE` keeps the cover out of DXGI and GDI captures. |
+| Installed service, Windows 10 and Server before 19041 | Same cover. That setting would capture as black there, so the magnifier capturer leaves out the window it proves to be ours, named by position and size. If this fails, for example on the secure desktop, the remote user gets no picture; the machine stays covered. |
+| Portable run, elevated or not | Not offered. No `SeTcbPrivilege` and no secure desktop; taking a system token is what R-X9 removed. |
+| A window that keeps returning above the cover (UIAccess band: on-screen keyboard, Magnifier lens, others) | Each check judges the state before it repairs it. Failures weigh four times as much as successes, so the cover ends after two seconds of constant loss, or later once more than a fifth of the checks fail. It also ends at the tenth separate loss within a minute, because each one shows something. |
+| New, removed or resized screen | The new cover goes up before the old one comes down, at the display-change message or the next check. A new screen is bare until then, up to 100 ms. |
+| Cover cloaked, moved or hidden | Counts as not in place while its desktop is on the screens. |
+| Capture exclusion refused | On the visible desktop: refusal, or an end with a report. |
+| Remote user blocks local input | Windows drops physical keys before it matches hotkeys and lifts the block only for Ctrl+Alt+Del (`BlockInput` documentation). Hooks and raw input are excluded by R-S19a, and nothing documents that they would help. The cover shows Ctrl+Alt+Del, Esc, Ctrl+P on every desktop. A hostile peer must release its block before it can block again, and after a release the server refuses a new block for 15 seconds, whether or not privacy mode is on. |
+| Keyboard Filter (Enterprise, Education and IoT editions) suppresses Ctrl+Alt+Del | An administrator chose this. With blocked input no key sequence is left; the way out is the power button or the end of the remote session. |
+| The desktop of another program refuses the cover | The cover ends and reports. This does not count against the machine. |
+
+**Offer.** At its start the server runs the same executable hidden, which makes it create fully transparent covers on
+both desktops, pass every check, including the exclusion from captures on the secure desktop while it is not shown, and
+end with its own exit code. A failed trial is repeated after 2, 4, 8 and 16 seconds. After the fifth failure it is
+repeated only when the login of a Remote session or a request asks, because every trial puts invisible topmost windows
+over the screens for up to 2.5 seconds. "Not yet known" is not a no: such a login wakes a due trial and waits up to 2
+seconds, and a request up to 3, inside its deadline of 7.5. Tunnels, file transfers and terminals do neither. If the
+answer is still open then, the request is reported as too early, with the state "off, no reason given", and the viewer
+keeps its saved choice. That login offered nothing, so the viewer shows no control; the text says to reconnect, and the
+next connection asks again. After the fifth failure the answer is a refusal.
+
+A trial cannot see everything: the secure desktop is not on the screens while it runs. So when a real cover fails because
+of the band, the capture exclusion or the entry to a desktop, the same trial would only succeed again, and the offer stays
+withdrawn until the server restarts. A window above the cover is blamed on Windows only if `GetWindowBand` puts it in
+another band. A window in the same band is a competitor: otherwise a person at the machine could withdraw the offer by
+opening and closing the On-Screen Keyboard over a covered lock screen. The cover still ends and reports.
+
+**Failure and races.** The server's crash closes the only job handle and ends the cover; so does the end of the
+service's own job. A cover that ends by itself wakes a watcher thread. It turns the mode off and tells the owner
+through the connection's own bounded control channel, which exists at the sign-in screen and does not pass through the
+connection manager. A connection that cannot be told cannot turn the mode on. The report carries the cover's
+generation and is checked under the privacy lock, so it cannot end a later cover of the same connection. The threads of
+the cover watch each other by counting checks, so a suspended computer is not mistaken for a hang. A failed stop keeps
+ownership for the next attempt.
+
+**What a compromised connection manager could do.** Until now `AuthorizedPrivacyModeState` let the holder of a
+connection's token, a process of the logged-on user, tell the viewer that privacy mode was off or had ended. The
+message, its handler and its response are deleted from `ipc.rs`, `ui_cm_interface.rs` and `connection.rs`.
+
+**The viewer.** It took an unrequested notice for no answer and changed nothing, so its switch still said "on" and a
+reconnect asked again. R-S15 forbids saving such a notice, not showing it. A flag of the session now stops the automatic
+request. The saved choice is unchanged, and the next successful request clears the flag. The answer "too early" does not
+set it. A second flag, reset with each connection, holds what the host has confirmed, and only this one moves the switch:
+before, the switch showed the saved choice from the login until the answer. Older viewers of this fork do not know the
+answer "too early"; they show "Turned off" and leave the switch on.
+The switch also failed in the other direction. A viewer on Linux, Android or iOS never stored the backend's name, because
+it compared the name with what its own machine could offer, and then showed "off" while privacy mode was on. It now uses
+one compile-time set. The toolbar shows the switch whenever privacy mode is on, whatever the host offered at login.
+
+**Virtual display backend.** Deleted. It detached the physical screens with `CDS_UPDATEREGISTRY`, so a crash left them
+off. Its driver is not shipped and R-S16 pins that surface off. R-S11j now forbids topology changes by privacy mode.
+
+**Only a native run can settle, most decisive first.**
+
+1. A LocalSystem process with the flag gets the UIAccess band. Microsoft's UI Automation security overview says that on
+   the UAC desktop, for a SYSTEM process, "setting UIAccess has no effect". That sentence is about access to other
+   windows, but it may also hold for the band there. The proof rests on `GetWindowBand`, so its answers must be checked
+   on the oldest and the newest supported Windows build.
+2. A window on `Winlogon` lies above `consent.exe` and `LogonUI.exe`, also when the desktop appears.
+3. `Winlogon` accepts the capture exclusion while it is not on the screens. If not, every trial fails and privacy mode
+   is never offered on that machine.
+4. The reduced token reaches `Winlogon` and can be given SYSTEM as its default owner.
+5. Which desktop shows the lock screen: `LockApp.exe` belongs to the user's session, the sign-in fields to `LogonUI.exe`.
+6. Transparent covers pass and fail the same checks as opaque ones.
+7. The On-Screen Keyboard and Magnifier share the band. Whether the Magnifier lens, which draws the screen without
+   excluded windows, stays visible between two checks, and whether typing on the keyboard counts as separate losses.
+8. Exclusive full-screen programs, which may bypass composition or lose the screen to the cover.
+9. The magnifier capturer leaves out a window of that band before 19041.
+10. DWM reports a cover on the visible desktop as not cloaked, also after a change of virtual desktop.
+11. `OpenInputDesktop` succeeds in a disconnected session, as documented; if not, privacy mode ends there and says so.
+12. Ctrl+Alt+Del, Esc, Ctrl+P works under `BlockInput`.
+13. Whether MSCTF, the text framework, still loads into the cover despite `ImmDisableIME` and disabled extension points.
+14. How long trials take during a slow start of Windows, compared with the waits of 2 and 3 seconds.
+
+On each machine the trial covers 3 and 4. It covers 1 only through `GetWindowBand`, an exported function without
+documentation; if the function is missing or fails, the trial fails and privacy mode is not offered, because a cover that
+cannot read bands could not tell what is above it. It cannot cover 6: transparent covers do not show how opaque ones behave. Also needed: several screens with mixed densities, a killed and a hung
+server, sign-out, RDP, and refusal for a standard user who starts the cover.
+
+**Not covered by design.** The mouse pointer is visible. Narrator and other screen readers still speak what the remote
+user opens. A program that already runs as the logged-on user can record the session, because the cover is left out of
+every capture. A remote Ctrl+P is expected to end the mode, because `RegisterHotKey` is not known to ignore injected
+input; R-S19a fixes this chord.
+
+**Corrections after four independent reviews.** The first version reset its count whenever a repair worked, so a window that
+kept returning was never reported. It sent the report through the connection manager with one attempt of one second,
+exempted "Disconnect", ignored most errors about the visible desktop, and called hotkeys sufficient under input blocking.
+It advertised privacy mode without a trial, kept Administrators enabled, and named covers by position alone. The second
+version offered privacy mode again a minute after the secure desktop had refused it, because its trial could not see that
+failure; it answered "no" while a trial was still running, and it called a lesser account impossible. The third could leave
+the viewer without a switch while privacy mode was on, let a person at the machine withdraw the offer, and repeated its
+trials for ever. The fourth made tunnels, file transfers and terminals wait for a trial, told the user to try again where
+no control was shown, and showed the saved choice as the state. This entry describes the corrected design.
+
+**Support.** Source reasoning, the cited sources and the `winapi` 0.3.9 signatures. `rustfmt --check` parses the new and
+rewritten Rust files. A Linux compile of this slice covers only the shared files; the cover and `win_topmost_window.rs`
+need the Windows build. The 17 tests that match `privacy_mode` and `desktop_block_input` pass on Linux at `e5f761d6`;
+those of `privacy_cover` have not run. There is no Windows evidence.
+
 ## 2026-12-22 — Android entry from other apps: engine, instances and tasks (R-X6)
 
 Lines without a marker belong to `93cde5cc`. Kotlin files are in
@@ -154679,9 +154837,32 @@ gave it no affinity either. Android then kept an older card with a different bas
 | Started for a result, `CLEAR_TASK`, `MULTIPLE_TASK` | By another app | Reaches `LaunchActivity` only |
 | Card from before the update | Icon | Removed, because the affinity is unchanged |
 
-Android 11 and 12 skip the removal for a few seconds after a quick switch between apps
-(`mFreezeTaskListReordering`). A leftover card can then still start a second instance; the later versions do
-not. Below Android 11 the affinity is not scoped to our uid, as before; the decided minimum of 11 ends that.
+The affinity is scoped to our uid from Android 11, the minimum version. A card that a third-party launcher or a
+link had made before the update starts with that app's uid, which may not open `MainActivity` any more.
+
+**A second instance is harmless.** Android 11 and 12 skip the removal of the old card for a few seconds after a
+quick switch between apps (`mFreezeTaskListReordering`), and that card can then start a second instance.
+
+- `MainActivity` keeps the running instance. A new one counts as second only if that one is neither finishing nor
+  destroyed and its task still exists. Otherwise a start right after Back or a swipe would close itself.
+- `super.onCreate` cannot be skipped, and it starts Dart: `setUpFlutterEngine` calls `createAndRunEngine`, which
+  calls `executeDartEntrypoint` (3.24.5 and 3.47.9). Dart would register its event stream with the Rust library
+  and so take it from the running instance. `provideFlutterEngine` therefore returns an engine that nothing runs.
+  The other start, `doInitialFlutterViewRun`, belongs to `onStart`. `handleStartActivity` skips that call once
+  `finish` has succeeded in `onCreate` (AOSP 11, 14 and 16). `finishActivity` refuses only the last task of a
+  pinned screen, where no card can be tapped, and on behalf of a test's activity controller.
+- `configureFlutterEngine` returns before it registers plugins or replaces the channel, no session owner is
+  created, and `shouldDestroyEngineWithHost` retires the unused engine.
+- The second one brings the task of the first to the front instead of starting `MainActivity` again, which could
+  loop. It then removes its own task. Android reports that removal to the service with the same component as a
+  swiped card, so `onTaskRemoved` now asks whether the task of the running instance still exists. Recents drops a
+  removed task before it sends the report (`cleanUpRemovedTask`, `trimInactiveRecentTasks`).
+
+**The service is started, never bound.** The binding had two uses: a cancelled notification, which needs no
+service object, and an unused permission query. `onBind` returns null, so the service exists exactly between a
+start and Stop, and `stopService` destroys it. The orders that involved a binding no longer exist: a second or
+recreated Activity, a cancelled prompt and task removal neither create nor retain it. A Stop while no service
+runs reports "Failed". The page also offers Stop when only the port is open, which means a failed cleanup.
 
 **Links.** Android gives a recreated Activity its first Intent again, and `uni_links` read the link from it
 again. `MainActivity` now drops it when there is a saved state or `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`. A link
@@ -154696,7 +154877,7 @@ that arrives while the Activity is destroyed is not lost: it is delivered to the
 - The prompt that the service opens now has its own task, which is excluded from Recents. Android trims such a
   task once it is behind the home screen (`RecentTasks.isTrimmable`), and a trimmed task that still exists is
   reported to the service (`onRecentTaskRemoved`, `cleanUpServices`). `onTaskRemoved` would have ended the
-  viewer sessions of a merely stopped `MainActivity`. It now checks the root component.
+  viewer sessions of a merely stopped `MainActivity`; it checks whose task is gone.
 
 **Restart after a crash: `START_NOT_STICKY` stays, and the gap stays open.** Without consent a restarted service
 could safely offer exactly what it offers after a boot, the password-gated listener. R-D7a forbids it, for two
@@ -154708,3 +154889,41 @@ access, and nobody is told. `HARDENING_STATUS.md` records that as open, with a p
 
 **Limits.** Any app can still bring RustDesk to the front or show the confirmation for a link; it cannot answer
 it. Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.
+
+## 2026-12-22 — Android permission requests without XXPermissions
+
+The app used the JitPack library `com.github.getActivity:XXPermissions` for one question and one request
+(`common.kt`, `BootReceiver.kt`, `MainActivity.kt` at `cb85257e`). `isPermissionGranted` and
+`MainActivity.requestPermission` replace it. Runtime permissions use `requestPermissions`; all-files access and
+the battery exemption use their system screens through `startActivityForResult`.
+
+**Ownership.** One request is open per Activity instance, and it holds the UUID that Dart gave it. The answer
+goes to the channel of that instance, not to the process-wide `flutterMethodChannel` as before, and `onDestroy`
+drops the request. Dart accepts an answer only for its current UUID. `performResumeActivity` delivers pending
+results before `onResume` (AOSP 11 and 14), so a request cannot be open while the person uses the app.
+
+**Result.** The answer is always the state of the permission at that moment. What the screen returned is not
+used, and neither result callback passes it to Flutter, whose plugins would otherwise receive it (R-X6).
+
+| Case | Outcome |
+| --- | --- |
+| Already granted | Answered at once, no screen |
+| Granted now, or refused | The state after the screen closed |
+| Refused for good | Android closes its dialog unseen. For the microphone, which is asked for only on "Grant", the settings page of the app opens instead. Notifications are asked for at every start of sharing, so there a refusal stands |
+| Dialog left with Back | Refused; the first time no settings page opens |
+| Dialog closed by opening the app again | Refused; the result is empty |
+| Granted or withdrawn later in the settings | `ServerPage` reads the states again whenever the app resumes |
+| Left open, then granted after 120 seconds | Dart has given up; the late answer has an old UUID, and the resume refreshes the state |
+| Activity recreated | The result reaches an instance without a request and is dropped |
+| Activity finished | Android delivers nothing; the request is gone with its instance |
+| No such system screen | Refused, with a log entry |
+
+Android reports a dialog left with Back like a permanent refusal: denied, and no rationale wanted. A person who
+only left the dialog should not land in the settings at once. The app remembers every refusal until the permission
+is granted, and opens the settings when another one comes without a rationale before or after it. "Grant" thus
+leads somewhere at the second try at the latest, also for a refusal from before this version or a restored
+installation. The cost is that Back opens the settings from the second time on, and after a reset of the
+permission to "ask" every time, until it is granted. A permission withdrawn in the settings of Android 14 is not
+refused for good (`AppPermissionViewModel.kt:800`), so the dialog appears again.
+
+**Limits.** Reasoning over the code and AOSP only. Nothing was compiled or run on a device.

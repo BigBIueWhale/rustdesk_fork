@@ -513,6 +513,10 @@ lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
 `fc3d40987ffbc03c0aa675d990852264c126e67a358a4a78797c2ee6d6d5d931`.
+That cache cannot be derived again: it holds `file_selector_linux`, which `96295b57`
+vendored. The pin is now `762b722d1c885f5f893314480d02bcbf377261b63058f27c847e32a769a8595a`,
+the 271-package cache of the current lock. A rebuild from the seed and the lock's archives gives
+the old pin with that package and the new one without it; the acquisition itself is still **OPEN**.
 All 31,327 seed entries and hardlink groups survive. Publication at `6133c546`
 and no-network enforced-lock replay at `7719eed1` preserve the manifest, lock,
 SDK and both cache digests, with five kernel-checked read-only input mounts.
@@ -6585,8 +6589,10 @@ and the pinned privacy-mode row are unchanged.
 
 Support is source reasoning, plus one Linux compile of `src/privacy_mode.rs` at `c030adf7`
 (`--linux-service-artifact-build`). That build has no `flutter` feature, so the FFI and Dart
-removals and all Windows code remain uncompiled, and the selection-rule unit test
-`backend_is_the_exact_supported_request_or_the_platform_default` has not run. The rendered
+removals and all Windows code remain uncompiled. The selection-rule unit test
+`backend_is_the_exact_supported_request_or_the_platform_default` passes on Linux
+(`--named-tests` at `349158d3`); it calls the rule with literal backend names, not a Windows
+backend. The rendered
 settings fixture returns an empty backend list (`settings_navigation_cases.dart.inc`), so no
 test renders the pinned "Enable privacy mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
@@ -12282,7 +12288,19 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN; corrected in source and compiled for Linux; no test or native evidence yet.**
+- **Rust test profiles that generate the Flutter bridge — BROKEN on master, OPEN.** `--option-ack-tests`
+  at `cba90831` stops before it compiles anything: `generate_focused_rust_flutter_bridge` resolves
+  `flutter/pubspec.lock` with Flutter 3.24.5 and `online/inputs/pub-cache`, but since `d8d31d75` that lock
+  needs Flutter 3.47 and sqflite 2.4.6. The same function serves `--linux-file-receive-caller-tests`,
+  `--remote-restart-tests`, `--viewer-credential-tests`, `--viewer-resume-tests`,
+  `--local-file-listing-tests`, `--android-client-drain-tests`, `--cm-read-tick-tests`,
+  `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
+  `--android-rust-lifecycle-tests` without a shard. It must use the candidate SDK and the migrated
+  cache, as `--flutter-model-tests` does. That cache (`online/candidates/flutter-plugin-migration`) was
+  absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
+  Rust test profile.
+
+- **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
   restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
@@ -12308,9 +12326,10 @@ sandbox implementation and checker-repair history remain in Git.
 
   Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt` and
   the Linux x86_64 product compile at `c030adf7` (`--linux-service-artifact-build`).
-  Unit tests of the record and of the hide, lost-reply, restore and recovery sequence are written
-  but have not been compiled or run.
-  Still open: independent review and those tests; recovery at server start (it now runs at the next
+  The 15 unit tests of the record, the desktop parsing and the hide, lost-reply, restore and recovery
+  sequence pass (`--named-tests` at `349158d3`). They use a model of the settings daemon, not Xfce or
+  GNOME.
+  Still open: independent review; recovery at server start (it now runs at the next
   Remote login or removal, so a crash without a reconnect leaves the background
   hidden until then); and native runs of the installed unit on Xfce with distinct backgrounds and on
   GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user.
@@ -12321,7 +12340,7 @@ sandbox implementation and checker-repair history remain in Git.
   see the option in the one that is not served.
 
 - **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
-  Linux product compiled; tests, other targets and native acceptance OPEN.** Unauthenticated
+  Linux product compiled and unit tests pass; other targets and native acceptance OPEN.** Unauthenticated
   connections no longer cause credential IPC or change credential state on any platform.
   - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
     (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
@@ -12378,9 +12397,14 @@ sandbox implementation and checker-repair history remain in Git.
   - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
     deny logins.
   - *Compiled so far.* The Linux x86_64 product build at `c030adf7` (`--linux-service-artifact-build`)
-    compiles the accept loop, slots, server and CPace changes. It does not compile
-    `src/ipc/credential_replica.rs`, which only macOS and the Linux tests include.
-  - *Required evidence.* Windows, Android and macOS compiles; the focused tests; an owner login under
+    compiles the accept loop, slots, server and CPace changes. The Linux library tests also compile
+    `src/ipc/credential_replica.rs`, which otherwise only macOS includes, but not the macOS code that
+    calls it.
+  - *Tests that pass on Linux* (`--named-tests` at `349158d3`): 2 of the accept policy, 6 of the slots and
+    refusal budget, 1 of connection-task retirement, 1 that drives a failed handshake over a loopback
+    socket, and 4 of the credential lease.
+  - *Required evidence.* Windows, Android and macOS compiles; the `cpace_it`, `config_it`, recovery and
+    limiter tests; an owner login under
     one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
     switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 
@@ -13321,6 +13345,17 @@ sandbox implementation and checker-repair history remain in Git.
   Unix-only Docker daemon, private bridge/firewall/NAT, and sealed Git runtime. The exact admitted UID:GID
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
+
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
+  an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
+  UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
+  after it ends. Own means a descendant of the launcher or a holder of its inherited exclusive run lock. Limits:
+  a socket that opens and closes between two samples, one that is only in transit in a message, an orphan that
+  has also closed the lock, and an orphan whose `/proc` entry cannot be read stay unseen. QEMU itself has no kernel rule against listening. The verifier
+  launcher needs no such check, because seccomp denies IP sockets to its whole process tree. New non-loopback
+  listeners of other programs are printed as a note. `smoke-flutter-presentation-windows.sh`, which is not
+  admitted to run, still fails on any new non-loopback TCP listener of the host.
 
   Acquisition serial retention passed native replay at source `2235b68a1d01a5b890dda5a5d3c5b654c51e65c1`.
   The existing archiver retains a bounded, no-clobber, fsynced 0600 serial copy outside disposable scratch;

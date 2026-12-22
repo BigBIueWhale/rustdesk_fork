@@ -44,6 +44,7 @@ FLUTTER_APP_MANIFEST_SHA256=
 FLUTTER_APP_ENGINE_CONTEXT=
 FLUTTER_TEST_PROFILE=models
 RUST_TEST_PROFILE=integration
+NAMED_TEST_ARGUMENTS=()
 HBB_LOGIND_NATIVE=0
 HBB_CONFIG_NATIVE=0
 HBB_FUSE_READ_TESTS=0
@@ -266,6 +267,12 @@ case "$#:${8:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=${13#--}
         ;;
+    1[7-9]:--android-rust-lifecycle-tests|[2-4][0-9]:--android-rust-lifecycle-tests)
+        [ "${13}" = --named-tests ] || exit 2
+        MODE=android-rust-lifecycle-tests
+        RUST_TEST_PROFILE=named-tests
+        NAMED_TEST_ARGUMENTS=("${@:14}")
+        ;;
     12:--android-rust-target-check)
         MODE=android-rust-target-check
         ;;
@@ -485,7 +492,7 @@ elif [ "$FLUTTER_TEST_PROFILE" = recording-directory ]; then
 elif [ "$FLUTTER_TEST_PROFILE" = mobile-build-date ]; then
     FLUTTER_SETTINGS_TEST_COUNT=8
 fi
-readonly RUST_TEST_PROFILE
+readonly RUST_TEST_PROFILE NAMED_TEST_ARGUMENTS
 readonly DOCKER_ARCHIVE=$1
 readonly ENTRY_PREFLIGHT=$2
 readonly GIT_PACKAGE=/mnt/rustdesk-verifier-inputs/git.deb
@@ -5940,6 +5947,13 @@ run_focused_rust_tests() {
                 client::tests::r_s11fn_recording_control_is_latest_wins_at_its_exact_queue_position
                 client::tests::r_s11fn_mixed_controls_retain_exactly_two_semantic_items
             )
+        elif [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
+            container_name=rustdesk-named-tests
+            memory=5g
+            memory_bytes=5368709120
+            source_fingerprints=(Cargo.lock Cargo.toml scripts/run-named-tests.py)
+            # run-named-tests.py proves which tests the filters match and that exactly those ran.
+            required_tests=()
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
             container_name=rustdesk-option-ack-tests
             memory=5g
@@ -6706,7 +6720,7 @@ run_focused_rust_tests() {
         printf 'INPUT_LIFETIME_PROVIDER_PREPARED=pass sha256=%s root=disposable-guest-only execution=nonroot fixed_path=/usr/lib/rustdesk-fork/libxdo.so.3\n' "$input_provider_sha"
     fi
 
-    if { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = option-ack ]]; } \
+    if { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = named-tests ]]; } \
        || { [ "$MODE" = hbb-common-fs ] && [ "$RUST_TEST_PROFILE" = config-options ]; }; then
         printf '%s\n' 727573746465736b2d76696577657231 >"$ROOT/viewer.machine-id"
         chown 1000:1000 "$ROOT/viewer.machine-id"
@@ -6721,7 +6735,7 @@ run_focused_rust_tests() {
         focused_nofile=16384:32768
     fi
     if [ "$MODE" = hbb-common-fs ] \
-       || { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = file-receive-caller ]]; }; then
+       || { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = named-tests ]]; }; then
         # The production receive coordinator obtains its owner home from NSS, not HOME.
         # Give the unprivileged container an explicit account backed by its private tmpfs.
         printf 'root:x:0:0:root:/root:/bin/sh\nreceive:x:1000:1000:receive:/tmp/home:/bin/sh\n' >"$ROOT/receive-passwd"
@@ -6746,6 +6760,7 @@ run_focused_rust_tests() {
             --user 1000:1000 \
             --env "RUST_TEST_MODE=$MODE" \
             --env "RUST_TEST_PROFILE=$RUST_TEST_PROFILE" \
+            --env "NAMED_TEST_ARGUMENTS=${NAMED_TEST_ARGUMENTS[*]}" \
             --env "HBB_LOGIND_NATIVE=$HBB_LOGIND_NATIVE" \
             --env "HBB_FUSE_READ_TESTS=$HBB_FUSE_READ_TESTS" \
             --env "HBB_SEND_DIGEST_TESTS=$HBB_SEND_DIGEST_TESTS" \
@@ -7366,6 +7381,9 @@ run_focused_rust_tests() {
                         python3 -I -S /source/scripts/run-trusted-executable-tests.py /source
                         ;;
                     android-rust-lifecycle-tests)
+                        if [ -n "$NAMED_TEST_ARGUMENTS" ]; then
+                            exec python3 -I -S /source/scripts/run-named-tests.py $NAMED_TEST_ARGUMENTS
+                        fi
                         if [ "$RUST_TEST_PROFILE" = cm-duration ]; then
                             /bin/bash -n /source/scripts/run-cm-duration-tests.sh
                             /bin/bash -n /source/scripts/linux-parent-test-build.sh
@@ -8055,6 +8073,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         fi
         local failure_lines=200
         if [ "$RUST_TEST_PROFILE" = video-vpx ]; then failure_lines=576; fi
+        if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then failure_lines=1200; fi
         if [ "$RUST_TEST_PROFILE" = control-egress ] \
             && grep -Eq '^CONTROL_EGRESS_ARTIFACT_BEFORE=observed sha256=[0-9a-f]{64} tests=[0-9]+$' "$output"; then
             awk '
@@ -8678,6 +8697,15 @@ PY
             && [ "$(grep -Ec '^test client::io_loop::recording_status_tests::.* \.\.\. ok$' "$output")" -eq 3 ] \
             && [ "$(grep -Ec '^test client::tests::r_s11fn_.* \.\.\. ok$' "$output")" -eq 3 ] \
             || fail 'viewer video artifact or named outcomes differ'
+    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
+        local named_tests_passed named_tests_ignored
+        named_tests_passed=$(grep -Ec '^NAMED_TEST=ok target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+$' "$output" || true)
+        named_tests_ignored=$(grep -Ec '^NAMED_TEST=ignored target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+$' "$output" || true)
+        [ "$named_tests_passed" -gt 0 ] \
+            && [ "$(grep -Fxc "NAMED_TESTS=pass passed=$named_tests_passed ignored=$named_tests_ignored" "$output")" -eq 1 ] \
+            && [ "$(grep -Ec '^NAMED_TESTS=' "$output")" -eq 1 ] \
+            && [ "$(grep -Ec '^NAMED_TEST=' "$output")" -eq "$((named_tests_passed + named_tests_ignored))" ] \
+            || { tail -n 200 "$output" >&2; fail 'named-test results differ from their receipt'; }
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = option-ack ]; then
         [ "${#result_lines[@]}" -eq 3 ] || fail 'option acknowledgement summary count differs'
         [ "$(grep -Ec '^test flutter::keyboard_input_tests::[a-z_]+ \.\.\. ok$' "$output")" -eq 12 ] \
@@ -9605,6 +9633,12 @@ PY
             grep -E '^test (ipc::recording_policy::tests::.*|ipc::test::incoming_recording_status_uses_validated_main_frames|server::video_service::incoming_recording_tests::.*|client::((video_handler_tests|io_loop::recording_status_tests)::.*|tests::r_s11fn_.*)) \.\.\. ok$|^VIEWER_VIDEO_BUILD=pass |^VIEWER_VIDEO_ARTIFACT=' "$output"
             printf 'VIEWER_VIDEO_VM=pass commit=%s tree=%s tests=27 target=linux-x86_64 scope=complete-parent-library-native-decoder-and-recording-outcomes rust=1.75.0 features=linux-pkg-config vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
+                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
+        elif [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
+            grep -E '^NAMED_TEST=|^NAMED_TESTS_(BUILD|FILTER|ARTIFACT)[= ]' "$output"
+            printf 'NAMED_TESTS_VM=pass commit=%s tree=%s package=%s targets=%s features=%s passed=%s ignored=%s target=linux-x86_64 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
+                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "${NAMED_TEST_ARGUMENTS[@]:0:3}" \
+                "$named_tests_passed" "$named_tests_ignored" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
             grep -E '^test flutter::keyboard_input_tests::[a-z_]+ [.][.][.] ok$|^FLUTTER_KEYBOARD_(ARTIFACT|WIRE)=' "$output"

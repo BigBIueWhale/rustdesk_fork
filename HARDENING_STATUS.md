@@ -83,7 +83,7 @@ An earlier build of this year ran longer in test computers, with Linux on both s
 
 ## Getting in
 
-**Works.** One TCP port, 21118, on all IPv4 and IPv6 addresses. No server of anybody else is involved. The only way in is the
+**Works.** One TCP port, on all IPv4 and IPv6 addresses: 21118, or the one that an administrator has chosen. No server of anybody else is involved. The only way in is the
 password, proved with CPace before anything else is read; everything after it is encrypted and authenticated in both
 directions.
 
@@ -106,6 +106,14 @@ directions.
   one that was set lies in a second file beside the settings and repairs them at the next start. A former password never
   comes back that way, and a change that fails leaves both files as they were. (tested on Linux; not with a full disk or a
   power cut)
+- An administrator chooses another port with `--port` or on the page "Security" of the settings; polkit asks for his password
+  and names the port. It is opened first and stored then, so a port that another program has changes nothing. It takes a second,
+  no restart, and sessions go on. The former port stays open too, by the same rules, until somebody has proved the password on
+  the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
+  the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
+  stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
+  21118 back. (tested with the real sockets and files; no installed service has done it, and on Windows and macOS it is a
+  type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -131,6 +139,9 @@ directions.
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - The system's resolver may use UDP to look up a host name.
+- An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
+  on the new one, a session of the old address does not come back after its next outage.
+- On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.
 
@@ -535,7 +546,7 @@ Known limits:
   ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
 - If the service was killed and not stopped before somebody goes back to an older version, the reservation of the port
   stays and keeps that version out. An administrator removes it with
-  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`.
+  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`, with its own number for a chosen port.
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
@@ -736,7 +747,6 @@ if it does not make the program much larger or easier to attack.
 | Function | Decision |
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
-| A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |

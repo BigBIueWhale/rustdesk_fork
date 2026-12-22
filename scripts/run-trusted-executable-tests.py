@@ -104,7 +104,7 @@ def main():
     common = inputs["src/common.rs"].decode("utf-8")
     constants = [next(line for line in common.splitlines()
                       if line.startswith("pub const " + name + ": &str = "))
-                 for name in ("SERVICE_OWNED_SERVER_ARG", "CM_LAUNCH_PARENT_ENV")]
+                 for name in ("SERVICE_OWNED_SERVER_ARG",)]
     generated += "mod common { " + "\n".join(constants) + " }\n"
     # The exact metadata bodies use the error and kernel ABI adapters below. Serialization and anyhow's
     # error representation are outside this component; Result/refusal behavior is retained.

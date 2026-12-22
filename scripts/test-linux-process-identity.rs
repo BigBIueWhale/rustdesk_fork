@@ -41,9 +41,7 @@ mod linux_process_identity_tests {
             let listener = UnixListener::bind(root.join("peer")).unwrap();
             listener.set_nonblocking(true).unwrap();
             let mut command = Command::new(std::env::var_os("LINUX_IDENTITY_PEER_PROBE").unwrap());
-            command.env_remove(crate::common::CM_LAUNCH_TOKEN_ENV)
-                .env_remove(crate::common::CM_LAUNCH_PARENT_ENV)
-                .envs(environment.iter().map(|(key, value)| (*key, value)))
+            command.envs(environment.iter().map(|(key, value)| (*key, value)))
                 .env("LINUX_IDENTITY_ARGV_SOCKET", root.join("peer"))
                 .env("LINUX_IDENTITY_DUMPABLE", dumpable.to_string())
                 .env("LINUX_IDENTITY_LEADER_EXIT", if leader_exit { "1" } else { "0" });

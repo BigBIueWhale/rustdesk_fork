@@ -1,6 +1,8 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::clipboard::clipboard_listener;
 use crate::clipboard::wire;
+#[cfg(not(target_os = "linux"))]
+use crate::sound_device::{Advice, DeviceWatch};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::ui_session_interface::{RdpLaunchCommand, SavedPortForwardRequest};
 use async_trait::async_trait;
@@ -109,8 +111,6 @@ pub(crate) use audio_mailbox::{
     NativeOpusFormatAdmission, MAX_NATIVE_OPUS_PACKET_BYTES,
 };
 use audio_mailbox::{audio_mailbox, AudioMailboxItem, AudioMailboxSender};
-#[cfg(not(target_os = "linux"))]
-use audio_mailbox::{AudioOutputFactory, AudioOutputOwner};
 
 pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
@@ -1083,13 +1083,19 @@ pub(crate) fn native_video_format_locally_unsupported(
 pub struct AudioHandler {
     audio_decoder: Option<(AudioDecoder, Vec<f32>)>,
     audio_format: Option<(u32, u32)>,
+    /// The packets of the peer cannot be decoded, so there is no sound any more.
     audio_failed: bool,
     #[cfg(target_os = "linux")]
     simple: Option<psimple::Simple>,
+    #[cfg(target_os = "linux")]
+    output_closed: Option<std::time::Instant>,
     #[cfg(not(target_os = "linux"))]
-    output_factory: Option<AudioOutputFactory>,
+    device: DeviceWatch,
+    /// Whether the device has begun to ask for samples.
     #[cfg(not(target_os = "linux"))]
-    output_owner: Option<AudioOutputOwner>,
+    output_ready: Arc<AtomicBool>,
+    /// What the log said last about an output that does not open.
+    output_error: String,
     #[cfg(not(target_os = "linux"))]
     audio_buffer: Option<AudioBuffer>,
     sample_rate: (u32, u32),
@@ -1100,20 +1106,69 @@ pub struct AudioHandler {
     device_channel: u16,
 }
 
-
 impl AudioHandler {
+    /// How long a sound server that went away has to come back.
+    #[cfg(target_os = "linux")]
+    const OUTPUT_PAUSE: Duration = Duration::from_secs(2);
+
     fn fail_audio(&mut self) {
         self.audio_failed = true;
         self.audio_decoder = None;
+        self.close_output();
+    }
+
+    fn close_output(&mut self) {
         #[cfg(target_os = "linux")]
         {
             self.simple = None;
+            self.output_closed = Some(std::time::Instant::now());
         }
         #[cfg(not(target_os = "linux"))]
         {
-            self.output_owner = None;
             self.audio_stream = None;
             self.audio_buffer = None;
+            self.device.uses_none();
+        }
+    }
+
+    fn open_output(&mut self) {
+        let Some((sample_rate, channels)) = self.audio_format else {
+            return;
+        };
+        self.close_output();
+        match self.start_audio(AudioFormat {
+            sample_rate,
+            channels,
+            ..Default::default()
+        }) {
+            Ok(()) => self.output_error.clear(),
+            Err(err) => {
+                self.close_output();
+                let err = err.to_string();
+                if self.output_error != err {
+                    log::error!("Failed to start audio playback: {err}");
+                    self.output_error = err;
+                }
+            }
+        }
+    }
+
+    /// The device of the computer can go away and come back, or another one can take its place.
+    fn look_after_output(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.output_closed.map_or(false, |closed| closed.elapsed() >= Self::OUTPUT_PAUSE) {
+            self.open_output();
+        }
+        #[cfg(not(target_os = "linux"))]
+        if self.device.is_due(std::time::Instant::now()) {
+            let present = AUDIO_HOST
+                .default_output_device()
+                .and_then(|device| device.name().ok());
+            match self.device.advice(present.as_deref()) {
+                Advice::Keep => {}
+                Advice::Close => self.close_output(),
+                Advice::Open => self.open_output(),
+            }
         }
     }
 
@@ -1142,6 +1197,7 @@ impl AudioHandler {
             None,                   // Use default channel map
             None,                   // Use default buffering attributes
         )?);
+        self.output_closed = None;
         self.sample_rate = (format0.sample_rate, format0.sample_rate);
         Ok(())
     }
@@ -1245,10 +1301,7 @@ impl AudioHandler {
             Ok(d) => {
                 self.audio_decoder = Some((d, buffer));
                 self.channels = f.channels as _;
-                if let Err(err) = self.start_audio(f) {
-                    log::error!("Failed to start audio playback: {err}");
-                    self.fail_audio();
-                }
+                self.open_output();
             }
             Err(err) => {
                 self.fail_audio();
@@ -1271,10 +1324,9 @@ impl AudioHandler {
             );
             return;
         }
+        self.look_after_output();
         #[cfg(not(target_os = "linux"))]
-        if self.audio_stream.is_none()
-            || !self.output_owner.as_ref().map_or(false, AudioOutputOwner::is_ready)
-        {
+        if self.audio_stream.is_none() || !self.output_ready.load(Ordering::Acquire) {
             return;
         }
         #[cfg(target_os = "linux")]
@@ -1311,9 +1363,6 @@ impl AudioHandler {
                         }
                         if let Some(audio_buffer) = self.audio_buffer.as_mut() {
                             audio_buffer.append_pcm(&buffer);
-                        } else {
-                            log::warn!("Audio output has no PCM buffer; closing playback");
-                            self.fail_audio();
                         }
                     }
                     #[cfg(target_os = "linux")]
@@ -1323,8 +1372,8 @@ impl AudioHandler {
                         };
                         if let Some(simple) = self.simple.as_mut() {
                             if let Err(err) = simple.write(data_u8) {
-                                log::warn!("PulseAudio playback failed; closing audio: {err}");
-                                self.fail_audio();
+                                log::warn!("PulseAudio playback failed: {err}");
+                                self.close_output();
                             }
                         }
                     }
@@ -1346,43 +1395,28 @@ impl AudioHandler {
         config: &StreamConfig,
         device: &Device,
     ) -> ResultType<()> {
-        let mut output_owner = self
-            .output_factory
-            .as_mut()
-            .ok_or_else(|| anyhow!("Audio output has no playback owner"))?
-            .begin()?;
-        let failure = output_owner.callback();
+        let ended = self.device.uses(device.name().unwrap_or_default());
         let err_fn = move |err| {
-            failure.fail();
-            log::warn!("Audio output failed; closing playback: {err}");
+            ended.store(true, Ordering::Release);
+            log::warn!("Audio output ended: {err}");
         };
         let buffer = AudioBuffer::new(config.sample_rate.0 as _, config.channels as _)?;
         let audio_buffer = Arc::clone(&buffer.samples);
-        let ready = output_owner.callback();
+        self.output_ready = Default::default();
+        let ready = Arc::clone(&self.output_ready);
         let timeout = None;
         let stream = device.build_output_stream(
             config,
             move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
-                if ready.mark_ready() {
-                    audio_buffer::fill_output(&audio_buffer, data, T::from_sample);
-                } else {
-                    data.fill(T::from_sample(0.0));
-                }
+                ready.store(true, Ordering::Release);
+                audio_buffer::fill_output(&audio_buffer, data, T::from_sample);
             },
             err_fn,
             timeout,
         )?;
-        if let Err(err) = stream.play() {
-            drop(output_owner);
-            return Err(err.into());
-        }
-        if let Err(err) = output_owner.activate() {
-            drop(output_owner);
-            return Err(err.into());
-        }
+        stream.play()?;
         self.device_channel = config.channels;
         self.audio_buffer = Some(buffer);
-        self.output_owner = Some(output_owner);
         self.audio_stream = Some(Box::new(stream));
         Ok(())
     }
@@ -3645,10 +3679,6 @@ pub fn start_audio_thread() -> OwnedMediaThread {
     let (audio_sender, audio_receiver) = audio_mailbox();
     OwnedMediaThread::start(audio_sender, move || {
         let mut audio_handler = AudioHandler::default();
-        #[cfg(not(target_os = "linux"))]
-        {
-            audio_handler.output_factory = Some(audio_receiver.output_factory());
-        }
         while let Some(data) = audio_receiver.recv() {
             match data {
                 AudioMailboxItem::Frame(frame) => {

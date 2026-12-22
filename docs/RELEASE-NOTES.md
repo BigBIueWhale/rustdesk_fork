@@ -38,7 +38,8 @@ The files have no signature, because a certificate costs money every year. So Wi
 
 ## Android
 
-The key that signed the former app is lost, and Android refuses an update with another one. Remove the old app, then install the new one.
+The key that signed the former app is lost, and Android refuses an update with another one: “App not installed as package conflicts with an
+existing package.” Nothing is lost by trying. Remove the old app, then install the new one.
 **That deletes everything in it: saved computers, their passwords, favourites and settings.** The old app cannot export them. Write down before:
 
 - *Addresses.* The list shows them. For a computer that you have given a name, open ⋮ beside it: the first line, *Connect*, has its address.
@@ -77,7 +78,7 @@ permissions again ([how](ANDROID-SERVER.md)).
 - *Never tried on real devices:* a real phone, a real graphics card with Wayland, Windows 10. On Windows also sound, the file manager, camera, tunnels,
   several monitors and privacy mode.
 - *Windows:* a computer without a monitor shows no picture. The terminal has no administrator rights.
-- *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN: you enter it without seeing it.
+- *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. You type the PIN on your keyboard, and the phone shows how many digits there were.
 - *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has
   more than 259 characters is left out and named, between all systems, also from Linux to Linux. The file transfer has no such limit.
 - *Slow or far connections:* above a round trip of about half a second, the picture needs up to three seconds after an outage.

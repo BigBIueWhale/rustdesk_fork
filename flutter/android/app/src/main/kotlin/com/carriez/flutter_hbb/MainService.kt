@@ -221,7 +221,9 @@ class MainService : Service() {
             }
         }
         try {
-            reconcileControlledCaptureDemand()
+            reconcileControlledCaptureDemand(
+                viewerCame = request.authorized && request.connectionType.requiresDesktopCapture,
+            )
         } catch (e: RuntimeException) {
             Log.e(logTag, "Failed to reconcile admitted controlled capture demand", e)
         }
@@ -1190,7 +1192,10 @@ class MainService : Service() {
     private fun captureQuestion() =
         Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            // Android takes its question away when somebody opens another app, but the Activity that
+            // asked stays. Without MULTIPLE_TASK the next question would only wake that one, and it
+            // would end with the old answer and show nothing.
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK
             putExtra(EXT_FOR_RUNNING_SERVICE, true)
         }
 
@@ -1320,8 +1325,12 @@ class MainService : Service() {
         return true
     }
 
+    /**
+     * Each viewer that comes is asked, not only the first: the session of one that was cut off goes
+     * on for a while, and the question may have gone unanswered before.
+     */
     @Synchronized
-    private fun reconcileControlledCaptureDemand() {
+    private fun reconcileControlledCaptureDemand(viewerCame: Boolean = false) {
         val firstViewer = !captureRequested
         captureRequested = controlledCaptureOwners.requiresDesktopCapture
         if (captureRequested) {
@@ -1330,7 +1339,7 @@ class MainService : Service() {
             }
             val hadConsent = mediaProjection != null
             startCapture()
-            if (firstViewer && !hadConsent) {
+            if (viewerCame && !hadConsent) {
                 askForCapture()
             }
         } else {

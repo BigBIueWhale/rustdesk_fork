@@ -31,7 +31,6 @@ import zipfile
 
 SCRIPTS = Path(__file__).resolve().parent
 TREE = SCRIPTS.parent
-NEED = 5 * 1024 ** 3    # what the compiler takes for the main crate
 
 
 def load(name):
@@ -292,7 +291,8 @@ def build_once(kind, commit, image, inputs, work):
         script, arguments = BUILD_APK, [native, abi, rust, flutter]
         result = f"flutter/build/app/outputs/flutter-apk/app-{abi}-release.apk"
         mounts += ["--bind", work / "gradle", "/gradle"]
-    if status := fast.sandbox(setup, [*mounts, *inputs], "cd /src\n" + script, *arguments, need=NEED,
+    need = 5 if kind == "deb" else 6    # GiB, as measured: for the compiler of the main crate, and for Gradle
+    if status := fast.sandbox(setup, [*mounts, *inputs], "cd /src\n" + script, *arguments, need=need * fast.GIB,
                               limit=12 * fast.GIB, seconds=3600, environment=ENVIRONMENT,
                               show=lambda line: print(line, flush=True)):
         sys.exit(f"build: failed with status {status}")

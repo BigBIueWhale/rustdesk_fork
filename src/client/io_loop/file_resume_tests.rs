@@ -52,6 +52,9 @@ fn remote() -> TestRemote {
     let (_, refresh) = viewer_video_refresh_channel();
     let mut remote = Remote::new(handler, receiver, sender, refresh);
     remote.is_connected = true;
+    static SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let session = SESSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    remote.transfer_list = TransferList::claim(format!("resume-test-{session}"), session);
     remote
 }
 
@@ -191,9 +194,53 @@ async fn a_lost_connection_is_no_fault_and_only_file_sessions_save_transfers() {
     assert_eq!(remote.transfer_checkpoint().unwrap().unwrap().read_jobs.len(), 1);
     assert!(client::check_if_retry("error", "Connection Error", "Timeout", false));
     // The end of a desktop session to the same computer must not replace them.
-    remote.handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    remote.transfer_list = None;
     assert!(remote.transfer_checkpoint().unwrap().is_none());
     remote.audio_thread.close_and_join().await;
+}
+
+#[test]
+fn one_window_has_the_list_of_the_transfers() {
+    let claim = |session| TransferList::claim("owned".to_owned(), session);
+    let first = claim(1).unwrap();
+    assert!(claim(2).is_none() && first.is_current());
+    // The same window has connected again, and its last connection ends only now.
+    let again = claim(1).unwrap();
+    assert!(!first.is_current());
+    drop(first);
+    assert!(again.is_current() && claim(2).is_none());
+    drop(again);
+    assert!(claim(2).is_some());
+}
+
+#[tokio::test]
+async fn a_cancelled_transfer_does_not_come_back() {
+    let fixture = Fixture::new();
+    for name in ["source", "other"] { std::fs::write(fixture.0.join(name), b"partial").unwrap(); }
+    let peer = format!("cancel-test-{}", fixture.0.file_name().unwrap().to_str().unwrap());
+    let mut remote = remote();
+    remote.handler.lc.write().unwrap().id = peer.clone();
+    let saved = || {
+        let transfer = hbb_common::config::PeerConfig::load(&peer).transfer;
+        (transfer.read_jobs.len(), transfer.write_jobs.len())
+    };
+    let mut other = fs::TransferJob::new_read(372, fs::JobType::Generic, "remote".to_owned(), fixture.0.join("other"), 0,
+        false, false, true).unwrap();
+    other.is_resume = true;
+    remote.read_jobs.extend([sender(&fixture), other]);
+    remote.write_jobs.push(receiver(&fixture, 7));
+    remote.write_jobs[0].id = 373;
+    // The list is there as long as the jobs run, not only at the end.
+    remote.save_transfers();
+    assert_eq!(saved(), (2, 1));
+    let (mut viewer, mut wire) = keyed_pair().await;
+    assert!(remote.handle_msg_from_ui(Data::CancelJob(371), &mut viewer).await);
+    assert_eq!((saved(), actions_before_barrier(&mut viewer, &mut wire).await.len()), ((1, 1), 1));
+    // Without a connection, too.
+    client::FileManager::cancel_job(&remote.handler, 373).unwrap();
+    assert_eq!(saved(), (1, 0));
+    remote.audio_thread.close_and_join().await;
+    hbb_common::config::PeerConfig::remove(&peer).unwrap();
 }
 
 #[test]

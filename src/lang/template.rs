@@ -557,6 +557,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Days remaining", ""),
         ("Parent directory", ""),
         ("Resume", ""),
+        ("Goes on when you connect again", ""),
         ("Invalid file name", ""),
         ("one-way-file-transfer-tip", ""),
         ("Authentication Required", ""),

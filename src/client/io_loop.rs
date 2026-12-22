@@ -73,8 +73,8 @@ const PRIVACY_MODE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_VIEWER_FILE_WRITES: usize = 256;
 const MAX_PENDING_VIEWER_FILE_WRITE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2;
 const VIEWER_FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
-/// A connection from which nothing came for this long is taken for lost.
-const SILENT_NETWORK: Duration = Duration::from_secs(5);
+/// How often the list of the transfers is saved while they run.
+const SAVE_TRANSFERS_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 const CLIPBOARD_RESPONSE_FAIL: i32 = 0x2;
 
@@ -718,6 +718,39 @@ impl ViewerFileWriteTracker {
     }
 }
 
+/// The right to load and save the list of the transfers of a peer. A second window to the same computer must
+/// not start the ones that run in the first, and must not replace their list.
+struct TransferList {
+    peer: String,
+    claim: u64,
+}
+
+/// The session that has the list of each peer, and the number of its claim.
+static TRANSFER_LISTS: std::sync::Mutex<Vec<(String, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+impl TransferList {
+    /// The next connection of the same session can come before the last one has ended.
+    fn claim(peer: String, session: u64) -> Option<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut lists = TRANSFER_LISTS.lock().unwrap();
+        if lists.iter().any(|(owned, owner, _)| *owned == peer && *owner != session) { return None; }
+        lists.retain(|(owned, _, _)| *owned != peer);
+        let claim = NEXT.fetch_add(1, Ordering::Relaxed);
+        lists.push((peer.clone(), session, claim));
+        Some(Self { peer, claim })
+    }
+
+    fn is_current(&self) -> bool {
+        TRANSFER_LISTS.lock().unwrap().iter().any(|(peer, _, claim)| *peer == self.peer && *claim == self.claim)
+    }
+}
+
+impl Drop for TransferList {
+    fn drop(&mut self) {
+        TRANSFER_LISTS.lock().unwrap().retain(|(_, _, claim)| *claim != self.claim);
+    }
+}
+
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
     audio_thread: OwnedMediaThread,
@@ -754,7 +787,8 @@ pub struct Remote<T: InvokeUiSession> {
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     is_connected: bool,
-    last_received: Instant,
+    transfers_saved: Instant,
+    transfer_list: Option<TransferList>,
     first_frame: bool,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
@@ -1231,7 +1265,8 @@ impl<T: InvokeUiSession> Remote<T> {
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
-            last_received: Instant::now(),
+            transfers_saved: Instant::now(),
+            transfer_list: None,
             first_frame: false,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
@@ -1616,7 +1651,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Ok(ref bytes) => {
                                         let received_at = std::time::Instant::now();
                                         last_recv_time = Instant::now();
-                                        self.last_received = last_recv_time;
                                         if !received {
                                             received = true;
                                             self.handler.update_received(true);
@@ -2284,15 +2318,7 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
-                // The user has ended the session on purpose: what arrived of an unfinished file is
-                // removed. After a lost connection it stays, and the next one can continue there. The
-                // connection can be lost without a notice yet.
-                let is_alive = self.last_received.elapsed() < SILENT_NETWORK;
-                for job in self.write_jobs.iter_mut().filter(|_| is_alive) {
-                    if let Err(error) = job.retire_current_file_state() {
-                        log::warn!("cannot remove an unfinished file: {error}");
-                    }
-                }
+                // The transfers are saved, and what has arrived of an unfinished file stays for them.
                 self.send_close_reason(peer, "").await;
                 return false;
             }
@@ -2445,6 +2471,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         return false;
                     }
                     self.write_jobs.push(job);
+                    self.save_transfers();
                 } else {
                     match self.new_upload(id, r#type, to.clone(), PathBuf::from(&path), file_num, include_hidden).await {
                         Err(err) => {
@@ -2456,6 +2483,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 return false;
                             }
                             self.read_jobs.push(job);
+                            self.save_transfers();
                             self.timer = crate::rustdesk_interval(time::interval(MILLI1));
                         }
                     }
@@ -2624,6 +2652,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if !self.cancel_transfer_job(id, peer).await {
                     return false;
                 }
+                self.save_transfers();
             }
             Data::RemoveDir((id, path)) => {
                 let mut msg_out = Message::new();
@@ -2883,6 +2912,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             self.last_update_jobs_status.0 = Instant::now();
+            if self.transfers_saved.elapsed() >= SAVE_TRANSFERS_INTERVAL { self.save_transfers(); }
         }
     }
 
@@ -2929,9 +2959,19 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
+    /// Saves the list of the transfers, so that they go on even if this program ends without a notice.
+    fn save_transfers(&mut self) {
+        self.transfers_saved = Instant::now();
+        let saved = self.transfer_checkpoint().and_then(|transfers| match transfers {
+            Some(transfers) => self.handler.lc.write().unwrap().save_transfer(transfers),
+            None => Ok(()),
+        });
+        if let Err(error) = saved { log::warn!("cannot save the list of the transfers: {error}"); }
+    }
+
     pub fn transfer_checkpoint(&self) -> hbb_common::ResultType<Option<TransferSerde>> {
         // A desktop session to the same computer knows nothing about them.
-        if !self.is_connected || !self.handler.is_file_transfer() {
+        if !self.is_connected || !self.transfer_list.as_ref().is_some_and(TransferList::is_current) {
             return Ok(None);
         }
         let mut transfer_metas = TransferSerde::default();
@@ -3548,7 +3588,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         if self.handler.is_file_transfer() {
-                            self.handler.load_last_jobs();
+                            let session = self.handler.lc.read().unwrap().session_id;
+                            self.transfer_list = TransferList::claim(self.handler.get_id(), session);
+                            if self.transfer_list.is_some() { self.handler.load_last_jobs(); }
                         }
 
                         self.is_connected = true;

@@ -440,6 +440,41 @@ void main() {
     expect(h.job.getStatus(), isNot(contains('+')));
   });
 
+  test('a transfer goes on after the connection was lost', () async {
+    final h = _ResumeHarness();
+    h.job.state = JobState.inProgress;
+    h.controller.pauseTransfers(const Uuid().v4obj());
+    expect(h.job.state, JobState.inProgress);
+    h.controller.pauseTransfers(h.session);
+    expect(h.job.state, JobState.paused);
+    Map<String, dynamic> saved(bool sameWindow) => {
+          'value': jsonEncode({
+            'id': sameWindow ? 7 : 3,
+            'remote': '/source/file',
+            'to': '/target',
+            'show_hidden': false,
+            'file_num': 0,
+            'is_remote': true,
+            if (sameWindow) 'auto_start': true,
+          })
+        };
+    // The same window shows the same row.
+    final again = h.controller.loadLastJob(saved(true), h.session);
+    await pumpEventQueue();
+    h.replies.removeLast().complete();
+    await again;
+    expect(h.job.state, JobState.inProgress);
+    // A new window has a new row, and it goes on as well.
+    h.controller.clear();
+    final reopened = h.controller.loadLastJob(saved(false), h.session);
+    await pumpEventQueue();
+    expect(h.job.state, JobState.paused);
+    h.replies.removeLast().complete();
+    await reopened;
+    expect(h.job.state, JobState.inProgress);
+    expect(h.calls, hasLength(2));
+  });
+
   test('folder summary refuses malformed shapes and oversized input', () {
     final h = _ProgressHarness();
     h.job.fileCount = 2;

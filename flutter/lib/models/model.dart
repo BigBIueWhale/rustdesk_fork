@@ -1274,6 +1274,9 @@ class FfiModel with ChangeNotifier {
       {bool? hasCancel}) async {
     final owner = parent.target;
     if (owner == null || !owner.isCurrentSession(sessionId)) return;
+    if (hasRetry && owner.connType == ConnType.fileTransfer) {
+      owner.fileModel.jobController.pauseTransfers(sessionId);
+    }
     _timer?.cancel();
     _timer = null;
     final retryGeneration = _reconnectScheduleAuthority

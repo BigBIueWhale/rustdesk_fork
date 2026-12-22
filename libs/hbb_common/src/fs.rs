@@ -497,9 +497,11 @@ pub struct TransferJob {
     data_stream: Option<File>,
     #[serde(skip_serializing)]
     incoming: Option<Incoming>,
-    // Complete files that wait for their names.
+    // Complete files that wait for their names, and the number of the first one.
     #[serde(skip_serializing)]
     unsaved: Group,
+    #[serde(skip_serializing)]
+    first_unsaved: Option<i32>,
     // The drive with the folder for the received files.
     #[serde(skip_serializing)]
     drive: Option<u64>,
@@ -2941,6 +2943,7 @@ impl TransferJob {
     async fn save_files(&mut self) -> ResultType<()> {
         if self.unsaved.is_empty() { return Ok(()); }
         let group = std::mem::take(&mut self.unsaved);
+        self.first_unsaved = None;
         let mut failure = None;
         for (name, result) in tokio::task::spawn_blocking(move || group.save()).await? {
             match result {
@@ -3054,6 +3057,7 @@ impl TransferJob {
         }
         self.receive_file_offset = 0;
         self.unsaved.add(listed, incoming, expected_size);
+        self.first_unsaved.get_or_insert(self.file_num);
         if self.unsaved.is_due() { self.save_files().await?; }
         Ok(())
     }
@@ -3873,9 +3877,14 @@ impl TransferJob {
     /// Where a later attempt has to start. The sender learns that a file has arrived only from the answer to
     /// the next one. What arrived nevertheless is recognized then.
     fn file_to_resume(&self) -> i32 {
-        let is_known = self.role == TransferRole::Receive || self.file_confirmed || !self.enable_overwrite_detection;
-        // The last ones that have arrived may still have waited for their names.
-        if is_known { self.file_num } else { (self.file_num - 1 - Group::FILES as i32).max(0) }
+        // A sender from before 1.1.10 does not ask, so it could not find out.
+        if !self.enable_overwrite_detection { return self.file_num; }
+        match self.role {
+            TransferRole::Receive => self.first_unsaved.unwrap_or(self.file_num),
+            TransferRole::Send if self.file_confirmed => self.file_num,
+            // The last ones that have arrived may still have waited for their names.
+            TransferRole::Send => (self.file_num - 1 - Group::FILES as i32).max(0),
+        }
     }
 
     #[inline]
@@ -6883,7 +6892,10 @@ mod tests {
         // The digest of the next file completes this one. It may wait for others until it has its name.
         let inspected = job.inspect_receive_digest(&receive_digest(1, 2), true).await.unwrap().0;
         assert!(matches!(inspected, DigestCheckResult::NoSuchFile));
+        // A later attempt has to look at it again as long as it has no name.
+        assert_eq!((job.file_num(), job.gen_meta().file_num), (1, 0));
         job.save_files().await.unwrap();
+        assert_eq!(job.gen_meta().file_num, 1);
         assert_eq!(std::fs::read(tmp.join("first")).unwrap(), b"abcdef");
         job.confirm_with_offset(1, 0).await.unwrap();
         job.write(receive_block(1, b"gh")).await.unwrap();

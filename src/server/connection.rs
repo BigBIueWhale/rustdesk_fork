@@ -8445,22 +8445,6 @@ impl Connection {
         }
     }
 
-    /// The peer has ended the session on purpose, so what arrived of its unfinished files is removed.
-    /// After a lost connection it stays, and the next session can continue there.
-    async fn discard_unfinished_files(&mut self) {
-        let jobs: Vec<_> = self.cm_write_jobs.iter().map(|(id, job)| (*id, job.generation)).collect();
-        if jobs.is_empty() { return; }
-        for (id, generation) in jobs {
-            let cancel = ipc::FS::CancelWrite { id, conn_id: self.inner.id(), generation };
-            if self.send_fs(cancel).await.is_err() { return; }
-        }
-        // The end of the connection overtakes commands that are still queued.
-        for _ in 0..100 {
-            if self.tx_to_cm.capacity() == self.tx_to_cm.max_capacity() { return; }
-            time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
     #[inline]
     async fn send_fs(&mut self, data: ipc::FS) -> Result<(), String> {
         if !cm_file_request_session_authorized(
@@ -8887,7 +8871,6 @@ impl Connection {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
                 log::info!("receive close reason: {}", s);
-                self.discard_unfinished_files().await;
                 self.on_close("Peer close", true).await;
                 return false;
             }

@@ -1917,14 +1917,12 @@ class JobController {
       currJobId = allocated;
     }
 
-    if (!isAutoStart) {
-      if (!(isDesktop || isWebDesktop)) {
-        // Don't add to job table if not auto start on mobile.
-        // Because mobile does not support job list view now.
-        return;
-      }
+    final hasJobList = isDesktop || isWebDesktop;
+    // Mobile does not support job list view now. A transfer from an earlier
+    // session would run there without anybody seeing it.
+    if (!isAutoStart && !hasJobList) return;
 
-      // Add to job table if not auto start on desktop.
+    if (hasJobList && getJob(currJobId) == -1) {
       String fileName = path.basename(isRemote ? remote : to);
       final jobProgress = JobProgress()
         ..type = JobType.transfer
@@ -1944,9 +1942,26 @@ class JobController {
         currJobId, isRemote ? remote : to, isRemote ? to : remote, fileNum);
     if (!isCurrentSession(expectedSessionId)) return;
 
-    if (isAutoStart) {
+    final index = getJob(currJobId);
+    if (index != -1 && jobTable[index].state == JobState.paused) {
+      await resumeJob(currJobId, expectedSessionId: expectedSessionId);
+    } else {
       await _requests.resumeJob(expectedSessionId, currJobId, isRemote);
     }
+  }
+
+  /// The connection is lost. The transfers are saved, and they go on when the
+  /// viewer has connected again.
+  void pauseTransfers(SessionID expectedSessionId) {
+    if (!isCurrentSession(expectedSessionId)) return;
+    for (final job in jobTable) {
+      if (job.type == JobType.transfer &&
+          (job.state == JobState.inProgress || job.state == JobState.none)) {
+        job.state = JobState.paused;
+        job.speed = 0;
+      }
+    }
+    jobTable.refresh();
   }
 
   Future<bool> resumeJob(int jobId, {SessionID? expectedSessionId}) async {
@@ -2755,6 +2770,8 @@ extension JobStateDisplay on JobState {
         return translate("Finished");
       case JobState.error:
         return translate("Error");
+      case JobState.paused:
+        return translate("Goes on when you connect again");
       default:
         return "";
     }

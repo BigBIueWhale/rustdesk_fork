@@ -68,7 +68,11 @@ mod linux {
             let digest = FileTransferDigest { id: 1, file_num: 0, file_size: size,
                 last_modified: 1_700_000_000, ..Default::default() };
             job.inspect_receive_digest(&digest, offset > 0).await?;
-            job.confirm_with_offset(0, offset).await?;
+            let answer = job.confirm_with_offset(0, offset).await?;
+            // What cannot be continued starts over, beside the file that was there.
+            ensure!(offset == 0 || matches!(answer.union,
+                Some(file_transfer_send_confirm_request::Union::Resume(ref resume)) if resume.offset as u64 == offset),
+                "the file starts over");
             Ok(Self(job))
         }
 

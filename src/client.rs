@@ -1666,6 +1666,15 @@ impl LoginConfigHandler {
         Ok(())
     }
 
+    /// Forgets a transfer that the user cancels while there is no connection.
+    pub fn forget_transfer(&mut self, id: i32) -> ResultType<()> {
+        let mut transfer = self.config.transfer.clone();
+        for jobs in [&mut transfer.read_jobs, &mut transfer.write_jobs] {
+            jobs.retain(|job| serde_json::from_str::<hbb_common::fs::TransferJobMeta>(job).map_or(true, |job| job.id != id));
+        }
+        self.save_transfer(transfer)
+    }
+
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn add_port_forward(&mut self, mapping: &(i32, String, i32)) -> ResultType<()> {
         let (mappings, _) = PeerConfig::add_port_forward(&self.id, mapping)?;

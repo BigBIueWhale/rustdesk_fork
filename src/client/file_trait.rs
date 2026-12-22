@@ -19,7 +19,8 @@ pub trait FileManager: Interface {
     // uses its own directory-listing path (flutter_ffi), not this trait method.
 
     fn cancel_job(&self, id: i32) -> ResultType<()> {
-        self.try_send(Data::CancelJob(id))
+        // Without a connection, the job must not go on after the next one.
+        self.try_send(Data::CancelJob(id)).or_else(|_| self.get_lch().write().unwrap().forget_transfer(id))
     }
 
     fn read_empty_dirs(&self, path: String, include_hidden: bool) -> ResultType<()> {

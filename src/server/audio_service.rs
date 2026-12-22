@@ -1019,7 +1019,8 @@ mod test {
     }
 
     /// Runs the recording of an Android phone on a thread, with a recorder that delivers a frame for each
-    /// `true` and is stopped by `false`. It is open as long as its sender accepts either.
+    /// `true` and is stopped by `false`. It is open as long as its sender accepts either. Each time that it
+    /// waits for the next frame, it says so: whoever joins or leaves then is noticed after that frame.
     #[tokio::test]
     async fn an_android_phone_records_only_while_the_same_peers_listen() {
         use std::{sync::mpsc, thread, time::Duration};
@@ -1027,6 +1028,7 @@ mod test {
         let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
         let start = |recording| {
             let (opened, recorder) = mpsc::channel();
+            let (waits, waiting) = mpsc::channel();
             let service = service.clone();
             // Android hears of the call only after the first attempt.
             let attempts = std::cell::Cell::new(0);
@@ -1044,6 +1046,7 @@ mod test {
                         Ok(Some(sounds))
                     },
                     |sounds: &mut mpsc::Receiver<bool>, frame| {
+                        waits.send(()).unwrap();
                         frame.copy_from_slice(&0.25f32.to_ne_bytes().repeat(frame.len() / 4));
                         Ok(sounds.recv().unwrap())
                     },
@@ -1051,27 +1054,32 @@ mod test {
                 .unwrap();
             });
             let sound = recorder.recv_timeout(Duration::from_secs(5)).unwrap();
-            (thread, sound)
+            let next_frame = move || waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+            next_frame();
+            (thread, sound, next_frame)
         };
 
         // A second caller ends the recording and hears nothing of it. The next one is for both.
         let mut first = listener(&service, 42);
-        let (recording, sound) = start(Recording::AcceptedCalls);
+        let (recording, sound, next_frame) = start(Recording::AcceptedCalls);
         sound.send(true).unwrap();
         assert!(hears(&mut first).await);
+        next_frame();
         let mut second = listener(&service, 43);
         sound.send(true).unwrap();
         assert!(hears(&mut first).await && !hears(&mut second).await);
         recording.join().unwrap();
         assert!(sound.send(true).is_err());
-        let (recording, sound) = start(Recording::AcceptedCalls);
+        let (recording, sound, next_frame) = start(Recording::AcceptedCalls);
         sound.send(true).unwrap();
         assert!(hears(&mut first).await && hears(&mut second).await);
 
         // The peer that is left keeps the recorder open, and the last one closes it.
+        next_frame();
         service.on_unsubscribe(42);
         sound.send(true).unwrap();
         assert!(hears(&mut second).await && !hears(&mut first).await);
+        next_frame();
         service.on_unsubscribe(43);
         sound.send(true).unwrap();
         recording.join().unwrap();
@@ -1079,7 +1087,7 @@ mod test {
 
         // Another session does not interrupt the system sound, but the Android side can stop it.
         let mut first = listener(&service, 44);
-        let (recording, sound) = start(Recording::SystemSound);
+        let (recording, sound, _next_frame) = start(Recording::SystemSound);
         sound.send(true).unwrap();
         assert!(hears(&mut first).await);
         let mut second = listener(&service, 45);

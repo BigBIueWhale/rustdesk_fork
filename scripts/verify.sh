@@ -9203,34 +9203,6 @@ echo "== (3c-ii-a) viewer peer media display/thread + queue bounds (Appendix C #
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter ui_cm_interface::tests::r_s11ha_cm_file_job_log_is_returned_to_the_exact_command_owner --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter server::connection::cm_file_response_authority_tests::r_s11fi_ --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter client::io_loop::tests::r_s11fj_ --color never
-# R-F5: every Flutter engine of the Windows application is created with the renderer that is in use today. Comments
-# are removed first. The Android and macOS selections are checked on the built APK by verify-android-apk-manifest.py
-# and by apple-conform-check.sh; the Linux runner ends when the engine does not confirm its selection.
-if /usr/bin/python3 -I -S - <<'PY'
-import pathlib, re
-engine = re.compile(r'flutter::DartProject\s+\w+\s*[({]')
-sources = [path for root in ('flutter/windows', 'flutter/third_party') for path in pathlib.Path(root).rglob('*')
-           if path.suffix in ('.cc', '.cpp', '.h') and '/ephemeral/' not in str(path)]
-creators = set()
-for path in sources:
-    text = path.read_text(encoding='utf-8', errors='strict')
-    # Keep string literals, which may hold comment marks.
-    text = re.sub(r'("(?:\\.|[^"\\\n])*")|//[^\n]*|/\*.*?\*/', lambda match: match.group(1) or ' ', text, flags=re.S)
-    if engine.search(text):
-        creators.add(str(path))
-        for part in engine.split(text)[1:]:
-            selected = part.find('project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);')
-            started = re.search(r'FlutterViewController>?\(|FlutterWindow\s+\w+\(project\)', part)
-            if selected < 0 or started is None or started.start() < selected:
-                raise SystemExit(f'{path}: an engine starts without the renderer selection')
-if creators != {'flutter/windows/runner/main.cpp', 'flutter/third_party/desktop_multi_window/windows/flutter_window.cc'}:
-    raise SystemExit(f'unexpected creators of a Flutter engine: {sorted(creators)}')
-PY
-then
-  echo "  ok  R-F5 both kinds of Windows window select the renderer that is in use"
-else
-  echo "  FAIL R-F5: a Windows Flutter engine starts with the engine's own default renderer"; rc=1
-fi
 grep -qF 'native_video_format_locally_unsupported(&lc.mark_unsupported, format)' src/client.rs ||
   { echo "  FAIL Appendix C #2b/R-T0: video receive loop must drop locally-unsupported peer codecs before recreating a native decoder worker"; rc=1; }
 grep -qF 'local decoder is marked unsupported' src/client.rs ||

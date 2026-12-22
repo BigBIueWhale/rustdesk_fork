@@ -12574,94 +12574,42 @@ sandbox implementation and checker-repair history remain in Git.
     was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
     warmed again from empty with this file in place before a release build uses it.
 
-- **One Flutter version for every platform — 3.47.9; switched in source, inputs and all evidence OPEN.** Every
-  builder, test mode, code generator and acquisition reads one block of pins, one SDK, one lock and
-  `online/inputs/pub-cache`. The pins and modes of 3.24.5 and 3.47.5, the candidate, seed and probe acquisitions and the
-  peer mode with the stock SDK are gone. Dart 3.13 writes into the root of the Pub cache, so each container gets a private
-  root over read-only packages (`pub_cache_mount_args` in `scripts/lib.sh`).
-  - *Digests taken without a build.* The Pub cache (253 hosted and three Git packages), the Pub archive for Windows,
-    the Windows engine archive, the Android SDK tree and the Windows probe's package set were computed on 2026-12-22 from
-    verified files. The same steps reproduce the former pin of each one. For the Pub cache that was true only after a
-    correction: the first value, `6bd4de84…`, came from a copy that had lost Pub's hard links, and its steps had not been
-    checked against the former pin. The value now pinned assumes that Pub of 3.47.9 writes `.git/config` as 3.47.5 did,
-    with an `lfsurl` line. Both name the same Pub revision; no cache of 3.47.9 has shown it yet. An acquisition must
-    still reproduce every digest, and refuses otherwise.
-  - *Pending, and refused until then:* the Gradle list, five manifests of the engine sources and the digest of the
-    whole of `online/inputs`. `--linux-flutter-engine-build`, every Android build and every release build stop at these.
-  - *Acquired on 2026-12-22, each at its first attempt:* both SDK archives, in `online/candidates/flutter-sdk`. The
-    self-test of the guest's firewall passed before: neither the guest nor a container reached the host.
-  - *Order after landing.* `online/inputs` must no longer hold `flutter-3.24.5.tar.xz`, `flutter-windows-3.24.5.zip` and
-    the former `android-sdk`; `scripts/online-fetch.sh --flutter-inputs` (8 GiB guest, 15 GiB of host memory, up to 6 GiB
-    of new files) names them if they are still there. From then on, older commits cannot run their Flutter modes from
-    this checkout. The two new SDK archives can be renamed into `online/inputs` before, which saves a download of 3.5 GB.
-    The Gradle home follows after the native Android libraries were rebuilt.
-  - *First pins (R-B12).* Independently verified: each file of the 13 new pub.dev archives equals the publishers' Git
-    trees. Publisher only, witnessed: both SDK archives, Build Tools 35.0.0 and platform 36. The Internet Archive's
-    copies of Google's release lists of 2026-11-04 and Scoop Extras `ca07a4b9` of 2026-10-29 repeat the SDK digests, and
-    the MD5 in AUR `flutter-bin` `384ab62d` equals that of the Linux archive; F-Droid's transparency log has the two
-    Android packages. The Windows engine archive has the class of the Windows SDK, which contains the same 73 files,
-    equal by SHA-256. Publisher only, second channel: Gradle 8.14.7 (gradle.org and GitHub) and the engine's `DEPS`
-    (GitHub and Google Storage). **Accepted residual:** all of these are built by their publishers alone. Rebuilding
-    them would need Google's and Gradle's build setups, and a Windows host for the engine. Older pins still say
-    "dual-source" where they mean the publisher's digest and our own download; giving them a class is **OPEN**.
-  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0 and platforms 31, 33, 34 and 36. The
-    application keeps compile SDK 34, because no library of the new embedding needs more. Each plugin keeps the level
-    it declares; `sqflite_android` and `file_selector_android` need platform 36. Target SDK 33 stays, which AGP
-    8.11.1's lint accepts. `scripts/link-android-sdk.sh` joins the pinned NDK to the SDK directory; without it Flutter
-    configures a CMake build to download one.
-  - *Deep links.* Flutter's own handling is off in `AndroidManifest.xml`, where the APK gate requires it, and in the iOS
-    `Info.plist`. Links reach Dart through `uni_links` only.
-  - *Renderer (R-F5).* The new engine would draw with Impeller on Windows, Android and macOS. The runner, the
-    secondary windows, `AndroidManifest.xml` and the macOS `Info.plist` select Skia as before; Linux already did, and
-    now ends at the start if the engine offers no selection. iOS has always used Impeller. In the engine source of
-    3.47.9 each setting takes effect; Android also logs that the choice will go away. Before any platform changes,
-    compare pixels at these places: the end of `decodeImageFromPixels` for a software frame
-    (`flutter/lib/models/model.dart`), which with Impeller waits for the upload to the GPU; the scaling filter of the remote picture (`ImagePainter` in `flutter/lib/utils/image.dart`), where `high` above
-    ten times and `medium` below may look different; and the hollow cut with `BlendMode.dstOut` inside a `saveLayer`
-    in `flutter/lib/mobile/widgets/floating_mouse.dart`.
-  - *Frames with this Flutter, OPEN (R-F5).* Show on each platform that every image conversion ends, with a picture or
-    an error, also in the background, because each one that does not end keeps one of the viewer's few slots; that every
-    frame reported as available leads to a redraw; that coming back to the foreground produces a frame; and how long
-    the synchronous copy of a frame below takes.
-  - *Threads — two sessions under load, OPEN (R-F5).* This Flutter runs Dart on the platform's own thread, on every
-    platform. All windows of a desktop process now share one Dart thread, and a synchronous call into Rust
-    (`SyncReturn` in `src/flutter_ffi.rs`) stops all of them; on Android it stops the main thread. Read from the
-    source, not measured, these can take longer than a few milliseconds:
-    - `session_enter_or_leave`, Linux with the default input source: `rdev::enable_grab` and `disable_grab` each sleep
-      50 ms on the caller's thread (`rdev` `src/linux/grab.rs:350`). Moving the pointer into or out of a remote picture
-      stops every window for 50 ms, and for 100 ms when another session held the keyboard. The caller also waits for
-      `GRAB_OP_LOCK` (`src/keyboard.rs`), which a delayed release holds during its own sleep.
-    - `main_init_input_source`, Linux: once per process, 100 ms in `rdev::start_grab_listen`.
-    - `session_set_connect_password`: waits, without a limit, until the session's former network thread and
-      its decoders have ended.
-    - `session_take_latest_rgba`: clones one full software frame in Rust for every picture, 8 MB at 1920x1080 and 33 MB
-      at 3840x2160, and waits for the decoder's lock on it. Android and iOS draw every frame this way.
-    - `session_add_sync`, `main_set_peer_flutter_option_sync`: write a settings file and wait for the disk (`fsync`).
-      The calls that read a peer's settings wait for the disk too, and may rewrite an old file.
-    - `main_get_displays`, `main_get_main_display`: ask the X server or Windows for all monitors. On an installed Windows
-      without a monitor they also plug in a virtual one.
-    - `main_is_installed_daemon`, macOS: compares the installed helper with the one in the application, byte by byte.
-    - `main_get_common_sync`, desktop: a request to the service with a limit of one second. No desktop page calls it.
-    The first one is certain and happens in normal use. It moves to a worker thread in a change of its own, before any
-    Linux release with this Flutter. Then test two sessions under load, each in its own window. If that test fails,
-    the engine can still give Dart a thread of its own on Linux and Windows, and on macOS with a deprecation warning;
-    on Android it refuses.
-  - *Check again with this Flutter:* `RawKeyboardListener` and `RawKeyboard`, which are deprecated
-    (`keyListenerBuilder` in `flutter/lib/main.dart`, `flutter/lib/desktop/pages/file_manager_page.dart`); the
-    repeated `terminate` that closes the macOS application (`flutter/lib/common.dart`); and two new defaults of the
-    Apple tools, Swift Package Manager instead of CocoaPods and the `UIScene` life cycle on iOS.
-  - *Windows.* Pinned but unproven: no golden image was built with this SDK, and Pub has not checked the
-    probe's new lock.
-  - *Apple.* The projects require iOS 15 and macOS 12, as the engine does; they said 13.0 and 10.14. No Apple build is
-    released. Both `Podfile.lock` files still describe the former plugins and Podfiles; only `pod install` on a Mac can
-    renew them, and the allow-lists in `scripts/apple-conform-check.sh` change with them.
-  - *Engine.* The 3.47.5 build took 724 seconds on another machine with a 16 GiB guest and four jobs, which needs
-    23 GiB of free host memory and up to 16 GiB of scratch on the SSD. A build with less memory has not been tried.
-  - *Discovery.* Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the
-    build, the run fails and publishes nothing; the next size is an 8 GiB guest with a 7 GiB container.
-  - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
-    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets the guest and a container try the
-    host and requires that the rule counts both. It passed on 2026-12-22.
+- **One Flutter version for every platform — 3.47.9; switched in source, not built, OPEN.** Every builder, test mode,
+  code generator and acquisition uses one block of pins, one SDK, one lock and `online/inputs/pub-cache`. Dart 3.13
+  writes into the root of the Pub cache, so each container gets a private root over read-only packages.
+  - *Inputs.* Both SDK archives are acquired, in `online/candidates/flutter-sdk`. Pending, and refused until then: the
+    Gradle list, five manifests of the engine sources and the digest of all of `online/inputs`. The digests of the
+    Pub cache, the Android SDK tree and the two Windows archives were computed from verified files with steps that also
+    reproduce the former pins; an acquisition must reproduce them. The Pub cache digest assumes that Pub of 3.47.9
+    writes `.git/config` like that of 3.47.5, which has the same Pub revision.
+  - *Next steps after landing.* `online/inputs` must no longer hold the archives of 3.24.5 and the former `android-sdk`;
+    the two new archives can be renamed into it. Then `scripts/online-fetch.sh --flutter-inputs` (8 GiB guest), the
+    patched Linux engine (16 GiB guest), the native Android libraries, and a Gradle home warmed from empty. From then on,
+    older commits cannot run their Flutter modes.
+  - *First pins (R-B12).* Independently verified: the 13 new pub.dev archives equal their Git sources. Accepted
+    residuals, because only the publishers can build them: both SDK archives (Internet Archive 2026-11-04, Scoop
+    `ca07a4b9`), Build Tools 35.0.0 and platform 36 (F-Droid's transparency log) are witnessed; Gradle 8.14.7 and the
+    engine's `DEPS` come through a second channel of the publisher; the Windows engine equals the Windows SDK's 73 files by
+    SHA-256. Many older pins have no class yet: **OPEN**.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21. Compile SDK 34 and target SDK 33 stay; two plugins need
+    platform 36. The pinned NDK is linked into the SDK directory, or Flutter would download one.
+  - *Renderer (R-F5).* Windows, Android and macOS select Skia, as before; the engine's new default is Impeller. Linux did
+    already and now ends at the start if the engine offers no selection. iOS has always used Impeller. Supported by
+    the engine's source; no pixel test yet. Compare before any change: when a converted software frame is ready, the scaling
+    filter of the remote picture, and the hollow cut in `floating_mouse.dart`.
+  - *One thread, OPEN (R-F5).* Dart now runs on the platform's own thread. All windows of a process share it, and every
+    synchronous call into Rust stops them. Slow by the source, not measured: `session_enter_or_leave` on Linux (`rdev`
+    sleeps 50 ms, twice when another session held the keyboard; it moves to a worker thread before any Linux release),
+    `session_set_connect_password` (waits for the former connection to end), `session_take_latest_rgba` (clones 8 MB per
+    1080p software frame; Android and iOS draw all frames this way), `session_add_sync` and
+    `main_set_peer_flutter_option_sync` (`fsync`), the monitor queries, and `main_init_input_source` (100 ms, once). If two
+    sessions under load do not stay smooth, Linux and Windows can still give Dart its own thread.
+  - *To run on each platform:* two sessions under load; every image conversion ends, also in the background; every
+    reported frame is drawn; the foreground brings a frame; the keyboard (`RawKeyboard` is deprecated); and closing the
+    macOS application.
+  - *Windows.* No golden image was built with this SDK, and Pub has not checked the probe's new lock.
+  - *Apple.* The engine needs iOS 15 and macOS 12, so the projects do too. Only `pod install` on a Mac can renew both
+    `Podfile.lock` files; Swift Package Manager and `UIScene` are new defaults to check there.
 
 - **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
   `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a

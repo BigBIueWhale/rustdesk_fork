@@ -17526,11 +17526,13 @@ Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without
 tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
 messages, the message limits and the existing viewer-loop tests.
 
-Open: everything that needs the `flutter` feature, which no Rust test mode can build now. That is
-`src/flutter_ffi.rs` and `src/client/io_loop/hostile_host_tests.rs`, so no test has yet driven the
-viewer loop with a hostile host or switched the option during a paste. Also open: the Dart tests; a
-compile and focused tests on Windows (C and Rust) and macOS; installed file copy in both directions
-with a hostile peer on each; the `src/server` follow-ups named in the audit entry.
+Open: `src/flutter_ffi.rs` has not been compiled with this slice. The tests in
+`src/client/io_loop/hostile_host_tests.rs` need `flutter` and `unix-file-copy-paste` together, which
+only `scripts/dart-verify.sh` builds, so no test has yet driven the viewer loop with a hostile host or
+switched the option during a paste. Also open: the FUSE read, control-egress, CLIPRDR read, Dart
+file-navigation and `path_style` runs; a compile and focused tests on Windows (C and Rust) and macOS;
+installed file copy in both directions with a hostile peer on each; the `src/server` follow-ups named
+in the audit entry.
 Following the host's current display and the terminal-tab limit are separate work.
 
 ### R-S11c-4 — transfer the rest of a folder when the destination refuses some names

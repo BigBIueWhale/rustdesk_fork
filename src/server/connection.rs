@@ -14070,8 +14070,10 @@ async fn connect_authenticated_cm_inner(
     expected_arg: &'static str,
 ) -> ResultType<ipc::ConnectionTmpl<parity_tokio_ipc::ConnectionClient>> {
     let generation = lease_existing_cm_process(&OWNED_CM_PROCESS, expected_arg)?;
+    let endpoint = generation.process.lock().unwrap().endpoint().to_owned();
     crate::ipc::connect_authenticated_windows_cm(
         ms_timeout,
+        &endpoint,
         expected_arg,
         generation.identity,
     )

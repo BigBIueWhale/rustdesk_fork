@@ -68,5 +68,4 @@ uninstall the first when you try builds.
 6. Install the finished packages in test computers and use them.
 7. `scripts/release` checks the packages and shows the text of the release and the checksums. `scripts/release --draft` puts the same on
    GitHub as a draft, which only the owner sees. Read it there. The button *Publish release* publishes it and makes the tag.
-8. Give the checksums to the people who will install them, on another way than the packages
-   ([RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md)).
+8. Hand out the checksums as [RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md) says.

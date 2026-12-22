@@ -2105,7 +2105,15 @@ pub async fn start_ipc<T: InvokeUiCM>(cm: ConnectionManager<T>) {
         ContextSend::enable(enabled);
         *lock = Some(enabled);
     }
-    match ipc::new_listener("_cm").await {
+    #[cfg(target_os = "windows")]
+    let endpoint = ipc::windows_cm_endpoint_from_env();
+    #[cfg(not(target_os = "windows"))]
+    let endpoint: ResultType<String> = Ok("_cm".to_owned());
+    let listener = match endpoint {
+        Ok(endpoint) => ipc::new_listener(&endpoint).await,
+        Err(err) => Err(err),
+    };
+    match listener {
         Ok(mut incoming) => {
             while let Some(result) = incoming.next().await {
                 match result {

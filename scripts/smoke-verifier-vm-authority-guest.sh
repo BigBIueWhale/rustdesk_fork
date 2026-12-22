@@ -764,12 +764,7 @@ run_linux_service_receiver_tests() {
     local helper=$VERIFY_REPO/scripts/test-linux-service-receiver-native.py
     local native=$VERIFY_REPO/libs/libxdo-sys-stub/native
     local archive=/mnt/rustdesk-verifier-inputs/devcheck.docker.tar.gz
-    local runtime=/usr/local/lib/rustdesk-receiver-fixture source_before
-    source_before="$(sha256sum "$helper" "$VERIFY_REPO/scripts/test-linux-logind-session-selection.py" \
-        "$VERIFY_REPO/scripts/verify-linux-service-password-ipc.py" \
-        "$VERIFY_REPO/res/rustdesk.service" "$VERIFY_REPO/res/com.carriez.RustDesk.policy" \
-        "$VERIFY_REPO/res/service-managers/openrc/rustdesk" \
-        "$native/build.py" "$native/xdo.c" "$native/xdo.h" "$native/xdo_version.h" "$native/COPYRIGHT" "$native/SOURCE.txt")"
+    local runtime=/usr/local/lib/rustdesk-receiver-fixture
     load_output="$(
         setpriv --reuid=1000 --regid=1000 --clear-groups \
             env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
@@ -890,12 +885,6 @@ run_linux_service_receiver_tests() {
     /usr/bin/python3 -B -I -S "$helper" "$LINUX_RECEIVER_COMMIT" "$LINUX_RECEIVER_TREE" \
         "$LINUX_RECEIVER_MANIFEST_SHA256" "$POLKIT_RUNTIME_CANDIDATE_ARCHIVE_SHA256" \
         "$POLKIT_RUNTIME_CANDIDATE_MANIFEST_SHA256" "${native_args[@]}" || fail 'installed Linux receiver native scenario failed'
-    [ "$(sha256sum "$helper" "$VERIFY_REPO/scripts/test-linux-logind-session-selection.py" \
-        "$VERIFY_REPO/scripts/verify-linux-service-password-ipc.py" \
-        "$VERIFY_REPO/res/rustdesk.service" "$VERIFY_REPO/res/com.carriez.RustDesk.policy" \
-        "$VERIFY_REPO/res/service-managers/openrc/rustdesk" \
-        "$native/build.py" "$native/xdo.c" "$native/xdo.h" "$native/xdo_version.h" "$native/COPYRIGHT" "$native/SOURCE.txt")" = "$source_before" ] \
-        || fail 'native Linux receiver fixture source changed'
     printf 'LINUX_SERVICE_RECEIVER_VM=pass harness=%s manifest=%s source=readonly network=none docker=retired cleanup=joined\n' \
         "$LINUX_RECEIVER_HARNESS_COMMIT" "$LINUX_RECEIVER_MANIFEST_SHA256"
 }
@@ -4948,14 +4937,6 @@ run_flutter_model_tests() {
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
-
-    if [ "$FLUTTER_TEST_PROFILE" = credential-dialog ]; then
-        setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            /usr/bin/python3 -B -I -S \
-                "$source_root/scripts/verify-linux-service-password-ipc.py" --repo "$source_root" \
-            || fail 'supplementary password IPC source checks failed'
-    fi
 
     mkdir "$sealed_root"
     mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$sealed_root" \

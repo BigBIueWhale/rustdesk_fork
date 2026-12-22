@@ -3242,11 +3242,15 @@ elif [ "$MODE" = rust-audit ]; then
     verify_sha256 "$VIRTIOFSD_BINARY" "$SHA256_VERIFIER_VM_VIRTIOFSD_BINARY"
 fi
 
-# The guest reads the files of the commit, whatever happens to this worktree during the run.
-/usr/bin/mkdir -m 0700 -- "$VM_TRANSIENT/repo"
-vm_source_command git_closed -C "$REPO_ROOT" archive --format=tar "${FOCUSED_TEST_COMMIT:-HEAD}" \
-    | /usr/bin/tar --extract --no-same-owner --directory "$VM_TRANSIENT/repo" \
-    || fail 'cannot extract the source of the commit'
+# The guest reads the files of the commit. They go into its medium straight from here, because the workspace may hold
+# only a few hundred files.
+git_closed -C "$REPO_ROOT" ls-files -z | /usr/bin/python3 -I -S -c '
+import sys
+for name in sys.stdin.read().split("\0")[:-1]:
+    if "=" in name or "\\" in name or "\n" in name:
+        sys.exit(f"xorriso cannot take this name: {name}")
+    print(f"repo/{name}={sys.argv[1]}/{name}")
+' "$REPO_ROOT" >"$VM_TRANSIENT/repo-files" || fail 'cannot list the files of the commit'
 payload_identity=()
 lifecycle_payload_grafts=()
 if [ "$MODE" = linux-flutter-engine-prepare ] || [ "$MODE" = linux-flutter-engine-build ]; then
@@ -3468,9 +3472,8 @@ PY
     fi
 fi
 vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_VERIFIER_INPUTS \
-    -joliet -rock -dir-mode 0555 "${payload_identity[@]}" -graft-points -output "$PAYLOAD" \
+    -joliet -rock -dir-mode 0555 "${payload_identity[@]}" -graft-points -path-list "$VM_TRANSIENT/repo-files" -output "$PAYLOAD" \
     "guest.sh=$GUEST_SCRIPT" \
-    "repo=$VM_TRANSIENT/repo" \
     "docker.tgz=$DOCKER_BUNDLE" \
     "git.deb=$GIT_PACKAGE" \
     "${lifecycle_payload_grafts[@]}"

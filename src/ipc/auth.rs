@@ -2554,8 +2554,6 @@ pub struct PeerProcessIdentity {
     uid: u32,
     start_time: String,
     argv: Vec<Vec<u8>>,
-    cm_launch_token: String,
-    cm_launch_parent: u32,
 }
 
 #[cfg(target_os = "linux")]
@@ -2566,8 +2564,6 @@ impl fmt::Debug for PeerProcessIdentity {
             .field("uid", &self.uid)
             .field("start_time", &self.start_time)
             .field("argv_len", &self.argv.len())
-            .field("cm_launch_token", &"<redacted>")
-            .field("cm_launch_parent", &self.cm_launch_parent)
             .finish()
     }
 }
@@ -2607,8 +2603,6 @@ impl PeerProcessIdentity {
             uid,
             start_time,
             argv: argv.into_iter().map(String::into_bytes).collect(),
-            cm_launch_token: String::new(),
-            cm_launch_parent: 0,
         }
     }
 }
@@ -2797,6 +2791,7 @@ pub(crate) fn authenticate_cm_endpoint<T>(
     stream: &ConnectionTmpl<T>,
     expected_uid: u32,
     expected_parent: u32,
+    expected_role: &str,
 ) -> ResultType<LinuxProcessIdentity>
 where
     T: AsyncRead + AsyncWrite + std::marker::Unpin + std::os::unix::io::AsRawFd,
@@ -2819,6 +2814,9 @@ where
             expected_parent,
             actual_parent
         );
+    }
+    if !process_argv_is_exact(&linux_proc_cmdline_args(identity.pid)?, &[expected_role]) {
+        bail!("_cm endpoint does not run as {expected_role}");
     }
     Ok(identity)
 }
@@ -2884,27 +2882,6 @@ where
     let expected = linux_whiteboard_owner_identity(expected_parent)?;
     ensure_linux_process_identity_matches(stream, &expected, "_whiteboard")?;
     Ok(expected)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_process_has_ancestor(pid: u32, ancestor_pid: u32) -> bool {
-    if pid == 0 || ancestor_pid == 0 {
-        return false;
-    }
-    let mut current = pid;
-    for _ in 0..128 {
-        let Ok(parent) = linux_proc_parent_pid(current) else {
-            return false;
-        };
-        if parent == ancestor_pid {
-            return true;
-        }
-        if parent == 0 || parent == 1 || parent == current {
-            return false;
-        }
-        current = parent;
-    }
-    false
 }
 
 #[cfg(target_os = "linux")]
@@ -3113,39 +3090,9 @@ where
 }
 
 #[cfg(target_os = "linux")]
-fn linux_proc_environ_value(pid: u32, name: &str) -> ResultType<String> {
-    if name.is_empty() || name.as_bytes().contains(&b'=') {
-        bail!("invalid environment key");
-    }
-    let environ = fs::read(format!("/proc/{pid}/environ"))?;
-    let prefix = format!("{name}=");
-    let mut values = environ
-        .split(|byte| *byte == 0)
-        .filter_map(|part| part.strip_prefix(prefix.as_bytes()));
-    let Some(value) = values.next() else {
-        return Ok(String::new());
-    };
-    if values.next().is_some() {
-        bail!("duplicate environment key {name}");
-    }
-    Ok(std::str::from_utf8(value)?.to_owned())
-}
-
-#[cfg(target_os = "linux")]
 fn linux_proc_uid(pid: u32) -> ResultType<u32> {
     let metadata = fs::metadata(format!("/proc/{pid}"))?;
     Ok(metadata.uid())
-}
-
-#[cfg(target_os = "linux")]
-fn linux_proc_u32_env(pid: u32, name: &str) -> ResultType<u32> {
-    let value = linux_proc_environ_value(pid, name)?;
-    if value.is_empty() {
-        return Ok(0);
-    }
-    value
-        .parse::<u32>()
-        .map_err(|err| anyhow::anyhow!("Failed to parse environment key {name}: {err}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -3165,8 +3112,6 @@ fn linux_process_identity_fields_by_pid(pid: u32) -> ResultType<PeerProcessIdent
         uid: linux_proc_uid(pid)?,
         start_time: linux_proc_start_time(pid)?,
         argv: args,
-        cm_launch_token: linux_proc_environ_value(pid, crate::common::CM_LAUNCH_TOKEN_ENV)?,
-        cm_launch_parent: linux_proc_u32_env(pid, crate::common::CM_LAUNCH_PARENT_ENV)?,
     })
 }
 
@@ -3263,12 +3208,7 @@ pub(crate) fn peer_process_identity_is_live(
         return false;
     }
     linux_process_identity_by_pid(identity.pid, postfix)
-        .map(|live| {
-            live == *identity
-                && (identity.cm_launch_parent == 0
-                    || linux_process_has_ancestor(identity.pid, identity.cm_launch_parent))
-        })
-        .unwrap_or(false)
+        .is_ok_and(|live| live == *identity)
 }
 
 #[cfg(target_os = "linux")]
@@ -4874,6 +4814,20 @@ pub(crate) fn authorize_cm_ipc_connection(stream: &Connection) -> bool {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Whether the whiteboard that this process has started, and not yet waited for, answers on its
+/// endpoint.
+pub(crate) fn whiteboard_endpoint_belongs_to(
+    stream: &ConnectionTmpl<parity_tokio_ipc::ConnectionClient>,
+    helper_pid: u32,
+) -> bool {
+    #[cfg(target_os = "windows")]
+    let peer_pid = windows_named_pipe_server_pid(stream.inner.get_ref()).ok();
+    #[cfg(not(target_os = "windows"))]
+    let peer_pid = stream.peer_pid();
+    peer_pid == Some(helper_pid)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn authorize_whiteboard_ipc_connection(
     stream: &super::WhiteboardConnection,
     expected_parent_pid: u32,
@@ -5047,19 +5001,6 @@ mod process_identity_tests;
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn test_linux_process_has_ancestor_requires_parent_chain() {
-        let pid = std::process::id();
-        let parent = super::linux_proc_parent_pid(pid).unwrap();
-        assert!(!super::linux_process_has_ancestor(0, parent));
-        assert!(!super::linux_process_has_ancestor(pid, 0));
-        assert!(!super::linux_process_has_ancestor(pid, pid));
-        if parent > 1 {
-            assert!(super::linux_process_has_ancestor(pid, parent));
-        }
-    }
-
     #[test]
     #[cfg(target_os = "windows")]
     fn test_windows_service_owned_server_args_are_exact() {
@@ -5302,26 +5243,6 @@ mod tests {
         assert!(super::validate_linux_root_service_peer(None, Some(41), "_service").is_err());
         assert!(super::validate_linux_root_service_peer(Some(0), None, "_service").is_err());
         assert!(super::validate_linux_root_service_peer(Some(0), Some(0), "_service").is_err());
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn test_peer_process_identity_debug_redacts_launch_token() {
-        let mut identity = super::PeerProcessIdentity::for_test(
-            10,
-            20,
-            "30".to_owned(),
-            vec!["/usr/bin/rustdesk".to_owned(), "--cm".to_owned()],
-        );
-        identity.cm_launch_token = "secret-token".to_owned();
-        identity.cm_launch_parent = 40;
-
-        let formatted = format!("{identity:?}");
-        assert!(!formatted.contains("secret-token"));
-        assert!(!formatted.contains("--cm"));
-        assert!(formatted.contains("<redacted>"));
-        assert!(formatted.contains("argv_len"));
-        assert!(formatted.contains("cm_launch_parent"));
     }
 
     #[test]

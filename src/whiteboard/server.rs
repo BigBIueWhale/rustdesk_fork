@@ -238,18 +238,11 @@ async fn serve_whiteboard_owner(
                     Some(result) => match result {
                         Ok(stream) => {
                             log::debug!("Got new connection");
-                            let mut stream = Connection::new_whiteboard(stream);
+                            let stream = Connection::new_whiteboard(stream);
                             if !ipc::authorize_whiteboard_ipc_connection(&stream, expected_parent_pid) {
                                 continue;
                             }
                             drop(incoming);
-                            if let Err(err) = ipc::answer_whiteboard_endpoint_challenge(&mut stream).await {
-                                log::warn!(
-                                    "Rejected _whiteboard IPC peer without launch-bound endpoint proof: {}",
-                                    err
-                                );
-                                break;
-                            }
                             handle_new_stream(stream, stop_requested).await;
                             break;
                         }
@@ -537,8 +530,8 @@ mod tests {
                 .count()
         };
         let baseline_fds = fd_count();
-        for generation in 0..32 {
-            let postfix = ipc::whiteboard_endpoint_postfix(&token(generation)).unwrap();
+        for _ in 0..32 {
+            let postfix = ipc::new_whiteboard_endpoint_postfix();
             let path = hbb_common::config::Config::ipc_path(&postfix);
             let mut listener = ipc::LinuxWhiteboardListener::bind(&postfix).unwrap();
             let client = ipc::connect(1000, &postfix).await.unwrap();

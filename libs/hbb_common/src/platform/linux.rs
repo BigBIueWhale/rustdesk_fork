@@ -126,34 +126,41 @@ impl<'a> LoginctlLookup<'a> {
     }
 }
 
+/// The desktop on the screen comes first. Without one, the session that is controlled stays. Then
+/// comes a desktop behind a text console, which is "online" only, then one that has no screen, of
+/// xrdp for example, and last whoever has logged in on the text console.
 fn controlled_session_of<'a>(
     sessions: &'a [LoginctlSession],
     ignore_gdm_wayland: bool,
     current: &str,
 ) -> Option<&'a LoginctlSession> {
-    let active = || {
+    let eligible = || {
         sessions.iter().filter(|session| {
-            session.state == "active"
-                && !(ignore_gdm_wayland
-                    && is_gdm_user(&session.username)
-                    && session.display_server == DISPLAY_SERVER_WAYLAND)
+            !(ignore_gdm_wayland
+                && is_gdm_user(&session.username)
+                && session.display_server == DISPLAY_SERVER_WAYLAND)
         })
     };
-    // Ctrl+Alt+F3 leads to the prompt of a text console, which is no session. The desktop behind it
-    // is only "online" then, and its owner still needs it.
-    let behind_the_console = || {
-        sessions
-            .iter()
-            .find(|session| session.id == current && session.state == "online")
+    let is_active = |session: &&LoginctlSession| session.state == "active";
+    let is_there = |session: &&LoginctlSession| is_active(session) || session.state == "online";
+    let is_desktop = |session: &&LoginctlSession| {
+        !matches!(session.display_server.as_str(), "tty" | "unspecified")
     };
-    active()
-        .find(|session| session.seat == "seat0")
-        .or_else(behind_the_console)
+    let on_screen = |session: &&LoginctlSession| session.seat == "seat0";
+    eligible()
+        .find(|session| on_screen(session) && is_desktop(session) && is_active(session))
         .or_else(|| {
-            active()
-                .filter(|session| !matches!(session.display_server.as_str(), "tty" | "unspecified"))
-                .min_by_key(|session| session.id != current)
+            eligible().find(|session| {
+                session.id == current
+                    && is_there(session)
+                    && (on_screen(session) || is_desktop(session))
+            })
         })
+        .or_else(|| {
+            eligible().find(|session| on_screen(session) && is_desktop(session) && is_there(session))
+        })
+        .or_else(|| eligible().find(|session| is_desktop(session) && is_active(session)))
+        .or_else(|| eligible().find(|session| on_screen(session) && is_active(session)))
 }
 
 /// The id, UID, user name and display server of the session that is controlled, or empty texts
@@ -777,7 +784,7 @@ impl LoginctlProperty {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct LoginctlSession {
     id: String,
     uid: String,
@@ -1683,20 +1690,35 @@ mod tests {
         for current in ["", "1", "8", "77"] {
             assert_eq!(chosen(&sessions, current).as_deref(), Some("10"));
         }
-        // The desktop of the screen stays behind a text console where nobody has logged in, and gives
-        // way when it ends.
+        // The desktop of the screen stays behind a text console, also for a service that has just
+        // started, and gives way when it ends.
         let mut screen = vec![session("2", "seat0", "online", "x11")];
-        assert_eq!(chosen(&screen, "2").as_deref(), Some("2"));
-        assert!(chosen(&screen, "").is_none());
+        assert_eq!(chosen(&screen, "").as_deref(), Some("2"));
         screen.push(session("9", "", "active", "x11"));
+        assert_eq!(chosen(&screen, "9").as_deref(), Some("9"));
         assert_eq!(chosen(&screen, "2").as_deref(), Some("2"));
         screen.push(session("c1", "seat0", "active", "wayland"));
         assert_eq!(chosen(&screen, "2").as_deref(), Some("c1"));
         screen[0].state = "closing".to_owned();
         assert_eq!(chosen(&screen[..2], "2").as_deref(), Some("9"));
-        // The physical screen always comes first, a text console on it included.
-        sessions.push(session("11", "seat0", "active", "tty"));
-        assert_eq!(chosen(&sessions, "9").as_deref(), Some("11"));
+        // Whoever logs in on the text console does not take the place of a desktop, with a screen or
+        // without. Where there is no desktop, the console is controlled.
+        let console = session("11", "seat0", "active", "tty");
+        sessions.push(console.clone());
+        assert_eq!(chosen(&sessions, "9").as_deref(), Some("9"));
+        assert_eq!(chosen(&sessions, "").as_deref(), Some("10"));
+        let behind = [session("2", "seat0", "online", "x11"), console.clone()];
+        for current in ["", "2"] {
+            assert_eq!(chosen(&behind, current).as_deref(), Some("2"));
+        }
+        assert_eq!(chosen(&[sessions[0].clone(), console], "").as_deref(), Some("11"));
+        // `startx` makes a desktop in a session of the text console. It stays as well.
+        assert_eq!(chosen(&sessions, "11").as_deref(), Some("11"));
+        // The desktop on the screen comes before everything else.
+        sessions.push(session("12", "seat0", "active", "x11"));
+        for current in ["", "9", "11"] {
+            assert_eq!(chosen(&sessions, current).as_deref(), Some("12"));
+        }
         assert!(chosen(&sessions[..1], "").is_none());
     }
 

@@ -10,7 +10,6 @@ in this order: `build` in a container, `run` in a second one, `library STATE` in
 that `build` made, and `root` in the guest itself.
 """
 
-import base64
 import contextlib
 import ctypes
 import importlib.util
@@ -162,7 +161,7 @@ def x11():
         tests("rustdesk", "input_release_native_tests::physical_lease", environment=environment)
         tests("rustdesk", "whiteboard::server::", environment=dict(
             environment, RUSTDESK_WHITEBOARD_LAUNCH_PARENT=str(os.getpid()),
-            RUSTDESK_WHITEBOARD_LAUNCH_TOKEN=base64.b64encode(bytes(range(32))).decode()))
+            RUSTDESK_WHITEBOARD_ENDPOINT="_whiteboard_" + bytes(range(16)).hex()))
 
 
 def x11_cookies():

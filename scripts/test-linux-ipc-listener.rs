@@ -89,7 +89,6 @@ mod password {
     pub const SERVICE_PASSWORD_IPC_POSTFIX: &str = "_service_password";
 }
 mod common {
-    pub const CM_LAUNCH_TOKEN_ENV: &str = "UNUSED_CM_TOKEN";
     pub const CM_LAUNCH_PARENT_ENV: &str = "UNUSED_CM_PARENT";
 }
 fn whiteboard_ipc_postfix_is_valid(_: &str) -> bool { false }
@@ -107,10 +106,7 @@ impl<T> ConnectionTmpl<T> {
 fn ensure_linux_root_service_connection<T: AsyncRead + AsyncWrite + Unpin + AsRawFd>(s: &ConnectionTmpl<T>, postfix: &str) -> ResultType<u32> {
     validate_linux_root_service_peer(s.peer_uid(), s.peer_pid(), postfix)
 }
-async fn authenticate_cm_endpoint_launch_proof(_: &mut ConnectionTmpl<ConnClient>, _: &str, _: &str) -> ResultType<()> {
-    panic!("CM proof is outside this component")
-}
-fn authenticate_cm_endpoint(_: &ConnectionTmpl<ConnClient>, _: u32, _: u32) -> ResultType<()> { panic!("outside fixture") }
+fn authenticate_cm_endpoint(_: &ConnectionTmpl<ConnClient>, _: u32, _: u32, _: &str) -> ResultType<()> { panic!("outside fixture") }
 fn current_linux_process_identity() -> ResultType<()> { panic!("outside fixture") }
 // `connect_for_uid` has compared the endpoint's owner by now. The start time is outside this fixture.
 fn ensure_linux_process_identity_matches<T>(_: &ConnectionTmpl<ConnClient>, _: &T, _: &str) -> ResultType<()> { Ok(()) }

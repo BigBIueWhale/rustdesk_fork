@@ -58,9 +58,7 @@ impl Owner {
         let listener = UnixListener::bind(root.join("peer")).unwrap();
         listener.set_nonblocking(true).unwrap();
         let mut command = Command::new(peer_program());
-        command.env_remove(crate::common::CM_LAUNCH_TOKEN_ENV)
-            .env_remove(crate::common::CM_LAUNCH_PARENT_ENV)
-            .envs(environment.iter().map(|(key, value)| (*key, value)))
+        command.envs(environment.iter().map(|(key, value)| (*key, value)))
             .env("LINUX_IDENTITY_ARGV_SOCKET", root.join("peer"))
             .env("LINUX_IDENTITY_DUMPABLE", dumpable.to_string())
             .env("LINUX_IDENTITY_LEADER_EXIT", if leader_exit { "1" } else { "0" });
@@ -325,8 +323,7 @@ fn kernel_process_identity_preserves_non_utf8_argv_bytes() {
         let expected_kernel: Vec<_> = changed.iter().flat_map(|argument|
             argument.iter().copied().chain(std::iter::once(0))).collect();
         assert_eq!(kernel, expected_kernel);
-        assert_eq!((before.pid, before.uid, &before.start_time, &before.cm_launch_token, before.cm_launch_parent),
-            (after.pid, after.uid, &after.start_time, &after.cm_launch_token, after.cm_launch_parent));
+        assert_eq!((before.pid, before.uid, &before.start_time), (after.pid, after.uid, &after.start_time));
         let correct = before.argv == initial && after.argv == changed && before != after;
         owner.request_exit();
         owner.join();
@@ -341,114 +338,6 @@ fn kernel_process_identity_preserves_non_utf8_argv_bytes() {
         control.request_exit();
         control.join();
         assert!(correct, "{layout} unicode");
-    }
-}
-
-#[test]
-fn kernel_role_environment_rejects_duplicate_keys() {
-    for (label, key, first, second) in [
-        ("cm", crate::common::CM_LAUNCH_TOKEN_ENV,
-            format!("{}=", "A".repeat(43)), format!("{}A=", "B".repeat(42))),
-    ] {
-        let prefix = format!("{key}=");
-        let mut healthy = Owner::spawn_with_environment(1, false, None, &[(key, OsString::from(&first))]);
-        assert_eq!(healthy.credentials().uid, unsafe { geteuid() });
-        let raw = fs::read(format!("/proc/{}/environ", healthy.pid())).unwrap();
-        let values: Vec<_> = raw.split(|byte| *byte == 0)
-            .filter_map(|entry| entry.strip_prefix(prefix.as_bytes())).collect();
-        assert_eq!(values, [first.as_bytes()]);
-        assert_eq!(linux_proc_environ_value(healthy.pid(), key).unwrap(), first);
-        assert!(linux_process_identity_fields_by_pid(healthy.pid()).is_ok());
-        healthy.request_exit();
-        healthy.join();
-        for (kind, left, right) in [
-            ("same", first.as_str(), first.as_str()),
-            ("conflict", first.as_str(), second.as_str()),
-            ("reversed", second.as_str(), first.as_str()),
-            ("empty", "", ""), ("empty-first", "", first.as_str()),
-        ] {
-            let mut owner = Owner::spawn_with_environment(1, false, None, &[
-                (key, OsString::from(left)),
-                ("LINUX_IDENTITY_DUP_ENV_KEY", OsString::from(key)),
-                ("LINUX_IDENTITY_DUP_ENV_VALUE", OsString::from(right)),
-            ]);
-            assert_eq!(owner.credentials().uid, unsafe { geteuid() });
-            let raw = fs::read(format!("/proc/{}/environ", owner.pid())).unwrap();
-            let values: Vec<_> = raw.split(|byte| *byte == 0)
-                .filter_map(|entry| entry.strip_prefix(prefix.as_bytes())).collect();
-            assert_eq!(values, [left.as_bytes(), right.as_bytes()]);
-            let refused = linux_proc_environ_value(owner.pid(), key).is_err();
-            let snapshot = linux_process_identity_fields_by_pid(owner.pid());
-            let snapshot_expected = snapshot.is_err();
-            let correct = refused && snapshot_expected;
-            owner.request_exit();
-            owner.join();
-            assert!(correct, "{kind}");
-        }
-    }
-}
-
-#[test]
-fn kernel_role_environment_rejects_invalid_utf8_without_rewriting_values() {
-    let key = crate::common::CM_LAUNCH_TOKEN_ENV;
-    let raw_value = |pid| {
-        let raw = fs::read(format!("/proc/{pid}/environ")).unwrap();
-        let prefix = format!("{key}=");
-        let values: Vec<_> = raw.split(|byte| *byte == 0)
-            .filter_map(|entry| entry.strip_prefix(prefix.as_bytes())).collect();
-        assert!(values.len() <= 1);
-        values.first().map(|value| value.to_vec())
-    };
-    let mut invalid = Owner::spawn_with_environment(1, false, None, &[
-        (key, OsString::from_vec(b"role-\x80".to_vec())),
-        ("LINUX_IDENTITY_ENV_KEY", OsString::from(key)),
-    ]);
-    let principal = linux_kernel_process_identity_by_pid(invalid.pid()).unwrap();
-    assert_eq!(principal.uid, invalid.credentials().uid);
-    let argv = linux_proc_cmdline_args(invalid.pid()).unwrap();
-    assert_eq!(raw_value(invalid.pid()), Some(b"role-\x80".to_vec()));
-    let first = linux_proc_environ_value(invalid.pid(), key);
-    let first_snapshot = linux_process_identity_fields_by_pid(invalid.pid());
-    invalid.mutate(b'e');
-    assert_eq!(raw_value(invalid.pid()), Some(b"role-\x81".to_vec()));
-    let second = linux_proc_environ_value(invalid.pid(), key);
-    let second_snapshot = linux_process_identity_fields_by_pid(invalid.pid());
-    assert_eq!(linux_kernel_process_identity_by_pid(invalid.pid()).unwrap(), principal);
-    assert_eq!(linux_proc_cmdline_args(invalid.pid()).unwrap(), argv);
-    let correct = first.is_err() && second.is_err()
-        && first_snapshot.is_err() && second_snapshot.is_err();
-    let aliases = matches!((&first, &second), (Ok(a), Ok(b)) if a == b);
-    invalid.request_exit();
-    invalid.join();
-    assert!(correct);
-    let ascii = format!("{}=", "A".repeat(43));
-    let unicode = "role-\u{fffd}".to_owned();
-    for (kind, value) in [
-        ("ascii", Some(ascii.as_str())), ("unicode", Some(unicode.as_str())),
-        ("empty", Some("")), ("missing", None), ("unrelated-invalid", Some(ascii.as_str())),
-    ] {
-        let mut environment = Vec::new();
-        if let Some(value) = value { environment.push((key, OsString::from(value))); }
-        if kind == "unrelated-invalid" {
-            environment.push(("LINUX_IDENTITY_OTHER_RAW", OsString::from_vec(vec![0xff])));
-        }
-        let mut control = Owner::spawn_with_environment(1, false, None, &environment);
-        assert_eq!(control.credentials().uid, principal.uid);
-        assert_eq!(raw_value(control.pid()), value.map(|value| value.as_bytes().to_vec()));
-        if kind == "unrelated-invalid" {
-            let raw = fs::read(format!("/proc/{}/environ", control.pid())).unwrap();
-            assert!(raw.split(|byte| *byte == 0).any(|entry| entry == b"LINUX_IDENTITY_OTHER_RAW=\xff"));
-        }
-        let actual = linux_proc_environ_value(control.pid(), key).unwrap();
-        let snapshot = linux_process_identity_fields_by_pid(control.pid()).unwrap();
-        let correct = actual == value.unwrap_or_default() && snapshot.cm_launch_token == actual;
-        if kind == "unicode" {
-            assert_ne!(actual.as_bytes(), b"role-\x80");
-            assert_ne!(actual.as_bytes(), b"role-\x81");
-        }
-        control.request_exit();
-        control.join();
-        assert!(correct, "{kind}");
     }
 }
 

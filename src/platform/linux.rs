@@ -28,7 +28,7 @@ use hbb_common::{
 use libxdo_sys;
 use std::{
     cell::RefCell,
-    ffi::OsStr,
+    ffi::{CStr, OsStr},
     fs::{self, File},
     io::{Read as _, Write as _},
     os::{
@@ -72,10 +72,9 @@ const LINUX_INSTALLED_EXECUTABLE_PATHS: [&str; 2] =
     ["/usr/share/rustdesk/rustdesk", "/usr/bin/rustdesk"];
 pub const REOPEN_AFTER_SERVICE_STOP_ARG: &str = "--reopen-after-service-stop";
 
-const PROC_SNAPSHOT_MAX_NUMERIC_ENTRIES: usize = 16_384;
-const PROC_SNAPSHOT_MAX_SELECTED_PROCESSES: usize = 2_048;
-const PROC_SNAPSHOT_MAX_ENVIRONMENT_CANDIDATES: usize = 64;
-const PROC_SNAPSHOT_MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+const CMDLINE: &CStr = proc_file(b"cmdline\0");
+const ENVIRON: &CStr = proc_file(b"environ\0");
+const CGROUP: &CStr = proc_file(b"cgroup\0");
 const PROC_CMDLINE_MAX_BYTES: usize = 16 * 1024;
 const PROC_CMDLINE_MAX_ARGS: usize = 256;
 const PROC_CGROUP_MAX_BYTES: usize = 16 * 1024;
@@ -1436,306 +1435,54 @@ struct ProcCommand {
     args: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProcSnapshotLimit {
-    NumericEntries,
-    SelectedProcesses,
-    EnvironmentCandidates,
-    TotalBytes,
-}
-
-impl std::fmt::Display for ProcSnapshotLimit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = match self {
-            Self::NumericEntries => "numeric /proc entry",
-            Self::SelectedProcesses => "selected process",
-            Self::EnvironmentCandidates => "desktop environment candidate",
-            Self::TotalBytes => "aggregate /proc byte",
-        };
-        write!(formatter, "Linux desktop observation exceeded its {name} limit")
+const fn proc_file(name: &[u8]) -> &CStr {
+    match CStr::from_bytes_with_nul(name) {
+        Ok(name) => name,
+        Err(_) => panic!("the name has to end with its only NUL"),
     }
 }
 
-#[derive(Debug)]
-enum ProcSnapshotError {
-    ProcUnavailable(std::io::Error),
-    InvalidUid,
-    Limit(ProcSnapshotLimit),
+/// The processes that exist now. An open folder in /proc never leads to a later process that got
+/// the same PID.
+fn processes() -> std::io::Result<impl Iterator<Item = (u32, File)>> {
+    Ok(fs::read_dir("/proc")?.flatten().filter_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        let folder = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                hbb_common::libc::O_CLOEXEC
+                    | hbb_common::libc::O_DIRECTORY
+                    | hbb_common::libc::O_NOFOLLOW,
+            )
+            .open(entry.path())
+            .ok()?;
+        Some((pid, folder))
+    }))
 }
 
-impl std::fmt::Display for ProcSnapshotError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ProcUnavailable(err) => write!(formatter, "Linux /proc is unavailable: {err}"),
-            Self::InvalidUid => formatter.write_str("selected desktop uid is not canonical"),
-            Self::Limit(limit) => limit.fmt(formatter),
-        }
-    }
-}
-
-#[derive(Default)]
-struct ProcSnapshotBudget {
-    numeric_entries: usize,
-    selected_processes: usize,
-    environment_candidates: usize,
-    total_bytes: usize,
-}
-
-impl ProcSnapshotBudget {
-    fn charge_numeric_entry(&mut self) -> Result<(), ProcSnapshotError> {
-        self.numeric_entries += 1;
-        if self.numeric_entries > PROC_SNAPSHOT_MAX_NUMERIC_ENTRIES {
-            return Err(ProcSnapshotError::Limit(
-                ProcSnapshotLimit::NumericEntries,
-            ));
-        }
-        Ok(())
-    }
-
-    fn charge_selected_process(&mut self) -> Result<(), ProcSnapshotError> {
-        self.selected_processes += 1;
-        if self.selected_processes > PROC_SNAPSHOT_MAX_SELECTED_PROCESSES {
-            return Err(ProcSnapshotError::Limit(
-                ProcSnapshotLimit::SelectedProcesses,
-            ));
-        }
-        Ok(())
-    }
-
-    fn charge_environment_candidate(&mut self) -> Result<(), ProcSnapshotError> {
-        self.environment_candidates += 1;
-        if self.environment_candidates > PROC_SNAPSHOT_MAX_ENVIRONMENT_CANDIDATES {
-            return Err(ProcSnapshotError::Limit(
-                ProcSnapshotLimit::EnvironmentCandidates,
-            ));
-        }
-        Ok(())
-    }
-
-    fn charge_bytes(&mut self, count: usize) -> Result<(), ProcSnapshotError> {
-        self.total_bytes = self
-            .total_bytes
-            .checked_add(count)
-            .filter(|total| *total <= PROC_SNAPSHOT_MAX_TOTAL_BYTES)
-            .ok_or(ProcSnapshotError::Limit(ProcSnapshotLimit::TotalBytes))?;
-        Ok(())
-    }
-}
-
-fn proc_entry_pid(entry: &std::fs::DirEntry) -> Option<u32> {
-    let file_name = entry.file_name();
-    let pid_str = file_name.to_str()?;
-    if !pid_str.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    pid_str.parse::<u32>().ok()
-}
-
-fn open_proc_process_dir(entry: &std::fs::DirEntry) -> Option<File> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(
-            hbb_common::libc::O_CLOEXEC
-                | hbb_common::libc::O_DIRECTORY
-                | hbb_common::libc::O_NOFOLLOW,
-        )
-        .open(entry.path())
-        .ok()
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ProcNamespaceIdentity {
-    device: u64,
-    inode: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ProcSelectorNamespaceIdentity {
-    mount: ProcNamespaceIdentity,
-    network: ProcNamespaceIdentity,
-}
-
-struct ProcSelectorNamespaceAuthority {
-    identity: ProcSelectorNamespaceIdentity,
-    _mount_handle: File,
-    _network_handle: File,
-}
-
-#[derive(Clone, Copy)]
-enum SelectorNamespace {
-    Mount,
-    Network,
-}
-
-impl SelectorNamespace {
-    fn current_path(self) -> &'static str {
-        match self {
-            Self::Mount => "/proc/self/ns/mnt",
-            Self::Network => "/proc/self/ns/net",
-        }
-    }
-
-    fn process_member(self) -> &'static [u8] {
-        match self {
-            Self::Mount => b"ns/mnt\0",
-            Self::Network => b"ns/net\0",
-        }
-    }
-}
-
-fn proc_namespace_identity(namespace: &File) -> Option<ProcNamespaceIdentity> {
-    let metadata = namespace.metadata().ok()?;
-    metadata.is_file().then_some(ProcNamespaceIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-    })
-}
-
-fn open_current_proc_namespace(namespace: SelectorNamespace) -> Result<File, ProcSnapshotError> {
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(hbb_common::libc::O_CLOEXEC)
-        .open(namespace.current_path())
-        .map_err(ProcSnapshotError::ProcUnavailable)
-}
-
-fn current_selector_namespace_authority(
-) -> Result<ProcSelectorNamespaceAuthority, ProcSnapshotError> {
-    let mount = open_current_proc_namespace(SelectorNamespace::Mount)?;
-    let network = open_current_proc_namespace(SelectorNamespace::Network)?;
-    let invalid = || {
-        ProcSnapshotError::ProcUnavailable(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "current selector namespace has no stable file identity",
-        ))
-    };
-    let identity = ProcSelectorNamespaceIdentity {
-        mount: proc_namespace_identity(&mount).ok_or_else(invalid)?,
-        network: proc_namespace_identity(&network).ok_or_else(invalid)?,
-    };
-    Ok(ProcSelectorNamespaceAuthority {
-        identity,
-        _mount_handle: mount,
-        _network_handle: network,
-    })
-}
-
-fn process_namespace_identity(
-    process_dir: &File,
-    namespace: SelectorNamespace,
-) -> Option<ProcNamespaceIdentity> {
-    // proc namespace entries are kernel-owned magic links. Following this fixed member is
-    // intentional: the opened namespace object, not the procfs link inode, carries identity.
+/// A file of a process. One that cannot be read or is longer than `limit` is skipped, so that no
+/// process can keep the others from being seen.
+fn read_proc_file(process: &File, name: &CStr, limit: usize) -> Option<Vec<u8>> {
     let fd = unsafe {
         hbb_common::libc::openat(
-            process_dir.as_raw_fd(),
-            namespace.process_member().as_ptr().cast::<c_char>(),
-            hbb_common::libc::O_RDONLY | hbb_common::libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return None;
-    }
-    let namespace = unsafe { File::from_raw_fd(fd) };
-    proc_namespace_identity(&namespace)
-}
-
-fn process_selector_namespace_identity(
-    process_dir: &File,
-) -> Option<ProcSelectorNamespaceIdentity> {
-    Some(ProcSelectorNamespaceIdentity {
-        mount: process_namespace_identity(process_dir, SelectorNamespace::Mount)?,
-        network: process_namespace_identity(process_dir, SelectorNamespace::Network)?,
-    })
-}
-
-fn process_shares_selector_namespaces(
-    process_dir: &File,
-    expected: ProcSelectorNamespaceIdentity,
-) -> bool {
-    process_selector_namespace_identity(process_dir) == Some(expected)
-}
-
-enum BoundedProcFile {
-    Value(Vec<u8>),
-    Unavailable,
-    Oversized,
-}
-
-#[derive(Clone, Copy)]
-enum ProcMember {
-    Cgroup,
-    Cmdline,
-    Environ,
-}
-
-impl ProcMember {
-    fn nul_terminated_name(self) -> &'static [u8] {
-        match self {
-            Self::Cgroup => b"cgroup\0",
-            Self::Cmdline => b"cmdline\0",
-            Self::Environ => b"environ\0",
-        }
-    }
-}
-
-fn read_bounded_proc_reader(
-    reader: &mut impl std::io::Read,
-    per_file_limit: usize,
-    budget: &mut ProcSnapshotBudget,
-) -> Result<BoundedProcFile, ProcSnapshotError> {
-    let remaining = PROC_SNAPSHOT_MAX_TOTAL_BYTES.saturating_sub(budget.total_bytes);
-    if remaining == 0 {
-        return Err(ProcSnapshotError::Limit(ProcSnapshotLimit::TotalBytes));
-    }
-    let read_limit = per_file_limit.min(remaining);
-    let mut bytes = Vec::new();
-    let read_result = reader
-        .take((read_limit as u64).saturating_add(1))
-        .read_to_end(&mut bytes);
-    budget.charge_bytes(bytes.len())?;
-    if read_result.is_err() {
-        return Ok(BoundedProcFile::Unavailable);
-    }
-    if bytes.len() > per_file_limit {
-        return Ok(BoundedProcFile::Oversized);
-    }
-    Ok(BoundedProcFile::Value(bytes))
-}
-
-fn read_bounded_proc_member(
-    process_dir: &File,
-    member: ProcMember,
-    per_file_limit: usize,
-    budget: &mut ProcSnapshotBudget,
-) -> Result<BoundedProcFile, ProcSnapshotError> {
-    let member = member.nul_terminated_name().as_ptr().cast::<c_char>();
-    let fd = unsafe {
-        hbb_common::libc::openat(
-            process_dir.as_raw_fd(),
-            member,
+            process.as_raw_fd(),
+            name.as_ptr(),
             hbb_common::libc::O_RDONLY
                 | hbb_common::libc::O_CLOEXEC
                 | hbb_common::libc::O_NOFOLLOW,
         )
     };
     if fd < 0 {
-        return Ok(BoundedProcFile::Unavailable);
+        return None;
     }
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    read_bounded_proc_reader(&mut file, per_file_limit, budget)
+    let mut bytes = Vec::new();
+    let file = unsafe { File::from_raw_fd(fd) };
+    file.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= limit).then_some(bytes)
 }
 
-fn read_proc_cmdline_args(
-    process_dir: &File,
-    budget: &mut ProcSnapshotBudget,
-) -> Result<Option<Vec<String>>, ProcSnapshotError> {
-    let BoundedProcFile::Value(cmdline) =
-        read_bounded_proc_member(process_dir, ProcMember::Cmdline, PROC_CMDLINE_MAX_BYTES, budget)?
-    else {
-        return Ok(None);
-    };
-    Ok(parse_proc_cmdline_args(&cmdline))
+fn proc_cmdline_args(process: &File) -> Option<Vec<String>> {
+    parse_proc_cmdline_args(&read_proc_file(process, CMDLINE, PROC_CMDLINE_MAX_BYTES)?)
 }
 
 fn parse_proc_cmdline_args(cmdline: &[u8]) -> Option<Vec<String>> {
@@ -1759,29 +1506,15 @@ fn parse_proc_cmdline_args(cmdline: &[u8]) -> Option<Vec<String>> {
     }
 }
 
-fn all_process_cmdlines() -> Result<Vec<ProcCommand>, ProcSnapshotError> {
-    let entries = std::fs::read_dir("/proc").map_err(ProcSnapshotError::ProcUnavailable)?;
-
-    let mut budget = ProcSnapshotBudget::default();
-    let mut processes = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(ProcSnapshotError::ProcUnavailable)?;
-        let Some(pid) = proc_entry_pid(&entry) else {
-            continue;
-        };
-        budget.charge_numeric_entry()?;
-        budget.charge_selected_process()?;
-        let Some(process_dir) = open_proc_process_dir(&entry) else {
-            continue;
-        };
-        let Some(args) = read_proc_cmdline_args(&process_dir, &mut budget)? else {
-            continue;
-        };
-        processes.push(ProcCommand { pid, args });
-    }
-
-    processes.sort_by_key(|process| process.pid);
-    Ok(processes)
+fn all_process_cmdlines() -> std::io::Result<Vec<ProcCommand>> {
+    let mut commands: Vec<_> = processes()?
+        .filter_map(|(pid, process)| {
+            let args = proc_cmdline_args(&process)?;
+            Some(ProcCommand { pid, args })
+        })
+        .collect();
+    commands.sort_by_key(|process| process.pid);
+    Ok(commands)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1845,68 +1578,25 @@ fn classify_desktop_process(args: &[String], app_name: &str) -> Option<DesktopPr
     }
 }
 
-fn observe_desktop_processes(uid: &str) -> Result<DesktopProcessSnapshot, ProcSnapshotError> {
-    let uid_num = uid
+fn observe_desktop_processes(uid: &str) -> ResultType<DesktopProcessSnapshot> {
+    let uid = uid
         .parse::<u32>()
-        .ok()
-        .filter(|parsed| parsed.to_string() == uid)
-        .ok_or(ProcSnapshotError::InvalidUid)?;
-    let current_selector_namespaces = current_selector_namespace_authority()?;
-    let entries = std::fs::read_dir("/proc").map_err(ProcSnapshotError::ProcUnavailable)?;
+        .map_err(|err| anyhow!("The UID of the desktop is not a number: {err}"))?;
     let app_name = crate::get_app_name();
-    let mut budget = ProcSnapshotBudget::default();
     let mut snapshot = DesktopProcessSnapshot::default();
-
-    for entry in entries {
-        let entry = entry.map_err(ProcSnapshotError::ProcUnavailable)?;
-        let Some(pid) = proc_entry_pid(&entry) else {
-            continue;
-        };
-        budget.charge_numeric_entry()?;
-        let Some(process_dir) = open_proc_process_dir(&entry) else {
-            continue;
-        };
-        let Ok(metadata) = process_dir.metadata() else {
-            continue;
-        };
-        if !metadata.is_dir()
-            || metadata.uid() != uid_num
-            || !process_shares_selector_namespaces(
-                &process_dir,
-                current_selector_namespaces.identity,
-            )
-        {
+    for (pid, process) in processes()? {
+        if !process.metadata().is_ok_and(|metadata| metadata.uid() == uid) {
             continue;
         }
-        budget.charge_selected_process()?;
-        let Some(args) = read_proc_cmdline_args(&process_dir, &mut budget)? else {
-            continue;
-        };
-        let Some(kind) = classify_desktop_process(&args, &app_name) else {
-            continue;
-        };
-        budget.charge_environment_candidate()?;
-        let BoundedProcFile::Value(environ) = read_bounded_proc_member(
-            &process_dir,
-            ProcMember::Environ,
-            PROC_ENVIRON_MAX_BYTES,
-            &mut budget,
-        )?
+        let Some(kind) = proc_cmdline_args(&process)
+            .and_then(|args| classify_desktop_process(&args, &app_name))
         else {
             continue;
         };
-        let Ok(metadata) = process_dir.metadata() else {
+        let Some(environ) = read_proc_file(&process, ENVIRON, PROC_ENVIRON_MAX_BYTES)
+        else {
             continue;
         };
-        if !metadata.is_dir()
-            || metadata.uid() != uid_num
-            || !process_shares_selector_namespaces(
-                &process_dir,
-                current_selector_namespaces.identity,
-            )
-        {
-            continue;
-        }
         if kind == DesktopProcessKind::Xwayland {
             snapshot.xwayland_running = true;
         }
@@ -1914,7 +1604,6 @@ fn observe_desktop_processes(uid: &str) -> Result<DesktopProcessSnapshot, ProcSn
             .environments
             .push(DesktopProcessEnvironment { pid, kind, environ });
     }
-
     snapshot.environments.sort_by_key(|process| process.pid);
     Ok(snapshot)
 }
@@ -1953,7 +1642,7 @@ pub(crate) fn xwayland_display_from_proc() -> Option<String> {
     let processes = match all_process_cmdlines() {
         Ok(processes) => processes,
         Err(err) => {
-            log::warn!("Failed bounded Xwayland process observation: {err}");
+            log::warn!("The processes cannot be read to find Xwayland: {err}");
             return None;
         }
     };
@@ -2119,23 +1808,22 @@ impl DesktopProcessSnapshot {
         best
     }
 
-    fn xauthority_for_display(
-        &self,
+    /// The cookie files that processes of this kind name for the display, the newest process first.
+    fn xauthorities_for_display<'a>(
+        &'a self,
         kind: DesktopProcessKind,
-        display: &str,
-    ) -> Option<String> {
+        display: &'a str,
+    ) -> impl Iterator<Item = String> + 'a {
         self.environments
             .iter()
             .rev()
-            .filter(|process| process.kind == kind)
-            .find_map(|process| {
-                let environment = DesktopSessionEnvironment::from_environ(&process.environ)?;
-                if local_x_display_names_share_server(&environment.display, display) {
-                    Some(environment.xauth).filter(|xauth| !xauth.is_empty())
-                } else {
-                    None
-                }
+            .filter(move |process| process.kind == kind)
+            .filter_map(|process| DesktopSessionEnvironment::from_environ(&process.environ))
+            .filter(move |environment| {
+                local_x_display_names_share_server(&environment.display, display)
+                    && !environment.xauth.is_empty()
             })
+            .map(|environment| environment.xauth)
     }
 }
 
@@ -2559,55 +2247,6 @@ mod process_cleanup_tests {
 
     #[test]
     fn r_s11e207_proc_observation_rejects_oversized_or_partial_values() {
-        struct BytesThenError {
-            offset: usize,
-        }
-
-        impl std::io::Read for BytesThenError {
-            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-                let bytes = b"abc";
-                if self.offset == bytes.len() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::Other,
-                        "fixture read failure",
-                    ));
-                }
-                let count = (bytes.len() - self.offset).min(buffer.len());
-                buffer[..count].copy_from_slice(&bytes[self.offset..self.offset + count]);
-                self.offset += count;
-                Ok(count)
-            }
-        }
-
-        let mut budget = ProcSnapshotBudget::default();
-        let mut oversized = std::io::Cursor::new(vec![b'a'; PROC_CMDLINE_MAX_BYTES + 1]);
-        assert!(matches!(
-            read_bounded_proc_reader(&mut oversized, PROC_CMDLINE_MAX_BYTES, &mut budget),
-            Ok(BoundedProcFile::Oversized)
-        ));
-        assert_eq!(budget.total_bytes, PROC_CMDLINE_MAX_BYTES + 1);
-
-        let mut aggregate_budget = ProcSnapshotBudget {
-            total_bytes: PROC_SNAPSHOT_MAX_TOTAL_BYTES - 2,
-            ..Default::default()
-        };
-        let mut over_aggregate = std::io::Cursor::new(vec![b'b'; 3]);
-        assert!(matches!(
-            read_bounded_proc_reader(&mut over_aggregate, 8, &mut aggregate_budget),
-            Err(ProcSnapshotError::Limit(ProcSnapshotLimit::TotalBytes))
-        ));
-
-        let mut failed_read_budget = ProcSnapshotBudget::default();
-        assert!(matches!(
-            read_bounded_proc_reader(
-                &mut BytesThenError { offset: 0 },
-                PROC_CMDLINE_MAX_BYTES,
-                &mut failed_read_budget
-            ),
-            Ok(BoundedProcFile::Unavailable)
-        ));
-        assert_eq!(failed_read_budget.total_bytes, 3);
-
         assert_eq!(parse_proc_cmdline_args(b"/usr/bin/Xwayland"), None);
         assert_eq!(parse_proc_cmdline_args(b"/usr/bin/Xwayland\0:\xff\0"), None);
 
@@ -2705,57 +2344,30 @@ mod process_cleanup_tests {
         assert_eq!(environment.xauth, "/run/user/1000/xauth");
         assert_eq!(environment.wl_display, "wayland-1");
         assert_eq!(environment.dbus, "unix:path=/run/user/1000/bus");
-        assert_eq!(
+        let named = |display| {
             snapshot
-                .xauthority_for_display(DesktopProcessKind::Portal, ":8")
-                .as_deref(),
-            Some("/run/user/1000/xauth")
-        );
-        assert_eq!(
-            snapshot.xauthority_for_display(DesktopProcessKind::Portal, ":7"),
-            None
-        );
+                .xauthorities_for_display(DesktopProcessKind::Portal, display)
+                .next()
+        };
+        assert_eq!(named(":8").as_deref(), Some("/run/user/1000/xauth"));
+        assert_eq!(named(":7"), None);
     }
 
     #[test]
-    fn r_s11e257_desktop_selector_process_requires_the_same_interpretation_namespaces() {
-        let current_authority = current_selector_namespace_authority().unwrap();
-        let current = current_authority.identity;
-        let process_dir = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(
-                hbb_common::libc::O_CLOEXEC
-                    | hbb_common::libc::O_DIRECTORY
-                    | hbb_common::libc::O_NOFOLLOW,
-            )
-            // Not `/proc/self`, which is a link.
-            .open(format!("/proc/{}", std::process::id()))
-            .unwrap();
-        assert!(process_shares_selector_namespaces(&process_dir, current));
+    fn a_process_that_cannot_be_read_does_not_hide_the_others() {
+        let own = std::process::id();
+        let (_, process) = processes().unwrap().find(|(pid, _)| *pid == own).unwrap();
+        let whole = read_proc_file(&process, CMDLINE, PROC_CMDLINE_MAX_BYTES).unwrap();
+        assert_eq!(whole, fs::read("/proc/self/cmdline").unwrap());
+        assert!(read_proc_file(&process, CMDLINE, whole.len()).is_some());
+        assert!(read_proc_file(&process, CMDLINE, whole.len() - 1).is_none());
+        assert!(all_process_cmdlines().unwrap().iter().any(|command| command.pid == own));
 
-        let foreign_mount = ProcSelectorNamespaceIdentity {
-            mount: ProcNamespaceIdentity {
-                device: current.mount.device,
-                inode: current.mount.inode.wrapping_add(1),
-            },
-            network: current.network,
-        };
-        assert!(!process_shares_selector_namespaces(
-            &process_dir,
-            foreign_mount
-        ));
-
-        let foreign_network = ProcSelectorNamespaceIdentity {
-            mount: current.mount,
-            network: ProcNamespaceIdentity {
-                device: current.network.device,
-                inode: current.network.inode.wrapping_add(1),
-            },
-        };
-        assert!(!process_shares_selector_namespaces(
-            &process_dir,
-            foreign_network
-        ));
+        // An open folder does not lead to a later process with the same number.
+        let mut ended = Command::new("/bin/true").spawn().unwrap();
+        let folder = File::open(format!("/proc/{}", ended.id())).unwrap();
+        ended.wait().unwrap();
+        assert!(read_proc_file(&folder, CMDLINE, PROC_CMDLINE_MAX_BYTES).is_none());
     }
 
     #[test]
@@ -3180,27 +2792,13 @@ fn x11_socket_peer_is_in_session(
     if !metadata.is_dir() || metadata.uid() != cred.uid {
         return false;
     }
-    let mut budget = ProcSnapshotBudget::default();
-    let Ok(BoundedProcFile::Value(first)) = read_bounded_proc_member(
-        &process_dir,
-        ProcMember::Cgroup,
-        PROC_CGROUP_MAX_BYTES,
-        &mut budget,
-    ) else {
+    let read = || read_proc_file(&process_dir, CGROUP, PROC_CGROUP_MAX_BYTES);
+    let Some(first) = read() else {
         return false;
     };
-    if !cgroup_v2_path_has_exact_session_scope(&first, scope) {
-        return false;
-    }
-    let Ok(BoundedProcFile::Value(second)) = read_bounded_proc_member(
-        &process_dir,
-        ProcMember::Cgroup,
-        PROC_CGROUP_MAX_BYTES,
-        &mut budget,
-    ) else {
-        return false;
-    };
-    first == second && is_live()
+    cgroup_v2_path_has_exact_session_scope(&first, scope)
+        && read().is_some_and(|second| first == second)
+        && is_live()
 }
 
 fn unique_x11_socket_display(displays: impl IntoIterator<Item = u32>) -> Option<String> {
@@ -3422,17 +3020,20 @@ mod desktop {
             if self.display.is_empty() {
                 return;
             }
-            for kind in X11_XAUTHORITY_KINDS {
-                if let Some(xauthority) = snapshot.xauthority_for_display(kind, &self.display) {
-                    self.xauth = xauthority;
-                    return;
-                }
-            }
-
+            // A process in a container of the user can name a file that exists only there.
+            let exists = |path: &String| Path::new(path).is_file();
+            let named: Vec<String> = X11_XAUTHORITY_KINDS
+                .iter()
+                .flat_map(|kind| snapshot.xauthorities_for_display(*kind, &self.display))
+                .collect();
             let gdm = format!("/run/user/{}/gdm/Xauthority", self.uid);
-            if Path::new(&gdm).is_file() {
-                self.xauth = gdm;
-            }
+            self.xauth = named
+                .iter()
+                .chain([&gdm])
+                .find(|path| exists(path))
+                .or(named.first())
+                .cloned()
+                .unwrap_or_default();
         }
 
         fn clear_session_environment(&mut self) {
@@ -3455,7 +3056,7 @@ mod desktop {
                     return Ok(());
                 }
             }
-            let snapshot = observe_desktop_processes(&self.uid).map_err(|err| anyhow!("{err}"))?;
+            let snapshot = observe_desktop_processes(&self.uid)?;
             if is_wayland {
                 if snapshot.xwayland_running {
                     self.get_display_xauth_xwayland(&snapshot);

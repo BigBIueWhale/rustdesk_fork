@@ -136,7 +136,7 @@ def main():
                   "#[inline]\npub fn get_uri_prefix()", '#[cfg(target_os = "macos")]\npub fn get_full_name()')
         + between(inputs["src/ipc.rs"].decode("utf-8"),
                   "fn validate_desktop_url_ipc_open_url(",
-                  '#[cfg(not(any(target_os = "android", target_os = "ios")))]\n#[derive(Debug, Serialize, Deserialize, Clone, Eq, PartialEq)]\n#[serde(tag = "t", deny_unknown_fields)]\npub(crate) enum WhiteboardOwnerHandshake'))
+                  '#[cfg(not(any(target_os = "android", target_os = "ios")))]\n#[derive(Debug, Serialize, Deserialize, Clone)]\n#[serde(tag = "t", deny_unknown_fields)]\npub(crate) enum WhiteboardIpcCommand'))
     for name in ("DESKTOP_URL_IPC_MAX_LINK_BYTES", "DESKTOP_URL_IPC_MAX_ADDRESS_BYTES"):
         declarations = re.findall(r"^const " + name + r": usize = [0-9]+;\n",
                                   inputs["src/ipc.rs"].decode("utf-8"), re.MULTILINE)

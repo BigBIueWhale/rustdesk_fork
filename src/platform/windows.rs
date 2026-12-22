@@ -1,5 +1,11 @@
-use super::{windows_restarts::Restarts, CursorData, ResultType};
-use crate::ipc;
+use super::{
+    windows_restarts::{Restarts, Silence},
+    CursorData, ResultType,
+};
+use crate::{
+    direct_service::door::{Door, ReservedPort},
+    ipc,
+};
 use hbb_common::{
     allow_err,
     anyhow::anyhow,
@@ -30,7 +36,7 @@ use std::{
     path::*,
     ptr::null_mut,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc as std_mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -146,7 +152,11 @@ use windows_service::{
 use winreg::{enums::*, RegKey};
 
 mod ipc_listener;
+mod port_reservation;
+mod server_page;
 pub(crate) use ipc_listener::WindowsIpcListener;
+use server_page::ServerPage;
+pub(crate) use server_page::{note_network_turn, take_public_port};
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
@@ -598,24 +608,60 @@ fn fix_cursor_mask(
 define_windows_service!(ffi_service_main, service_main);
 
 fn service_main(arguments: Vec<OsString>) {
-    if let Err(e) = run_service(arguments) {
-        // Windows starts a service again when its process ends without having reported that it
-        // stopped, see `restart_service_after_a_crash`. Returning would leave a process that looks
-        // like a running service and does nothing. Nor may the end wait for other threads, for a
-        // full disk or for the event log.
-        let end = || unsafe { TerminateProcess(GetCurrentProcess(), 1) };
-        let ends_soon = std::thread::Builder::new().spawn(move || {
-            std::thread::sleep(Duration::from_secs(5));
-            end();
-        });
-        if ends_soon.is_ok() {
-            log::error!("run_service failed: {}", e);
-            // The failure may be that this process has no log to write to.
-            Config::report_windows_event(&format!("The service failed and starts again: {e:#}"));
-            log::logger().flush();
-        }
-        end();
+    if let Err(err) = run_service(arguments) {
+        end_failed_service(&format!("{err:#}"));
     }
+}
+
+/// Ends this process, so that Windows starts the service again.
+///
+/// Windows does that when the process ends without having reported that the service stopped, see
+/// `restart_service_after_a_crash`. Returning from the service would leave a process that looks like
+/// a running service and does nothing. Nor may the end wait for other threads, for a full disk or
+/// for the event log.
+fn end_failed_service(reason: &str) {
+    let end = || unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    let ends_soon = std::thread::Builder::new().spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        end();
+    });
+    if ends_soon.is_ok() {
+        log::error!("The service failed: {reason}");
+        // The failure may be that this process has no log to write to.
+        Config::report_windows_event(&format!("The service failed and starts again: {reason}"));
+        log::logger().flush();
+    }
+    end();
+}
+
+/// Ends the service if its loop does not turn for five minutes. Nothing that the loop does takes a
+/// tenth of that, and while it is stuck, nobody looks after the server or stops the service.
+///
+/// Counts its own pauses instead of reading the clock, which goes on while the computer sleeps.
+fn watch_service_loop() -> Arc<AtomicU64> {
+    const PAUSE: Duration = Duration::from_secs(10);
+    const PAUSES: u32 = 30;
+    let turns = Arc::new(AtomicU64::new(0));
+    let watched = Arc::clone(&turns);
+    let watcher = std::thread::Builder::new()
+        .name("service-watchdog".to_owned())
+        .spawn(move || {
+            let mut last = 0;
+            let mut without_a_turn = 0;
+            loop {
+                std::thread::sleep(PAUSE);
+                let current = watched.load(Ordering::Relaxed);
+                without_a_turn = if current == last { without_a_turn + 1 } else { 0 };
+                last = current;
+                if without_a_turn >= PAUSES {
+                    end_failed_service("its loop was stuck");
+                }
+            }
+        });
+    if let Err(err) = watcher {
+        log::error!("Nothing watches the service: {err}");
+    }
+    turns
 }
 
 pub fn start_os_service() -> ResultType<()> {
@@ -1617,6 +1663,8 @@ fn authorize_service_scoped_ipc_connection(
 /// configuration and binds a listener it does not have. A missing service listener costs only its
 /// own operations and never stops the service, which also carries remote access.
 const WINDOWS_SERVICE_UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
+/// How often the service looks for a password if it has none that can be read.
+const WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL: Duration = Duration::from_secs(60);
 
 fn restore_windows_service_configuration(last_error: &mut Option<String>) {
     let error = Config::maintain_windows_service_root()
@@ -1881,6 +1929,9 @@ const WINDOWS_SERVICE_CHILD_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const WINDOWS_SERVICE_CHILD_STOP_ATTEMPTS: usize = 3;
 const WINDOWS_SERVICE_MAIN_IPC_TIMEOUT_MS: u64 = 1_000;
 const WINDOWS_SERVICE_TRANSACTION_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often the service looks whether the network runtime of its child still turns, which it does
+/// at least every five seconds, see `note_network_turn`.
+const WINDOWS_SERVICE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
 /// How often the service asks its child for the number of tunnels, which also shows that the child
 /// still answers. It asks more often when the desktop is in another session than the child.
 const WINDOWS_SERVICE_QUESTION_INTERVAL: Duration = Duration::from_secs(10);
@@ -1967,9 +2018,25 @@ struct WindowsServiceProcessTree {
     process: ServiceOwnedWindowsHandle,
     identity: ipc::WindowsProcessIdentityKey,
     session_id: DWORD,
+    page: ServerPage,
 }
 
 impl WindowsServiceProcessTree {
+    /// Whether the network runtime of the child has not turned for so long that it hangs.
+    fn network_hangs(&mut self, silence: &mut Silence) -> bool {
+        if self.page.network_has_turned() {
+            silence.heard();
+            return false;
+        }
+        let hangs = silence.missed(Instant::now(), Silence::NETWORK);
+        log::warn!(
+            "The network of server child {} {}",
+            self.identity.pid,
+            if hangs { "hangs" } else { "does not turn" }
+        );
+        hangs
+    }
+
     fn main_process_is_running(&self) -> ResultType<bool> {
         match unsafe { WaitForSingleObject(self.process.raw(), 0) } {
             WAIT_TIMEOUT => Ok(true),
@@ -2333,6 +2400,18 @@ fn create_windows_service_process_job(may_leave: bool) -> ResultType<ServiceOwne
     Ok(job)
 }
 
+fn set_inheritable(handle: &ServiceOwnedWindowsHandle, inheritable: bool) -> ResultType<()> {
+    let flags = if inheritable { HANDLE_FLAG_INHERIT } else { 0 };
+    if unsafe { SetHandleInformation(handle.raw(), HANDLE_FLAG_INHERIT, flags) } == FALSE {
+        bail!(
+            "SetHandleInformation failed for {}: {}",
+            handle.label,
+            io::Error::last_os_error()
+        );
+    }
+    Ok(())
+}
+
 fn create_inheritable_current_process_proof() -> ResultType<ServiceOwnedWindowsHandle> {
     let raw = unsafe {
         OpenProcess(
@@ -2342,14 +2421,7 @@ fn create_inheritable_current_process_proof() -> ResultType<ServiceOwnedWindowsH
         )
     };
     let process = ServiceOwnedWindowsHandle::new(raw, "connection-manager parent proof")?;
-    if unsafe { SetHandleInformation(process.raw(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
-        == FALSE
-    {
-        bail!(
-            "SetHandleInformation failed for connection-manager parent proof: {}",
-            io::Error::last_os_error()
-        );
-    }
+    set_inheritable(&process, true)?;
     Ok(process)
 }
 
@@ -2380,7 +2452,10 @@ fn windows_process_identity(
     })
 }
 
-fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsServiceProcessTree> {
+fn launch_windows_service_server(
+    session_id: DWORD,
+    door: &Door,
+) -> ResultType<WindowsServiceProcessTree> {
     // The child reads the configuration once, when it starts, and refuses it if others could have
     // changed it.
     if let Err(err) = Config::maintain_windows_service_root() {
@@ -2392,6 +2467,8 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
     let supervisor_identity = ipc::current_windows_process_identity_key()?;
     let supervisor_pid = supervisor_identity.pid.to_string();
     let supervisor_creation = supervisor_identity.creation_time.to_string();
+    let page = ServerPage::new()?;
+    let (page_handle, page_value) = page.lend()?;
     let launched = launch_process_in_session_with_env(
         &exe,
         &["--server", crate::common::SERVICE_OWNED_SERVER_ARG],
@@ -2407,9 +2484,10 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
                 ipc::WINDOWS_SERVICE_SUPERVISOR_CREATION_ENV,
                 supervisor_creation.as_str(),
             ),
+            (ipc::WINDOWS_SERVICE_PAGE_ENV, page_value.as_str()),
         ],
         job.raw(),
-        NULL,
+        page_handle,
     )?;
     // Whatever may have started ends with the job when this fails.
     if launched.process.is_null() || launched.process == INVALID_HANDLE_VALUE {
@@ -2425,11 +2503,14 @@ fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsService
     }
     let process = ServiceOwnedWindowsHandle::new(launched.process, "service-owned child process")?;
     let identity = windows_process_identity(launched.process_id, process.raw())?;
+    page.keep()?;
+    page.hand_over(door, identity.pid)?;
     Ok(WindowsServiceProcessTree {
         job,
         process,
         identity,
         session_id,
+        page,
     })
 }
 
@@ -2492,17 +2573,23 @@ fn windows_service_child_is_silent(err: &hbb_common::anyhow::Error) -> bool {
 
 /// The server child in the session of the desktop. Nothing that goes wrong with it ends the service.
 struct WindowsServerChild {
+    door: Door,
+    port: ReservedPort,
     tree: Option<WindowsServiceProcessTree>,
     restarts: Restarts,
     next_question: Instant,
+    next_heartbeat: Instant,
 }
 
 impl WindowsServerChild {
     fn new() -> Self {
         Self {
+            door: Door::default(),
+            port: ReservedPort::default(),
             tree: None,
             restarts: Restarts::default(),
             next_question: Instant::now(),
+            next_heartbeat: Instant::now(),
         }
     }
 
@@ -2525,7 +2612,16 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        if let Some(tree) = self.tree.as_ref() {
+        let has_password = Config::has_permanent_password();
+        let port = &mut self.port;
+        let open = || port_reservation::open_public_port(port);
+        if self.door.follow(has_password, Instant::now(), open) {
+            // A child gets the port only when it starts, and must not keep one that is closed. If
+            // the password was cleared, that ends the sessions, as every change of it does.
+            self.stop(true, None).await;
+        }
+        if let Some(tree) = self.tree.as_mut() {
+            tree.page.tell(&self.door);
             let moved = session_id.is_some_and(|session_id| session_id != tree.session_id);
             let is_running = tree.main_process_is_running().unwrap_or_else(|err| {
                 log::error!("{err}");
@@ -2534,6 +2630,11 @@ impl WindowsServerChild {
             if !is_running {
                 log::warn!("Server child {} ended", tree.identity.pid);
                 self.stop(false, None).await;
+            } else if Instant::now() >= self.next_heartbeat {
+                self.next_heartbeat = Instant::now() + WINDOWS_SERVICE_HEARTBEAT_INTERVAL;
+                if tree.network_hangs(&mut self.restarts.network) {
+                    self.stop(false, None).await;
+                }
             } else if Instant::now() >= self.next_question {
                 self.next_question = Instant::now()
                     + if moved {
@@ -2548,7 +2649,7 @@ impl WindowsServerChild {
                 .await;
                 match tunnels {
                     Ok(tunnels) => {
-                        self.restarts.answered();
+                        self.restarts.ipc.heard();
                         // A child with tunnels stays until they are closed.
                         if moved && tunnels == 0 {
                             self.stop(true, None).await;
@@ -2557,13 +2658,18 @@ impl WindowsServerChild {
                     // In the wrong session, a child that only refuses is of no use either.
                     Err(err) if moved || windows_service_child_is_silent(&err) => {
                         log::warn!("Server child {} does not answer: {err}", tree.identity.pid);
-                        if self.restarts.unanswered(Instant::now()) {
-                            log::error!("Server child {} hangs", tree.identity.pid);
+                        let patience = if moved {
+                            Silence::IPC_IN_ANOTHER_SESSION
+                        } else {
+                            Silence::IPC
+                        };
+                        if self.restarts.ipc.missed(Instant::now(), patience) {
+                            log::error!("The local IPC of server child {} hangs", tree.identity.pid);
                             self.stop(false, None).await;
                         }
                     }
                     Err(err) => {
-                        self.restarts.answered();
+                        self.restarts.ipc.heard();
                         log::warn!("Server child {} refuses to answer: {err}", tree.identity.pid);
                     }
                 }
@@ -2584,13 +2690,14 @@ impl WindowsServerChild {
         if stop_latched.load(Ordering::Acquire) {
             return;
         }
-        let launched = launch_windows_service_server(session_id);
+        let launched = launch_windows_service_server(session_id, &self.door);
         let now = Instant::now();
         match launched {
             Ok(tree) => {
                 self.tree = Some(tree);
                 self.restarts.started(now);
                 self.next_question = now + WINDOWS_SERVICE_QUESTION_INTERVAL;
+                self.next_heartbeat = now + WINDOWS_SERVICE_HEARTBEAT_INTERVAL;
             }
             Err(err) => {
                 let pause = self.restarts.failed(now);
@@ -2645,6 +2752,7 @@ fn restart_service_after_a_crash(service_name: &OsStr) -> ResultType<()> {
 
 #[tokio::main(flavor = "current_thread")]
 async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
+    let turns = watch_service_loop();
     let (stop_tx, mut stop_rx) = mpsc::unbounded_channel();
     let stop_latched = Arc::new(AtomicBool::new(false));
     let status_slot = Arc::new(OnceLock::<ServiceStatusHandle>::new());
@@ -2672,7 +2780,8 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                             );
                         }
                     }
-                    if stop_tx.send(()).is_err() {
+                    let shuts_down = matches!(control_event, ServiceControl::Preshutdown);
+                    if stop_tx.send(shuts_down).is_err() {
                         log::warn!("Windows service stop arrived after the service loop ended");
                     }
                 }
@@ -2740,12 +2849,11 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         .ok();
     let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
     let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
+    let mut next_password_search = Instant::now() + WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL;
     let mut upkeep_error = None;
     let mut desired_session_id = current_service_session_id();
     let mut server = WindowsServerChild::new();
-    server
-        .look_after(desired_session_id, &stop_latched, &status_transition)
-        .await;
+    // Before the first child starts, because after boot that can take longer than Windows waits.
     {
         let _transition = status_transition.lock().unwrap();
         if !stop_latched.load(Ordering::Acquire) {
@@ -2776,14 +2884,15 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut service_tick = tokio::time::interval(Duration::from_millis(super::SERVICE_INTERVAL));
     service_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     service_tick.tick().await;
-    loop {
+    let shuts_down = loop {
+        turns.fetch_add(1, Ordering::Relaxed);
         tokio::select! {
             biased;
             stop = stop_rx.recv() => {
-                if stop.is_none() {
-                    bail!("Windows service control channel closed");
+                match stop {
+                    Some(shuts_down) => break shuts_down,
+                    None => bail!("Windows service control channel closed"),
                 }
-                break;
             }
             Some(request) = credential_request_rx.recv() => {
                 let WindowsServiceOwnedPasswordRequest {
@@ -2948,6 +3057,11 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 }
                 // A password change knows the child it began with.
                 if credential_tasks.is_empty() {
+                    if Instant::now() >= next_password_search {
+                        next_password_search =
+                            Instant::now() + WINDOWS_SERVICE_PASSWORD_SEARCH_INTERVAL;
+                        Config::find_missing_password();
+                    }
                     server
                         .look_after(desired_session_id, &stop_latched, &status_transition)
                         .await;
@@ -2983,7 +3097,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                 }
             }
         }
-    }
+    };
 
     if let Some(password_listener) = password_listener.as_ref() {
         let quiesced = tokio::time::timeout(
@@ -3028,6 +3142,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
             }
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
+        turns.fetch_add(1, Ordering::Relaxed);
         stop_reporter.report_progress();
     }
     let transactions = async {
@@ -3045,6 +3160,10 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     }
     stop_reporter.report_progress();
     server.stop(true, Some(&mut stop_reporter)).await;
+    drop(server);
+    if !shuts_down {
+        port_reservation::release();
+    }
     status_handle.set_service_status(windows_service_status(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),
@@ -4414,6 +4533,7 @@ pub fn is_win_10_or_greater() -> bool {
 
 pub fn bootstrap() -> bool {
     if crate::common::is_service_owned_server_process() {
+        server_page::adopt_page();
         let root = program_data_dir().and_then(|program_data| {
             Config::initialize_windows_service_owned_root(&program_data, false)
         });

@@ -325,8 +325,15 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 **Works by reading and type check only.** Nothing of this has run.
 
-- The service ends only when it is stopped. A server process that ends, hangs or cannot be started is replaced after 1 to 30
-  seconds, and Windows restarts the service itself.
+- The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
+  turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
+  silent, gets ten minutes. If the service itself fails or its loop is stuck for five minutes, Windows starts it again.
+- The service holds the public port open for as long as it runs and gives every server process the same socket. A
+  connection that comes while one is being replaced waits for the next, and no other program can take the port in
+  between. The socket itself is tested on Linux.
+- While the service does not run, a persistent reservation of Windows keeps the port for administrators, so no program
+  takes it before the service starts after boot. It goes when somebody stops the service and when it is removed.
+- If another program had the port before, the service keeps trying, and the main window says so.
 - The service puts the protection of its folder in `ProgramData` right at each start and does not trust a password file that
   another account could have put there. Its pipes are below a prefix that only administrators can create.
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
@@ -345,15 +352,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 2. Restart, log out, switch the user, lock, UAC, unplug the last monitor, kill the server process.
 3. Update from `hardened.6` with an existing password; an update from the RustDesk terminal; a refused older version; removal.
 4. A standard user tries: the pipes, the folder in `ProgramData` (planted folder, link, open handles), a planted `msi.dll`
-   beside the setup, a change of the password.
+   beside the setup, a change of the password, the token of the reserved port.
 5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
    rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
    Magnifier and full-screen programs do to it.
 
 Known limits:
 
+- After a restart of the service itself, Windows can refuse the port until the last connections of the former one have
+  ended, which their other side can delay (`SO_EXCLUSIVEADDRUSE`).
+- If the service was killed and not stopped before somebody goes back to an older version, the reservation of the port
+  stays and keeps that version out. An administrator removes it with
+  `netsh int ipv4 delete excludedportrange protocol=tcp startport=21118 numberofports=1`.
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
-- A listener that hangs while the rest of its process answers is not noticed.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
 - In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of

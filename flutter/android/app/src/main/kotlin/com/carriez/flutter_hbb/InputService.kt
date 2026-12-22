@@ -668,7 +668,9 @@ class InputService : AccessibilityService() {
         if (keyEvent.hasSeq()) {
             textToCommit = keyEvent.getSeq()
         } else if (keyboardMode == KeyboardMode.Legacy) {
-            if (keyEvent.hasChr() && (keyEvent.getDown() || keyEvent.getPress())) {
+            // A letter with Ctrl is no text: Ctrl+C copies.
+            if (keyEvent.hasChr() && !KeyEventConverter.isShortcut(keyEvent) &&
+                (keyEvent.getDown() || keyEvent.getPress())) {
                 val chr = keyEvent.getChr()
                 if (chr != null) {
                     textToCommit = String(Character.toChars(chr))
@@ -883,6 +885,12 @@ class InputService : AccessibilityService() {
         if (!budget.take() || !node.refresh()) {
             return false
         }
+        if (textToCommit == null && event.isCtrlPressed) {
+            shortcutAction(event.keyCode)?.let { action ->
+                return event.action != KeyEventAndroid.ACTION_DOWN ||
+                    (budget.take() && performShortcut(node, action))
+            }
+        }
         this.fakeEditTextForTextStateCalculation?.setSelection(0,0)
         this.fakeEditTextForTextStateCalculation?.setText(null)
 
@@ -951,6 +959,25 @@ class InputService : AccessibilityService() {
             success = updateTextAndSelectionForAccessibiltyNode(node, budget)
         }
         return success
+    }
+
+    /** Before Android 13 a field gets no keys from this service, but it can be asked for the same. */
+    private fun shortcutAction(keyCode: Int): Int? = when (keyCode) {
+        KeyEventAndroid.KEYCODE_A -> AccessibilityNodeInfo.ACTION_SET_SELECTION
+        KeyEventAndroid.KEYCODE_C -> AccessibilityNodeInfo.ACTION_COPY
+        KeyEventAndroid.KEYCODE_V -> AccessibilityNodeInfo.ACTION_PASTE
+        KeyEventAndroid.KEYCODE_X -> AccessibilityNodeInfo.ACTION_CUT
+        else -> null
+    }
+
+    private fun performShortcut(node: AccessibilityNodeInfo, action: Int): Boolean {
+        if (action != AccessibilityNodeInfo.ACTION_SET_SELECTION) {
+            return node.performAction(action)
+        }
+        val all = Bundle()
+        all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+        all.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, node.text?.length ?: 0)
+        return node.performAction(action, all)
     }
 
     private fun updateTextForAccessibilityNode(

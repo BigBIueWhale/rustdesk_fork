@@ -131,10 +131,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestMediaProjection(status: MainServiceStatus?) {
+    private fun requestMediaProjection(serviceRuns: Boolean) {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
-            status?.let { putExtra(EXT_SERVICE_GENERATION, it.generation) }
+            putExtra(EXT_FOR_RUNNING_SERVICE, serviceRuns)
         }
         startActivity(intent)
     }
@@ -398,7 +398,7 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    requestMediaProjection(status)
+                    requestMediaProjection(serviceRuns = status != null)
                     result.success(true)
                 }
                 "stop_service" -> {

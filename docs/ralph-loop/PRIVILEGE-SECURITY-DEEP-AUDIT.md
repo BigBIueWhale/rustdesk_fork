@@ -154981,8 +154981,9 @@ could not enter by hand.
 latch. A Stop in that time was dropped silently. Stop now cancels the start, which checks this after every wait,
 and closes its dialog and an open capture prompt. An answer that Android still delivers to a closed prompt is
 ignored, because it would start the service again. A prompt that the service or the page requested just before Stop
-can appear after it, when `dismissAll` has already run. It carries the generation of the service that it belongs to
-and closes itself if that one is no longer current. A prompt without a generation starts a service that did not run.
+can appear after it, when `dismissAll` has already run. It says whether it was requested for a running service, and
+closes itself if none runs any more. Comparing the exact generation would be wrong here: a start on an unhealthy
+service replaces the generation first, and the prompt that the person asked for would close itself.
 
 **Limits.** `InjectedInputGuard` has a JVM test for the table and for interrupted touches; it is queued. The rest is
 reasoning over the code and AOSP. Nothing was compiled for or run on a device.

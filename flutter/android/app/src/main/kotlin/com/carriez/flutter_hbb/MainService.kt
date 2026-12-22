@@ -1058,7 +1058,7 @@ class MainService : Service() {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            putExtra(EXT_SERVICE_GENERATION, nativeServerGeneration)
+            putExtra(EXT_FOR_RUNNING_SERVICE, true)
         }
         startActivity(intent)
     }

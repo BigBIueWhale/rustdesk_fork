@@ -136,6 +136,9 @@ pub enum Frame {
     Refused(bool),
     /// The viewer has seen that its login has succeeded. After this it sends only such frames.
     Begin,
+    /// The sender has ended the session. The end of a connection alone, regular or not, says nothing about
+    /// the session: a router, a proxy or a killed program causes it too.
+    End,
 }
 
 /// The peer has broken the rules, or asks for what is not possible. This ends its connection.
@@ -150,6 +153,7 @@ pub const ASK: u8 = 3;
 const AGREED: u8 = 4;
 const REFUSED: u8 = 5;
 const BEGIN: u8 = 6;
+const END: u8 = 7;
 
 /// Whether a host answers a question with this. Before that it may send messages of a connection
 /// without a login, and no such message begins like this.
@@ -188,6 +192,7 @@ impl Frame {
                 REFUSED
             }
             Self::Begin => BEGIN,
+            Self::End => END,
         };
         (form, rest.freeze())
     }
@@ -210,6 +215,7 @@ impl Frame {
             (AGREED, AGREED_LENGTH) => Self::Agreed(bytes.get_u64(), array(&mut bytes)),
             (REFUSED, 1) => Self::Refused(bytes.get_u8() != 0),
             (BEGIN, 0) => Self::Begin,
+            (END, 0) => Self::End,
             (ASK, ASK_LENGTH) => Self::Ask(Ask {
                 id: array(&mut bytes),
                 generation: bytes.get_u32(),

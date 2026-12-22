@@ -70,7 +70,7 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 
 - picture, pointer and typing in both directions; the terminal, with an ordinary PowerShell of the user
 - copy and paste in both directions: 5,000 small files with a large one, names that Windows does not allow, pictures of 60 and 96 MB,
-  formatted text, 1.5 million lines, files from a search, and what was copied before the connection
+  formatted text, 1.5 million lines, files from a search, and what was copied at the viewer before the connection
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused
@@ -629,8 +629,9 @@ paste in both directions, and receiving a folder and a file. Installing it over 
 - *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
   Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. A
   file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again by itself,
-  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop
-  and in the middle of a change of the password: the former password was never valid again, and a stopped phone stayed stopped)
+  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop,
+  right after a start, and in the middle of a change of the password: the former password was never valid again, a stopped phone
+  stayed stopped, and a started one stayed reachable)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -653,10 +654,10 @@ app over a dangerous button, and twenty crashes of the entry in a row.
   ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
   release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
   Without a screen lock it does not end. (read)
-- The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
-  without seeing them, which works. (used on 16) Typed digits do not reach it, because Android gives an accessibility service no
-  way to a window without a text field. (read) Its arrow keys do: the focus starts in the field and moves over the keys, the same
-  on 14 and 16. (tried by hand) So Input Control could enter typed digits that way and show how many there were.
+- The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner types the digits on his
+  keyboard, and a small window of the phone shows how many there were. (used on 14 and 16 from Linux, also before the first
+  unlocking and after a wrong PIN) Input Control presses the keys of the pad with its arrow keys, for which the pad of Android
+  has the same layout from 13 to 17. (read) Pads that a maker has built differently, and patterns, need taps without seeing.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.

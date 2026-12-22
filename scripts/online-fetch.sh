@@ -235,9 +235,7 @@ readonly FIXED_ARCHIVE_HELPER="$SCRIPT_DIR/online-fixed-archive-output.py"
 readonly ANDROID_EMULATOR_DISCOVERY_HELPER="$SCRIPT_DIR/discover-android-emulator-inputs.py"
 readonly RUST_ANDROID_X86_DISCOVERY_HELPER="$SCRIPT_DIR/discover-rust-android-x86-input.py"
 readonly CARGO_VENDOR_OUTPUT_HELPER="$SCRIPT_DIR/online-cargo-vendor-output.py"
-readonly WINDOWS_ENGINE_OUTPUT_HELPER="$SCRIPT_DIR/online-windows-engine-output.py"
 readonly FLUTTER_PUB_CACHE_OUTPUT_HELPER="$SCRIPT_DIR/online-flutter-pub-cache-output.py"
-readonly WIX_NUGET_RETIRE_HELPER="$SCRIPT_DIR/online-wix-nuget-retire.py"
 readonly VS_LAYOUT_HELPER="$SCRIPT_DIR/windows-vs-layout.py"
 readonly VS_LAYOUT_MANIFEST="$SCRIPT_DIR/windows-vs-layout.tsv"
 readonly VS_LAYOUT_RECORD="$SCRIPT_DIR/windows-vs-layout-record.tsv"
@@ -2022,6 +2020,33 @@ build_image() {
         "config   sha256:$config"
 }
 
+# Put one file into ./online/inputs under its name. MAKE is a function; it fills the file whose path it gets, in a private folder.
+# Only the pinned checksum decides, SHA-256 or SHA-512 by its length, and the size where one is pinned. One run at a time has
+# ./online, so a folder that is there already is from a run that was interrupted.
+acquire_file() {
+    local name="$1" checksum="$2" make="$3" size="${4:-}" folder="$ONLINE_DIR/.rustdesk-file" file
+    file="$ONLINE_DIR/$name"
+    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+        log "making $name"
+        /usr/bin/rm -rf -- "$folder"
+        /usr/bin/install -d -m 0700 -- "$folder"
+        /usr/bin/install -m 0600 /dev/null "$folder/file"
+        "$make" "$folder/file"
+        file="$folder/file"
+    fi
+    [ -f "$file" ] && [ ! -L "$file" ] || die "$file is not a file"
+    [ -z "$size" ] || [ "$(/usr/bin/stat -c %s -- "$file")" = "$size" ] || die "$name has another size than its pin"
+    printf '%s  %s\n' "$checksum" "$file" | "/usr/bin/sha$((${#checksum} * 4))sum" --check --strict --status \
+        || die "$name differs from its pin"
+    if [ "$file" != "$ONLINE_DIR/$name" ]; then
+        /usr/bin/chmod 0400 "$file"
+        /usr/bin/sync "$file"
+        /usr/bin/mv -T -- "$file" "$ONLINE_DIR/$name"
+        /usr/bin/rmdir "$folder"
+    fi
+    log "$name is there and equals its pin"
+}
+
 maintenance_stage_polkit_runtime_candidate() {
     require_image_pin POLKIT_RUNTIME_VERSION
     require_image_pin POLKIT_RUNTIME_SIZE
@@ -2841,113 +2866,14 @@ stage_libvpx_distfiles() {
     log "native port sources and Windows build tools are exact"
 }
 
-# googlesource builds a different archive of the same commit on every request, so its URL cannot be
-# pinned. Instead, the pinned commit is captured with `git archive --format=tar | gzip -n` and checked
-# against its SHA512. The bytes depend on the git version in the builder image (2.17.1): re-pin if
-# that changes. The libyuv port accepts only this capture, on every platform, so it must exist before
-# any native library is built.
-libyuv_distfile_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-libyuv-distfile-output.py" "$@"
-}
-
-libyuv_distfile_output_args() {
-    printf '%s\0' \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --commit "$LIBYUV_COMMIT" \
-        --sha512 "$SHA512_LIBYUV"
-}
-
-retire_libyuv_distfile_staging() {
-    local staging="$1" staging_id="$2" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(libyuv_distfile_output_args)
-    disposition="$(
-        libyuv_distfile_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private libyuv distfile staging"
-    log "libyuv distfile staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private libyuv distfile staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private libyuv distfile staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private libyuv distfile staging survived retirement"
-}
-
-recover_libyuv_distfile_staging() {
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-libyuv-distfile.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved libyuv distfile staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_libyuv_distfile_staging "$staging" "$staging_id"
-    done
-}
-
-stage_vcpkg_distfiles() {
-    stage_libvpx_distfiles
-    local builder="$DEB_BUILDER_CONFIG_ID"
-    local status=0 output_status=0 publication_status=0
-    local lock_fd staging staging_id
-    local output_args=()
-    load_image deb-builder
-    case "$SHA512_LIBYUV" in
-        *"${SHA_PENDING}"*) die "libyuv distfile SHA512 is the R-B12 sentinel — record it in pins.env first" ;;
-    esac
-    mapfile -d '' output_args < <(libyuv_distfile_output_args)
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for libyuv distfile serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another libyuv distfile output transaction already owns the online root"
-    recover_libyuv_distfile_staging
-    if [ -e "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" ] \
-       || [ -L "$ONLINE_DIR/libyuv-${LIBYUV_COMMIT}.tar.gz" ]; then
-        libyuv_distfile_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing libyuv distfile is incomplete or structurally unsafe"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the libyuv distfile transaction lock"
-        exec {lock_fd}<&-
-        log "vcpkg distfile (libyuv) already captured and structurally verified"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-libyuv-distfile.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private libyuv distfile staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! libyuv_distfile_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed libyuv preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed libyuv preparation left non-retirable private staging"
-        die "cannot prepare private libyuv distfile staging"
-    fi
-    log "capturing the pinned libyuv Git tree into one private checked output"
+# googlesource builds a different archive of the same commit on every request, so its URL cannot be pinned. We make ours with
+# `git archive | gzip -n`. Its bytes depend on the Git in the builder image (2.17.1). The port of libyuv takes only this one.
+make_libyuv_archive() {
     online_docker_run \
         --env LIBYUV_COMMIT="$LIBYUV_COMMIT" \
         --env SHA512_LIBYUV="$SHA512_LIBYUV" \
-        --mount "type=bind,source=$staging/output,target=/outputs/libyuv.tar.gz" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
+        --mount "type=bind,source=$1,target=/outputs/libyuv.tar.gz" \
+        "$DEB_BUILDER_IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
             export HOME=/tmp/home
             export GIT_CONFIG_NOSYSTEM=1
             export GIT_CONFIG_GLOBAL=/dev/null
@@ -2977,25 +2903,13 @@ stage_vcpkg_distfiles() {
                 echo "R-B12(a) libyuv SHA512 mismatch: got $got want $SHA512_LIBYUV" >&2
                 exit 1
             }
-        ' || status=$?
-    libyuv_distfile_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        libyuv_distfile_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_libyuv_distfile_staging "$staging" "$staging_id"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the libyuv distfile transaction lock"
-    exec {lock_fd}<&-
-    [ "$output_status" -eq 0 ] || die "networked libyuv distfile output postcondition failed"
-    [ "$status" -eq 0 ] || die "networked libyuv distfile producer failed"
-    [ "$publication_status" -eq 0 ] || die "networked libyuv distfile publication failed"
-    log "vcpkg distfile captured (libyuv, SHA512-verified and checked-published)"
+        '
+}
+
+stage_vcpkg_distfiles() {
+    stage_libvpx_distfiles
+    load_image deb-builder
+    acquire_file "libyuv-${LIBYUV_COMMIT}.tar.gz" "$SHA512_LIBYUV" make_libyuv_archive
 }
 
 # ── The Android NDK r28c, extracted for the cargo-ndk JNI cross-compile ─────────
@@ -3579,133 +3493,15 @@ retire_gradle_jvm_input_projections() {
         || die "guest-local Android SDK projection survived retirement"
 }
 
-# ── The windows flutter ENGINE (precache --windows): ~780MB of windows-x64{,-profile,-release} ──
-windows_engine_output_tool() {
-    /usr/bin/python3 -I -S "$WINDOWS_ENGINE_OUTPUT_HELPER" "$@"
-}
-
-windows_engine_output_args() {
-    printf '%s\0' \
-        --uid "$ONLINE_FETCH_UID" \
-        --gid "$ONLINE_FETCH_GID" \
-        --flutter-version "$FLUTTER_VERSION" \
-        --builder "$ANDROID_BUILDER_CONFIG_ID" \
-        --source-sha256 "$SHA256_FLUTTER_LINUX" \
-        --sha256 "$SHA256_FLUTTER_WIN_ENGINE" \
-        --size "$SIZE_FLUTTER_WIN_ENGINE"
-}
-
-verify_windows_engine_source() {
-    local phase="$1"
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    [ -f "$source" ] && [ ! -L "$source" ] \
-        || die "$phase: Flutter source archive is not one real file"
-    [ "$(/usr/bin/stat -c '%s' -- "$source")" = "$SIZE_FLUTTER_LINUX" ] \
-        || die "$phase: Flutter source archive length changed"
-    verify_sha256 "$source" "$SHA256_FLUTTER_LINUX"
-}
-
-retire_windows_engine_staging() {
-    local staging="$1" staging_id="$2" disposition
-    local output_args=()
-    mapfile -d '' output_args < <(windows_engine_output_args)
-    disposition="$(
-        windows_engine_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}"
-    )" || die "cannot reconcile private Windows-engine staging"
-    log "Windows-engine staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Windows-engine staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Windows-engine staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Windows-engine staging survived retirement"
-}
-
-recover_windows_engine_staging() {
-    local stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-windows-engine.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Windows-engine staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_windows_engine_staging "$staging" "$staging_id"
-    done
-}
-
-# ── The Windows Flutter engine (`precache --windows`) ────────
-# The §12.2 golden provision's in-VM download stalls over guest slirp NAT, so the
-# pinned Linux SDK acquires the host-independent Windows engine here.
-# The networked tool sees the source archive read-only and one private output inode
-# writable. It never sees the online root or the durable output name. An independent
-# networkless process verifies the exact digest and closed 73-file tar contract
-# before descriptor-relative, durable, no-clobber publication.
-stage_windows_engine() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 source_status=0 output_status=0 semantic_status=0
-    local publication_status=0 lock_fd staging staging_id
-    local source="$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz"
-    local destination="$ONLINE_DIR/flutter-windows-engine.tar.gz"
-    local output_args=()
-    load_image android-builder
-    [ -f "$WINDOWS_ENGINE_OUTPUT_HELPER" ] \
-        && [ ! -L "$WINDOWS_ENGINE_OUTPUT_HELPER" ] \
-        || die "Windows-engine output helper is not one real source file"
-    (verify_windows_engine_source "before Windows-engine transaction")
-    mapfile -d '' output_args < <(windows_engine_output_args)
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Windows-engine serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another online-output transaction already owns the online root"
-    recover_windows_engine_staging
-    if [ -e "$destination" ] || [ -L "$destination" ]; then
-        windows_engine_output_tool check-complete \
-            --online "$ONLINE_DIR" "${output_args[@]}" \
-            || die "existing Windows-engine archive is incomplete or unsafe"
-        (verify_windows_engine_source "after Windows-engine occupied-output validation")
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Windows-engine transaction lock"
-        exec {lock_fd}<&-
-        log "Windows Flutter engine already staged and exactly validated"
-        return 0
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-windows-engine.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Windows-engine staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! windows_engine_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Windows-engine preparation left non-restorable staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed Windows-engine preparation left non-retirable staging"
-        die "cannot prepare private Windows-engine staging"
-    fi
-    log "acquiring the pinned Windows Flutter engine into one private output"
+# The Windows part of the Flutter engine, which the pinned Linux SDK downloads: 73 files. The Windows VM has no network for it.
+make_windows_engine() {
     online_docker_run \
         --env FLUTTER_VERSION="$FLUTTER_VERSION" \
         --env SHA256_FLUTTER_WIN_ENGINE="$SHA256_FLUTTER_WIN_ENGINE" \
         --env SIZE_FLUTTER_WIN_ENGINE="$SIZE_FLUTTER_WIN_ENGINE" \
-        --mount "type=bind,source=$source,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$staging/output,target=/outputs/engine.tar.gz" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
+        --mount "type=bind,source=$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz,target=/inputs/flutter.tar.xz,readonly,bind-recursive=disabled" \
+        --mount "type=bind,source=$1,target=/outputs/engine.tar.gz" \
+        "$ANDROID_BUILDER_IMAGE_ID" /bin/bash --noprofile --norc -euo pipefail -c '
             umask 077
             /usr/bin/mkdir -p /tmp/toolchain /tmp/home
             /usr/bin/tar -C /tmp/toolchain -xf /inputs/flutter.tar.xz
@@ -3774,50 +3570,13 @@ if written != limit:
                 echo "Windows engine SHA-256 mismatch: got $got" >&2
                 exit 1
             }
-        ' || status=$?
-    (verify_windows_engine_source "after Windows-engine producer") \
-        || source_status=$?
-    windows_engine_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        "${output_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ]; then
-        online_docker_run_offline \
-            --mount "type=bind,source=$WINDOWS_ENGINE_OUTPUT_HELPER,target=/authority/online-windows-engine-output.py,readonly,bind-recursive=disabled" \
-            --mount "type=bind,source=$staging/output,target=/inputs/engine.tar.gz,readonly,bind-recursive=disabled" \
-            "$(online_fetch_builder_runtime_ref "$builder")" /usr/bin/python3 -I -S \
-                /authority/online-windows-engine-output.py verify-archive \
-                --archive /inputs/engine.tar.gz \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                --sha256 "$SHA256_FLUTTER_WIN_ENGINE" \
-                --size "$SIZE_FLUTTER_WIN_ENGINE" \
-                || semantic_status=$?
-    else
-        semantic_status=1
-    fi
-    (verify_windows_engine_source "after Windows-engine semantic validation") \
-        || source_status=$?
-    if [ "$status" -eq 0 ] \
-       && [ "$source_status" -eq 0 ] \
-       && [ "$output_status" -eq 0 ] \
-       && [ "$semantic_status" -eq 0 ]; then
-        windows_engine_output_tool publish \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            "${output_args[@]}" \
-            || publication_status=$?
-    fi
-    retire_windows_engine_staging "$staging" "$staging_id"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Windows-engine transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "Windows-engine source postcondition failed"
-    [ "$output_status" -eq 0 ] || die "Windows-engine output postcondition failed"
-    [ "$status" -eq 0 ] || die "Windows-engine acquisition producer failed"
-    [ "$semantic_status" -eq 0 ] || die "Windows-engine semantic replay failed"
-    [ "$publication_status" -eq 0 ] || die "Windows-engine publication failed"
-    log "Windows Flutter engine acquired, independently validated, and checked-published"
+        '
+}
+
+stage_windows_engine() {
+    load_image android-builder
+    verify_sha256 "$ONLINE_DIR/flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX"
+    acquire_file flutter-windows-engine.tar.gz "$SHA256_FLUTTER_WIN_ENGINE" make_windows_engine "$SIZE_FLUTTER_WIN_ENGINE"
 }
 
 # ── The Windows flutter_tools Pub cache (§12.2): exact hosted closure ───────────
@@ -4142,20 +3901,6 @@ stage_flutter_pub_cache() {
 stage_windows_wix_nuget() {
     stage_archive_bundle wix "$ONLINE_DIR" .rustdesk-wix-nuget-packages \
         "fixed signed WiX NuGet packages"
-    /usr/bin/python3 -I -S "$WIX_NUGET_RETIRE_HELPER" retire \
-        --online "$ONLINE_DIR" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        --package "wix-nuget-packages/wixtoolset.firewall.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_FIREWALL" "$SHA256_WIX_NUGET_FIREWALL" \
-        --package "wix-nuget-packages/wixtoolset.heat.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_HEAT" "$SHA256_WIX_NUGET_HEAT" \
-        --package "wix-nuget-packages/wixtoolset.netfx.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_NETFX" "$SHA256_WIX_NUGET_NETFX" \
-        --package "wix-nuget-packages/wixtoolset.sdk.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_SDK" "$SHA256_WIX_NUGET_SDK" \
-        --package "wix-nuget-packages/wixtoolset.ui.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_UI" "$SHA256_WIX_NUGET_UI" \
-        --package "wix-nuget-packages/wixtoolset.util.wixext.${WIX_NUGET_VERSION}.nupkg" "$SIZE_WIX_NUGET_UTIL" "$SHA256_WIX_NUGET_UTIL" \
-        --legacy-six-size "$SIZE_WIX_NUGET_LEGACY_SIX" \
-        --legacy-six-sha256 "$SHA256_WIX_NUGET_LEGACY_SIX" \
-        --legacy-eight-size "$SIZE_WIX_NUGET_LEGACY_EIGHT" \
-        --legacy-eight-sha256 "$SHA256_WIX_NUGET_LEGACY_EIGHT"
-    log "exact signed WiX local-feed packages staged; obsolete expanded-cache archive absent"
 }
 
 main() {

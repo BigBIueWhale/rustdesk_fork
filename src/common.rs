@@ -345,40 +345,35 @@ pub fn get_default_sound_input() -> Option<String> {
     None
 }
 
-#[cfg(feature = "use_dasp")]
+/// Draws a straight line between each two samples of a channel. The last sample is held.
 pub fn audio_resample(
     data: &[f32],
     sample_rate0: u32,
     sample_rate: u32,
     channels: u16,
 ) -> Vec<f32> {
-    use dasp::{interpolate::linear::Linear, signal, Signal};
-    let n = data.len() / (channels as usize);
-    let n = n * sample_rate as usize / sample_rate0 as usize;
-    if channels == 2 {
-        let mut source = signal::from_interleaved_samples_iter::<_, [_; 2]>(data.iter().cloned());
-        let a = source.next();
-        let b = source.next();
-        let interp = Linear::new(a, b);
-        let mut data = Vec::with_capacity(n << 1);
-        for x in source
-            .from_hz_to_hz(interp, sample_rate0 as _, sample_rate as _)
-            .take(n)
-        {
-            data.push(x[0]);
-            data.push(x[1]);
+    let channels = usize::from(channels.max(1));
+    let Some(last) = (data.len() / channels).checked_sub(1) else {
+        return Vec::new();
+    };
+    let count = (last + 1) * sample_rate as usize / sample_rate0 as usize;
+    let step = f64::from(sample_rate0) / f64::from(sample_rate);
+    let mut resampled = Vec::with_capacity(count * channels);
+    // The place between two samples, as a whole number and the rest.
+    let (mut at, mut rest) = (0, 0.0);
+    for _ in 0..count {
+        while rest >= 1.0 {
+            at += 1;
+            rest -= 1.0;
         }
-        data
-    } else {
-        let mut source = signal::from_iter(data.iter().cloned());
-        let a = source.next();
-        let b = source.next();
-        let interp = Linear::new(a, b);
-        source
-            .from_hz_to_hz(interp, sample_rate0 as _, sample_rate as _)
-            .take(n)
-            .collect()
+        let (left, right) = (at.min(last) * channels, (at + 1).min(last) * channels);
+        for channel in 0..channels {
+            let (left, right) = (f64::from(data[left + channel]), f64::from(data[right + channel]));
+            resampled.push(((right - left) * rest + left) as f32);
+        }
+        rest += step;
     }
+    resampled
 }
 
 pub fn audio_rechannel(
@@ -1921,5 +1916,28 @@ mod tests {
         let combined_mask = MOUSE_TYPE_DOWN | ((MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT) << 3);
         assert_eq!(combined_mask & MOUSE_TYPE_MASK, MOUSE_TYPE_DOWN);
         assert_eq!(combined_mask >> 3, MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT);
+    }
+
+    #[test]
+    fn resampling_keeps_channels_apart_and_has_no_gap_at_the_end_of_a_block() {
+        for channels in [1u16, 2, 6] {
+            for (from, to) in [(44100, 48000), (48000, 16000), (22050, 24000), (96000, 48000), (8000, 48000)] {
+                let frames = from as usize / 100;
+                // A rising line in each channel, far from those of the others.
+                let data: Vec<f32> = (0..frames)
+                    .flat_map(|at| (0..channels).map(move |channel| f32::from(channel) * 10.0 + at as f32 / frames as f32))
+                    .collect();
+                let resampled = audio_resample(&data, from, to, channels);
+                assert_eq!(resampled.len(), frames * to as usize / from as usize * usize::from(channels));
+                for (at, sample) in resampled.iter().enumerate() {
+                    let (frame, channel) = (at / usize::from(channels), at % usize::from(channels));
+                    let line = frame as f32 * from as f32 / to as f32 / frames as f32;
+                    let expected = channel as f32 * 10.0 + line.min((frames - 1) as f32 / frames as f32);
+                    assert!((sample - expected).abs() < 1e-3, "{channels} {from} {to} {at}: {sample} {expected}");
+                }
+            }
+        }
+        assert!(audio_resample(&[], 44100, 48000, 2).is_empty());
+        assert!(audio_resample(&[0.5], 44100, 48000, 2).is_empty());
     }
 }

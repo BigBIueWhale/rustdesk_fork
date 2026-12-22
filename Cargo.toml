@@ -32,7 +32,6 @@ required-features = ["linux-whiteboard-lifecycle-probe"]
 [features]
 inline = []
 cli = []
-use_dasp = ["dasp"]
 flutter = ["flutter_rust_bridge", "dart-sys"]
 # Native Windows-only integration probe. The pre-build gate enables it for a same-image
 # `--server`/`--cm` pair; artifact compilation never enables it.
@@ -54,7 +53,7 @@ windows-full-peer-presentation-probe = []
 # (connection.rs) per R-S16(d)(ii), so a mid-session re-widen of a content
 # capability has no path (orthogonal to the terminal pin — SwitchPermission does
 # not cover terminal/tunnel).
-default = ["use_dasp"]
+default = []
 # TODO(one-binary): the fork ships CPU-only software video; VP8/VP9 are supported and
 # AV1/libaom is runtime-quarantined (spec R-R2b / Appendix C #87). Never select `hwcodec`/`vram`
 # (or ffmpeg amf/nvcodec/qsv) in any build path — no `--features hwcodec`/`--vram`.
@@ -86,7 +85,6 @@ socket2 = "0.5"
 repng = "0.2"
 parity-tokio-ipc = { git = "https://github.com/rustdesk-org/parity-tokio-ipc" }
 magnum-opus = { git = "https://github.com/rustdesk-org/magnum-opus" }
-dasp = { version = "0.11", features = ["signal", "interpolate-linear", "interpolate"], optional = true }
 uuid = { version = "1.3", features = ["v4"] }
 clap = "4.2"
 rpassword = "7.2"
@@ -201,7 +199,8 @@ tiny-skia = "0.11"
 softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen"] }
 fontdb = "0.23"
 bytemuck = "1.23"
-ttf-parser = "0.25"
+# gvar-alloc: without it, many glyphs of fonts with variable weight have no outline.
+ttf-parser = { version = "0.25", features = ["gvar-alloc"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libxdo-sys = "0.11"

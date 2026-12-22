@@ -3283,12 +3283,53 @@ the last monitor. **Open defects of this area:**
 - A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
   (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
   R-F5.
-- During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
-  all of them share one input. The specification does not say who may hear it.
-- A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer
-  does, but the server neither ends the session nor stops its video.
-- At the macOS login window an agent runs as root (Apple TN2083) and Terminal is not refused, so it would be
-  a root shell. Windows refuses Terminal before logon. R-X8 decides this only for Linux.
+
+**Sessions that the host ends, voice calls and the macOS login window — source corrected; Linux unit tests
+pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).**
+
+- *Password change.* `src/server/connection/host_end.rs` compares the credential that a session authenticated
+  with against the one in force in the serving process, which `Config` publishes. Another one, or none, ends
+  the session: every type, tunnels during their relay, and sessions that are still logging in. The same
+  password stored again, a lease renewal and a Windows change that is not stored end nothing. A macOS server
+  whose user left the console is refused by the root service and ends its sessions within about a second; if
+  the root service is silent, they end 60 seconds after the lease. launchd restarts that service within
+  seconds, and the clock (`CLOCK_UPTIME_RAW`) stops while the Mac sleeps. The credential reaches the serving
+  process as before, so this does not depend on how the Linux child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
+  its automatic reconnect. A persistent terminal keeps running and needs the new password to be reached.
+- *Privacy mode.* The host ends every other `Remote` session and waits until each has stopped, for at most
+  5 seconds, before it reports privacy mode as on. If one does not stop, privacy mode is turned off again and
+  reported as failed. A login in progress looks at privacy mode again after it has entered the registry.
+- *Voice call.* The microphone has its own recording. Only the lease of an accepted call adds a listener. Each
+  audio service is created for a host or for a viewer and keeps that role. The system sound no longer follows
+  the call's device, and the default input no longer replaces a system sound that cannot be recorded; on macOS
+  without ScreenCaptureKit every session used to get the microphone that way. That no other session hears the
+  microphone is tested on Linux only. On Windows and macOS it rests on reading the code. On Android it does
+  not hold yet, see below.
+- *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
+
+At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
+this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
+over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
+time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
+the subscriptions of a call, the late release of its lease, and the device that each audio service requests
+from the capture process. No test logs in through the connection manager, turns on a real privacy mode,
+records sound, or runs a terminal, and none runs on macOS.
+
+**Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
+the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode
+with a second viewer on Windows and macOS; a call next to a second session on every platform; and Terminal at
+the macOS login window. **Open defects of this area:**
+
+- On Linux and Android the other sessions hear nothing during a call. `start_pa` (`src/ipc/pulse_audio.rs`)
+  serves one capture at a time, and `AudioRecordHandle.kt` has one recorder. Both have to record twice at once
+  before R-S11bq is met there; `Recording::is_paused` then goes away.
+- On Android the recorder leaves the microphone only when the connection manager has handled the end of the
+  call. The system sound stays paused until that message is on its way and for one second more. The second is a
+  guess and not a proof. The Kotlin side has to label its samples.
+- Persistent terminals that an intruder left behind keep their processes, and their places among the
+  `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
+  owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell
+  can leave processes behind without them. The owner has no list of these terminals to end them by hand.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -8309,9 +8350,14 @@ At most two runs overlap. Each owns a ticket that all of its processes keep lock
 then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
 MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
 reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
-a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+a refusal. Later runs may pass an earlier one for 15 minutes; this protects the first waiting run that would fit
+alone, so a run that cannot fit starves nobody behind it. The protection outlasts a lack of memory of up to a
+minute. A run whose launcher is stopped holds up no other run: later runs ignore an exclusive job that is stuck
+behind it, and it releases the slot if its helper still runs. A start step waits 30 seconds for the queue lock
+and then ends with 75. The
 acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
-what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+what they write, and so do the PAKE timing comparisons, where the noise of a second guest could hide a leak.
+QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk runs short the younger run stops first, with status 75. Every run holds
 the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
 the queue, overlaps with no run.
 
@@ -8355,6 +8401,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
   When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
   its launcher ended with 75; the older one passed.
+- `round-4/` (lane commit `62529eb2`): the fixture run passed with the cases for a run that cannot fit in front
+  of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
+  had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
+  launchers.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 
@@ -12485,7 +12535,12 @@ sandbox implementation and checker-repair history remain in Git.
     task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
   - Should Android start a second instance nevertheless, it closes without running Dart and brings the running
     one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
-  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again. A link that
+    arrives while a dialog is open is refused with a message, instead of replacing that dialog.
+  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. Setting the permanent password,
+    accepting a voice call, connecting by a link, and switching auto-disconnect off or to a longer time refuse a tap
+    that passed through a foreign window, on Android 11 also one while such a window covers another part of the app,
+    and say so. Every other control works as before, above all Stop, Disconnect and removing the password.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
@@ -12494,15 +12549,18 @@ sandbox implementation and checker-repair history remain in Git.
   Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
   2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
   restricted standby bucket, unless it has the battery exemption; after the update, an old Recents card that a
-  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid; and
-  a service that keeps running with a closed port, only because its cleanup failed, is not reported as running, so
-  it has no Stop button.
+  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid.
   Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
   and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
   session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
-  icon leaves one Recents card; a second instance, forced on Android 11 or 12, closes and leaves the sessions
+  icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over "Accept" of a
+  voice call, "OK" of a link or "OK" of the password dialog gets no tap through on Android 11 and disappears on
+  12; on Android 11 the volume panel, a toast, the preview of a screenshot and a chat head leave a viewer
+  session, Stop and Disconnect usable;
+  a second instance, forced on Android 11 or 12, closes and leaves
+  the sessions
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
@@ -12539,7 +12597,9 @@ sandbox implementation and checker-repair history remain in Git.
   without a person and that a hostile input would be offered again.
   `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
   there when the process starts, it notifies. It stays silent if Android's record for that process says that a
-  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  person ended it, and after a reboot if the boot start brings the service back. Before Android 14 the record of an
+  update looks like a person's stop; only an end more than a minute before the update counts as one. A service that
+  has to end itself, because it cannot listen, notifies at once. Other apps can push that record
   out of the short list by crashing `:launch`; the notice then appears.
   Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
   something starts it, also after an update. It needs the notification permission, reaches only a person at the
@@ -12547,6 +12607,40 @@ sandbox implementation and checker-repair history remain in Git.
   Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
   apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
   main process ends.
+
+- **Android service status, Stop and restart (R-D7a, R-S11hq) — OPEN; corrected in source; not compiled, no device
+  evidence.** The page said "the service is not running" whenever the port was closed. A quick Stop and Start failed
+  silently, because the old listener still owned the native side. A service whose cleanup failed, or whose listener
+  had died, stayed in the foreground without a Stop button.
+  - The page shows the state of the socket and the cause while it is closed: no service, no or an unreadable
+    password, another app on the port, the error of the system, or earlier connections that are still ending.
+  - A start that finds an older listener which has accepted its stop request waits for exactly its end and then runs.
+    Stop cancels it. Any other obstacle ends the start at once with a notice, because nothing would continue it. The
+    JVM test `startsWaitOnlyForAnEndingListener` covers the wait. A process that ends during it leaves a notice.
+  - An outgoing voice call without microphone access no longer keeps the service from starting or ending.
+  - When a peer leaves, the capture is reconciled first, and a failure while its input, voice call or notification
+    ends no longer keeps the other steps from running. The message about failed voice-call audio is sent on the main
+    thread; from a Rust thread Flutter throws, which also lost the notification of an incoming call.
+  - A service that cannot listen ends itself and says so, on the page and in a notification. That covers the health
+    check, whose failure only closed the capture prompt.
+  - After Stop the page waits up to ten seconds for the listener. It then names what is left, the open port or the
+    connections, and offers Stop again, which repeats the exact cleanup on the same generation.
+  - A destroyed service no longer counts as running, so the page cannot start it again by asking for its health.
+
+  Known limits: a further Stop finishes a cleanup that lost the report of its listener or failed for a passing
+  reason. It cannot end a connection that hangs in the system, for example on a dead storage device. R-S11hq forbids
+  the app to end its own process, so the page then names Android's force stop, which also turns off input control.
+  Open in an emulator: each cause of a closed port, with another app on port 21118 and with the network permission
+  withdrawn where the system allows it; port 21118 held by another app at boot and released with the screen off; Stop
+  and an immediate Start during a long file transfer; Stop during that wait; the process killed during that wait; Start
+  and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
+  of `deactivateServer` followed by a second Stop.
+
+- **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
+  A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting
+  again; it used to return silently. A phone that is controlled still accepts a file transfer without that access.
+  The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
+  the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
@@ -17536,6 +17630,64 @@ source/fixtures/artifacts, full serial, endpoint/storage and source/control free
 Unattributed endpoint changes remain untouched. Mounted FUSE, PAKE, native clipboard,
 viewer/CM/installed and other-platform acceptance remain OPEN; no broader privilege
 or release closure follows.
+
+### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
+
+**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; LINUX COMPILED AND ITS COMPONENT TESTS PASS;
+FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
+Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
+chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
+the source, checks it against the rules of the system that will create it, and joins it. Nested
+empty directories and every component of a recursive listing pass the same check. Ordinary Unix
+names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix. Windows refuses them, and one such
+name (`aux.c`) stops a whole folder; the job now shows which file it was. See the next item.
+
+Clipboard: only a Remote session with the live view-only, option and host-permission state open
+exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
+route owns its exchange (`libs/clipboard/src/exchange.rs`): the list announced to that connection,
+the list it was last sent, and the requests this computer still has outstanding. The process-wide
+Unix file list and the shared Windows list are gone. A withdrawn list is released in the C code too,
+and Windows serves no other clipboard format. Every content request has its own id, so a late answer
+cannot fill a later one. File list answers have no id: a late one is refused by order, and a request
+that is never answered costs one later paste, plus one more each time the option is switched off and
+on while that paste is failing. The controlled side runs the same exchange. On macOS a paste target
+is used once, by the connection the paste belongs to. On Windows a pasted file list whose names leave
+the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
+object.
+
+Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
+(`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
+tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
+messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
+`flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
+
+Open: the tests in `src/client/io_loop/hostile_host_tests.rs` need `flutter` and
+`unix-file-copy-paste` together, which only `scripts/dart-verify.sh` builds, so no test has yet driven
+the viewer loop with a hostile host or switched the option during a paste. Also open: the FUSE read, control-egress, CLIPRDR read, Dart
+file-navigation and `path_style` runs; a compile and focused tests on Windows (C and Rust) and macOS;
+installed file copy in both directions with a hostile peer on each; the `src/server` follow-ups named
+in the audit entry.
+Following the host's current display and the terminal-tab limit are separate work.
+
+### R-S11c-4 — transfer the rest of a folder when the destination refuses some names
+
+**OPEN; NOT STARTED; FOLLOWS THE RECEIVE-LAYOUT LANE.**
+Copying a folder to Windows stops completely when one name in it cannot exist there (`aux.c`,
+`a:b`, a trailing dot). The user should get every other file and one report that lists the refused
+names. This holds for uploads and downloads. A name that would leave the chosen folder must still end
+the job, because no honest host lists one.
+
+- Upload: the file list sent to the host must have the same indexes as `job.files()`, so the refused
+  entries have to leave the job before that list is sent (`src/client/io_loop.rs`).
+- Download: the receiver answers `Skip` for each refused file. `inspect_receive_digest` in
+  `libs/hbb_common/src/fs.rs` also commits the previous file and advances `file_num`, and `confirm`
+  rejects a skip for any other file number. A refused entry must therefore still go through it, and
+  only the inspection of its path is left out. The job keeps the set of refused indexes: `set_files`
+  accepts those entries without treating them as paths, `write` refuses blocks for them, and the
+  totals leave them out.
+
+Done when both directions deliver the rest, name every refused file, and never report the whole
+folder as complete.
 
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 

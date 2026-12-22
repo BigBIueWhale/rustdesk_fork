@@ -18,8 +18,8 @@ async fn session_owner(id: i32, conn_type: AuthConnType) -> raii::AuthedConnID {
         .unwrap()
 }
 
-/// A keyed connection that has not logged in, and its peer's end.
-async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
+/// A connection that was keyed with the credential in force and has not logged in, and its peer's end.
+pub(super) async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (peer, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
@@ -37,13 +37,13 @@ async fn connection(id: i32) -> (Connection, ConnectionMailboxes, FramedStream) 
         id,
         super::super::ServerPtrWeak::new(),
         None,
-        0,
+        Config::read_permanent_password_credential_snapshot().generation(),
         None,
     );
     (conn, mailboxes, peer)
 }
 
-async fn next_message(peer: &mut FramedStream) -> Option<Message> {
+pub(super) async fn next_message(peer: &mut FramedStream) -> Option<Message> {
     let frame = time::timeout(Duration::from_millis(500), peer.next())
         .await
         .ok()??

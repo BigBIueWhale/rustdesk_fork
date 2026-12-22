@@ -125,6 +125,21 @@ class _SettingsState extends State<SettingsPage> {
     });
   }
 
+  /// A refused value leaves the old one, which the dialog reports as a failure.
+  Future<void> _writeAutoDisconnectTimeout(String value) async {
+    // As the server reads it: 10 minutes for no value and for 0.
+    int minutes(String value) {
+      final parsed = int.tryParse(value) ?? 0;
+      return parsed == 0 ? 10 : parsed;
+    }
+
+    if (minutes(value) > minutes(_autoDisconnectTimeout) &&
+        !await mayGrantAfterTouch()) {
+      return;
+    }
+    await bind.mainSetOption(key: kOptionAutoDisconnectTimeout, value: value);
+  }
+
   @override
   Widget build(BuildContext context) {
     Provider.of<FfiModel>(context);
@@ -195,7 +210,8 @@ class _SettingsState extends State<SettingsPage> {
                           ? null
                           : () async {
                               final timeout = await changeAutoDisconnectTimeout(
-                                  _autoDisconnectTimeout);
+                                  _autoDisconnectTimeout,
+                                  writeTimeout: _writeAutoDisconnectTimeout);
                               if (!mounted) return;
                               setState(() {
                                 _autoDisconnectTimeout = timeout;
@@ -206,6 +222,8 @@ class _SettingsState extends State<SettingsPage> {
         onToggle: isOptionFixed(kOptionAllowAutoDisconnect)
             ? null
             : (_) async {
+                // Without it an idle peer stays connected.
+                if (_allowAutoDisconnect && !await mayGrantAfterTouch()) return;
                 String value = bool2option(
                     kOptionAllowAutoDisconnect, !_allowAutoDisconnect);
                 await mainSetOption(kOptionAllowAutoDisconnect, value);

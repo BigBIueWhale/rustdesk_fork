@@ -59,7 +59,8 @@ artifact_sha=$(sha256sum "$test_executable" | cut -d ' ' -f 1)
 printf 'CLIPBOARD_FILETIME_BUILD=pass seconds=%s artifact_sha256=%s\n' "$((SECONDS-build_started))" "$artifact_sha"
 execution_started=$SECONDS
 status=0
-for filter in platform::unix::filetype::tests:: platform::unix::local_file::file_list_test:: platform::unix::serv_files::tests::filetime_; do
+for filter in platform::unix::filetype::tests:: platform::unix::local_file::file_list_test:: platform::unix::serv_files::tests::filetime_ \
+    exchange::tests:: paste_names::tests:: tests::exchange_routes::; do
     group_status=0
     timeout --signal=TERM --kill-after=5s 10s "$test_executable" "$filter" \
         --color never --test-threads=1 >>"$WORK/native.log" 2>&1 || group_status=$?
@@ -70,6 +71,6 @@ for filter in platform::unix::filetype::tests:: platform::unix::local_file::file
     fi
 done
 cat "$WORK/native.log"
-printf 'CLIPBOARD_FILETIME_ARTIFACT=complete sha256=%s executable=%s tests=13 exit_code=%s unchanged=before-between-after execution_seconds=%s\n' \
+printf 'CLIPBOARD_FILETIME_ARTIFACT=complete sha256=%s executable=%s tests=27 exit_code=%s unchanged=before-between-after execution_seconds=%s\n' \
     "$artifact_sha" "$test_executable" "$status" "$((SECONDS-execution_started))"
 exit "$status"

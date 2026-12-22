@@ -12,10 +12,9 @@ import tempfile
 import tomllib
 
 PACKAGE = "rustdesk-fuse-response"
-BASELINE = "scripts/fixtures/clipboard-file-before-response-bootstrap.rs"
-BASELINE_SHA = "9f009cf5a6658afa538ff7ce2e5ac8f6350f87d690e7dfd0af90867dfd6cd53c"
-INPUTS = ("Cargo.lock", "src/clipboard_file.rs", "src/clipboard.rs", BASELINE,
+INPUTS = ("Cargo.lock", "src/clipboard_file.rs", "src/clipboard.rs",
           "libs/clipboard/Cargo.toml", "libs/clipboard/src/lib.rs",
+          "libs/clipboard/src/exchange.rs",
           "libs/clipboard/src/platform/unix/fuse/mod.rs",
           "libs/clipboard/src/platform/unix/fuse/cs.rs",
           "scripts/test-fuse-response-dispatch.rs", "scripts/run-fuse-response-tests.py")
@@ -31,9 +30,6 @@ def main():
     repo = Path(sys.argv[1]).resolve(strict=True)
     config = ["--config", str(Path(sys.argv[2]).resolve(strict=True))]
     inputs = {name: (repo / name).read_bytes() for name in INPUTS}
-    baseline = inputs[BASELINE].split(b"\n", 2)[2]
-    if digest(baseline) != BASELINE_SHA:
-        raise ValueError("prior production FUSE dispatcher differs")
     side_source = inputs["src/clipboard.rs"].decode()
     begin = "#[derive(PartialEq, Eq, Clone, Copy)]\npub enum ClipboardSide {"
     end = "\nimpl ClipboardSide {"
@@ -66,9 +62,6 @@ def main():
             'pub fn update_clipboard_files(_: Vec<String>, _: ClipboardSide) { panic!("unexpected native clipboard publication"); }\n'
             'pub fn try_empty_clipboard_files(_: ClipboardSide, _: i32) { panic!("unexpected clipboard empty"); }\n}\n'
             f'#[path="{repo / "src/clipboard_file.rs"}"] mod clipboard_file;\n'
-            'mod before { use ::clipboard::ClipboardFile; use hbb_common::message_proto::*; '
-            'use crate::clipboard_file::clip_2_msg;\n'
-            f'include!("{repo / BASELINE}"); }}\n'
             f'#[path="{repo / "scripts/test-fuse-response-dispatch.rs"}"] mod dispatch_tests;\n')
 
         def run(command, timeout):
@@ -95,7 +88,7 @@ def main():
 
         artifacts = []
         for package, manifest, name, expected_tests, filters in (
-            (PACKAGE, root / "Cargo.toml", "rustdesk_fuse_response", 7, []),
+            (PACKAGE, root / "Cargo.toml", "rustdesk_fuse_response", 8, []),
             ("clipboard", repo / "libs/clipboard/Cargo.toml", "clipboard", 18,
              ["platform::unix::fuse::cs::fuse_test::"]),
         ):
@@ -126,13 +119,12 @@ def main():
 
         lines = observations.read_text().splitlines()
         expected = set()
-        for case in ("reply-client", "reply-host", "format-client", "format-host",
-                     "failed-format-client", "failed-format-host"):
-            for implementation in ("before", "current"):
-                client = implementation == "before" or case == "format-client"
-                host = implementation == "current" and case == "format-host"
-                expected.add(f"FUSE_DISPATCH_OBSERVATION=case={case} implementation={implementation} client_dir={str(client).lower()} host_dir={str(host).lower()} context=absent cleanup=removed")
-        if len(lines) != 12 or set(lines) != expected:
+        for kind in ("contents", "requested-list", "failed-list", "unrequested-list"):
+            for side in ("client", "host"):
+                client = kind == "requested-list" and side == "client"
+                host = kind == "requested-list" and side == "host"
+                expected.add(f"FUSE_DISPATCH_OBSERVATION=case={kind}-{side} client_dir={str(client).lower()} host_dir={str(host).lower()} context=absent cleanup=removed")
+        if len(lines) != 8 or set(lines) != expected:
             raise ValueError("native FUSE dispatch observations differ")
         for line in sorted(lines):
             print(line)
@@ -143,8 +135,7 @@ def main():
                 raise ValueError(f"FUSE dispatch source changed: {name}")
             print(f"FUSE_DISPATCH_INPUT=pass path={name} bytes={len(data)} sha256={digest(data)}")
         print("FUSE_DISPATCH_ARTIFACT=pass " + json.dumps({
-            "tests": 25, "groups": 2, "comparisons": 6, "observations": 12,
-            "baseline_module_sha256": BASELINE_SHA, "side_sha256": digest(side.encode()),
+            "tests": 26, "groups": 2, "observations": 8, "side_sha256": digest(side.encode()),
             "lock_sha256": digest(lock), "artifacts": artifacts,
             "scope": "production-root-dispatch-and-native-fuse-routing",
             "clipboard_publication": "unexercised-panicking-facade", "mounted_fuse": False,

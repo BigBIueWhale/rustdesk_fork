@@ -633,6 +633,15 @@ readonly -a WIX_NUGET_FIXED_ARCHIVE_ARGS=(
     "$SHA256_WIX_NUGET_UTIL"
     "api.nuget.org"
 )
+# Type-checking the Windows code on Linux needs the standard library of the Windows target.
+readonly -a WINDOWS_CHECK_FIXED_ARCHIVE_ARGS=(
+    --entry
+    "rust-std-${RUST_VERSION}-x86_64-pc-windows-msvc.tar.xz"
+    "https://static.rust-lang.org/dist/2023-12-28/rust-std-${RUST_VERSION}.0-x86_64-pc-windows-msvc.tar.xz"
+    "$SIZE_RUST_STD_WINDOWS_1_75"
+    "$SHA256_RUST_STD_WINDOWS_1_75"
+    "static.rust-lang.org"
+)
 declare -a VCPKG_FIXED_ARCHIVE_ARGS=()
 declare -a FLUTTER_PEER_FIXED_ARCHIVE_ARGS=()
 readonly SYSTEMD_SMOKE_IMAGE_NAME="debian-12-genericcloud-amd64-${DEBIAN_SYSTEMD_SMOKE_IMAGE_BUILD}.qcow2"
@@ -1792,8 +1801,8 @@ vendor_cargo() {
 # descriptor-relative no-clobber publication. The admitted manifests are the
 # fourteen toolchain/installer archives, the exact seven-archive Android build
 # projection, the two Dart-audit rebuild inputs, the vcpkg/Xvfb/AT-SPI full-peer
-# projection, six signed WiX packages, 35 vcpkg source/tool distfiles, and the
-# one dated Debian systemd image.
+# projection, six signed WiX packages, 35 vcpkg source/tool distfiles, the
+# Windows target's standard library, and the one dated Debian systemd image.
 load_flutter_peer_fixed_archive_manifest() {
     local name size digest url extra host manifest_sha256 count=0
     local atspi_manifest_sha256 atspi_count=0
@@ -1951,6 +1960,7 @@ archive_bundle_tool() {
         systemd) archive_args=("${SYSTEMD_SMOKE_IMAGE_ARGS[@]}") ;;
         toolchain) archive_args=("${FIXED_ARCHIVE_ARGS[@]}") ;;
         vcpkg) archive_args=("${VCPKG_FIXED_ARCHIVE_ARGS[@]}") ;;
+        windows-check) archive_args=("${WINDOWS_CHECK_FIXED_ARCHIVE_ARGS[@]}") ;;
         wix) archive_args=("${WIX_NUGET_FIXED_ARCHIVE_ARGS[@]}") ;;
         *) die "unknown fixed-archive bundle kind: $kind" ;;
     esac
@@ -2080,6 +2090,11 @@ stage_archive_bundle() {
 stage_fixed_archives() {
     stage_archive_bundle toolchain "$ONLINE_DIR" .rustdesk-fixed-archives \
         "fixed toolchain and installer archives"
+}
+
+stage_windows_check_inputs() {
+    stage_archive_bundle windows-check "$ONLINE_DIR" .rustdesk-windows-check-archive \
+        "pinned Rust standard library for Windows"
 }
 
 stage_rust_test_inputs() {
@@ -3118,14 +3133,6 @@ stage_vcpkg_fixed_archives() {
     load_vcpkg_fixed_archive_manifest
     stage_archive_bundle vcpkg "$ONLINE_DIR" .rustdesk-vcpkg-fixed-archives \
         "fixed native port sources and Windows tool archives"
-}
-
-require_windows_operator_toolchain() {
-    if [ -f "$ONLINE_DIR/win/rustup-init.exe" ] && [ ! -L "$ONLINE_DIR/win/rustup-init.exe" ]; then
-        verify_sha256 "$ONLINE_DIR/win/rustup-init.exe" "${SHA256_RUSTUP_INIT_WIN}"
-    else
-        die "online/win/rustup-init.exe missing — it is operator-captured because the upstream 'latest' URL drifts. Stage and deliberately re-pin it outside this fixed-archive transaction before provisioning Windows"
-    fi
 }
 
 require_image_pin() {
@@ -8775,6 +8782,11 @@ main() {
             stage_libvpx_distfiles
             return 0
             ;;
+        --windows-check-inputs)
+            [ "$#" -eq 1 ] || die "--windows-check-inputs takes no arguments"
+            stage_windows_check_inputs
+            return 0
+            ;;
         --wix-nuget-packages)
             [ "$#" -eq 1 ] || die "--wix-nuget-packages takes no arguments"
             stage_windows_wix_nuget
@@ -9139,7 +9151,7 @@ main() {
             return 0
             ;;
         '') ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-arm64-android|--maintenance-stage-vcpkg-x64-android|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--maintenance-reproduce-vcpkg-arm64-android|--maintenance-reproduce-vcpkg-x64-android|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-discover-flutter-android-maven|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--maintenance-stage-vcpkg-arm64-android|--maintenance-stage-vcpkg-x64-android|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-android-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--maintenance-reproduce-vcpkg-arm64-android|--maintenance-reproduce-vcpkg-x64-android|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
     esac
     log "online-fetch: materializing the SHA-256-verified ./online/inputs cache (R-B10)"
     load_builder_images
@@ -9160,7 +9172,7 @@ main() {
     stage_cargo_ndk
     stage_android_sdk
     stage_gradle
-    require_windows_operator_toolchain
+    stage_windows_check_inputs
     stage_windows_engine
     stage_flutter_pub_cache
     stage_windows_wix_nuget

@@ -373,11 +373,9 @@ project_presentation_pub_cache() {
     windows_helper_small_run \
         --mount "type=bind,source=$SOURCE_ROOT,target=/source,readonly" \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly" \
-        -- /usr/bin/python3 -I -B /source/scripts/online-pub-cache-output.py \
-            check-complete --online /online \
-            --uid "$WINDOWS_HELPER_BUILD_UID" --gid "$WINDOWS_HELPER_BUILD_GID" \
+        -- /usr/bin/python3 -I -B /source/scripts/pub-cache-digest.py /online/pub-cache \
         >"$authority_receipt"
-    [ "$(<"$authority_receipt")" = "sha256=$PRESENTATION_PUB_CACHE_SHA256" ] \
+    [ "$(<"$authority_receipt")" = "$PRESENTATION_PUB_CACHE_SHA256" ] \
         || die "Windows presentation source Pub-cache authority differs"
 
     mkdir -m 0700 -p \
@@ -400,14 +398,9 @@ project_presentation_pub_cache() {
     done
     windows_helper_small_run \
         --mount "type=bind,source=$SOURCE_ROOT,target=/source,readonly" \
-        -- /usr/bin/python3 -I -B \
-            /source/scripts/windows-presentation-pub-cache.py \
-            --root /source/pub-cache \
-            --expected-digest "$PRESENTATION_PUB_CACHE_PROJECTION_SHA256" \
-            --uid "$WINDOWS_HELPER_BUILD_UID" --gid "$WINDOWS_HELPER_BUILD_GID" \
+        -- /usr/bin/python3 -I -B /source/scripts/pub-cache-digest.py /source/pub-cache \
         >"$projection_receipt"
-    [ "$(<"$projection_receipt")" = \
-        "windows-presentation-pub-cache: verified sha256=$PRESENTATION_PUB_CACHE_PROJECTION_SHA256 files=362 directories=85 symlinks=0 size=7226656 packages=8" ] \
+    [ "$(<"$projection_receipt")" = "$PRESENTATION_PUB_CACHE_PROJECTION_SHA256" ] \
         || die "Windows presentation projected Pub-cache identity differs"
     printf 'source_sha256=%s projection_sha256=%s packages=8 semantics=exact-probe-lock\n' \
         "$PRESENTATION_PUB_CACHE_SHA256" "$PRESENTATION_PUB_CACHE_PROJECTION_SHA256" \
@@ -481,8 +474,7 @@ materialize_source() {
         scripts/flutter-presentation-probe-windows-pubspec.lock \
         scripts/flutter-presentation-probe-desktop-multi-window-pubspec.yaml \
         scripts/flutter-presentation-probe-window-size-pubspec.yaml \
-        scripts/online-pub-cache-output.py \
-        scripts/windows-presentation-pub-cache.py \
+        scripts/pub-cache-digest.py \
         scripts/windows-presentation-source-manifest.py \
         flutter/lib/models/presentation_recovery.dart \
         flutter/third_party/desktop_multi_window \

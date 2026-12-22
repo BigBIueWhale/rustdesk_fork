@@ -189,6 +189,10 @@ def storage_limits(profile, memory_mib):
         require(memory_mib == 4096, 'engine source acquisition requires its 4 GiB guest')
         # Five stages leave their data in one overlay; the graph alone unpacks about 4 GiB.
         return 16 * GIB, 14 * GIB
+    if profile == 'image-build':
+        require(memory_mib == 4096, 'building an image requires its 4 GiB guest')
+        # BuildKit and Docker each unpack the image; the largest one, with the one below it, has 5 GiB.
+        return 16 * GIB, 14 * GIB
     require(profile == 'standard', 'unknown VM storage profile')
     return SCRATCH_LIMIT, 8 * GIB
 
@@ -1336,7 +1340,7 @@ def main():
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
                                  'android-app', 'android-replay', 'linux-flutter-suspend', 'media-kernel-tests', 'media-nokhwa',
                                  'debian-package-tests', 'protobuf-parser', 'tcp-key-transition',
-                                 'gradle-discovery', 'engine-sources'),
+                                 'gradle-discovery', 'engine-sources', 'image-build'),
                         default='standard')
     parser.add_argument('--ticket')
     parser.add_argument('--ticket-fd', type=int)

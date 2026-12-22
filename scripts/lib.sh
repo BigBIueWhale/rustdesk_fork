@@ -171,7 +171,6 @@ verify_online_pinned_archives() {
         "wix-nuget-packages/wixtoolset.ui.wixext.${WIX_NUGET_VERSION}.nupkg" "$SHA256_WIX_NUGET_UI" \
         "wix-nuget-packages/wixtoolset.util.wixext.${WIX_NUGET_VERSION}.nupkg" "$SHA256_WIX_NUGET_UTIL" \
         "android-ndk-${ANDROID_NDK_VERSION}.zip" "$SHA256_ANDROID_NDK_R28C" \
-        "android-cmdline-tools.zip" "$SHA256_ANDROID_CMDLINE_TOOLS" \
         "vcpkg-${VCPKG_BASELINE}.tar.gz" "$SHA256_VCPKG_120DEAC3" \
         "frb-${FLUTTER_RUST_BRIDGE_VERSION}.tar.gz" "$SHA256_FRB_1_80_1" \
         "vs-buildtools.layout.tar" "$SHA256_VS_BUILDTOOLS" \

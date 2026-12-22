@@ -396,6 +396,10 @@ void try_set_transparent(GtkWindow* window, GdkScreen* screen, FlView* view)
     gtk_gl_area_set_has_alpha(GTK_GL_AREA(gl_area), TRUE);
   }
 
+  // Flutter paints black where the window is transparent, for example at its round corners.
+  const GdkRGBA nothing = {0, 0, 0, 0};
+  fl_view_set_background_color(view, &nothing);
+
   if (screen != NULL) {
     GdkVisual *visual = NULL;
     gtk_widget_set_app_paintable(GTK_WIDGET(window), TRUE);

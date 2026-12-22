@@ -689,6 +689,7 @@ class ServiceUnitResultReference:
 
 
 def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, before, listener):
+    stay_ended()
     helper, helper_start = pending_admin_helper(client.pid, start, record)
     supervisor = Path("/proc") / str(record["supervisor"])
     supervisor_start = int((supervisor / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
@@ -714,7 +715,7 @@ def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, be
                 or (supervisor / "cmdline").read_bytes().split(b"\0")[1:] != [b"--service", b""]
                 or properties.get("MainPID") != str(record["supervisor"])
                 or properties.get("ControlGroup") != cgroup or properties.get("KillMode") != "process"
-                or properties.get("Restart") != "on-failure" or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
+                or properties.get("Restart") != "no" or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
                 or (supervisor / "cgroup").read_text() != "0::" + cgroup + "\n"
                 or (helper / "cgroup").read_text() != (supervisor / "cgroup").read_text()
                 or Path(f"/proc/{client.pid}/cgroup").read_text() == (supervisor / "cgroup").read_text()
@@ -863,6 +864,14 @@ def retire_clients(clients):
         client.communicate(timeout=5)
 
 
+def stay_ended():
+    """Show how the service ends after a signal, without the next one that systemd starts."""
+    override = Path("/run/systemd/system/rustdesk.service.d/stay-ended.conf")
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("[Service]\nRestart=no\n")
+    run(["/usr/bin/systemctl", "daemon-reload"])
+
+
 def service_authority(record):
     """The exact installed supervisor of this child, and the journal position to read on from."""
     supervisor = Path("/proc") / str(record["supervisor"])
@@ -990,6 +999,8 @@ def admitted_password_shutdown(value, record, unit_stop=False):
     before, listener = credential(), direct_listener(record)
     if listener is None:
         raise RuntimeError("admitted shutdown has no retained serving listener")
+    if not unit_stop:
+        stay_ended()
     supervisor_start, unit, cursor = service_authority(record)
     supervisor_fd = os.pidfd_open(record["supervisor"])
     reference = ServiceUnitResultReference()

@@ -6503,26 +6503,8 @@ fn macos_service_owned_server_launch_agent_plist_value_is_expected(
     {
         return false;
     }
-    if dict.get("RunAtLoad").and_then(|value| value.as_boolean()) != Some(true) {
-        return false;
-    }
-    let Some(keep_alive) = dict
-        .get("KeepAlive")
-        .and_then(|value| value.as_dictionary())
-    else {
-        return false;
-    };
-    if keep_alive.len() != 2 {
-        return false;
-    }
-    keep_alive
-        .get("SuccessfulExit")
-        .and_then(|value| value.as_boolean())
-        == Some(false)
-        && keep_alive
-            .get("AfterInitialDemand")
-            .and_then(|value| value.as_boolean())
-            == Some(false)
+    let is_true = |key| dict.get(key).and_then(|value| value.as_boolean()) == Some(true);
+    is_true("RunAtLoad") && is_true("KeepAlive")
 }
 
 #[cfg(target_os = "macos")]
@@ -9980,12 +9962,7 @@ mod test {
         <key>Label</key>
         <string>{label}</string>
         <key>KeepAlive</key>
-        <dict>
-            <key>SuccessfulExit</key>
-            <false />
-            <key>AfterInitialDemand</key>
-            <false />
-        </dict>
+        <true />
         <key>RunAtLoad</key>
         <true />
         <key>ProgramArguments</key>
@@ -10260,34 +10237,6 @@ mod test {
             ],
         );
         value.as_dictionary_mut().unwrap().remove("KeepAlive");
-
-        assert!(
-            !macos_service_owned_server_launch_agent_plist_value_is_expected(
-                &value, label, executable
-            )
-        );
-    }
-
-    #[test]
-    fn macos_service_owned_launch_agent_plist_validation_rejects_extra_keep_alive_key() {
-        let label = "com.carriez.RustDesk_server";
-        let executable = "/Applications/RustDesk.app/Contents/MacOS/RustDesk";
-        let mut value = macos_service_owned_launch_agent_test_plist(
-            label,
-            &[
-                executable,
-                "--server",
-                crate::common::SERVICE_OWNED_SERVER_ARG,
-            ],
-        );
-        value
-            .as_dictionary_mut()
-            .unwrap()
-            .get_mut("KeepAlive")
-            .unwrap()
-            .as_dictionary_mut()
-            .unwrap()
-            .insert("OtherCondition".to_owned(), plist::Value::Boolean(true));
 
         assert!(
             !macos_service_owned_server_launch_agent_plist_value_is_expected(

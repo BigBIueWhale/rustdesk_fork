@@ -64,6 +64,8 @@ struct ActiveUserLookupCache {
     username: String,
 }
 
+/// Far shorter than `WatchdogSec` in the unit.
+const SERVICE_SIGN_OF_LIFE_INTERVAL: Duration = Duration::from_secs(30);
 const SERVICE_CHILD_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_CHILD_FORCED_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const SERVICE_IPC_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1078,6 +1080,7 @@ pub fn start_os_service() -> ResultType<()> {
     let mut root_server_desktop = ServiceChildDesktopIdentity::default();
     let mut user_server_desktop = ServiceChildDesktopIdentity::default();
     let mut public_port = PublicPort::new();
+    let mut next_sign_of_life = Instant::now();
     let mut result = (|| -> ResultType<()> {
         if running.load(Ordering::SeqCst) {
             notification.ready()
@@ -1087,6 +1090,12 @@ pub fn start_os_service() -> ResultType<()> {
             observe_linux_service_ipc_thread(&mut ipc_thread, &running)?;
             if !running.load(Ordering::SeqCst) {
                 break;
+            }
+            if Instant::now() >= next_sign_of_life {
+                next_sign_of_life = Instant::now() + SERVICE_SIGN_OF_LIFE_INTERVAL;
+                if let Err(err) = notification.alive() {
+                    log::debug!("systemd took no sign of life: {err}");
+                }
             }
             desktop.refresh();
             update_active_user_lookup_cache(&desktop);

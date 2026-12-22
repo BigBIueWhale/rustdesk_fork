@@ -615,6 +615,7 @@ async fn finish_owned_controlled_server_lifecycle(
     ipc_outcome: Option<Result<(), String>>,
     mut whiteboard: Option<crate::whiteboard::WhiteboardClientController>,
 ) -> ! {
+    end_after_a_while();
     if let Some(owner) = whiteboard.as_mut() { owner.begin_shutdown(); }
     let listener_drain = async {
         match direct_listener_outcome {
@@ -652,6 +653,23 @@ async fn finish_owned_controlled_server_lifecycle(
     }
 
     crate::server::finish_graceful_shutdown().await
+}
+
+/// The port is closed from now on. What has to finish first can hang, and nobody else may be there to
+/// end this process, so that the next one can start.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn end_after_a_while() {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+    let started = std::thread::Builder::new()
+        .name("rustdesk-end".to_owned())
+        .spawn(|| {
+            std::thread::sleep(LIMIT);
+            log::error!("The server does not come to its end within {LIMIT:?}, so it stops here");
+            std::process::abort();
+        });
+    if let Err(err) = started {
+        log::error!("Nothing limits the time that the server takes to end: {err}");
+    }
 }
 
 /// Own the complete desktop controlled-side lifetime. Readiness is observed before the public
@@ -1109,6 +1127,10 @@ fn take_connections(
     }
 }
 
+/// How often a server without a password reads the files again. They may only not have been
+/// readable for a moment when it started.
+const PASSWORD_SEARCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 async fn direct_server(
     server: ServerPtr,
@@ -1163,6 +1185,7 @@ async fn direct_server(
     // set, so the loud "PARKED" diagnostic below is logged once per entry into that state rather
     // than on every 1s poll. Reset the moment a usable password is present.
     let mut parked_no_password = false;
+    let mut next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
         #[cfg(any(windows, target_os = "linux"))]
@@ -1248,6 +1271,13 @@ async fn direct_server(
                 }
             }
             parked_no_password = true;
+            // The child of a service gets its password from there and never uses one of its own.
+            if tokio::time::Instant::now() >= next_password_search
+                && !crate::common::is_service_owned_server_process()
+            {
+                tokio::task::spawn_blocking(Config::find_missing_password).await.ok();
+                next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
+            }
             note_listener_closed(match prs_status {
                 PermanentPasswordPrsRead::UndecryptableStorage => "password-unreadable",
                 _ => "no-password",

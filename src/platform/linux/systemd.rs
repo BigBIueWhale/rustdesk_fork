@@ -50,6 +50,11 @@ impl ServiceNotification {
         self.send(b"READY=1")
     }
 
+    /// systemd starts the service again if this does not come for the time in the unit.
+    pub(super) fn alive(&mut self) -> io::Result<()> {
+        self.send(b"WATCHDOG=1")
+    }
+
     pub(super) fn stopping(&mut self) -> io::Result<()> {
         self.send(b"STOPPING=1\nEXTEND_TIMEOUT_USEC=30000000")
     }
@@ -118,6 +123,8 @@ mod tests {
         };
         notification.ready().unwrap();
         receive(&peer, b"READY=1");
+        notification.alive().unwrap();
+        receive(&peer, b"WATCHDOG=1");
         notification.stopping().unwrap();
         receive(&peer, b"STOPPING=1\nEXTEND_TIMEOUT_USEC=30000000");
         notification.extend_stop().unwrap();

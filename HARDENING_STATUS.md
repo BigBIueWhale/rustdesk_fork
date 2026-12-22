@@ -340,6 +340,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   (tested for the places, not with real prompts)
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. (tested)
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root, and when its loop has not turned for
+  five minutes. Only `systemctl stop` ends it for longer. (read)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
@@ -364,6 +366,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   and so keep the owner out until the service starts again. A socket that was only shut down is replaced.
 - Without anybody at the screen and without a login screen there is no server process. A viewer then waits until it gives up
   and is not told why.
+- With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
+  brings one (`supervise-daemon`); for SysV the init script would have to start a loop.
 - SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.
@@ -424,6 +428,14 @@ Everything here is read only. A legitimate Apple computer is needed.
 - The service, its helper and the server process check each other by signature and process before a password or an action
   crosses. The password belongs to the root service. The server process has a copy that it loses after five seconds without
   renewal.
+- launchd starts the service and the server process again whatever ended them. A server process that does not finish within 30
+  seconds after it was told to end stops by itself.
+- Open: each server process opens the public port itself. While the login screen and the desktop change places, viewers are
+  refused, and a local program can take the port. The service would have to hold the socket and pass it, as on Linux, but the
+  server process is started by launchd and not by the service.
+- Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
+  `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
+  slow keeps the owner out like that. The check has to be given up instead. (read)
 - The source of all commits is kept compatible. The type check of the Apple code on Linux stops at the first missing Apple
   header; the capture code has not even been checked so far.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.

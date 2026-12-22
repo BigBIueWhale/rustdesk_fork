@@ -387,6 +387,9 @@ mod worker_tests {
             frame.generation = generation;
             sender.admit_received_frame(frame, key, Instant::now())
         };
+        // Other pictures hold as much as this one will lack, so it waits for them.
+        let mut others = scrap::picture_memory::Held::default();
+        others.resize(5).unwrap();
         let sentence = || session.ui_handler.message_box().unwrap_or_default();
         let waits = || sender.shared.state.lock().unwrap().awaiting_keyframe;
 

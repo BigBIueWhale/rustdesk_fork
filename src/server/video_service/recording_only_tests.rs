@@ -22,7 +22,7 @@ fn recording_continues_while_no_viewer_can_decode() {
         privacy_mode_id: INVALID_PRIVACY_MODE_CONN_ID,
         _capturer_privacy_mode_id: INVALID_PRIVACY_MODE_CONN_ID,
         capturer: Box::new(UnusedCapturer),
-        _memory: CaptureMemory::hold("recording only".to_owned(), 1, 1).unwrap(),
+        _memory: CaptureMemory::hold("recording only".to_owned(), Need::of(1, 1, None)).unwrap(),
     };
     let setup = |record_incoming| {
         let name = String::new();

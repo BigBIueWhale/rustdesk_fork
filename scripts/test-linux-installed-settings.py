@@ -2470,7 +2470,7 @@ def concurrent_stop_scenario(receiver, probe_sha, archive, network_before):
         initial = properties()
         if (initial['ActiveState'] != 'active' or initial['MainPID'] != str(record['supervisor'])
                 or any(initial[key] != value for key, value in
-                       {'Type': 'notify', 'KillMode': 'mixed', 'NotifyAccess': 'main', 'TimeoutStopUSec': '30s'}.items())):
+                       {'Type': 'notify', 'KillMode': 'process', 'NotifyAccess': 'main', 'TimeoutStopUSec': '30s'}.items())):
             raise RuntimeError('concurrent stop lacks the installed supervisor')
         reference = receiver.ServiceUnitResultReference()
         identities = {}

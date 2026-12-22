@@ -80,6 +80,9 @@ const VIEWER_FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIPBOARD_RESPONSE_FAIL: i32 = 0x2;
 
 #[cfg(all(test, target_os = "linux", feature = "flutter"))]
+mod display_list_tests;
+
+#[cfg(all(test, target_os = "linux", feature = "flutter"))]
 mod file_resume_tests;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -897,6 +900,8 @@ struct ParsedPeerInfo {
     support_view_camera: bool,
     support_terminal: bool,
     display_count: usize,
+    // The most displays that this connection has announced at any one time.
+    announced_displays: usize,
 }
 
 impl ParsedPeerInfo {
@@ -914,6 +919,11 @@ impl ParsedPeerInfo {
 
     fn video_display_allowed(&self, display: usize) -> bool {
         display < self.allowed_video_displays()
+    }
+
+    /// Whether the display is in the current list or was in an earlier one of this connection.
+    fn video_display_announced(&self, display: usize) -> bool {
+        self.video_display_allowed(display) || display < self.announced_displays
     }
 }
 
@@ -3191,6 +3201,15 @@ impl<T: InvokeUiSession> Remote<T> {
                             .on_error("Failed to acknowledge remote video frame");
                         return false;
                     }
+                    if !self.peer_info.video_display_allowed(display)
+                        && !self.video_threads.contains_key(&display)
+                    {
+                        // The host sent this frame before it removed the display. The receipt
+                        // keeps its other video moving, and no view shows this picture. A decoder
+                        // that exists still takes such a frame, because the display may return in
+                        // the middle of its sequence.
+                        return true;
+                    }
                     // Receipt is intentionally before decode/mailbox/publication/presentation. A
                     // backgrounded or unfocused renderer must not stall network freshness.
                     if !self.first_frame {
@@ -4113,7 +4132,29 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 Some(message::Union::PeerInfo(pi)) => {
                     let pi = bound_peer_info(pi);
+                    let previous_count = self.peer_info.display_count;
                     self.set_peer_info(&pi);
+                    // Refresh requests are checked against this inventory, and the UI reacts to
+                    // the list with such requests, so replace it before announcing the list.
+                    if let Some(known) = self.handler.lc.write().unwrap().peer_info.as_mut() {
+                        known.displays = pi.displays.clone();
+                    }
+                    // The decoders of removed displays stay. A host can change its list faster
+                    // than decoders finish, and one decoder per display index bounds them.
+                    // A decoder could not request a frame while its display was removed, and the
+                    // view may not select the display again, so ask once when it returns. That
+                    // includes display zero, although its video is accepted without a list.
+                    for display in previous_count..self.peer_info.display_count {
+                        if !self.video_threads.contains_key(&display) {
+                            continue;
+                        }
+                        if let Err(err) = self.handler.refresh_video(display as _) {
+                            log::error!(
+                                "failed to request video for returned display {display}: {err}"
+                            );
+                            return false;
+                        }
+                    }
                     self.handler.set_displays(&pi.displays);
                     self.handler.set_platform_additions(&pi.platform_additions);
                 }
@@ -4179,6 +4220,10 @@ impl<T: InvokeUiSession> Remote<T> {
     fn set_peer_info(&mut self, pi: &PeerInfo) {
         self.peer_info.platform = pi.platform.clone();
         self.peer_info.display_count = pi.displays.len().min(MAX_PEER_VIDEO_DISPLAYS);
+        self.peer_info.announced_displays = self
+            .peer_info
+            .announced_displays
+            .max(self.peer_info.display_count);
 
         // Check features field for terminal support
         if let Some(features) = pi.features.as_ref() {
@@ -4549,10 +4594,12 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// Whether a frame of this display may belong to the connection. A frame can arrive after the
+    /// list that removed its display, so every display announced so far counts.
     fn accept_peer_video_display(&self, display: usize) -> bool {
-        if !self.peer_info.video_display_allowed(display) {
+        if !self.peer_info.video_display_announced(display) {
             log::warn!(
-                "dropping peer video frame for out-of-range display {} (allowed displays: {})",
+                "refusing peer video frame for display {} that was never announced (allowed displays: {})",
                 display,
                 self.peer_info.allowed_video_displays()
             );

@@ -237,58 +237,19 @@ trackers.
 
 - `online-fetch.sh --vcpkg-distfiles` captures the release archives of libsodium, libvpx and opus, and the Windows
   build tools. libyuv is captured from its Git commit. The ports check each SHA-512 again.
-- `online-fetch.sh` builds the `x64-linux`, `arm64-android` and `x64-android` trees in the acquisition VM. Each tree
-  carries the key of its recipe: the ports, sources, producer script, builder image and, for Android, the NDK and API
-  level. It stops on a tree with another key instead of replacing it, so move the old tree aside first:
-  `online/inputs/vcpkg/installed/` holds the first two, `online/candidates/android-emulator/vcpkg/installed/` the third.
-- `--maintenance-reproduce-vcpkg-x64`, `--maintenance-reproduce-vcpkg-arm64-android` and
-  `--maintenance-reproduce-vcpkg-x64-android` build a tree again, compare it with the published one and print its digest
-  for `pins.env`.
-- `build-debian.sh`, `build-android.sh` and `android-rust-check.sh` refuse a tree with another key. The Flutter peer and
-  Android emulator lanes check only the tree's digest, but every build needs `libsodium.a`, which older trees lack.
+- `scripts/build-native-libraries.sh` builds the four libraries for x64 Linux and for Android from these archives and the
+  patches in `res/vcpkg`, in the builder container and without network. `build-debian.sh`, `android-apk-build.sh` and
+  `dart-verify.sh` run it on every build, so there is no stored copy that could be out of date.
 - `build-windows.ps1` deletes the libraries in the golden image and builds all four ports on every build. The golden image
   no longer builds any.
+- `build-debian.sh`, `build-android.sh` and `build-windows.ps1` fail if the finished `librustdesk` lacks one of the two messages of the
+  decoder limit, because then it does not contain this libvpx.
 - `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
-**Rebuild.** The trees in `online/` predate this set. The commands that build a tree stop when one with another key is there, so
-the old ones go first. `online/` is on the SSD, in `/media/user/EDK8/rustdesk_fork/`, and the trees are read-only, so `mv` cannot
-move one to another directory.
-
-1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads this one `online/`, whatever commit it tests.
-   - Ask the lanes to start nothing new, and stop scripts that still have runs to start. The checks below cannot see those.
-   - `bash scripts/smoke-verifier-vm-authority.sh --queue` must show no run and none that waits.
-   - `pgrep -af -- '--norc -p -s -- .*/scripts'` must print no launcher. It runs under that command line, not under its file name.
-     `pgrep -af online-fetch` must print nothing either. These find a launcher that has not joined the queue yet.
-   - Delete the old trees (step 2) only under `flock -n` on `locks/heavy.lock` on the SSD, so that no run can start in between.
-2. Copy these six out of `online/`, to `evidence/old-native-libraries/` on the SSD: the three trees named above, and
-   `libvpx-v1.15.2.tar.gz`, `libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch` and `libvpx-native-key.txt` from
-   `online/inputs/vcpkg-distfiles/`, which nothing reads any more. Compare each tree with its copy with
-   `online-input-provenance.py maintenance-print-root --tree`, and each file by SHA-256, and keep the digests there. Only then
-   make the originals writable with `chmod -R u+w` and delete them.
-3. In the main checkout, at the landed commit and with a clean tree, run `online-fetch.sh` once with each of these, in this order:
-   `--vcpkg-distfiles`, `--flutter-peer-inputs` (x64-linux), `--maintenance-stage-vcpkg-arm64-android` and
-   `--maintenance-stage-vcpkg-x64-android`. Two others look right but end with an error. `--android-build-inputs` stops at the Pub
-   cache, before it builds the arm64 tree: `flutter/pubspec.lock` needs Flutter 3.47 and 32 packages that the cache lacks, and that
-   step still uses Flutter 3.24.5. Without an argument the script does the same.
-4. Run the three `--maintenance-reproduce-…` commands there. Each must pass; `pin=differs` is right at this point.
-5. Pin the three digests they print: `SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1`, `SHA256_VCPKG_ARM64_ANDROID_CLOSURE_V1`
-   and `SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1`. Clear the two open entries above.
-
-**Afterwards, when the Windows inputs are back.** `SHA256_ONLINE_CLOSURE_V1` covers all of `online/inputs`. On 2026-12-22 several
-Windows inputs were missing there, among them `wix-nuget-packages` and `flutter-windows-engine.tar.gz`, and a digest without
-them would pin an incomplete set. The golden Windows image `.harness-state/win11-golden.qcow2` was missing too. Acquire them, pin
-that digest with `--maintenance-print-online-closure`, and run a Windows build. Until then everything that authenticates the whole of
-`online/inputs` refuses to run, whatever the state of the native trees:
-
-- builders: `build-debian.sh`, `build-android.sh`, `build-windows-vm.sh`, `provision-windows-vm.sh` and `build-release.sh`;
-- gates: `verify.sh`, `dart-verify.sh`, `frb-codegen.sh`, `test-android-gradle-cache.sh`, and `android-rust-check.sh` except
-  for its focused target check.
-
-The Flutter peer build, the Android emulator lane and that focused check authenticate only the inputs they use. After step 5 the
-peer build works. The two Android ones still fail until the change to one new Flutter version has landed, because
-`flutter/pubspec.lock` does not resolve with the Flutter that they use. `dart-verify.sh` is the only gate that tests the release
-libsodium and libvpx, so those tests wait as well.
+**Left to replace.** The Flutter peer build and the host side of the Android emulator lane still authenticate the trees that vcpkg once
+built in `online/`. Those hold libvpx 1.15.2 and no libsodium, so the peer build cannot link with them. `scripts/fast` and
+`--windows-rust-check` read only headers there, for type checks. Nothing builds such trees any more; they go when these use the script too.
 
 ## Release Rule
 

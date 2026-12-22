@@ -80,8 +80,8 @@ only wait for them.
   may pass it for 10 more minutes. Then no run that came later starts, and it starts when
   the active runs are over. That usually takes minutes, but a long build may still have hours
   to go. If its memory is gone for a minute, small runs pass again until it is back.
-- If other projects take the memory back before its guest starts, it ends with status 75 and
-  loses its place. If they do so later, the monitor stops it, and its work is lost.
+- If somebody else uses the memory for more than a minute just before its guest starts, it ends
+  with status 75 and loses its place. If they do so later, the monitor stops it, and its work is lost.
 - While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
   of the native libraries, because that is an acquisition. The time limits are twelve hours
   for that rebuild, six hours for `--android-emulator-app`, 130 minutes for the engine and

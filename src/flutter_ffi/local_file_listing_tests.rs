@@ -72,29 +72,23 @@ fn listing_exports_preserve_filesystem_errors() {
 }
 
 #[test]
-fn listing_exports_report_entry_budget_and_recover_at_exact_boundary() {
+fn listing_exports_have_no_entry_limit() {
+    const ENTRIES: usize = 10_001;
     let fixture = Fixture::new();
-    for index in 0..fs::DEFAULT_FILE_TRANSFER_MAX_FILES {
+    for index in 0..ENTRIES {
         std::fs::File::create(fixture.0.join(format!("entry-{index}"))).unwrap();
     }
-    let extra = fixture.0.join(".excluded-entry");
-    std::fs::write(&extra, b"retained hidden bytes").unwrap();
-    compare_failure(fixture.path(), Some("file enumeration budget exceeded"));
-    assert_eq!(std::fs::read(&extra).unwrap(), b"retained hidden bytes");
-
-    std::fs::remove_file(extra).unwrap();
     let id = SessionID::new_v4();
     let flat: Value = serde_json::from_str(
         &session_read_local_dir_sync(id, fixture.path(), false).unwrap(),
     ).unwrap();
     assert_eq!(flat["path"], fixture.path());
-    assert_eq!(flat["entries"].as_array().unwrap().len(), fs::DEFAULT_FILE_TRANSFER_MAX_FILES);
+    assert_eq!(flat["entries"].as_array().unwrap().len(), ENTRIES);
     let empty: Value = serde_json::from_str(
         &session_read_local_empty_dirs_recursive_sync(id, fixture.path(), false).unwrap(),
     ).unwrap();
     assert_eq!(empty, serde_json::json!([]));
-    assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), fs::DEFAULT_FILE_TRANSFER_MAX_FILES);
-    println!("LOCAL_FILE_LISTING_COMPARISON=pass scenarios=entry-budget exports=2 old=empty-success current=native-error recovery=exact-boundary");
+    println!("LOCAL_FILE_LISTING_MANY=pass entries={ENTRIES} exports=2");
 }
 
 fn entry_names(directory: &Value) -> BTreeSet<&str> {

@@ -2832,8 +2832,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         let program_data = program_data_dir()?;
         Config::initialize_windows_service_owned_root(&program_data, true)?;
         hbb_common::init_log(false, "service");
-        // Before the child reads them.
+        // Before the child reads them. It cannot store anything.
         Config::repair_stored_password();
+        crate::direct_service::guesses::server_secret();
         Ok(())
     })();
     // The end of the process is what makes Windows start the service again. During an installation

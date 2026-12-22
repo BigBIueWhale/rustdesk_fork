@@ -5,9 +5,9 @@
 # here, with a reason that says who uses the crate and why the defect does not reach us. Delete an entry when
 # its advisory is withdrawn or its crate leaves Cargo.lock.
 #
-# Both scanners check only crates.io packages. Git dependencies and the crates under libs/ that replace
-# upstream ones (arboard, enigo, libsodium-sys, nokhwa-bindings-linux, portable_pty, protobuf) need their upstream
-# projects watched instead. docs/NATIVE-CODEC-WATCH.md covers libsodium itself.
+# cargo-audit and cargo-deny know only RustSec, so an advisory that only GitHub has stands in a comment.
+# scripts/known-holes compares this file with the holes that are known today. For Git dependencies and our own copies it
+# says how far their origin has moved on. docs/NATIVE-CODEC-WATCH.md covers the libraries in C.
 
 [advisories]
 db-urls = ["https://github.com/RustSec/advisory-db"]
@@ -22,6 +22,10 @@ ignore = [
   { id = "RUSTSEC-2024-0429", reason = "glib 0.18 is unsound in VariantStrIter, which no locked crate uses. The fix is glib 0.20, which the GTK 3 bindings do not support." },
   { id = "RUSTSEC-2021-0154", reason = "fuser calls libfuse 3 with a null operation list. That code is compiled only with the libfuse feature, which libs/clipboard turns off: we mount through fusermount and pass the descriptor to Session::from_fd. The fix needs Rust 1.85." },
 
+  { id = "RUSTSEC-2026-0650", reason = "serde_json can exhaust the stack on nested raw values. Only its raw_value feature reads them, and no package turns that on." },
+  { id = "RUSTSEC-2026-0659", reason = "serde_json gives a damaged error text for a map whose keys are bool. We have no such map." },
+  # GHSA-2p6r-x3vv-xqm2: rpassword can show the rest of a password when the prompt is interrupted, in the terminal of whoever types it. The fix needs Rust 1.85.
+
   # Shipped and unmaintained, with no known defect.
   { id = "RUSTSEC-2021-0137", reason = "sodiumoxide is deprecated. It wraps the libsodium secretbox of the session cipher and of stored secrets, which R-V3 audited. The C library is versioned separately, through libsodium-sys." },
   { id = "RUSTSEC-2025-0056", reason = "adler is superseded by adler2. miniz_oxide 0.7 uses it to check PNG data (png 0.17), on Linux and Windows. It forbids unsafe code." },
@@ -30,6 +34,7 @@ ignore = [
   { id = "RUSTSEC-2026-0441", reason = "pin-utils provides pinning macros to futures-util and nix 0.25." },
   { id = "RUSTSEC-2026-0370", reason = "zvariant 3 is the wire format of zbus 3. Only the Linux part of tao uses it, and we compile tao for Windows and macOS alone." },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: the names of zbus 3; see zvariant, RUSTSEC-2026-0370." },
+  { id = "RUSTSEC-2026-0221", reason = "event-listener lets a tag cross threads through its StackSlot. Only zbus 3 brings it, which we do not compile; see RUSTSEC-2026-0370." },
   { id = "RUSTSEC-2024-0384", reason = "instant is std::time::Instant on every target that we build. tao uses it; fastrand 1 (under zbus 3) does so only on wasm32." },
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the whiteboard and for window titles on Wayland. No font comes from a peer." },
   { id = "RUSTSEC-2025-0075", reason = "unic-char-range: Unicode tables for piet, which only the macOS whiteboard uses." },

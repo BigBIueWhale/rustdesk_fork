@@ -182,8 +182,16 @@ class _AudioInputState extends State<AudioInput> {
         final devices = data.devices;
         if (devices.isEmpty) return const Offstage();
         return widget.builder(devices, currentDevice, (device) async {
-          if (!mounted ||
-              _writePending ||
+          // A menu closes before it calls this, and takes this widget with it.
+          if (!mounted) {
+            try {
+              await write(device, isCm, isVoiceCall);
+            } catch (error) {
+              debugPrint('Failed to set audio input: $error');
+            }
+            return;
+          }
+          if (_writePending ||
               !identical(owner, _owner) ||
               !identical(read, _devices)) return;
           setState(() {

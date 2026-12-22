@@ -273,6 +273,8 @@ enum CmFileRequestAuthority {
 enum ControlledFileWriteKind {
     Response,
     TransferData,
+    /// A step of a file that the connection manager reads. It hears when the line has taken it.
+    ManagerRead { generation: u64 },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -4946,9 +4948,6 @@ pub struct Connection {
     cm_ipc_owner: Option<oneshot::Sender<()>>,
     cm_terminal: Option<oneshot::Sender<crate::ui_cm_interface::CmConnectionTerminal>>,
     cm_command_failure: Option<String>,
-    /// The connection manager has begun to exchange copied files with the viewer.
-    #[cfg(target_os = "windows")]
-    cm_exchanges_files: bool,
     #[cfg(target_os = "windows")]
     viewer_files: ViewerFiles,
     /// The Windows session stays although the viewer has chosen another one, and it has to learn that.
@@ -4974,6 +4973,8 @@ pub struct Connection {
     cm_file_requests: HashMap<u64, CmFileRequestAuthority>,
     file_writes: ControlledFileWriteTracker,
     file_flow_failure: Option<(ControlledFileWriteContext, String)>,
+    // Steps of the connection manager that the line has taken, by job and generation. It has not heard of it yet.
+    taken_reads: Vec<(i32, u64)>,
     peer_text_gate: crate::peer_text::PeerTextGate,
     terminal_service_id: String,
     terminal_persistent: bool,
@@ -6393,7 +6394,8 @@ mod video_egress_tests {
 }
 
 const SEC30: Duration = Duration::from_secs(30);
-const MILLI1: Duration = Duration::from_millis(1);
+/// How often the window at this computer hears of a transfer that goes on.
+const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
 /// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
@@ -6597,8 +6599,6 @@ impl Connection {
             cm_terminal: Some(cm_terminal),
             cm_command_failure: None,
             #[cfg(target_os = "windows")]
-            cm_exchanges_files: false,
-            #[cfg(target_os = "windows")]
             viewer_files: Default::default(),
             #[cfg(windows)]
             session_stays: Default::default(),
@@ -6619,6 +6619,7 @@ impl Connection {
             cm_file_requests: HashMap::new(),
             file_writes: ControlledFileWriteTracker::new(),
             file_flow_failure: None,
+            taken_reads: Vec::new(),
             peer_text_gate: Default::default(),
             terminal_service_id: "".to_owned(),
             terminal_persistent: false,
@@ -6771,6 +6772,7 @@ impl Connection {
                 return;
             }
         };
+        let mut file_logged_at = None;
         loop {
             if let Some((_, moving)) = conn.moving.as_ref() {
                 signals = moving.clone();
@@ -6814,6 +6816,7 @@ impl Connection {
                 not(any(target_os = "windows", target_os = "android", target_os = "ios"))
             )))]
             let file_clipboard_egress = std::future::pending::<Option<()>>();
+            let file_goes_on = conn.read_jobs.iter().any(|job| job.is_read_step_ready());
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
             // Whatever was switched off was handled in an earlier round.
             if let Err(err) = conn.recheck_clips().await {
@@ -6838,7 +6841,7 @@ impl Connection {
                     match completion.job {
                         Ok(Some(job)) => {
                             conn.read_jobs.push(job);
-                            conn.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+                            conn.file_timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
                         }
                         Ok(None) => {
                             if let Some(log) = completion.cancelled_log {
@@ -6894,6 +6897,17 @@ impl Connection {
                         conn.on_close(&reason, false).await;
                         break;
                     }
+                    if let Some(ControlledFileWriteContext {
+                        job_id: Some(id),
+                        kind: ControlledFileWriteKind::ManagerRead { generation },
+                        ..
+                    }) = completion.context {
+                        conn.taken_reads.push((id, generation));
+                    }
+                }
+                // Like a file that this process reads: it waits while the session keeps enough for the next connection.
+                _ = signals.room(), if !conn.taken_reads.is_empty() => {
+                    conn.report_taken_reads().await;
                 }
 
                 // R-T9 (§20): graceful shutdown — drain this session cleanly instead of being
@@ -6961,19 +6975,7 @@ impl Connection {
                             if !conn.is_remote() {
                                 continue;
                             }
-                            conn.cm_exchanges_files = true;
-                            conn.viewer_files.manager_says(&clip);
-                            if let Some(list) = conn.viewer_files.take_lost() {
-                                conn.send_to_cm(ipc::Data::ClipboardFile(list)).await;
-                            }
-                            match clip {
-                                // Files announcement: consumed without forwarding (upstream
-                                // intercepted it here to audit-only); the egress is removed.
-                                clipboard::ClipboardFile::Files { .. } => {}
-                                _ => {
-                                    allow_err!(conn.send_clip(clip_2_msg(clip)).await);
-                                }
-                            }
+                            conn.on_cm_clip(clip).await;
                         }
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
@@ -7094,14 +7096,17 @@ impl Connection {
                 // A file waits while the session keeps enough of it for the next connection.
                 _ = async {
                     signals.room().await;
-                    conn.file_timer.tick().await
+                    crate::common::next_file_step(file_goes_on, &mut conn.file_timer).await
                 }, if !conn.file_writes.has_transfer_data() => {
                     if !conn.read_jobs.is_empty() {
-                        conn.send_to_cm(ipc::Data::FileTransferLog((
-                            "transfer".to_string(),
-                            fs::serialize_transfer_jobs(&conn.read_jobs),
-                        )))
-                        .await;
+                        if file_logged_at.map_or(true, |at: Instant| at.elapsed() >= FILE_LOG_INTERVAL) {
+                            file_logged_at = Some(Instant::now());
+                            conn.send_to_cm(ipc::Data::FileTransferLog((
+                                "transfer".to_string(),
+                                fs::serialize_transfer_jobs(&conn.read_jobs),
+                            )))
+                            .await;
+                        }
                         let context = conn
                             .read_jobs
                             .iter()
@@ -9890,16 +9895,14 @@ impl Connection {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
                     #[cfg(target_os = "windows")]
-                    let is_served = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    let is_allowed = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    // Without a manager nobody would answer.
+                    #[cfg(target_os = "windows")]
+                    let is_served = is_allowed && self.viewer_files.has_manager();
                     #[cfg(feature = "unix-file-copy-paste")]
                     let is_served = self.can_sub_file_clipboard_service()
                         && crate::is_support_file_copy_paste(&self.lr.version);
                     let clip = msg_2_clip(clip);
-                    // Without a manager nobody would answer.
-                    #[cfg(target_os = "windows")]
-                    let is_served = is_served
-                        && (self.cm_exchanges_files
-                            || clip.as_ref().map_or(true, cm_backlog::waits_for_manager));
                     let refusal = match &clip {
                         Ok(clip) if !is_served => refusal_msg(clip),
                         Ok(_) => None,
@@ -9922,8 +9925,11 @@ impl Connection {
                         // (that toggle can lag the first handshake message); the CM applies it to
                         // non-beginning messages.
                         #[cfg(target_os = "windows")]
-                        if is_served {
+                        if is_allowed {
                             self.viewer_files.viewer_says(&clip);
+                        }
+                        #[cfg(target_os = "windows")]
+                        if is_served {
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -10319,21 +10325,7 @@ impl Connection {
                                         );
                                     }
                                 }
-                                if let Some(authority) = self.cm_read_jobs.remove(&c.id) {
-                                    if let Err(error) = self.send_fs(ipc::FS::CancelRead {
-                                        id: c.id,
-                                        conn_id: self.inner.id(),
-                                        generation: authority.generation,
-                                    })
-                                    .await
-                                    {
-                                        log::warn!(
-                                            "Failed to cancel CM read job {}: {}",
-                                            c.id,
-                                            error
-                                        );
-                                    }
-                                }
+                                self.cancel_manager_read(c.id).await;
                                 if let Some(job) = fs::remove_job(c.id, &mut self.read_jobs) {
                                     self.send_to_cm(ipc::Data::FileTransferLog((
                                         "transfer".to_string(),
@@ -11702,13 +11694,25 @@ impl Connection {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    async fn on_cm_clip(&mut self, clip: clipboard::ClipboardFile) {
+        if let Some(list) = self.viewer_files.manager_says(&clip) {
+            self.send_to_cm(ipc::Data::ClipboardFile(list)).await;
+        }
+        match clip {
+            // Files announcement: consumed without forwarding (upstream
+            // intercepted it here to audit-only); the egress is removed.
+            clipboard::ClipboardFile::Files { .. } => {}
+            _ => {
+                allow_err!(self.send_clip(clip_2_msg(clip)).await);
+            }
+        }
+    }
+
     /// The connection manager is gone, and with it the window in which a person here could end a call.
     async fn on_cm_lost(&mut self) {
         #[cfg(target_os = "windows")]
-        {
-            self.cm_exchanges_files = false;
-            self.viewer_files.manager_is_lost();
-        }
+        self.viewer_files.manager_is_lost();
         if self.voice_call_request_timestamp.is_some() {
             self.handle_voice_call(false).await;
         } else if self.close_voice_call().await {
@@ -12771,18 +12775,11 @@ impl Connection {
                         self.file_transferred = true;
                     }
                     Ok(_) => {
-                        self.cm_read_jobs.remove(&id);
-                        self.send(fs::new_error(
-                            id,
-                            "connection manager read job metadata mismatch",
-                            0,
-                        ))
-                        .await;
+                        let error = "connection manager read job metadata mismatch";
+                        self.refuse_manager_read(id, 0, error).await;
                     }
                     Err(error) => {
-                        self.cm_read_jobs.remove(&id);
-                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0))
-                            .await;
+                        self.refuse_manager_read(id, 0, Self::valid_cm_file_error(error)).await;
                     }
                 }
             }
@@ -12795,10 +12792,9 @@ impl Connection {
                     else { Err("connection manager read job metadata mismatch".to_owned()) }
                 });
                 match admitted {
-                    Ok(list) => self.send(fs::new_list(list)).await,
+                    Ok(list) => self.send_manager_read(fs::new_list(list), generation).await,
                     Err(error) => {
-                        self.cm_read_jobs.remove(&id);
-                        self.send(fs::new_error(id, Self::valid_cm_file_error(error), 0)).await;
+                        self.refuse_manager_read(id, 0, Self::valid_cm_file_error(error)).await;
                     }
                 }
             }
@@ -12810,24 +12806,18 @@ impl Connection {
                 compressed,
             } => {
                 if !self.advance_cm_read(id, generation, file_num) {
-                    return;
+                    return self.refuse_read_out_of_turn(id, generation, file_num).await;
                 }
                 if data.len() > ipc::CM_FILE_BLOCK_MAX_FRAME_BYTES {
-                    self.cm_read_jobs.remove(&id);
-                    self.send(fs::new_error(
-                        id,
-                        "connection manager file block exceeded limit",
-                        file_num,
-                    ))
-                    .await;
-                    return;
+                    let error = "connection manager file block exceeded limit";
+                    return self.refuse_manager_read(id, file_num, error).await;
                 }
                 let mut block = FileTransferBlock::new();
                 block.id = id;
                 block.file_num = file_num;
                 block.data = data;
                 block.compressed = compressed;
-                self.send(fs::new_block(block)).await;
+                self.send_manager_read(fs::new_block(block), generation).await;
             }
             ipc::CmFileResponseKind::ReadDone {
                 id,
@@ -12854,7 +12844,10 @@ impl Connection {
                         self.advance_cm_read(id, generation, file_num)
                     };
                     if known {
-                        self.send(fs::new_file_error(id, Self::valid_cm_file_error(error), file_num)).await;
+                        let message = fs::new_file_error(id, Self::valid_cm_file_error(error), file_num);
+                        self.send_manager_read(message, generation).await;
+                    } else {
+                        self.refuse_read_out_of_turn(id, generation, file_num).await;
                     }
                     return;
                 }
@@ -12877,7 +12870,7 @@ impl Connection {
                 is_resume,
             } => {
                 if !self.begin_cm_read_confirmation(id, generation, file_num) {
-                    return;
+                    return self.refuse_read_out_of_turn(id, generation, file_num).await;
                 }
                 let digest = FileTransferDigest {
                     id,
@@ -12892,7 +12885,7 @@ impl Connection {
                 response.set_digest(digest);
                 let mut message = Message::new();
                 message.set_file_response(response);
-                self.send(message).await;
+                self.send_manager_read(message, generation).await;
             }
             ipc::CmFileResponseKind::WriteFailed {
                 id,
@@ -13237,7 +13230,7 @@ impl Connection {
         job.is_remote = true;
         job.conn_id = self.inner.id();
         self.read_jobs.push(job);
-        self.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+        self.file_timer = crate::rustdesk_interval(time::interval(crate::common::FILE_CLOCK));
     }
 
     async fn read_empty_dirs(
@@ -13352,6 +13345,58 @@ impl Connection {
     }
 
     #[inline]
+    /// Lets the connection manager go on with files whose last messages the line has taken.
+    async fn report_taken_reads(&mut self) {
+        for (id, generation) in std::mem::take(&mut self.taken_reads) {
+            if self.cm_read_jobs.get(&id).map_or(true, |job| job.generation != generation) {
+                continue;
+            }
+            let conn_id = self.inner.id();
+            if let Err(error) = self.send_fs(ipc::FS::ReadTaken { id, conn_id, generation }).await {
+                self.cm_read_jobs.remove(&id);
+                self.send(fs::new_error(id, error, -1)).await;
+            }
+        }
+    }
+
+    /// Ends a read job of the connection manager. The manager has to hear of it, because what such a job has on the
+    /// way keeps the places of the others.
+    async fn cancel_manager_read(&mut self, id: i32) {
+        let Some(authority) = self.cm_read_jobs.remove(&id) else { return };
+        let cancel = ipc::FS::CancelRead { id, conn_id: self.inner.id(), generation: authority.generation };
+        if let Err(error) = self.send_fs(cancel).await {
+            log::warn!("Failed to cancel CM read job {id}: {error}");
+        }
+    }
+
+    async fn refuse_manager_read(&mut self, id: i32, file_num: i32, error: impl std::string::ToString) {
+        self.cancel_manager_read(id).await;
+        self.send(fs::new_error(id, error, file_num)).await;
+    }
+
+    /// A job that was cancelled can still have messages on the way. Every other one that does not fit ends its job.
+    async fn refuse_read_out_of_turn(&mut self, id: i32, generation: u64, file_num: i32) {
+        if self.cm_read_jobs.get(&id).map_or(false, |job| job.generation == generation) {
+            self.refuse_manager_read(id, file_num, "connection manager read a file out of turn").await;
+        }
+    }
+
+    /// Sends a step of a file that the connection manager reads.
+    async fn send_manager_read(&mut self, msg: Message, generation: u64) {
+        let Some(mut context) = controlled_file_response_context(&msg) else { return };
+        context.kind = ControlledFileWriteKind::ManagerRead { generation };
+        if let Err(error) = enqueue_controlled_file_message(
+            &mut self.file_writes,
+            &mut self.stream,
+            &msg,
+            context.clone(),
+        )
+        .await
+        {
+            self.record_controlled_file_flow_failure(context, error);
+        }
+    }
+
     async fn send(&mut self, msg: Message) {
         if let Some(context) = controlled_file_response_context(&msg) {
             if let Err(error) = enqueue_controlled_file_message(

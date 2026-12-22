@@ -81,7 +81,7 @@ impl CmBacklog {
     pub(super) fn begin_again(&mut self, undelivered: Option<Data>) {
         self.call = None;
         let undelivered = undelivered.filter(|data| {
-            !matches!(data, Data::Login { .. } | Data::ClipboardFileEnabled(_)) && !is_for_the_lost_one(data)
+            !matches!(data, Data::Login { .. } | Data::ClipboardFileEnabled(_)) && !is_about_copied_files(data)
         });
         let again = [undelivered, self.files_enabled.take(), self.login.take()];
         again.into_iter().flatten().for_each(|data| self.waiting.push_front(data));
@@ -99,7 +99,7 @@ impl CmBacklog {
         if matches!(data, Data::AuthorizedFS { fs: FS::WriteTick, .. }) {
             return;
         }
-        if is_for_the_lost_one(&data) {
+        if is_about_copied_files(&data) {
             return;
         }
         self.waiting.retain(|earlier| !is_outdated_by(earlier, &data));
@@ -113,44 +113,23 @@ fn is_small(data: &Data) -> bool {
         | Data::ClipboardFileEnabled(_)
         | Data::ChatMessage { .. }
         | Data::VoiceCallEvent(_) => true,
-        // There is only one of each kind, see below.
-        #[cfg(target_os = "windows")]
-        Data::ClipboardFile(clip) => waits_for_manager(clip),
         _ => false,
     }
 }
 
-/// Whether a manager that comes later can use it: the viewer has copied files, or something else instead. The
-/// others are questions and answers about files that only the manager knew that is gone.
-#[cfg(any(target_os = "windows", all(test, feature = "unix-file-copy-paste")))]
-pub(super) fn waits_for_manager(clip: &clipboard::ClipboardFile) -> bool {
-    use clipboard::ClipboardFile::{FormatList, TryEmpty};
-    matches!(clip, FormatList { .. } | TryEmpty)
-}
-
-fn is_for_the_lost_one(_data: &Data) -> bool {
+/// What a new manager has to know about copied files the session tells it (`ViewerFiles`). The rest is
+/// questions and answers about files that only the lost one knew.
+fn is_about_copied_files(_data: &Data) -> bool {
     #[cfg(target_os = "windows")]
-    if let Data::ClipboardFile(clip) = _data {
-        return !waits_for_manager(clip);
+    if let Data::ClipboardFile(_) = _data {
+        return true;
     }
     false
 }
 
 /// Of a state only the last one counts.
 fn is_outdated_by(earlier: &Data, later: &Data) -> bool {
-    match (earlier, later) {
-        (Data::ClipboardFileEnabled(_), Data::ClipboardFileEnabled(_)) => true,
-        #[cfg(target_os = "windows")]
-        (
-            Data::ClipboardFile(clipboard::ClipboardFile::FormatList { .. }),
-            Data::ClipboardFile(clipboard::ClipboardFile::FormatList { .. }),
-        )
-        | (
-            Data::ClipboardFile(clipboard::ClipboardFile::TryEmpty),
-            Data::ClipboardFile(clipboard::ClipboardFile::TryEmpty),
-        ) => true,
-        _ => false,
-    }
+    matches!((earlier, later), (Data::ClipboardFileEnabled(_), Data::ClipboardFileEnabled(_)))
 }
 
 #[cfg(test)]
@@ -249,40 +228,25 @@ mod tests {
         assert!(backlog.is_closed());
     }
 
-    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-    #[test]
-    fn only_the_news_of_copied_files_waits_for_a_manager() {
-        use clipboard::ClipboardFile::*;
-        assert!(waits_for_manager(&FormatList { format_list: Vec::new() }));
-        assert!(waits_for_manager(&TryEmpty));
-        for clip in [
-            FormatListResponse { msg_flags: 1 },
-            FormatDataRequest { requested_format_id: 1 },
-            FormatDataResponse { msg_flags: 1, format_data: Vec::new() },
-            FileContentsResponse { msg_flags: 1, stream_id: 1, requested_data: Vec::new() },
-        ] {
-            assert!(!waits_for_manager(&clip), "{clip:?}");
-        }
-    }
-
     /// The viewer sends `TryEmpty` to all its other sessions whenever files are copied in one of them.
     #[cfg(target_os = "windows")]
     #[tokio::test]
-    async fn files_that_are_copied_elsewhere_do_not_hold_up_a_session() {
-        use clipboard::ClipboardFile::{FileContentsResponse, TryEmpty};
+    async fn copied_files_neither_wait_here_nor_hold_up_a_session() {
+        use clipboard::ClipboardFile::{FileContentsResponse, FormatList, TryEmpty};
         let (sender, receiver) = mpsc::channel(2);
         let mut backlog = CmBacklog::new(receiver);
         let session = tokio::spawn(async move {
             for _ in 0..4 {
                 let late = FileContentsResponse { msg_flags: 1, stream_id: 1, requested_data: vec![0; 9] };
-                sender.send(Data::ClipboardFile(late)).await.unwrap();
-                sender.send(Data::ClipboardFile(TryEmpty)).await.unwrap();
+                for clip in [late, TryEmpty, FormatList { format_list: Vec::new() }] {
+                    sender.send(Data::ClipboardFile(clip)).await.unwrap();
+                }
             }
             sender.send(chat(0)).await.unwrap();
         });
         backlog.sleep(0.5).await;
         assert!(session.is_finished(), "the session is held up");
-        assert!(matches!(backlog.recv().await, Some(Data::ClipboardFile(TryEmpty))));
+        backlog.begin_again(Some(Data::ClipboardFile(FormatList { format_list: Vec::new() })));
         assert!(matches!(backlog.recv().await, Some(Data::ChatMessage { .. })));
         assert!(backlog.recv().await.is_none());
     }

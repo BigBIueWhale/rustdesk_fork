@@ -420,6 +420,8 @@ sessions take no keys.
   there all the time arrives whole and once, or is named. What has arrived of an unfinished file stays beside its
   destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
   used)
+- A transfer does its next step as soon as the line has taken the last one. A Windows host reads a file only as fast as the line
+  takes it. (tested on Linux, where the same code runs; not yet run on Windows)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
@@ -445,6 +447,8 @@ sessions take no keys.
 **Open.**
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
+- Each file of a folder is sent only when the other computer has answered for it, so many small files take one way there and
+  back each. The same holds for a pasted folder.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.
@@ -667,10 +671,10 @@ about the network that were corrected and have not run again. The rest of this l
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
-6. For `hardened.8`: a Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+6. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
    visible to everybody there, and the program does not get the keys.
-7. For `hardened.8`: if the server process is killed while the wallpaper is hidden, the desktop stays black.
-8. For `hardened.8`: a connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+7. If the server process is killed while the wallpaper is hidden, the desktop stays black.
+8. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
    replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:

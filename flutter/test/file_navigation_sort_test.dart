@@ -221,6 +221,7 @@ class _ListingHarness {
       removeFile: (_, __, ___, ____, _____) async {},
       removeEmptyDirectories: (_, __, ___, ____) async {},
       createDirectory: (_, __, ___, ____) async {},
+      createTransferredDirectory: (_, __, ___, ____, _____, ______) async {},
       renameFile: (_, __, ___, ____, _____) async {},
     ),
   );

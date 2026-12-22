@@ -17,12 +17,17 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::{
+        atomic::{AtomicU32, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
         Arc, Mutex,
     },
     thread,
     time::{Duration, SystemTime},
 };
+
+// The peer echoes this id. One file takes many requests and every paste starts at the same index, so
+// each request gets its own: a late answer must not pass for the answer to a later request.
+static NEXT_STREAM_ID: AtomicU32 = AtomicU32::new(1);
 
 const RECV_RETRY_TIMES: usize = 3;
 
@@ -45,8 +50,9 @@ pub struct FileContentsResponse {
 #[derive(Debug)]
 struct PasteTaskProgress {
     // Use list index to identify the file
-    // `list_index` is also used as the stream id
     list_index: i32,
+    // The request whose answer is awaited.
+    stream_id: i32,
     offset: u64,
     total_size: u64,
     current_size: u64,
@@ -417,6 +423,7 @@ impl PasteTask {
         let mut task_handle = PasteTaskHandle {
             progress: PasteTaskProgress {
                 list_index: -1,
+                stream_id: 0,
                 offset: 0,
                 total_size,
                 current_size: 0,
@@ -477,7 +484,7 @@ impl PasteTask {
                             continue;
                         }
 
-                        if file_contents.stream_id != task_handle.progress.list_index {
+                        if file_contents.stream_id != task_handle.progress.stream_id {
                             // ignore invalid stream id
                             continue;
                         } else if file_contents.msg_flags != 0x01 {
@@ -492,7 +499,7 @@ impl PasteTask {
                                 });
                             }
                         } else {
-                            let resp_list_index = file_contents.stream_id;
+                            let resp_list_index = task_handle.progress.list_index;
                             let Some(file) = &task_handle.files.get(resp_list_index as usize)
                             else {
                                 // unreachable
@@ -879,7 +886,8 @@ impl PasteTaskHandle {
             return Ok(());
         }
 
-        let stream_id = self.progress.list_index;
+        let stream_id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed) as i32;
+        self.progress.stream_id = stream_id;
         let list_index = self.progress.list_index;
         let Some(file) = &self.files.get(list_index as usize) else {
             // unreachable

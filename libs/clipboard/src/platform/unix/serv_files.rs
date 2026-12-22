@@ -5,15 +5,15 @@ use hbb_common::{
     log,
 };
 use parking_lot::Mutex;
-use std::{path::PathBuf, sync::Arc, usize};
+use std::{path::PathBuf, sync::Arc};
 
-lazy_static::lazy_static! {
-    // local files are cached, this value should not be changed when copying files
-    // Because `CliprdrFileContentsRequest` only contains the index of the file in the list.
-    // We need to keep the file list in the same order as the remote side.
-    // We may add a `FileId` field to `CliprdrFileContentsRequest` in the future.
-    static ref CLIP_FILES: Arc<Mutex<ClipFiles>> = Default::default();
-}
+/// One copy of local files. `CliprdrFileContentsRequest` names a file only by its index, so a list
+/// never changes after it is built; copying again builds another. The connections it was announced
+/// to own it, and it is gone when the last of them lets go.
+pub type SharedFileList = Arc<Mutex<ClipFiles>>;
+
+/// The controlled clipboard service's latest copy, held only until its announcement takes it.
+static SYNCED_FILES: Mutex<Option<SharedFileList>> = Mutex::new(None);
 
 #[derive(Debug)]
 enum FileContentsRequest {
@@ -30,40 +30,27 @@ enum FileContentsRequest {
     },
 }
 
-#[derive(Default)]
-struct ClipFiles {
-    files: Vec<String>,
+pub struct ClipFiles {
     file_list: Vec<LocalFile>,
-    first_file_index: usize,
     files_pdu: Vec<u8>,
 }
 
 impl ClipFiles {
-    fn clear(&mut self) {
-        self.files.clear();
-        self.file_list.clear();
-        self.first_file_index = usize::MAX;
-        self.files_pdu.clear();
-    }
-
-    fn sync_files(&mut self, clipboard_files: &[String]) -> Result<(), CliprdrError> {
+    fn new(clipboard_files: &[String]) -> Result<Self, CliprdrError> {
         let clipboard_paths = clipboard_files
             .iter()
             .map(|s| PathBuf::from(s))
             .collect::<Vec<_>>();
-        let mut next = Self {
+        let mut files = Self {
             file_list: construct_file_list(&clipboard_paths)?,
-            files: clipboard_files.to_vec(),
-            ..Self::default()
+            files_pdu: Vec::new(),
         };
-        next.first_file_index = next
-            .file_list
-            .iter()
-            .position(|f| !f.path.is_dir())
-            .unwrap_or(usize::MAX);
-        next.build_file_list_pdu()?;
-        *self = next;
-        Ok(())
+        files.build_file_list_pdu()?;
+        Ok(files)
+    }
+
+    pub fn file_list_pdu(&self) -> Vec<u8> {
+        self.files_pdu.clone()
     }
 
     fn build_file_list_pdu(&mut self) -> Result<(), CliprdrError> {
@@ -74,33 +61,6 @@ impl ClipFiles {
         }
         self.files_pdu = data.to_vec();
         Ok(())
-    }
-
-    fn get_files_for_audit(&self, request: &FileContentsRequest) -> Option<ClipboardFile> {
-        if let FileContentsRequest::Range {
-            file_idx, offset, ..
-        } = request
-        {
-            if *file_idx == self.first_file_index && *offset == 0 {
-                let files: Vec<(String, u64)> = self
-                    .file_list
-                    .iter()
-                    .filter_map(|f| {
-                        if f.path.is_file() {
-                            Some((f.path.to_string_lossy().to_string(), f.size))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect::<_>();
-                if files.is_empty() {
-                    return None;
-                } else {
-                    return Some(ClipboardFile::Files { files });
-                }
-            }
-        }
-        None
     }
 
     fn serve_file_contents(
@@ -219,12 +179,8 @@ impl ClipFiles {
     }
 }
 
-#[inline]
-pub fn clear_files() {
-    CLIP_FILES.lock().clear();
-}
-
 pub fn read_file_contents(
+    files: &SharedFileList,
     conn_id: i32,
     stream_id: i32,
     list_index: i32,
@@ -232,7 +188,7 @@ pub fn read_file_contents(
     n_position_low: i32,
     n_position_high: i32,
     cb_requested: i32,
-) -> Vec<Result<ClipboardFile, CliprdrError>> {
+) -> Result<ClipboardFile, CliprdrError> {
     let fcr = if dw_flags == 0x1 {
         FileContentsRequest::Size {
             stream_id,
@@ -250,30 +206,29 @@ pub fn read_file_contents(
             length,
         }
     } else {
-        return vec![Err(CliprdrError::InvalidRequest {
+        return Err(CliprdrError::InvalidRequest {
             description: format!("got invalid FileContentsRequest, dw_flats: {dw_flags}"),
-        })];
+        });
     };
 
-    let mut clip_files = CLIP_FILES.lock();
-    let mut res = vec![];
-    if let Some(files_res) = clip_files.get_files_for_audit(&fcr) {
-        res.push(Ok(files_res));
-    }
-    res.push(clip_files.serve_file_contents(conn_id, fcr));
-    res
+    files.lock().serve_file_contents(conn_id, fcr)
+}
+
+/// Lists the files the local user just copied.
+pub fn list_local_files(files: &[String]) -> Result<SharedFileList, CliprdrError> {
+    Ok(Arc::new(Mutex::new(ClipFiles::new(files)?)))
 }
 
 pub fn sync_files(files: &[String]) -> Result<(), CliprdrError> {
-    let mut files_lock = CLIP_FILES.lock();
-    if files_lock.files == files {
-        return Ok(());
-    }
-    files_lock.sync_files(files)
+    // A copy that cannot be listed must not leave the previous one to be announced in its place.
+    let mut synced = SYNCED_FILES.lock();
+    *synced = None;
+    *synced = Some(list_local_files(files)?);
+    Ok(())
 }
 
-pub fn get_file_list_pdu() -> Vec<u8> {
-    CLIP_FILES.lock().files_pdu.clone()
+pub(crate) fn take_synced_files() -> Option<SharedFileList> {
+    SYNCED_FILES.lock().take()
 }
 
 /// Clamp a peer-requested read `length` to the bytes remaining after `offset`, overflow-safe.
@@ -311,7 +266,6 @@ mod tests {
         let mut files = super::ClipFiles {
             file_list: vec![good, bad],
             files_pdu: b"previous complete PDU".to_vec(),
-            ..Default::default()
         };
         assert!(files.build_file_list_pdu().is_err());
         assert_eq!(files.files_pdu, b"previous complete PDU");
@@ -324,7 +278,6 @@ mod tests {
         struct Fixture(std::path::PathBuf);
         impl Drop for Fixture {
             fn drop(&mut self) {
-                super::clear_files();
                 std::fs::remove_file(self.0.join("sparse.bin")).expect("remove sparse file");
                 std::fs::remove_dir(&self.0).expect("remove clipboard fixture directory");
             }
@@ -347,42 +300,31 @@ mod tests {
         let metadata = file.metadata().expect("inspect sparse file");
         assert!(metadata.blocks() * 512 <= 128 * 1024, "fixture must remain sparse");
         drop(file);
-        super::sync_files(&[path.to_string_lossy().into_owned()]).expect("admit clipboard file");
+        let files = super::list_local_files(&[path.to_string_lossy().into_owned()])
+            .expect("admit clipboard file");
 
         for (index, offset) in offsets.iter().enumerate() {
-            let responses = super::read_file_contents(71, index as i32, 0, 2,
-                *offset as u32 as i32, (*offset >> 32) as u32 as i32, 4);
-            let mut content = None;
-            for response in responses {
-                match response.expect("unsigned offset read failed") {
-                    crate::ClipboardFile::FileContentsResponse { msg_flags, stream_id, requested_data } => {
-                        assert!(content.is_none(), "one content response per request");
-                        assert_eq!(msg_flags, 1);
-                        assert_eq!(stream_id, index as i32);
-                        content = Some(requested_data);
-                    }
-                    crate::ClipboardFile::Files { .. } if *offset == 0 => {}
-                    other => panic!("unexpected clipboard response: {:?}", other),
-                }
-            }
-            assert_eq!(content.as_deref(), Some([index as u8, 0x52, 0x44, 0xff].as_slice()));
+            let response = super::read_file_contents(&files, 71, index as i32, 0, 2,
+                *offset as u32 as i32, (*offset >> 32) as u32 as i32, 4)
+                .expect("unsigned offset read failed");
+            assert!(matches!(response, crate::ClipboardFile::FileContentsResponse {
+                msg_flags: 1, stream_id, requested_data
+            } if stream_id == index as i32
+                && requested_data.as_slice() == [index as u8, 0x52, 0x44, 0xff]));
         }
         for (index, low, high) in [(-1, 0, 0), (0, -1, -1),
             (0, metadata.len() as u32 as i32 + 1, (metadata.len() >> 32) as i32)] {
-            assert!(super::read_file_contents(71, 90, index, 2, low, high, 4)
-                .into_iter().any(|response| response.is_err()));
+            assert!(super::read_file_contents(&files, 71, 90, index, 2, low, high, 4).is_err());
         }
-        let responses = super::read_file_contents(71, 91, 0, 2,
+        let response = super::read_file_contents(&files, 71, 91, 0, 2,
             metadata.len() as u32 as i32, (metadata.len() >> 32) as i32, 4);
-        assert!(matches!(responses.as_slice(), [Ok(crate::ClipboardFile::FileContentsResponse {
+        assert!(matches!(response, Ok(crate::ClipboardFile::FileContentsResponse {
             msg_flags: 1, stream_id: 91, requested_data
-        })] if requested_data.is_empty()));
-        let responses = super::read_file_contents(71, 92, 0, 2, i32::MIN, 0, 4);
-        assert!(matches!(responses.as_slice(), [Ok(crate::ClipboardFile::FileContentsResponse {
+        }) if requested_data.is_empty()));
+        let response = super::read_file_contents(&files, 71, 92, 0, 2, i32::MIN, 0, 4);
+        assert!(matches!(response, Ok(crate::ClipboardFile::FileContentsResponse {
             msg_flags: 1, stream_id: 92, requested_data
-        })] if requested_data.as_slice() == [2, 0x52, 0x44, 0xff]));
-        super::clear_files();
-        assert!(super::get_file_list_pdu().is_empty());
+        }) if requested_data.as_slice() == [2, 0x52, 0x44, 0xff]));
     }
 
     // §20: a peer FileContentsRequest with cb_requested=-1 makes length=u64::MAX; the old

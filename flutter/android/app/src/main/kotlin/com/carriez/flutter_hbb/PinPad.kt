@@ -8,7 +8,6 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -19,13 +18,12 @@ import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.widget.TextView
-import androidx.annotation.RequiresApi
 import kotlin.math.abs
 
 private const val PAUSE_MILLIS = 15_000L
 private const val LOOK_AGAIN_MILLIS = 300L
 private const val CLOSING_MILLIS = 400L
-private const val OPENING_MILLIS = 400L
+private const val OPENING_MILLIS = 600L
 private const val MAX_OPENING_MILLIS = 2_000L
 private const val MAX_WAITING_KEYS = 32
 
@@ -41,7 +39,6 @@ private const val FIELD = -1
  * Nobody sees which key is pressed, so a small window shows how many digits there were. The digits
  * themselves are not shown or logged. All calls but [touched] are on the main thread.
  */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal class PinPad(private val service: AccessibilityService) {
     companion object {
         @Volatile
@@ -116,7 +113,7 @@ internal class PinPad(private val service: AccessibilityService) {
         }
     }
 
-    /** The lock screen has taken the focus from [PinPadActivity]. The pad needs another moment. */
+    /** Android was asked for the pad. It needs a moment to come. */
     fun opens(which: Int) {
         if (state == State.OPENING && which == opening) {
             handler.removeCallbacks(ready)
@@ -256,7 +253,10 @@ internal class PinPad(private val service: AccessibilityService) {
     }
 }
 
-/** Nothing but the permission to ask Android for the pad, which it gives to an activity that is seen. */
+/**
+ * Asks Android for the pad, which it opens only for an activity. This one stays behind the lock screen:
+ * Android closes the pad when an activity comes to lie above it.
+ */
 class PinPadActivity : Activity() {
     companion object {
         private const val EXTRA_OPENING = "opening"
@@ -273,34 +273,21 @@ class PinPadActivity : Activity() {
         }
     }
 
-    private var hadFocus = false
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setShowWhenLocked(true)
         val answer = object : KeyguardManager.KeyguardDismissCallback() {
             override fun onDismissCancelled() = end()
             override fun onDismissSucceeded() = end()
             override fun onDismissError() = end()
         }
         getSystemService(KeyguardManager::class.java).requestDismissKeyguard(this, answer)
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            hadFocus = true
-        } else if (hadFocus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            PinPad.current?.opens(opening())
-        }
+        PinPad.current?.opens(opening())
     }
 
     private fun opening() = intent.getIntExtra(EXTRA_OPENING, 0)
 
     private fun end() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            PinPad.current?.closed(opening())
-        }
+        PinPad.current?.closed(opening())
         finish()
     }
 }

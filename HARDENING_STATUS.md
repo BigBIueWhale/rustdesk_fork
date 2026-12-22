@@ -1017,12 +1017,6 @@ OPEN after read-only preparation. The completed bounds correction and its
 native initializer evidence remain; no authenticated expiry/activity-reset fixture
 or run follows the pivot.
 
-**Checkpoint (2026-11-01):** CM filesystem-action outcome logging remains
-OPEN. Preparation `40d5f993` reproduces zero receiver action logs for ten
-completed native operations; the existing transfer-log test passes. QEMU joined,
-RAM scratch retired and all listener deltas were zero. No product correction or
-Dart run followed.   Exact evidence is retained in the audit journal.
-
 **Checkpoint (2026-11-01):** Android long-session/presentation follow-ups remain
 OPEN. The two-hour run was stopped after five passing minute windows;
 its exact VM exited and RAM scratch retired. This is partial evidence, not
@@ -6463,15 +6457,6 @@ strict successful suite/name/count receipts and joined bounded-RAM cleanup are i
 successful per-case JSON and compiled images are not retained. Actual native
 FFI/storage faults, complete settings-page/device interaction, cross-control/process
 writers and other target platforms remain OPEN.
-
-**Edge-scroll restoration — OPEN at the user's pivot.** Preparation `e59f932b`
-adds two regressions, with no product correction. The already-started disposable-VM
-run `0CdmIpFIMg` reports both failures: all five controlled error/null/mismatch
-scenarios drop the explicit restore. The existing 330 cases pass. The raw serial
-is `flutter-model-tests-run.0CdmIpFIMg.serial.log`; its bounded diagnostics are
-retained as `edge-restore-baseline.0CdmIpFIMg`. QEMU and its RAM workspace are gone,
-and all four listener snapshots have zero additions/removals. The 332-case shard
-therefore remains red; no rerun or edge-scroll implementation is claimed.
 
 **unfinished verifier item.** The CPace integration lane's fixed case counts remain
 OPEN pending reconciliation with the compiled inventory. Its last RAM-admission

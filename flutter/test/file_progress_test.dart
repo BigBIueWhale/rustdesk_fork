@@ -229,7 +229,7 @@ void main() {
       h.action(action, 7, '/late-$action');
       h.action(action, 7, '/late-$action', error: 'Permission denied');
       expect(h.model.currentJobTable.last.state, JobState.error);
-      expect(h.model.currentJobTable.last.display(), contains('Permission denied'));
+      expect(h.model.currentJobTable.last.err, 'Permission denied');
     }
     expect(h.model.currentJobTable, hasLength(9));
     expect(h.ffi.serverModel.clients.single.unreadChatMessageCount.value, 9);

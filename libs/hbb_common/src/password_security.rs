@@ -513,7 +513,8 @@ mod test {
 
         let mut comparisons = 0;
         let mut compare = |input: &[u8]| {
-            let expected = input.starts_with(b"00") && input.len() > VERSION_LEN
+            // libsodium 1.0.18, which the development image links, takes bytes above 127 for '+' or '/'.
+            let expected = input.is_ascii() && input.starts_with(b"00") && input.len() > VERSION_LEN
                 && sodiumoxide::base64::decode(&input[VERSION_LEN..], Variant::Original)
                     .map(|value| value.len() >= secretbox::MACBYTES).unwrap_or(false);
             assert_eq!(is_encrypted(input), expected,

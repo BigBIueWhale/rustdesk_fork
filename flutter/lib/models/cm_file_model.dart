@@ -175,13 +175,14 @@ class CmFileModel {
           return false;
         }
 
-        removeUnreadCount = table.jobs
-            .where((e) =>
-                e.action == CmFileAction.remove &&
-                isChild(data.path, e.fileName))
-            .length;
-        table.jobs.removeWhere((e) =>
-            e.action == CmFileAction.remove && isChild(data.path, e.fileName));
+        // The row of the folder stands for what was deleted in it, not for what was refused.
+        bool isCovered(CmFileLog job) =>
+            job.action == CmFileAction.remove &&
+            job.state == JobState.done &&
+            isChild(data.path, job.fileName);
+
+        removeUnreadCount = table.jobs.where(isCovered).length;
+        table.jobs.removeWhere(isCovered);
       }
       table.jobs.add(CmFileLog()
         ..id = data.id
@@ -261,20 +262,20 @@ class CmFileModel {
   bool _onFailure(FFI ffi, CmFileOwner owner, _CmFileJobTable table,
       CmFileAction action, int id, String fileName, String error) {
     if (error.isEmpty) return false;
-    var row = table.jobs.lastWhereOrNull((job) =>
+    var index = table.jobs.lastIndexWhere((job) =>
         job.action == action &&
         job.id == id &&
         job.fileName == fileName &&
         job.state == JobState.done);
-    if (row == null) {
-      row = CmFileLog()
+    if (index < 0) {
+      index = table.jobs.length;
+      table.jobs.add(CmFileLog()
         ..id = id
         ..fileName = fileName
-        ..action = action;
-      table.jobs.add(row);
+        ..action = action);
       _addUnread(ffi, owner);
     }
-    row
+    table.jobs[index]
       ..state = JobState.error
       ..err = error;
     _publishSelected(owner, table);

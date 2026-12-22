@@ -13620,6 +13620,33 @@ mod cm_file_response_authority_tests {
     use super::*;
 
     #[test]
+    fn a_failed_removal_is_reported_instead_of_a_finished_one() {
+        let mut control = FileRemoveLogControl::new(41);
+        for id in [1, 2] {
+            control.on_remove_file(FileRemoveFile {
+                id,
+                path: format!("/file-{id}"),
+                ..Default::default()
+            });
+        }
+        let operation = ipc::CmFileOperation::RemoveFile { path: "/file-2".to_owned() };
+        let ipc::Data::FileTransferLog((action, log)) =
+            control.on_failure(2, operation, "Permission denied")
+        else {
+            panic!("expected an entry for the window");
+        };
+        let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(action, "remove");
+        assert_eq!(
+            log,
+            serde_json::json!({"id": 2, "connId": 41, "path": "/file-2", "dir": false,
+                "newName": null, "error": "Permission denied"})
+        );
+        control.instant -= Duration::from_secs(2);
+        assert_eq!(control.on_timer().len(), 1);
+    }
+
+    #[test]
     fn request_binding_requires_published_authorized_file_transfer_login() {
         assert!(cm_file_request_session_authorized(true, true, true, true));
         assert!(!cm_file_request_session_authorized(false, true, true, true));

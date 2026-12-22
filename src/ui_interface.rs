@@ -393,9 +393,10 @@ pub fn is_installed_lower_version() -> bool {
 // R-X7: temporary_password()/update_temporary_password() removed with the OTP credential.
 
 #[inline]
-pub fn is_permanent_password_set() -> bool {
+/// `None` if the server does not answer.
+pub fn is_permanent_password_set() -> Option<bool> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    return Config::has_permanent_password();
+    return Some(Config::has_permanent_password());
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         ipc::is_permanent_password_set()
@@ -522,14 +523,6 @@ pub fn get_error() -> String {
         }
     }
     return "".to_owned();
-}
-
-#[inline]
-pub fn is_login_wayland() -> bool {
-    #[cfg(target_os = "linux")]
-    return crate::platform::linux::is_login_wayland();
-    #[cfg(not(target_os = "linux"))]
-    return false;
 }
 
 #[inline]

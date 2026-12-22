@@ -188,24 +188,35 @@ pub fn core_main() -> Option<Vec<String>> {
         || crate::common::is_service_owned_server_process();
     #[cfg(target_os = "linux")]
     if crate::common::is_service_owned_server_process() {
-        if let Err(err) = crate::platform::require_service_owned_server_parent_liveness() {
-            log::error!(
-                "Rejected Linux service-owned --server without a live owning supervisor: {}",
-                err
-            );
+        // The service started this process as root. Nothing comes before this step. The logger does
+        // not run yet, and the log of the service shows what is written here.
+        if let Err(err) = crate::platform::linux::become_server_child() {
+            eprintln!("The server child does not start: {err}");
             std::process::exit(1);
         }
     }
     #[cfg(target_os = "linux")]
     if linux_service_owned_config_role {
-        if let Err(err) = crate::platform::close_service_owned_nonstdio_descriptors() {
-            log::error!(
+        let kept = crate::platform::linux::inherited_screen_links();
+        if let Err(err) = crate::platform::close_service_owned_nonstdio_descriptors(&kept) {
+            eprintln!(
                 "Linux service-owned inherited file-descriptor authority failed closed: {err}"
             );
             std::process::exit(1);
         }
         if let Err(err) = std::env::set_current_dir(LINUX_SERVICE_OWNED_WORKING_DIRECTORY) {
-            log::error!("Linux service-owned working-directory authority failed closed: {err}");
+            eprintln!("Linux service-owned working-directory authority failed closed: {err}");
+            std::process::exit(1);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if crate::common::is_service_owned_server_process() {
+        if let Err(err) = crate::platform::linux::take_supervisor_link() {
+            eprintln!("The server child cannot take over the link to its service: {err}");
+            std::process::exit(1);
+        }
+        if let Err(err) = crate::platform::linux::take_screen_links() {
+            eprintln!("The server child cannot take over the links to its screen: {err}");
             std::process::exit(1);
         }
     }
@@ -220,7 +231,7 @@ pub fn core_main() -> Option<Vec<String>> {
         // Config read, so HOME/XDG_CONFIG_HOME from an init system or sudo policy
         // cannot select the credential namespace.
         if let Err(err) = config::Config::initialize_linux_service_owned_root() {
-            log::error!("Linux service-owned config authority failed closed: {err}");
+            eprintln!("Linux service-owned config authority failed closed: {err}");
             std::process::exit(1);
         }
     }
@@ -438,11 +449,6 @@ pub fn core_main() -> Option<Vec<String>> {
             return None;
         } else if args[0] == "--server" {
             log::info!("start --server with user {}", crate::username());
-            #[cfg(target_os = "linux")]
-            if let Err(err) = crate::platform::linux::wayland::take_screen_link() {
-                log::error!("The server process cannot show this Wayland desktop: {err}");
-                std::process::exit(1);
-            }
             #[cfg(windows)]
             if crate::common::is_service_owned_server_process() {
                 if !crate::platform::is_root() {

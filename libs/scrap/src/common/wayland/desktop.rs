@@ -1,16 +1,20 @@
-//! Where the monitors are on the desktop. Only the compositor knows, and it tells every program.
+//! What only the compositor knows, and tells every program: where the monitors are on the desktop, and
+//! what the keys mean. This program has no window, so it never sees a key that is pressed.
 
 use super::locked;
 use std::{
     io,
-    os::{fd::AsRawFd as _, unix::net::UnixStream},
+    os::{
+        fd::AsRawFd as _,
+        unix::{fs::FileExt as _, net::UnixStream},
+    },
     path::PathBuf,
     sync::Mutex,
     time::{Duration, Instant},
 };
 use wayland_client::{
-    protocol::{wl_output, wl_registry},
-    Connection, Dispatch, EventQueue, Proxy as _, QueueHandle,
+    protocol::{wl_keyboard, wl_output, wl_registry, wl_seat},
+    Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, WEnum,
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
@@ -28,6 +32,8 @@ struct State {
     /// The number that the compositor gave to each.
     outputs: Vec<(u32, wl_output::WlOutput, Output)>,
     manager: Option<zxdg_output_manager_v1::ZxdgOutputManagerV1>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    keymap: Option<String>,
 }
 
 struct Link {
@@ -45,24 +51,38 @@ enum Slot {
 static SLOT: Mutex<Slot> = Mutex::new(Slot::NotBefore(None));
 const TRY_AGAIN: Duration = Duration::from_secs(2);
 
+/// Use the connection, or make one. After a failure it is made anew, but not at once.
+fn ask<T>(question: impl FnOnce(&mut Link) -> io::Result<T>) -> io::Result<T> {
+    let mut slot = locked(&SLOT);
+    if let Slot::NotBefore(time) = &*slot {
+        if time.map_or(false, |time| time > Instant::now()) {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        *slot = Slot::NotBefore(Some(Instant::now() + TRY_AGAIN));
+        *slot = Slot::Open(Link::open()?);
+    }
+    let Slot::Open(link) = &mut *slot else {
+        return Err(io::ErrorKind::NotConnected.into());
+    };
+    let result = link.read(Duration::ZERO).and_then(|()| question(link));
+    if result.is_err() {
+        *slot = Slot::NotBefore(Some(Instant::now() + TRY_AGAIN));
+    }
+    result
+}
+
 /// Empty, if the compositor does not say it.
 pub fn known() -> Vec<Output> {
-    let mut slot = locked(&SLOT);
-    if matches!(&*slot, Slot::NotBefore(time) if time.map_or(true, |time| time <= Instant::now())) {
-        if let Ok(link) = Link::open() {
-            *slot = Slot::Open(link);
-        }
-    }
-    let result = match &mut *slot {
-        Slot::Open(link) => link.read(Duration::ZERO).map(|()| link.outputs()),
-        Slot::NotBefore(_) => Err(io::ErrorKind::NotConnected.into()),
-    };
-    result.unwrap_or_else(|_| {
-        if !matches!(&*slot, Slot::NotBefore(Some(time)) if *time > Instant::now()) {
-            *slot = Slot::NotBefore(Some(Instant::now() + TRY_AGAIN));
-        }
-        Vec::new()
-    })
+    ask(|link| Ok(link.outputs())).unwrap_or_default()
+}
+
+/// The keymap in the text format of xkb. There is none before there is a keyboard.
+pub fn keymap() -> io::Result<String> {
+    ask(|link| {
+        link.wait_for(|state| state.keymap.is_some())?;
+        Ok(link.state.keymap.clone())
+    })?
+    .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the desktop tells no keymap"))
 }
 
 fn other(err: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -88,21 +108,21 @@ impl Link {
             queue,
             state: State::default(),
         };
-        // It names its monitors, and then their positions. A compositor that hangs must not hang us.
-        let end = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < end && !link.is_complete() {
-            link.read(Duration::from_millis(50))?;
-        }
+        // It names its monitors, and then their positions.
+        let is_complete = |output: &Output| output.width > 0 && !output.name.is_empty();
+        link.wait_for(|state| {
+            !state.outputs.is_empty() && state.outputs.iter().all(|(_, _, output)| is_complete(output))
+        })?;
         Ok(link)
     }
 
-    fn is_complete(&self) -> bool {
-        !self.state.outputs.is_empty()
-            && self
-                .state
-                .outputs
-                .iter()
-                .all(|(_, _, output)| output.width > 0 && !output.name.is_empty())
+    /// A compositor that hangs must not hang this program.
+    fn wait_for(&mut self, is_there: impl Fn(&State) -> bool) -> io::Result<()> {
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end && !is_there(&self.state) {
+            self.read(Duration::from_millis(50))?;
+        }
+        Ok(())
     }
 
     fn outputs(&self) -> Vec<Output> {
@@ -181,6 +201,11 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.ask_position(output, *number, handle);
                 }
             }
+            wl_registry::Event::Global { name, interface, version }
+                if interface == wl_seat::WlSeat::interface().name =>
+            {
+                registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(7), handle, ());
+            }
             wl_registry::Event::GlobalRemove { name } => {
                 state.outputs.retain(|(number, _, _)| *number != name)
             }
@@ -236,5 +261,49 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
             zxdg_output_v1::Event::Name { name } => output.name = name,
             _ => {}
         }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
+        let wl_seat::Event::Capabilities { capabilities: WEnum::Value(capabilities) } = event else {
+            return;
+        };
+        let has_keyboard = capabilities.contains(wl_seat::Capability::Keyboard);
+        if has_keyboard && state.keyboard.is_none() {
+            state.keyboard = Some(seat.get_keyboard(handle, ()));
+        } else if !has_keyboard {
+            // The next one brings its own keymap.
+            (state.keyboard, state.keymap) = (None, None);
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        /// Those of real systems have about 70 KB.
+        const LIMIT: usize = 8 << 20;
+        let wl_keyboard::Event::Keymap { fd, size, .. } = event else {
+            return;
+        };
+        // The end of the text is a zero.
+        let mut text = vec![0; (size as usize).min(LIMIT)];
+        let read = std::fs::File::from(fd).read_exact_at(&mut text, 0);
+        text.truncate(text.iter().position(|&byte| byte == 0).unwrap_or(text.len()));
+        state.keymap = read.ok().and_then(|()| String::from_utf8(text).ok()).filter(|text| !text.is_empty());
     }
 }

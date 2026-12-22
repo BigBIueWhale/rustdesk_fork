@@ -5374,10 +5374,12 @@ dependencies = [
  "serde 1.0.228",
  "serde_json 1.0.118",
  "target_build_utils",
+ "unicode-normalization",
  "wayland-client",
  "wayland-protocols",
  "webm-sys",
  "winapi",
+ "xkbcommon-dl",
 ]
 
 [[package]]

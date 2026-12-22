@@ -2503,6 +2503,10 @@ fn process_unicode(en: &mut Enigo, chr: u32) -> ResultType<()> {
     #[cfg(target_os = "windows")]
     crate::platform::windows::send_input_unicode_text(&chr.to_string())?;
     #[cfg(target_os = "linux")]
+    if !crate::platform::linux::is_x11() {
+        return crate::platform::linux::wayland::type_text(&chr.to_string());
+    }
+    #[cfg(target_os = "linux")]
     en.key_sequence_result(&chr.to_string())
         .map_err(|err| hbb_common::anyhow::anyhow!(err.to_string()))?;
     #[cfg(target_os = "macos")]
@@ -2514,6 +2518,10 @@ fn process_unicode(en: &mut Enigo, chr: u32) -> ResultType<()> {
 fn process_seq(en: &mut Enigo, sequence: &str) -> ResultType<()> {
     #[cfg(target_os = "windows")]
     crate::platform::windows::send_input_unicode_text(sequence)?;
+    #[cfg(target_os = "linux")]
+    if !crate::platform::linux::is_x11() {
+        return crate::platform::linux::wayland::type_text(sequence);
+    }
     #[cfg(target_os = "linux")]
     en.key_sequence_result(sequence)
         .map_err(|err| hbb_common::anyhow::anyhow!(err.to_string()))?;

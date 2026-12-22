@@ -54,8 +54,10 @@ optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustdesk-screen = { path = "../screen" }
-# winit brings these two along already.
+unicode-normalization = "0.1"
+# winit brings these three along already.
 wayland-client = "0.31"
+xkbcommon-dl = "0.4"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]

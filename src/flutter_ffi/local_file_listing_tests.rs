@@ -9,9 +9,6 @@ use std::{
     path::PathBuf,
 };
 
-#[path = "../../scripts/fixtures/local-file-listing-before-errors.rs"]
-mod before;
-
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -36,21 +33,16 @@ impl Drop for Fixture {
     }
 }
 
-fn compare_failure(path: String, expected_fragment: Option<&str>) {
+fn assert_failure(path: String, expected_fragment: Option<&str>) {
     let id = SessionID::new_v4();
     let native = [
         fs::read_dir(&fs::get_path(&path), false).err().expect("native flat listing must fail").to_string(),
         fs::get_empty_dirs_recursive(&path, false).err().expect("native empty-directory listing must fail").to_string(),
     ];
-    let old = [
-        before::session_read_local_dir_sync(id, path.clone(), false),
-        before::session_read_local_empty_dirs_recursive_sync(id, path.clone(), false),
-    ];
     let current = [
         session_read_local_dir_sync(id, path.clone(), false).err().expect("flat export must retain the error").to_string(),
         session_read_local_empty_dirs_recursive_sync(id, path, false).err().expect("empty-directory export must retain the error").to_string(),
     ];
-    assert_eq!(old, ["", ""], "the earlier exports erase actual native failures");
     assert_eq!(current, native, "both exports must retain the original native cause");
     if let Some(fragment) = expected_fragment {
         assert!(current.iter().all(|error| error.contains(fragment)));
@@ -60,15 +52,14 @@ fn compare_failure(path: String, expected_fragment: Option<&str>) {
 #[test]
 fn listing_exports_preserve_filesystem_errors() {
     let fixture = Fixture::new();
-    compare_failure(fixture.0.join("missing").to_str().unwrap().to_owned(), None);
+    assert_failure(fixture.0.join("missing").to_str().unwrap().to_owned(), None);
     let source = fixture.0.join("source");
     std::fs::write(&source, b"retained").unwrap();
-    compare_failure(source.join("child").to_str().unwrap().to_owned(), None);
+    assert_failure(source.join("child").to_str().unwrap().to_owned(), None);
     assert_eq!(std::fs::read(source).unwrap(), b"retained");
     let blocked = Fixture::new();
     std::fs::set_permissions(&blocked.0, std::fs::Permissions::from_mode(0)).unwrap();
-    compare_failure(blocked.path(), Some("Permission denied"));
-    println!("LOCAL_FILE_LISTING_COMPARISON=pass scenarios=missing,non-directory,permission exports=2 old=empty-success current=native-error");
+    assert_failure(blocked.path(), Some("Permission denied"));
 }
 
 #[test]
@@ -88,7 +79,6 @@ fn listing_exports_have_no_entry_limit() {
         &session_read_local_empty_dirs_recursive_sync(id, fixture.path(), false).unwrap(),
     ).unwrap();
     assert_eq!(empty, serde_json::json!([]));
-    println!("LOCAL_FILE_LISTING_MANY=pass entries={ENTRIES} exports=2");
 }
 
 fn entry_names(directory: &Value) -> BTreeSet<&str> {
@@ -127,21 +117,16 @@ fn listing_exports_preserve_empty_and_hidden_success_json() {
         let flat: Value = serde_json::from_str(
             &session_read_local_dir_sync(id, fixture.path(), include_hidden).unwrap(),
         ).unwrap();
-        let old_flat: Value = serde_json::from_str(
-            &before::session_read_local_dir_sync(id, fixture.path(), include_hidden),
-        ).unwrap();
-        assert_eq!(entry_names(&flat), entry_names(&old_flat));
-        assert_eq!(entry_names(&flat).len(), if include_hidden { 3 } else { 2 });
+        let mut names = BTreeSet::from(["payload", "visible"]);
+        if include_hidden { names.insert(".hidden"); }
+        assert_eq!(entry_names(&flat), names);
         assert_eq!(flat["path"], fixture.path());
         let empty: Value = serde_json::from_str(
             &session_read_local_empty_dirs_recursive_sync(id, fixture.path(), include_hidden).unwrap(),
         ).unwrap();
-        let old_empty: Value = serde_json::from_str(
-            &before::session_read_local_empty_dirs_recursive_sync(id, fixture.path(), include_hidden),
-        ).unwrap();
-        assert_eq!(directory_paths(&empty), directory_paths(&old_empty));
-        assert_eq!(directory_paths(&empty).len(), if include_hidden { 2 } else { 1 });
+        let mut paths = BTreeSet::from([format!("{fixture_path}/visible")]);
+        if include_hidden { paths.insert(format!("{fixture_path}/.hidden")); }
+        assert_eq!(directory_paths(&empty), paths.iter().map(String::as_str).collect());
     }
     assert_eq!(std::fs::read(fixture.0.join("payload")).unwrap(), b"retained");
-    println!("LOCAL_FILE_LISTING_SUCCESS=pass empty=valid-json hidden=preserved entries=preserved payload=unchanged");
 }

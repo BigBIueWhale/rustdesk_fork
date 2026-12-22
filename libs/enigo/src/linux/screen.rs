@@ -44,7 +44,7 @@ impl EnigoScreen {
     }
 
     pub(super) fn key_sequence_result(&mut self, _sequence: &str) -> crate::ResultType {
-        Err("typing text into a Wayland desktop is not built yet".into())
+        Err("text needs the keymap of the desktop, which only the caller knows".into())
     }
 }
 

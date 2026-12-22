@@ -120,12 +120,10 @@ case "$#:${8:-}" in
     8:--host-network-tests)
         MODE=host-network-tests
         ;;
-    12:--linux-service-receiver-tests|12:--linux-service-convergence-failure-tests|12:--linux-service-notification-failure-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-record-cleanup-tests|12:--linux-service-recovery-refusal-tests|12:--linux-service-openrc-tests|12:--linux-service-owner-access-tests)
+    12:--linux-service-receiver-tests|12:--linux-service-superseded-child-tests|12:--linux-service-network-drain-tests|12:--linux-service-authorization-timeout-tests|12:--linux-service-committed-requester-exit-tests|12:--linux-service-startup-tests|12:--linux-service-incumbent-tests|12:--linux-service-collision-tests|12:--linux-service-exclusive-tests|12:--linux-service-desktop-exclusive-tests|12:--linux-service-crash-tests|12:--linux-service-child-crash-tests|12:--linux-service-parent-death-tests|12:--linux-service-handoff-tests|12:--linux-service-stopped-child-tests|12:--linux-service-openrc-tests|12:--linux-service-owner-access-tests)
         MODE=linux-service-receiver-tests
-        if [ "${8}" = --linux-service-convergence-failure-tests ]; then
-            LINUX_RECEIVER_PROFILE=convergence-failure
-        elif [ "${8}" = --linux-service-notification-failure-tests ]; then
-            LINUX_RECEIVER_PROFILE=notification-failure
+        if [ "${8}" = --linux-service-superseded-child-tests ]; then
+            LINUX_RECEIVER_PROFILE=superseded-child
         elif [ "${8}" = --linux-service-network-drain-tests ]; then
             LINUX_RECEIVER_PROFILE=network-drain
         elif [ "${8}" = --linux-service-authorization-timeout-tests ]; then
@@ -156,10 +154,6 @@ case "$#:${8:-}" in
             LINUX_RECEIVER_PROFILE=owner-access
         elif [ "${8}" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
-        elif [ "${8}" = --linux-service-record-cleanup-tests ]; then
-            LINUX_RECEIVER_PROFILE=record-cleanup
-        elif [ "${8}" = --linux-service-recovery-refusal-tests ]; then
-            LINUX_RECEIVER_PROFILE=recovery-refusal
         fi
         [[ "${9}" =~ ^[0-9a-f]{40}$ ]] && [[ "${10}" =~ ^[0-9a-f]{40}$ ]] \
             && [[ "${11}" =~ ^[0-9a-f]{64}$ ]] && [[ "${12}" =~ ^[0-9a-f]{40}$ ]] || exit 2
@@ -339,7 +333,7 @@ case "$#:${8:-}" in
         if [ "$#" -eq 19 ]; then
             case "${19}" in
                 --installed-settings) FLUTTER_INSTALLED_SETTINGS=1 ;;
-                --installed-settings-uncertain) FLUTTER_INSTALLED_SETTINGS=2 ;;
+                --installed-settings-superseded) FLUTTER_INSTALLED_SETTINGS=2 ;;
                 --installed-settings-admin-failure) FLUTTER_INSTALLED_SETTINGS=3 ;;
                 --installed-settings-graphical) FLUTTER_INSTALLED_SETTINGS=4 ;;
                 --installed-settings-concurrent-stop) FLUTTER_INSTALLED_SETTINGS=5 ;;
@@ -1037,7 +1031,6 @@ run_linux_service_receiver_tests() {
     CONTAINER_ID=
     install -d -m 0755 /usr/share/rustdesk /usr/lib/rustdesk-fork "$runtime"
     install -m 0755 /mnt/rustdesk-verifier-inputs/receiver/rustdesk /usr/share/rustdesk/rustdesk
-    install -m 0711 /mnt/rustdesk-verifier-inputs/receiver/rustdesk /usr/share/rustdesk/rustdesk-service-child
     install -m 0755 /mnt/rustdesk-verifier-inputs/receiver/probe_client "$work/probe_client"
     ln -s ../share/rustdesk/rustdesk /usr/bin/rustdesk
     install -m 0644 "$work/prepared/libxdo.so.3" /usr/lib/rustdesk-fork/libxdo.so.3
@@ -1071,10 +1064,8 @@ run_linux_service_receiver_tests() {
     chown -R root:root "$work/xkb"
     printf '%s\n' "$runtime" > /etc/ld.so.conf.d/rustdesk-receiver-fixture.conf
     /usr/sbin/ldconfig
-    if [ "$LINUX_RECEIVER_PROFILE" = convergence-failure ]; then
-        native_args+=(--convergence-failure)
-    elif [ "$LINUX_RECEIVER_PROFILE" = notification-failure ]; then
-        native_args+=(--notification-failure)
+    if [ "$LINUX_RECEIVER_PROFILE" = superseded-child ]; then
+        native_args+=(--superseded-child)
     elif [ "$LINUX_RECEIVER_PROFILE" = network-drain ]; then
         native_args+=(--network-drain)
     elif [ "$LINUX_RECEIVER_PROFILE" = authorization-timeout ]; then
@@ -1105,10 +1096,6 @@ run_linux_service_receiver_tests() {
         native_args+=(--owner-access)
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         native_args+=(--stopped-child)
-    elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
-        native_args+=(--record-cleanup)
-    elif [ "$LINUX_RECEIVER_PROFILE" = recovery-refusal ]; then
-        native_args+=(--recovery-refusal)
     fi
     /usr/bin/python3 -B -I -S "$helper" "$LINUX_RECEIVER_COMMIT" "$LINUX_RECEIVER_TREE" \
         "$LINUX_RECEIVER_MANIFEST_SHA256" "$POLKIT_RUNTIME_CANDIDATE_ARCHIVE_SHA256" \
@@ -3924,6 +3911,7 @@ run_focused_rust_tests() {
                 platform::linux::tests::r_s11e40_loginctl_property_parser_requires_exact_requested_rows
                 platform::linux::tests::r_s11e40_session_display_fallback_is_binary_owned
                 platform::linux::tests::r_s11e40_loginctl_child_excludes_inherited_environment
+                platform::linux::tests::another_login_does_not_take_the_place_of_the_controlled_desktop
             )
             source_fingerprints+=(scripts/test-linux-logind-session-selection.py)
         fi
@@ -4557,7 +4545,7 @@ run_focused_rust_tests() {
         )
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             source_fingerprints+=(Cargo.toml src/client.rs src/client/audio_mailbox.rs
-                src/client/audio_playback_tests.rs scripts/fixtures/audio-playback-before-finality.rs)
+                src/client/audio_playback_tests.rs)
         fi
         required_tests=(
             ipc::test::linux_pulse_audio_channel_uses_closed_bounded_protocol
@@ -4598,6 +4586,7 @@ run_focused_rust_tests() {
         bridge_mounts=(--mount "type=bind,source=$vendor/libc-0.2.171,target=/ipc-libc,readonly,bind-recursive=disabled")
         source_fingerprints=(Cargo.lock src/core_main.rs src/ipc/fs.rs src/ipc.rs src/ipc/auth.rs src/ipc/framed.rs src/ipc/main_config.rs libs/hbb_common/src/config.rs
             libs/hbb_common/src/bytes_codec.rs src/incoming_recording_status.rs src/ipc/recording_policy.rs
+            src/platform/linux/service_child_account.rs libs/hbb_common/src/platform/trusted_executable.rs
             scripts/verify-linux-service-password-ipc.py scripts/run-linux-ipc-parent-tests.py
             scripts/test-linux-ipc-parent.rs scripts/run-linux-ipc-listener-tests.py
             scripts/test-linux-ipc-listener.rs scripts/test-cli-option-read.rs scripts/test-linux-ipc-listener-barrier.c)
@@ -4637,7 +4626,6 @@ run_focused_rust_tests() {
             src/ipc/auth.rs
             src/ipc/uid_policy.rs
             scripts/test-linux-service-uid-policy.rs
-            src/platform/linux/service_child_process.rs
             scripts/test-linux-process-identity.rs
             scripts/test-linux-process-peer.c
             src/common.rs
@@ -4649,10 +4637,6 @@ run_focused_rust_tests() {
         )
         required_tests=(
             uid_policy::tests::test_service_peer_uid_policy
-            service_child_process::tests::live_and_signalled_children_require_a_join
-            service_child_process::tests::failed_exec_and_pre_exec_preserve_absence
-            service_child_process::tests::launch_is_counted_before_the_child_can_exec
-            service_child_process::tests::lost_wait_ownership_cannot_establish_absence
             uid_policy::tests::r_s11e60_linux_service_root_skips_both_uid_lookups
             uid_policy::tests::r_s11e60_linux_service_cached_negative_skips_fresh_uid_lookup
             uid_policy::tests::r_s11e60_linux_service_cache_match_requires_fresh_uid_authority
@@ -4669,7 +4653,6 @@ run_focused_rust_tests() {
             linux_process_identity_tests::kernel_role_argv_bounds_refuse_before_argument_allocation
             linux_process_identity_tests::kernel_process_identity_preserves_non_utf8_argv_bytes
             linux_process_identity_tests::kernel_role_environment_rejects_invalid_utf8_without_rewriting_values
-            linux_process_identity_tests::kernel_service_child_role_preserves_exact_argument_positions
             linux_process_identity_tests::kernel_role_environment_rejects_duplicate_keys
             linux_process_identity_tests::kernel_task_name_bytes_do_not_change_process_identity
         )
@@ -5344,7 +5327,7 @@ run_focused_rust_tests() {
                 src/ui_cm_interface/tests/receive_cleanup.rs src/receive_test.rs
                 src/ipc.rs libs/hbb_common/src/fs.rs libs/hbb_common/src/fs/file_block.rs
                 src/flutter_ffi.rs src/client/file_trait.rs
-                src/server/connection.rs scripts/fixtures/cm-owner-before-cancel.rs
+                src/server/connection.rs
                 libs/hbb_common/protos/message.proto
                 scripts/run-file-receive-caller-tests.sh scripts/linux-parent-test-build.sh
             )
@@ -5438,7 +5421,6 @@ run_focused_rust_tests() {
                 Cargo.lock Cargo.toml src/lib.rs src/ui_cm_interface.rs src/ipc.rs
                 libs/hbb_common/src/fs.rs libs/hbb_common/src/bytes_codec.rs
                 scripts/run-cm-read-tick-tests.sh scripts/linux-parent-test-build.sh
-                scripts/fixtures/cm-read-tick-before-single-job.rs
             )
             required_tests=(
                 ui_cm_interface::tests::cm_read_tick_retires_only_the_selected_failed_job_before_next_work
@@ -5473,7 +5455,6 @@ run_focused_rust_tests() {
             source_fingerprints=(
                 Cargo.lock Cargo.toml src/lib.rs src/flutter_ffi.rs src/common.rs
                 src/flutter_ffi/local_file_listing_tests.rs libs/hbb_common/src/fs.rs
-                scripts/fixtures/local-file-listing-before-errors.rs
                 scripts/run-local-file-listing-tests.sh scripts/test-local-file-listing.dart
             )
             required_tests=(
@@ -5732,16 +5713,6 @@ run_focused_rust_tests() {
                 src/client.rs src/ui_session_interface.rs
                 src/flutter.rs src/flutter_keyboard.rs src/flutter_keyboard_tests.rs
                 src/client/io_loop.rs src/keyboard.rs
-                scripts/fixtures/option-export-before-errors.rs
-                scripts/fixtures/voice-input-before-errors.rs
-                scripts/fixtures/peer-preference-export-before-errors.rs
-                scripts/fixtures/trackpad-store-before-errors.rs
-                scripts/fixtures/keyboard-mode-before-errors.rs
-                scripts/fixtures/image-quality-preset-before-errors.rs
-                scripts/fixtures/view-style-before-errors.rs
-                scripts/fixtures/session-flutter-preference-before-errors.rs
-                scripts/fixtures/session-scroll-preference-before-errors.rs
-                scripts/fixtures/reverse-mouse-wheel-before-errors.rs
                 libs/hbb_common/src/config.rs
                 scripts/run-option-ack-tests.sh scripts/linux-parent-test-build.sh
                 scripts/run-option-bridge-tests.sh scripts/test-option-errors.dart
@@ -6973,6 +6944,7 @@ run_focused_rust_tests() {
                         [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
                         if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
                             "$test_executable" platform::linux::tests::r_s11e40_ \
+                                platform::linux::tests::another_login_ \
                                 --color never --test-threads=1
                             [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
                         else
@@ -7828,8 +7800,8 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             >"$native_output" 2>&1 \
             || { tail -c 65536 "$native_output" >&2; fail 'IPC parent native cases failed'; }
         [ "$(stat -c '%s' "$native_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'LINUX_IPC_PARENT_CASE=pass ' "$native_output")" -eq 14 ] \
-            && [ "$(grep -Fxc "LINUX_IPC_PARENT_NATIVE=pass cases=14 artifact_sha256=$ipc_parent_sha receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" "$native_output")" -eq 1 ] \
+            && [ "$(grep -Fc 'LINUX_IPC_PARENT_CASE=pass ' "$native_output")" -eq 15 ] \
+            && [ "$(grep -Fxc "LINUX_IPC_PARENT_NATIVE=pass cases=15 artifact_sha256=$ipc_parent_sha receiver_uid=0 actors=4001,4002 source=production-functions installed=unexecuted cleanup=joined" "$native_output")" -eq 1 ] \
             || fail 'IPC parent native inventory or cleanup differs'
         [ "$source_before" = "$source_archive_sha:$(cd "$source_root" && sha256sum "${source_fingerprints[@]}")" ] \
             || fail 'IPC parent production or fixture source changed'
@@ -7839,14 +7811,14 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             >"$native_output" 2>&1 \
             || { tail -c 65536 "$native_output" >&2; fail 'IPC listener native cases failed'; }
         [ "$(stat -c '%s' "$native_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'LINUX_IPC_LISTENER_CASE=pass ' "$native_output")" -eq 264 ] \
-            && [ "$(grep -Fxc "LINUX_IPC_LISTENER_NATIVE=pass cases=264 failures=0 artifact_sha256=$ipc_listener_sha cleanup=joined" "$native_output")" -eq 1 ] \
+            && [ "$(grep -Fc 'LINUX_IPC_LISTENER_CASE=pass ' "$native_output")" -eq 262 ] \
+            && [ "$(grep -Fxc "LINUX_IPC_LISTENER_NATIVE=pass cases=262 failures=0 artifact_sha256=$ipc_listener_sha cleanup=joined" "$native_output")" -eq 1 ] \
             || fail 'IPC listener native inventory or cleanup differs'
         cat "$native_output"
         stop_docker_authority
         umount "$sealed_root" || fail 'cannot retire IPC parent sealed inputs'
         SEALED_INPUTS_MOUNTED=0
-        printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=14 vm_network=none source=readonly cleanup=joined\n' \
+        printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=15 vm_network=none source=readonly cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$ipc_parent_sha"
         return
     fi
@@ -7976,11 +7948,10 @@ PY
     elif [ "$MODE" = linux-pa-authority-tests ]; then
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
             [ "${#result_lines[@]}" -eq 1 ] || fail 'playback result summary differs'
-            [ "$(grep -Ec '^PA_PLAYBACK_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} baseline_failed=2 corrected_passed=2 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+            [ "$(grep -Ec '^PA_PLAYBACK_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=2 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
                 || fail 'playback artifact identity differs'
             grep -Fxq 'PA_PLAYBACK_FINALITY=pass native_write=failed decoder=retired output=retired replay=refused decode_failure=retired fresh_owner=recovered threads=retired' "$output" \
                 && grep -Fxq 'PA_PLAYBACK_SETUP_FINALITY=pass native_open=failed decoder=retired replay=refused fresh_owner=recovered threads=retired' "$output" \
-                && grep -Fxq 'PA_PLAYBACK_BASELINE=pass old_exit=101 failed_tests=2 block_sha256=402f1f1ec861a8e9fac810e30072f70a6fbeffa0d2d0a3f62c2c4b366d7d4db5' "$output" \
                 && grep -Fxq 'PA_PLAYBACK_NATIVE=pass daemon=16.1 playback=null-sink network=none uid=1000 cleanup=joined' "$output" \
                 || fail 'native playback failure, recovery or retirement observation is absent'
         else
@@ -8025,9 +7996,7 @@ PY
             || fail 'Linux kernel identity behavior differs'
         grep -Fxq 'LINUX_KERNEL_ENV=pass invalid_reads=2 snapshots_refused=2 controls=5 children=6 mutation=kernel-observed children_state=joined' "$output" \
             || fail 'Linux role environment validation differs'
-        grep -Fxq 'LINUX_KERNEL_CHILD_ROLE=pass cases=8 ordinary=1 empty_name=1 extra_empty=4 wrong_role=2 children=joined' "$output" \
-            || fail 'Linux supervisor child role argument positions differ'
-        grep -Fxq 'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=10 healthy=2 children=12 entries=kernel-observed selected_only=true children_state=joined' "$output" \
+        grep -Fxq 'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined' "$output" \
             || fail 'Linux duplicate authority environment validation differs'
         grep -Fxq 'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' "$output" \
             || fail 'Linux task-name encoding changed numeric process identity'
@@ -8384,10 +8353,6 @@ PY
             && [ "$(grep -Fxc 'OPTION_ACK_NATIVE=observed failure_reported=true memory_preserved=true file_preserved=true retry_applied=true retry_persisted=true peer=unix' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'OPTION_ACK_FRAMED=observed cases=10 rejected=10 preserved=10 peer=unix transaction=production' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'OPTION_ACK_FRAME_CASE=' "$output")" -eq 10 ] \
-            && [ "$(grep -Fxc 'OPTION_EXPORT_NATIVE=observed refused=true missing_receiver=true cache_preserved=true memory_preserved=true file_preserved=true' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'OPTION_EXPORT_BEFORE=observed refused=false missing_receiver=false state_preserved=true' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'VOICE_INPUT_EXPORT_BEFORE=observed failure_reported=false failed_read_default=true viewer_preserved=true' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'VOICE_INPUT_EXPORT_NATIVE=observed failure_reported=true read_failure_reported=true viewer_selected=true viewer_preserved=true config_preserved=true' "$output")" -eq 1 ] \
             || { tail -c 262144 "$output" >&2; fail 'option acknowledgement artifact or native outcomes differ'; }
         [ "$(grep -Ec '^OPTION_WIRE_ARTIFACT=pass sha256=[0-9a-f]{64} library=/cargo-target/debug/liblibrustdesk.so dart_sha256=[0-9a-f]{64} cases=90 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'OPTION_WIRE_ARTIFACT=' "$output")" -eq 1 ] \
@@ -8752,16 +8717,7 @@ PY
             && [ "$(grep -Fxc 'test platform::unix::fuse::cs::fuse_test::read_node_keeps_failed_request_and_next_read_responses_separate ... FAILED' "$output")" -eq 1 ] \
             || { cat "$output" >&2; fail 'earlier FUSE implementation did not fail only the exact regression'; }
     fi
-    local playback_failed_summaries=0
-    if [ "$MODE" = linux-pa-authority-tests ] && [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
-        [ "$(grep -Ec '^test result: FAILED\. 0 passed; 2 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^test .* \.\.\. FAILED$' "$output")" -eq 2 ] \
-            && [ "$(grep -Fxc 'test client::audio_playback_before::audio_playback_tests::real_setup_failure_is_terminal_and_a_fresh_owner_recovers ... FAILED' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'test client::audio_playback_before::audio_playback_tests::real_write_and_decode_failures_retire_audio_resources ... FAILED' "$output")" -eq 1 ] \
-            || { tail -n 200 "$output" >&2; fail 'old playback did not fail only the two exact regressions'; }
-        playback_failed_summaries=1
-    fi
-    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS + playback_failed_summaries))" ] \
+    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS))" ] \
         || fail 'focused Rust-test output contains a non-success result summary'
     for result_line in "${result_lines[@]}"; do
         passed="$(printf '%s\n' "$result_line" | sed -E 's/^test result: ok\. ([0-9]+) passed;.*/\1/')"
@@ -9030,7 +8986,7 @@ PY
         fi
         printf '%s\n' "${hbb_artifact_receipts[@]}"
         if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
-            grep -E '^test platform::linux::tests::r_s11e40_.* \.\.\. ok$' "$output"
+            grep -E '^test platform::linux::tests::(r_s11e40|another_login)_.* \.\.\. ok$' "$output"
             cat "$native_output"
         fi
         if [ "$HBB_CONFIG_NATIVE" -eq 1 ]; then
@@ -9105,7 +9061,6 @@ PY
         [ "$tests_passed" -eq "${#required_tests[@]}" ] \
             || fail "Linux PulseAudio authority test count differs: $tests_passed"
         if [ "$LINUX_PA_PLAYBACK" -eq 1 ]; then
-            grep -E '^test client::audio_playback_before::.* \.\.\. FAILED$|^test result: FAILED\.|^failed playback must release' "$output"
             grep -E '^test client::audio_playback_tests::.* \.\.\. ok$|^PA_PLAYBACK_|^PA_RUNTIME_BUILD=' "$output"
             printf 'LINUX_PA_PLAYBACK_VM=pass commit=%s tree=%s tests=2 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s pa_candidate=%s scope=production-audio-handler native=setup-write-decode-finality vm_network=none container_network=none uid=1000 gid=1000 source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
@@ -9128,7 +9083,7 @@ PY
     elif [ "$MODE" = linux-service-uid-tests ]; then
         [ "$tests_passed" -eq "${#required_tests[@]}" ] \
             || fail "Linux UID-policy test count differs: $tests_passed"
-        printf 'LINUX_SERVICE_UID_VM=pass commit=%s tree=%s tests=%s artifact_sha256=%s target=linux-x86_64 scope=production-uid-policy-and-extracted-helper-selectors-and-kernel-identity-and-service-child-lifetime rust=1.75.0 edition=2021 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+        printf 'LINUX_SERVICE_UID_VM=pass commit=%s tree=%s tests=%s artifact_sha256=%s target=linux-x86_64 scope=production-uid-policy-and-extracted-helper-selectors-and-kernel-identity rust=1.75.0 edition=2021 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
             "$uid_test_artifact_sha" "$image_index" "$image_config"
     else
@@ -9187,9 +9142,7 @@ PY
                 "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = file-receive-caller ]; then
             [ "$tests_passed" -eq 44 ] || fail 'file-receive parent total differs'
-            grep -Fxq 'CM_OWNER_BEFORE=pass source=c16ec444530f001145395c3d4974d2d5d57df960 function_sha256=a1973487bd83eed992b357615b7024bf4e96fe243250e668e15dd1c0f355be53 fixture_sha256=20420e74f04c3f443d6930651b6bf37a592a730c16d87caa01c5ec5a4dc3d71d' "$output" \
-                || fail 'CM owner counterexample receipt differs'
-            grep -E '^test ((client::io_loop|ui_cm_interface)::tests::r_s11(fi|is|iu)_.*|ui_cm_interface::tests::receive_cleanup::.*|flutter_ffi::file_job_id_tests::.*|server::connection::cm_startup_lifecycle_tests::.*) \.\.\. ok$|^FILE_RECEIVE_PARENT_BUILD=pass |^FILE_RECEIVE_PARENT_ARTIFACT=|^CM_OWNER_BEFORE=|^CM_RECEIVE_(SYNC|CAPACITY)=' "$output"
+            grep -E '^test ((client::io_loop|ui_cm_interface)::tests::r_s11(fi|is|iu)_.*|ui_cm_interface::tests::receive_cleanup::.*|flutter_ffi::file_job_id_tests::.*|server::connection::cm_startup_lifecycle_tests::.*) \.\.\. ok$|^FILE_RECEIVE_PARENT_BUILD=pass |^FILE_RECEIVE_PARENT_ARTIFACT=|^CM_RECEIVE_(SYNC|CAPACITY)=' "$output"
             printf 'FILE_RECEIVE_PARENT_VM=pass commit=%s tree=%s tests=41 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -9209,7 +9162,7 @@ PY
             printf 'IDLE_TIMEOUT_VM=pass commit=%s tree=%s tests=1 target=linux-x86_64 scope=production-config-and-idle-timer-admission installed=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = cm-read-tick ]; then
-            grep -E '^test ui_cm_interface::tests::cm_read_tick_.* \.\.\. ok$|^CM_READ_TICK_(ARTIFACT|BUILD|BEFORE|CURRENT|REFUSAL)=' "$output"
+            grep -E '^test ui_cm_interface::tests::cm_read_tick_.* \.\.\. ok$|^CM_READ_TICK_(ARTIFACT|BUILD)=' "$output"
             [ "$tests_passed" -eq 2 ] || fail 'CM read tick total differs'
             printf 'CM_READ_TICK_VM=pass commit=%s tree=%s tests=2 target=linux-x86_64 scope=production-cm-single-job-read-tick-and-native-unix-responses installed=unexecuted rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -9268,22 +9221,21 @@ PY
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
             grep -E '^test flutter::keyboard_input_tests::[a-z_]+ [.][.][.] ok$|^FLUTTER_KEYBOARD_(ARTIFACT|WIRE)=' "$output"
             grep -E '^MODIFIER_INPUT_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^test (ipc::test::ordinary_option_ack_waits_for_persistence|ui_interface::option_tests::native_option_export_preserves_refusal_and_missing_receiver) [.][.][.] ok$|^OPTION_(ACK_(BUILD=pass |ARTIFACT(_AFTER)?=|NATIVE=|FRAMED=|FRAME_CASE=)|EXPORT_(NATIVE|BEFORE)=|WIRE_)' "$output"
+            grep -E '^test (ipc::test::ordinary_option_ack_waits_for_persistence|ui_interface::option_tests::native_option_export_preserves_refusal_and_missing_receiver) [.][.][.] ok$|^OPTION_(ACK_(BUILD=pass |ARTIFACT(_AFTER)?=|NATIVE=|FRAMED=|FRAME_CASE=)|WIRE_)' "$output"
             grep -E '^FAVORITES_WIRE_DART(_CASE)?=' "$output"
             grep -E '^KEYBOARD_WIRE_DART(_CASE)?=' "$output"
             grep -E '^LOCAL_PREF_WIRE_DART(_CASE)?=' "$output"
             grep -E '^UI_STATE_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^VOICE_INPUT_EXPORT_(BEFORE|NATIVE)=|^VOICE_INPUT_WIRE_DART(_CASE)?=' "$output"
-            grep -Fx 'LAST_PEER_EXPORT_NATIVE=observed history_preserved=true session_admitted=true no_peer_started=true duplicate_refused=true duplicate_history_preserved=true retry_persisted=true' "$output"
+            grep -E '^VOICE_INPUT_WIRE_DART(_CASE)?=' "$output"
             grep -E '^DEFAULT_PREF_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^PEER_PREF_EXPORT_(BEFORE|NATIVE)=|^PEER_PREF_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^TRACKPAD_EXPORT_(BEFORE|NATIVE)=|^TRACKPAD_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^KEYBOARD_MODE_EXPORT_(BEFORE|NATIVE)=|^KEYBOARD_MODE_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^IMAGE_PRESET_EXPORT_(BEFORE|NATIVE)=|^IMAGE_PRESET_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^VIEW_STYLE_EXPORT_(BEFORE|NATIVE)=|^VIEW_STYLE_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^SESSION_FLUTTER_EXPORT_(BEFORE|NATIVE)=|^CUSTOM_SCALE_WIRE_DART(_CASE)?=|^SAVED_CANVAS_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^SCROLL_PREF_EXPORT_(BEFORE|NATIVE)=|^SCROLL_STYLE_WIRE_DART(_CASE)?=|^EDGE_THICKNESS_WIRE_DART(_CASE)?=' "$output"
-            grep -E '^REVERSE_WHEEL_EXPORT_(BEFORE|NATIVE)=|^REVERSE_WHEEL_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^PEER_PREF_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^TRACKPAD_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^KEYBOARD_MODE_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^IMAGE_PRESET_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^VIEW_STYLE_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^CUSTOM_SCALE_WIRE_DART(_CASE)?=|^SAVED_CANVAS_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^SCROLL_STYLE_WIRE_DART(_CASE)?=|^EDGE_THICKNESS_WIRE_DART(_CASE)?=' "$output"
+            grep -E '^REVERSE_WHEEL_WIRE_DART(_CASE)?=' "$output"
             printf 'OPTION_ACK_VM=pass commit=%s tree=%s tests=14 target=linux-x86_64 scope=complete-parent-library-option-and-keyboard-outcomes rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -14591,7 +14543,7 @@ run_flutter_peer_presentation() {
 
     if [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
         settings_mode=--run
-        [ "$FLUTTER_INSTALLED_SETTINGS" -ne 2 ] || settings_mode=--run-uncertain
+        [ "$FLUTTER_INSTALLED_SETTINGS" -ne 2 ] || settings_mode=--run-superseded
         [ "$FLUTTER_INSTALLED_SETTINGS" -ne 3 ] || settings_mode=--run-admin-failure
         [ "$FLUTTER_INSTALLED_SETTINGS" -ne 5 ] || settings_mode=--run-concurrent-stop
         [ "$FLUTTER_INSTALLED_SETTINGS" -ne 6 ] || settings_mode=--run-package

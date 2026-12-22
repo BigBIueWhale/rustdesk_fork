@@ -117,9 +117,10 @@ class _DirectListenerStatusWidgetState
       if (!mounted) return;
       final reachable = listener == 'true';
       final portInUse = listener == 'port-in-use';
+      // Without an answer it is the service that is missing, not the password.
       final passwordConfigured = !reachable &&
-          (await bind.mainGetCommon(key: 'permanent-password-set')) ==
-              'true';
+          (await bind.mainGetCommon(key: 'permanent-password-set')) !=
+              'false';
       if (mounted &&
           (reachable != _reachable ||
               portInUse != _portInUse ||

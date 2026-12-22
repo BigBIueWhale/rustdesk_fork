@@ -1,9 +1,12 @@
 //! The displays of a Wayland desktop. `rustdesk-screen` hands over the buffers that the kernel shows,
 //! and here, with the rights of the user, they become a picture.
 
+mod desktop;
 mod gpu;
-mod outputs;
 mod read;
+mod text;
+
+pub use text::type_text;
 
 use super::{x11::PixelBuffer, Frame, Pixfmt, TraitCapturer};
 use rustdesk_screen::{
@@ -65,7 +68,7 @@ impl Display {
         }
         // One that has been dark since the start. The first movement lights it.
         found.retain(|display| display.width != 0);
-        let displays = arrange(&found, &outputs::known());
+        let displays = arrange(&found, &desktop::known());
         client::set_layout(displays.iter().map(|display| display.area).collect());
         Ok(displays)
     }
@@ -95,7 +98,7 @@ impl Display {
     }
 }
 
-fn arrange(found: &[rustdesk_screen::Display], outputs: &[outputs::Output]) -> Vec<Display> {
+fn arrange(found: &[rustdesk_screen::Display], outputs: &[desktop::Output]) -> Vec<Display> {
     let mut next = 0.0;
     let mut displays: Vec<Display> = found
         .iter()
@@ -293,7 +296,7 @@ mod tests {
     #[test]
     fn monitors_with_different_scales_do_not_overlap() {
         // A fine one at 200 %, and an ordinary one to its right.
-        let output = |number, x| outputs::Output { name: format!("DP-{number}"), x, y: 0, width: 1920, height: 1080 };
+        let output = |number, x| desktop::Output { name: format!("DP-{number}"), x, y: 0, width: 1920, height: 1080 };
         let displays = arrange(&[found(1, 3840, 2160), found(2, 1920, 1080)], &[output(2, 1920), output(1, 0)]);
         assert_eq!(origins(&displays), [(0, 0), (3840, 0)]);
         assert!(displays[0].primary && !displays[1].primary);

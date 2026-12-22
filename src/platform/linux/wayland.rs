@@ -86,30 +86,41 @@ pub(super) fn take_cursor(serial: u64) -> ResultType<CursorData> {
     }
 }
 
-/// The service hands the link to `rustdesk-screen` over as a descriptor. Nothing that this process
-/// starts inherits it.
-pub(crate) fn take_screen_link() -> ResultType<()> {
-    use std::os::fd::{FromRawFd as _, OwnedFd};
-    let Some(number) = std::env::var_os(crate::common::SERVER_SCREEN_FD_ENV) else {
-        return Ok(());
-    };
-    std::env::remove_var(crate::common::SERVER_SCREEN_FD_ENV);
-    let number: i32 = number
-        .to_str()
-        .and_then(|number| number.parse().ok())
-        .filter(|number| *number > 2)
-        .ok_or_else(|| anyhow!("the link to the screen has no valid number"))?;
-    if unsafe {
-        hbb_common::libc::fcntl(
-            number,
-            hbb_common::libc::F_SETFD,
-            hbb_common::libc::FD_CLOEXEC,
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error().into());
+/// Letters come as text when the viewer's keyboard has another layout, and from the keyboards on
+/// screens. One that this desktop has no key for is left out; it must not end the session.
+pub(crate) fn type_text(text: &str) -> ResultType<()> {
+    let left = wayland::type_text(text, present_layout())?;
+    if !left.is_empty() {
+        hbb_common::log::warn!("The keyboard layout of this desktop lacks {} letters of a text", left.chars().count());
     }
-    // SAFETY: it is open, and its number is known only here.
-    rustdesk_screen::client::connect(unsafe { OwnedFd::from_raw_fd(number) })?;
     Ok(())
+}
+
+/// The number of the present layout in the keymap. Wayland tells it only to the program that has the
+/// focus, so the desktop has to be asked in its own way.
+fn present_layout() -> u32 {
+    kde_layout().or_else(gnome_layout).unwrap_or(0)
+}
+
+fn gnome_layout() -> Option<u32> {
+    use gtk::{gio, prelude::SettingsExt as _};
+    const SCHEMA: &str = "org.gnome.desktop.input-sources";
+    /// GNOME Shell puts this many into one keymap (`MAX_LAYOUTS_PER_GROUP`).
+    const IN_ONE_KEYMAP: usize = 3;
+    // Asking for settings that are not installed would end this process.
+    gio::SettingsSchemaSource::default()?.lookup(SCHEMA, true)?;
+    let settings = gio::Settings::new(SCHEMA);
+    let sources = |key| settings.value(key).get::<Vec<(String, String)>>().unwrap_or_default();
+    let present = sources("mru-sources").into_iter().next();
+    let all = sources("sources");
+    let index = present.and_then(|present| all.iter().position(|source| *source == present)).unwrap_or(0);
+    Some((index % IN_ONE_KEYMAP) as u32)
+}
+
+fn kde_layout() -> Option<u32> {
+    let connection = dbus::blocking::Connection::new_session().ok()?;
+    let limit = std::time::Duration::from_millis(200);
+    let layouts = connection.with_proxy("org.kde.keyboard", "/Layouts", limit);
+    let (index,): (u32,) = layouts.method_call("org.kde.KeyboardLayouts", "getLayout", ()).ok()?;
+    Some(index)
 }

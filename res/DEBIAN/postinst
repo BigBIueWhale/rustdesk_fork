@@ -8,29 +8,42 @@ dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
 unit=rustdesk.service
 service=rustdesk
 
-if [ "$1" = configure ]; then
+case "$1" in
+	configure)
+		;;
+	abort-upgrade|abort-remove|abort-deconfigure)
+		# dpkg keeps this version after a failed upgrade or removal, and prerm has stopped its service.
+		# If prerm refused because a supervisor is still running, there is nothing to restart.
+		lease=/run/rustdesk/service-supervisor.lock
+		if [ -e "$lease" ] && ! flock -n "$lease" true; then
+			exit 0
+		fi
+		;;
+	*)
+		exit 0
+		;;
+esac
 
-	update-rc.d "$service" defaults >/dev/null
-	if [ -d /run/systemd/system ]; then
-		/bin/systemctl --system daemon-reload >/dev/null
-		unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")
-		case "$unit_load_state" in
-			loaded)
-				deb-systemd-helper enable "$unit" >/dev/null
-				;;
-			masked)
-				deb-systemd-helper update-state "$unit" >/dev/null
-				;;
-			*)
-				printf 'Cannot configure %s with load state %s\n' "$unit" "$unit_load_state" >&2
-				exit 1
-				;;
-		esac
-		/bin/systemctl --system daemon-reload >/dev/null
-		deb-systemd-invoke start "$unit" >/dev/null
-	else
-		invoke-rc.d "$service" start >/dev/null
-	fi
+update-rc.d "$service" defaults >/dev/null
+if [ -d /run/systemd/system ]; then
+	/bin/systemctl --system daemon-reload >/dev/null
+	unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")
+	case "$unit_load_state" in
+		loaded)
+			deb-systemd-helper enable "$unit" >/dev/null
+			;;
+		masked)
+			deb-systemd-helper update-state "$unit" >/dev/null
+			;;
+		*)
+			printf 'Cannot configure %s with load state %s\n' "$unit" "$unit_load_state" >&2
+			exit 1
+			;;
+	esac
+	/bin/systemctl --system daemon-reload >/dev/null
+	deb-systemd-invoke start "$unit" >/dev/null
+else
+	invoke-rc.d "$service" start >/dev/null
 fi
 
 exit 0

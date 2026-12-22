@@ -5,13 +5,37 @@ set -e
 unit=rustdesk.service
 service=rustdesk
 
+# Every running supervisor holds a lock on this file. This script stops only the one that systemd or the init
+# script started, so one that runs under runit or another manager must be stopped there first. Descriptor 9
+# keeps the file reachable if an administrator's unit lets systemd delete its folder at the stop.
+lease=/run/rustdesk/service-supervisor.lock
+if [ -e "$lease" ]; then
+    exec 9<"$lease"
+else
+    lease=
+fi
+require_supervisor_stopped() {
+    if [ -n "$lease" ] && ! flock -n 9; then
+        printf '%s\n' \
+            'rustdesk: the RustDesk service is still running, so this package cannot be changed.' \
+            'rustdesk: stop it where it was started (for runit: sv stop rustdesk), then retry.' \
+            'rustdesk: a policy-rc.d that forbids stopping services has the same effect.' >&2
+        exit 1
+    fi
+}
+
 case "$1" in
-    remove|upgrade|deconfigure)
+    remove|upgrade|failed-upgrade|deconfigure)
         if [ -d /run/systemd/system ]; then
+            # A unit without a process has nothing to stop, and such a unit would only delete the file.
+            if [ "$(/bin/systemctl --system show --property=MainPID --value "$unit")" = 0 ]; then
+                require_supervisor_stopped
+            fi
             deb-systemd-invoke stop "$unit" >/dev/null
         elif [ -x /etc/init.d/rustdesk ]; then
             invoke-rc.d "$service" stop >/dev/null
         fi
+        require_supervisor_stopped
         if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
             if [ -d /run/systemd/system ]; then
                 deb-systemd-helper disable "$unit" >/dev/null

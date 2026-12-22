@@ -29,13 +29,19 @@ RUN_SECONDS = 120
 LIST_SECONDS = 30
 OUTPUT_LIMIT = 4 * 1024 * 1024
 DIAGNOSTIC_LIMIT = 48 * 1024
+# The launcher shows the last 240 lines of a failed run, so all repeated diagnostics share these.
+REPEATED_LINES = 200
 # Packages that are a workspace of their own, so that `--package` in the root cannot reach them.
 OWN_WORKSPACES = {"rustdesk-privacy-cover": "libs/privacy_cover/Cargo.toml"}
 LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 
 
 class Failure(Exception):
-    pass
+    """A verdict, with the first lines of the foreign output that explains it."""
+
+    def __init__(self, verdict, output=b""):
+        super().__init__(verdict)
+        self.output = output
 
 
 def show(data):
@@ -121,13 +127,11 @@ def build(package, targets, features, log):
                 found.setdefault(name, []).append(
                     (Path(message["executable"]), Path(message["manifest_path"]).parent))
     if status != 0 or finished != [True]:
-        if errors:
-            # The first errors matter most: later ones are often their consequences.
-            show("\n".join(errors).encode("utf-8")[:DIAGNOSTIC_LIMIT])
-        else:
-            show(tail(log, DIAGNOSTIC_LIMIT))
+        # The first errors matter most: later ones are often their consequences.
+        output = "\n".join(errors).encode("utf-8")[:DIAGNOSTIC_LIMIT] or tail(log, DIAGNOSTIC_LIMIT)
+        show(output)
         raise Failure(f"the build failed: status={'timeout' if status is None else status} "
-                      f"errors={len(errors)}")
+                      f"errors={len(errors)}", output)
     if set(found) != set(targets) or any(len(entries) != 1 for entries in found.values()):
         raise Failure(f"cargo built other test targets than the chosen ones: {sorted(found)}")
     print(f"NAMED_TESTS_BUILD=pass seconds={time.monotonic() - started:.0f}", flush=True)
@@ -137,8 +141,9 @@ def build(package, targets, features, log):
 def list_tests(executable, directory, output, *extra):
     if run([executable, "--list", "--format", "terse", *extra], directory,
            LIST_SECONDS, output) != 0:
-        show(tail(output, DIAGNOSTIC_LIMIT))
-        raise Failure(f"{executable.name} cannot list its tests")
+        output = tail(output, DIAGNOSTIC_LIMIT)
+        show(output)
+        raise Failure(f"{executable.name} cannot list its tests", output)
     names = []
     for line in output.read_text(encoding="utf-8").splitlines():
         name, separator, kind = line.rpartition(": ")
@@ -181,7 +186,9 @@ def execute(target, executable, directory, filters, runnable, ignored, work):
         raise Failure(f"{target}: status={'timeout' if status is None else status} "
                       f"matched={len(runnable)} passed={len(ran)} "
                       f"failed={len(results) - len(ran) - len(skipped)} "
-                      f"without_result={len(missing)} first_without_result={missing[:1]}")
+                      f"without_result={len(missing)} first_without_result={missing[:1]}",
+                      # libtest explains its failures after this heading, at the end.
+                      text[max(0, text.rfind(b"\nfailures:\n\n----")):])
     print(f"NAMED_TESTS_ARTIFACT=pass target={target} sha256={before} passed={len(ran)} "
           f"ignored={len(skipped)} unchanged=before-after", flush=True)
 
@@ -221,9 +228,9 @@ def run_group(number, arguments):
         try:
             execute(target, *artifacts[target], filters, runnable, ignored, work)
         except Failure as failure:
-            failures.append(str(failure))
+            failures.append(failure)
     if failures:
-        raise Failure("; ".join(failures))
+        raise Failure("; ".join(map(str, failures)), b"\n".join(failure.output for failure in failures))
     passed = sum(len(entry[0]) for entry in selected.values())
     skipped = sum(len(entry[1]) for entry in selected.values())
     print(f"NAMED_TESTS_GROUP=pass package={package} targets={arguments[1]} features={features} "
@@ -247,13 +254,19 @@ def main():
     for number, arguments in enumerate(groups):
         try:
             passed, skipped = run_group(number, arguments)
-        except Failure as failure:
-            print(f"NAMED_TESTS_GROUP=fail package={arguments[:1]} {failure}", flush=True)
-            failures.append(f"{arguments[:1]}: {failure}")
+        except (Failure, OSError, ValueError) as failure:
+            # Unreadable or undecodable output fails its own group, not the groups after it.
+            print(f"NAMED_TESTS_GROUP=fail package={arguments[:1]} {failure!r}", flush=True)
+            failures.append((arguments[:1], failure))
             continue
         totals = [totals[0] + passed, totals[1] + skipped]
     if failures:
-        raise Failure(" | ".join(failures))
+        # The output of a later group may have pushed these out of the launcher's last lines.
+        for package, failure in failures:
+            lines = getattr(failure, "output", b"").splitlines()[:REPEATED_LINES // len(failures)]
+            print(f"NAMED_TESTS_REPEATED package={package} lines={len(lines)}")
+            show(b"\n".join(lines))
+        raise Failure(" | ".join(f"{package}: {failure!r}" for package, failure in failures))
     print(f"NAMED_TESTS=pass groups={len(groups)} passed={totals[0]} ignored={totals[1]}", flush=True)
 
 

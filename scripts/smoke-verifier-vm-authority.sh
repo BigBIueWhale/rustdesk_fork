@@ -6302,7 +6302,7 @@ output_capture_status=0
 wait "$OUTPUT_CAPTURE_PID" || output_capture_status=$?
 OUTPUT_CAPTURE_PID=
 OUTPUT_CAPTURE_START=
-[ "$vm_status" -eq 0 ] || { tail -n 240 "$SERIAL_LOG" >&2; fail "networkless verifier VM exited with status $vm_status"; }
+[ "$vm_status" -eq 0 ] || { tail -n 240 "$SERIAL_LOG" >&2; fail "networkless verifier VM exited with status $vm_status; its output so far is $RUN_ROOT/failed.${RUN##*/run.}/output.log"; }
 [ "$capture_status" -eq 0 ] || fail "bounded serial capture exited with status $capture_status"
 [ "$output_capture_status" -eq 0 ] \
     || { tail -n 120 "$SERIAL_LOG" >&2; fail "bounded output capture exited with status $output_capture_status"; }
@@ -6368,7 +6368,7 @@ if [ -r "/proc/$VM_PID/stat" ] && [ "$(process_start_time "$VM_PID" 2>/dev/null)
 fi
 capture_final_listeners || fail 'final listener observation failed'
 [ "$(/usr/bin/grep -Ec 'VERIFIER_VM_CLOUD_INIT=fail status=[1-9][0-9]*' "$SERIAL_LOG")" -eq 0 ] \
-    || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'guest workload reported failure'; }
+    || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail "guest workload reported failure; its complete output is $OUTPUT_ARCHIVE"; }
 reconcile_socket "$SERIAL_SOCKET" || fail 'serial channel cleanup is ambiguous'
 reconcile_socket "$OUTPUT_SOCKET" || fail 'output channel cleanup is ambiguous'
 reconcile_socket "$QMP_SOCKET" || fail 'QMP channel cleanup is ambiguous'

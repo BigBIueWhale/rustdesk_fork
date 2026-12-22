@@ -109,12 +109,15 @@ bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshak
 - `+` starts another group of the same four parts. All groups run in one VM, in order, even after a
   failure; the run passes only if every group does. Put related packages into one run, because the
   queue costs more than the build.
+- One run takes at most 78 words after `--named-tests`, each `+` included.
 
 The run fails if a filter matches no test that can run, if a target contributes none, if a test
 fails, or if the tests that ran are not exactly the tests that matched. The output has one
 `NAMED_TESTS_FILTER` line per filter and target, and one `NAMED_TEST=ok` or `NAMED_TEST=ignored` line
-per test. `matched=` counts only tests that can run; ignored ones are counted in `ignored=`. A failed
-build prints the compiler errors.
+per test. `matched=` counts only tests that can run; ignored ones are counted in `ignored=`.
+
+A failed build or test prints its errors at once, and the first lines of every failed group again at the
+end. The launcher shows only the last 240 lines; its failure message names the file with all of them.
 
 It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes, all groups
 together. Within that, the build of a group may take 10 minutes and the tests of each target 2 minutes.
@@ -127,7 +130,9 @@ root. Tests that need more have their own modes.
 Run diagnostics are under `vm/runs/` on the SSD, or in
 `.harness-state/verifier-vm/online-fetch-runs/` for the acquisition launcher. When a
 run fails but all of its processes and its workspace are gone, its diagnostics are
-kept as `failed.*` and the next run can start; the newest sixteen are kept.
+kept as `failed.*` and the next run can start; the newest sixteen are kept. There,
+`output.log` is everything that the workload printed, also when the VM was stopped at
+its time limit.
 
 When a launcher is killed, the machine reboots, or cleanup is uncertain, the
 workspace (`vm/workspaces/run.*`), the diagnostics (`run.*` in the directory above)

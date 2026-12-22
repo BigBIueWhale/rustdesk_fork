@@ -4897,6 +4897,11 @@ fn linux_pkcheck_authorizes_service_action(
 ) -> bool {
     use std::os::fd::AsRawFd;
 
+    // polkit allows everything to root as well. In a container or beside another init system there may be
+    // none, and then nobody could set a password there.
+    if identity.uid() == 0 {
+        return !cancelled();
+    }
     let Some(pkcheck) = trusted_linux_pkcheck_path() else {
         log::warn!(
             "Rejected service action: no trusted pkcheck executable at {}",
@@ -10699,6 +10704,21 @@ mod test {
     fn linux_proc_stat_start_time_rejects_missing_start_time() {
         let stat = "123 (rustdesk) S 1 2 3";
         assert!(linux_proc_stat_start_time(123, stat.as_bytes()).is_err());
+    }
+
+    /// There is no polkit where this runs, like in a container.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn root_needs_no_polkit() {
+        assert!(trusted_linux_pkcheck_path().is_none(), "this proves nothing here");
+        let allowed = |uid, cancelled: bool| {
+            let asking = PeerProcessIdentity::for_test(std::process::id(), uid, "1".into(), Vec::new());
+            [LinuxServiceAction::SetUnattendedPassword, LinuxServiceAction::SetPublicPort { port: 443 }]
+                .map(|action| linux_pkcheck_authorizes_service_action(&asking, action, &|| cancelled))
+        };
+        assert_eq!(allowed(0, false), [true, true]);
+        assert_eq!(allowed(0, true), [false, false]);
+        assert_eq!(allowed(1000, false), [false, false]);
     }
 
     #[cfg(target_os = "linux")]

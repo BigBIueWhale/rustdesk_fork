@@ -1,9 +1,9 @@
 //! What is left of root after the start.
 //!
-//! The kernel shows displayed buffers only to `CAP_SYS_ADMIN`. That right remains, on an account
-//! that nobody uses, and without the system calls that would make more of it.
+//! The kernel shows displayed buffers only to `CAP_SYS_ADMIN`. The process for the picture keeps that
+//! right, the one for the input keeps none. Both use an account that nobody uses, and can make no
+//! system calls but those that they need.
 
-use crate::kernel;
 use std::io;
 
 /// No system gives this number to an account: it lies above 2^31. Programs of one account may
@@ -18,11 +18,17 @@ fn done(result: libc::c_long) -> io::Result<()> {
     Ok(())
 }
 
-/// `groups` may open the graphics cards.
-pub fn give_up(groups: &[libc::gid_t]) -> io::Result<()> {
+/// This process ends with the `service` from now on. `groups` may open the graphics cards, and
+/// `requests` are the calls to devices that remain.
+pub fn give_up(
+    service: libc::pid_t,
+    groups: &[libc::gid_t],
+    keep_admin: bool,
+    requests: &[u32],
+) -> io::Result<()> {
     #[repr(C)]
     struct Head(u32, i32);
-    let keep = 1u32 << CAP_SYS_ADMIN;
+    let keep = u32::from(keep_admin) << CAP_SYS_ADMIN;
     // `_LINUX_CAPABILITY_VERSION_3`: two times effective, permitted and inheritable.
     let head = Head(0x2008_0522, 0);
     let sets = [[keep, keep, 0], [0u32; 3]];
@@ -34,8 +40,16 @@ pub fn give_up(groups: &[libc::gid_t]) -> io::Result<()> {
         done(libc::syscall(libc::SYS_capset, &head, sets.as_ptr()))?;
         done(libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) as _)?;
         done(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) as _)?;
+        // The change of the account has removed every earlier wish of this kind.
+        done(libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) as _)?;
+        if libc::getppid() != service {
+            return Err(io::Error::new(
+                io::ErrorKind::Other,
+                "the service has ended",
+            ));
+        }
     }
-    filter()
+    filter(requests)
 }
 
 /// How files are opened after the filter is in place.
@@ -46,7 +60,7 @@ const ARCHITECTURE: u32 = 0xc000_003e;
 #[cfg(target_arch = "aarch64")]
 const ARCHITECTURE: u32 = 0xc000_00b7;
 
-fn filter() -> io::Result<()> {
+fn filter(requests: &[u32]) -> io::Result<()> {
     const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as _;
     const EQUAL: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as _;
     const ANY_BIT: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as _;
@@ -141,14 +155,10 @@ fn filter() -> io::Result<()> {
             allow,
         ],
     ));
-    let mut requests = vec![argument(1)];
-    requests.extend(
-        kernel::ALL
-            .iter()
-            .flat_map(|&request| [only(request), allow]),
-    );
-    requests.push(refuse);
-    program.extend(block(libc::SYS_ioctl, requests));
+    let mut calls = vec![argument(1)];
+    calls.extend(requests.iter().flat_map(|&request| [only(request), allow]));
+    calls.push(refuse);
+    program.extend(block(libc::SYS_ioctl, calls));
     program.push(refuse);
 
     let program = libc::sock_fprog {

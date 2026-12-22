@@ -46,14 +46,26 @@ thread_local! {
 /// If there is none, or the compositor draws it into the picture, the viewer gets one that cannot be
 /// seen. X11 programs hide the pointer in the same way.
 fn invisible() -> Pointer {
-    Pointer { position: (0, 0), hotspot: (0, 0), width: 1, height: 1, colors: vec![0; 4] }
+    Pointer {
+        position: (0, 0),
+        hotspot: (0, 0),
+        width: 1,
+        height: 1,
+        colors: vec![0; 4],
+    }
 }
 
 /// The same number means the same image.
 pub(super) fn cursor_serial() -> ResultType<Option<u64>> {
     let pointer = wayland::pointer()?.unwrap_or_else(invisible);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (pointer.hotspot, pointer.width, pointer.height, &pointer.colors).hash(&mut hasher);
+    (
+        pointer.hotspot,
+        pointer.width,
+        pointer.height,
+        &pointer.colors,
+    )
+        .hash(&mut hasher);
     let serial = hasher.finish();
     IMAGE.with(|image| image.replace(Some((serial, pointer))));
     Ok(Some(serial))
@@ -82,9 +94,19 @@ pub(crate) fn take_screen_link() -> ResultType<()> {
         return Ok(());
     };
     std::env::remove_var(crate::common::SERVER_SCREEN_FD_ENV);
-    let number: i32 = number.to_str().and_then(|number| number.parse().ok()).filter(|number| *number > 2)
+    let number: i32 = number
+        .to_str()
+        .and_then(|number| number.parse().ok())
+        .filter(|number| *number > 2)
         .ok_or_else(|| anyhow!("the link to the screen has no valid number"))?;
-    if unsafe { hbb_common::libc::fcntl(number, hbb_common::libc::F_SETFD, hbb_common::libc::FD_CLOEXEC) } != 0 {
+    if unsafe {
+        hbb_common::libc::fcntl(
+            number,
+            hbb_common::libc::F_SETFD,
+            hbb_common::libc::FD_CLOEXEC,
+        )
+    } != 0
+    {
         return Err(std::io::Error::last_os_error().into());
     }
     // SAFETY: it is open, and its number is known only here.

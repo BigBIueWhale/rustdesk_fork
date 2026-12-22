@@ -207,7 +207,8 @@ pub const UI_SET_REL: u32 = number(W, b'U', 102, 4);
 pub const UI_SET_ABS: u32 = number(W, b'U', 103, 4);
 pub const UI_SET_LED: u32 = number(W, b'U', 105, 4);
 
-pub const ALL: [u32; 23] = [
+/// What each of the two processes may ask of the kernel's devices.
+pub const OF_CARDS: [u32; 14] = [
     VERSION,
     GEM_CLOSE,
     SET_CLIENT_CAP,
@@ -222,6 +223,8 @@ pub const ALL: [u32; 23] = [
     GET_PLANE,
     GET_PROPERTIES,
     GET_BUFFER,
+];
+pub const OF_INPUT: [u32; 9] = [
     UI_CREATE,
     UI_DESTROY,
     UI_SETUP,
@@ -265,7 +268,7 @@ mod tests {
         use super::*;
         // From <drm/drm.h> and <linux/uinput.h> on x86-64.
         assert_eq!(
-            ALL,
+            [&OF_CARDS[..], &OF_INPUT[..]].concat(),
             [
                 0xc0406400, 0x40086409, 0x4010640d, 0x641f, 0xc00c642d, 0xc04064a0, 0xc06864a1,
                 0xc01464a6, 0xc05064a7, 0xc04064aa, 0xc01064b5, 0xc02064b6, 0xc02064b9, 0xc06864ce,

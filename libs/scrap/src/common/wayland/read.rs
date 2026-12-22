@@ -1,5 +1,6 @@
 //! From the buffers on display to one picture.
 
+use super::gpu::Gpu;
 use hbb_common::libc;
 use rustdesk_screen::{Picture, Plane};
 use std::{
@@ -40,15 +41,29 @@ impl<'a> Mapped<'a> {
             return Err(io::Error::last_os_error());
         }
         if length == 0 || length as u64 > size as u64 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "the buffer is too small"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the buffer is too small",
+            ));
         }
         let address = unsafe {
-            libc::mmap(std::ptr::null_mut(), length, libc::PROT_READ, libc::MAP_SHARED, buffer.as_raw_fd(), 0)
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                buffer.as_raw_fd(),
+                0,
+            )
         };
         if address == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        let mapped = Self { buffer, address, length };
+        let mapped = Self {
+            buffer,
+            address,
+            length,
+        };
         mapped.sync(SYNC_READ)?;
         Ok(mapped)
     }
@@ -80,7 +95,7 @@ impl Drop for Mapped<'_> {
     }
 }
 
-fn unsupported(what: &str) -> io::Error {
+pub(super) fn unsupported(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, what)
 }
 
@@ -106,8 +121,12 @@ impl<'a> Rows<'a> {
             _ => return Err(unsupported("this format needs the graphics card")),
         };
         let [x, y, width, height] = plane.source.map(|value| (value >> 16) as usize);
-        if (width, height) != (plane.width as usize, plane.height as usize) || plane.rotation != ROTATE_0 {
-            return Err(unsupported("a turned or scaled picture needs the graphics card"));
+        if (width, height) != (plane.width as usize, plane.height as usize)
+            || plane.rotation != ROTATE_0
+        {
+            return Err(unsupported(
+                "a turned or scaled picture needs the graphics card",
+            ));
         }
         let (pitch, offset) = (plane.pitch[0] as usize, plane.offset[0] as usize);
         let fits = x + width <= plane.buffer_width as usize
@@ -120,7 +139,14 @@ impl<'a> Rows<'a> {
         let start = offset + y * pitch + x * 4;
         let buffer = &buffers[plane.descriptor[0] as usize];
         let mapped = Mapped::new(buffer, start + (height - 1) * pitch + width * 4)?;
-        Ok(Self { mapped, start, pitch, width, height, red_first })
+        Ok(Self {
+            mapped,
+            start,
+            pitch,
+            width,
+            height,
+            red_first,
+        })
     }
 
     fn row(&self, y: usize) -> &[u8] {
@@ -132,11 +158,106 @@ fn swap_red_and_blue(row: &mut [u8]) {
     row.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
 }
 
-/// Blue, green, red, and an unused byte for each pixel.
-pub fn picture(picture: &Picture, buffers: &[OwnedFd], target: &mut [u8]) -> io::Result<()> {
+/// Whether the buffers of this card lie in ordinary memory, row by row, although nobody says so.
+/// These are the cards of virtual machines, and simple ones that only show pictures.
+fn has_plain_buffers(card: u32, driver: &str) -> bool {
+    const PLAIN: [&str; 16] = [
+        "ast",
+        "bochs-drm",
+        "cirrus",
+        "efidrm",
+        "evdi",
+        "gud",
+        "hyperv_drm",
+        "mgag200",
+        "ofdrm",
+        "qxl",
+        "simpledrm",
+        "udl",
+        "vboxvideo",
+        "vesadrm",
+        "virtio_gpu",
+        "vkms",
+    ];
+    PLAIN.contains(&driver) && !(driver == "virtio_gpu" && virtio_uses_host_card(card))
+}
+
+/// Then the pictures lie in the memory of the host.
+fn virtio_uses_host_card(card: u32) -> bool {
+    /// `DRM_IOCTL_VIRTGPU_GETPARAM` and `VIRTGPU_PARAM_3D_FEATURES`.
+    const GET_PARAMETER: libc::c_ulong = 0xc010_6443;
+    const HAS_3D: u64 = 1;
+    let folder = format!("/sys/class/drm/card{card}/device/drm");
+    let nodes = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut names = nodes.filter_map(|node| node.file_name().into_string().ok());
+    let Some(render) = names.find(|name| name.starts_with("renderD")) else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(format!("/dev/dri/{render}")) else {
+        return false;
+    };
+    let mut value: libc::c_int = 0;
+    let mut question = [HAS_3D, &mut value as *mut _ as u64];
+    // SAFETY: the kernel writes one number to the address in `question`.
+    unsafe {
+        libc::ioctl(file.as_raw_fd(), GET_PARAMETER as _, question.as_mut_ptr()) == 0 && value != 0
+    }
+}
+
+pub struct Reader {
+    card: u32,
+    plain: bool,
+    gpu: Option<io::Result<Gpu>>,
+}
+
+impl Reader {
+    /// `display` is a number of `rustdesk-screen`.
+    pub fn new(display: u32, driver: &str) -> Self {
+        let card = display >> 24;
+        Self {
+            card,
+            plain: has_plain_buffers(card, driver),
+            gpu: None,
+        }
+    }
+
+    /// Blue, green, red, and an unused byte for each pixel. The graphics card does it best: for the
+    /// processor, its memory is slow or in another order.
+    pub fn picture(
+        &mut self,
+        picture: &Picture,
+        buffers: &[OwnedFd],
+        target: &mut [u8],
+    ) -> io::Result<()> {
+        if self.plain && plain_picture(picture, buffers, target).is_ok() {
+            return Ok(());
+        }
+        let card = self.card;
+        let err = match self.gpu.get_or_insert_with(|| Gpu::open(card)) {
+            Ok(gpu) => match gpu.picture(picture, buffers, target) {
+                Ok(()) => return Ok(()),
+                Err(err) => err,
+            },
+            Err(err) => io::Error::new(err.kind(), err.to_string()),
+        };
+        let planes = &picture.planes[..picture.count as usize];
+        if planes
+            .iter()
+            .all(|plane| plane.has_modifier != 0 && plane.modifier == LINEAR)
+            && plain_picture(picture, buffers, target).is_ok()
+        {
+            return Ok(());
+        }
+        Err(err)
+    }
+}
+
+fn plain_picture(picture: &Picture, buffers: &[OwnedFd], target: &mut [u8]) -> io::Result<()> {
     let (width, height) = (picture.width as usize, picture.height as usize);
     let planes = &picture.planes[..picture.count as usize];
-    let covers = |plane: &Plane| (plane.x, plane.y, plane.width, plane.height) == (0, 0, picture.width, picture.height);
+    let covers = |plane: &Plane| {
+        (plane.x, plane.y, plane.width, plane.height) == (0, 0, picture.width, picture.height)
+    };
     if !planes.first().map_or(false, covers) {
         target.fill(0);
     }

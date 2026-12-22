@@ -419,18 +419,23 @@ impl Card {
             .monitors
             .iter()
             .position(|monitor| monitor.connector == connector);
-        let index = index.unwrap_or_else(|| {
-            self.monitors.push(Monitor {
-                connector,
-                crtc: 0,
-                layers: Vec::new(),
-                mark: 0,
-                looked: now,
-                asked: now,
-                refresh: Duration::ZERO,
-            });
-            self.monitors.len() - 1
-        });
+        let index = match index {
+            Some(index) => index,
+            None => {
+                // An invented one ends here.
+                self.connector(connector)?;
+                self.monitors.push(Monitor {
+                    connector,
+                    crtc: 0,
+                    layers: Vec::new(),
+                    mark: 0,
+                    looked: now,
+                    asked: now,
+                    refresh: Duration::from_millis(16),
+                });
+                self.monitors.len() - 1
+            }
+        };
         self.monitors[index].asked = now;
         let crtc = self.mode(index)?;
         let layers = match &crtc {
@@ -448,8 +453,9 @@ impl Card {
                 return Ok(true);
             }
         };
-        monitor.refresh =
-            Duration::from_micros(1_000_000_000 / u64::from(refresh(&crtc.mode).max(1000)));
+        monitor.refresh = Duration::from_micros(
+            1_000_000_000 / u64::from(refresh(&crtc.mode).clamp(1_000, 500_000)),
+        );
         if monitor.mark == mark {
             return Ok(false);
         }

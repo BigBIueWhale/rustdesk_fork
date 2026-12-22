@@ -15,7 +15,9 @@ pub struct EnigoScreen {
 
 impl Default for EnigoScreen {
     fn default() -> Self {
-        Self { input: Input::new() }
+        Self {
+            input: Input::new(),
+        }
     }
 }
 
@@ -26,9 +28,10 @@ fn button_code(button: MouseButton) -> Option<u32> {
         MouseButton::Middle => 0x112,
         MouseButton::Back => 0x113,
         MouseButton::Forward => 0x114,
-        MouseButton::ScrollUp | MouseButton::ScrollDown | MouseButton::ScrollLeft | MouseButton::ScrollRight => {
-            return None
-        }
+        MouseButton::ScrollUp
+        | MouseButton::ScrollDown
+        | MouseButton::ScrollLeft
+        | MouseButton::ScrollRight => return None,
     })
 }
 
@@ -46,7 +49,10 @@ impl EnigoScreen {
 }
 
 fn wheel(right: i32, up: i32) -> crate::ResultType {
-    Ok(client::wheel(right.saturating_mul(NOTCH), up.saturating_mul(NOTCH))?)
+    Ok(client::wheel(
+        right.saturating_mul(NOTCH),
+        up.saturating_mul(NOTCH),
+    )?)
 }
 
 impl MouseControllable for EnigoScreen {
@@ -100,7 +106,15 @@ impl KeyboardControllable for EnigoScreen {
     fn keyboard_state(&mut self) -> Result<KeyboardState, Box<dyn std::error::Error>> {
         self.ensure_input_ready()?;
         let lamps = client::lamps()?;
-        let num_lock = if lamps & 1 != 0 { NumLockState::On } else { NumLockState::Off };
-        Ok(KeyboardState::from_parts(MODIFIERS.map(client::is_down), lamps & 2 != 0, num_lock))
+        let num_lock = if lamps & 1 != 0 {
+            NumLockState::On
+        } else {
+            NumLockState::Off
+        };
+        Ok(KeyboardState::from_parts(
+            MODIFIERS.map(client::is_down),
+            lamps & 2 != 0,
+            num_lock,
+        ))
     }
 }

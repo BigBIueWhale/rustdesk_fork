@@ -1,6 +1,7 @@
 //! The displays of a Wayland desktop. `rustdesk-screen` hands over the buffers that the kernel shows,
 //! and here, with the rights of the user, they become a picture.
 
+mod gpu;
 mod outputs;
 mod read;
 
@@ -188,6 +189,7 @@ pub fn pointer() -> io::Result<Option<Pointer>> {
 
 pub struct Capturer {
     display: Display,
+    reader: read::Reader,
     mark: u64,
     /// When the picture was last compared although its mark had not changed.
     compared: Instant,
@@ -205,7 +207,8 @@ impl Capturer {
         if u64::from(display.area.width) * u64::from(display.area.height) > MAX_PIXELS {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Self { display, mark: 0, compared: Instant::now(), shown: Vec::new(), next: Vec::new() })
+        let reader = read::Reader::new(display.area.id, &display.driver);
+        Ok(Self { display, reader, mark: 0, compared: Instant::now(), shown: Vec::new(), next: Vec::new() })
     }
 
     pub fn width(&self) -> usize {
@@ -236,7 +239,9 @@ impl Capturer {
             if (picture.width as usize, picture.height as usize) != (width, height) {
                 return Err(io::Error::new(io::ErrorKind::Other, "the size of the display has changed"));
             }
-            read::picture(&picture, &buffers, &mut self.next).map_err(|err| self.explain(&picture, err))?;
+            self.reader
+                .picture(&picture, &buffers, &mut self.next)
+                .map_err(|err| self.explain(&picture, err))?;
             self.compared = Instant::now();
             if attempt == TRIES {
                 break;

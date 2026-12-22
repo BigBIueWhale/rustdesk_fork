@@ -18,48 +18,62 @@ const LIMIT: Duration = Duration::from_secs(2);
 struct Link {
     socket: OwnedFd,
     serial: u32,
+}
+
+struct Typing {
+    link: Link,
     /// How many hold an `Input`.
     controls: usize,
     /// The keys that are down, by their code.
     down: [u64; 4],
 }
 
-static LINK: Mutex<Option<Link>> = Mutex::new(None);
+static PICTURES: Mutex<Option<Link>> = Mutex::new(None);
+static TYPING: Mutex<Option<Typing>> = Mutex::new(None);
 
-fn link() -> MutexGuard<'static, Option<Link>> {
-    LINK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// `socket` is what the service has handed over: the other end belongs to `rustdesk-screen`.
-pub fn connect(socket: OwnedFd) -> io::Result<()> {
-    let limit = libc::timeval {
-        tv_sec: LIMIT.as_secs() as _,
-        tv_usec: 0,
-    };
-    for option in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
-        let size = std::mem::size_of_val(&limit) as libc::socklen_t;
-        let address = (&limit as *const libc::timeval).cast();
-        if unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, address, size) }
-            != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    *link() = Some(Link {
-        socket,
-        serial: 0,
+/// The service has handed these sockets over. At their other ends are the two processes of
+/// `rustdesk-screen`.
+pub fn connect(picture: OwnedFd, input: OwnedFd) -> io::Result<()> {
+    let typing = Typing {
+        link: Link::new(input)?,
         controls: 0,
         down: [0; 4],
-    });
+    };
+    *locked(&TYPING) = Some(typing);
+    *locked(&PICTURES) = Some(Link::new(picture)?);
     Ok(())
 }
 
 /// The desktop is one of Wayland, and is shown and controlled through the kernel.
 pub fn is_connected() -> bool {
-    link().is_some()
+    locked(&PICTURES).is_some()
 }
 
 impl Link {
+    fn new(socket: OwnedFd) -> io::Result<Self> {
+        let limit = libc::timeval {
+            tv_sec: LIMIT.as_secs() as _,
+            tv_usec: 0,
+        };
+        for option in [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO] {
+            let size = std::mem::size_of_val(&limit) as libc::socklen_t;
+            let address = (&limit as *const libc::timeval).cast();
+            if unsafe {
+                libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, option, address, size)
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(Self { socket, serial: 0 })
+    }
+
     fn exchange<T: Answer>(&mut self, mut request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
         self.serial = self.serial.wrapping_add(1);
         request.serial = self.serial;
@@ -135,7 +149,9 @@ impl Link {
             _ => Ok((T::default(), Vec::new())),
         }
     }
+}
 
+impl Typing {
     fn input(&mut self, code: u32, a: u32, b: u32) -> io::Result<u32> {
         let request = Request {
             code,
@@ -143,17 +159,17 @@ impl Link {
             b,
             ..Default::default()
         };
-        let mut answer: Done = self.exchange(request)?.0;
-        // `rustdesk-screen` was started again, or another session was displayed in between.
+        let mut answer: Done = self.link.exchange(request)?.0;
+        // The process was started again, or another session was displayed in between.
         if answer.status == libc::ENODEV && self.controls > 0 {
             let create = Request {
                 code: ask::INPUT,
                 a: 1,
                 ..Default::default()
             };
-            check(self.exchange::<Done>(create)?.0.status)?;
+            check(self.link.exchange::<Done>(create)?.0.status)?;
             self.down = [0; 4];
-            answer = self.exchange(request)?.0;
+            answer = self.link.exchange(request)?.0;
         }
         check(answer.status)?;
         Ok(answer.lamps)
@@ -169,19 +185,27 @@ fn check(status: i32) -> io::Result<()> {
     })
 }
 
-fn with<T>(action: impl FnOnce(&mut Link) -> io::Result<T>) -> io::Result<T> {
-    action(link().as_mut().ok_or(io::ErrorKind::NotConnected)?)
+fn read<T: Answer>(request: Request) -> io::Result<(T, Vec<OwnedFd>)> {
+    locked(&PICTURES)
+        .as_mut()
+        .ok_or(io::ErrorKind::NotConnected)?
+        .exchange(request)
+}
+
+fn typing<T>(action: impl FnOnce(&mut Typing) -> io::Result<T>) -> io::Result<T> {
+    action(
+        locked(&TYPING)
+            .as_mut()
+            .ok_or(io::ErrorKind::NotConnected)?,
+    )
 }
 
 pub fn displays() -> io::Result<Vec<crate::Display>> {
-    let answer: Displays = with(|link| {
-        Ok(link
-            .exchange(Request {
-                code: ask::DISPLAYS,
-                ..Default::default()
-            })?
-            .0)
-    })?;
+    let answer: Displays = read(Request {
+        code: ask::DISPLAYS,
+        ..Default::default()
+    })?
+    .0;
     check(answer.status)?;
     Ok(answer.list[..(answer.count as usize).min(MAX_DISPLAYS)].to_vec())
 }
@@ -205,7 +229,7 @@ pub fn pointer() -> io::Result<(Picture, Vec<OwnedFd>)> {
 }
 
 fn planes(request: Request) -> io::Result<(Picture, Vec<OwnedFd>)> {
-    let (picture, descriptors) = with(|link| link.exchange::<Picture>(request))?;
+    let (picture, descriptors) = read::<Picture>(request)?;
     check(picture.status)?;
     let complete = picture.count as usize <= MAX_PLANES
         && picture.planes[..picture.count as usize]
@@ -229,7 +253,7 @@ pub struct Input(());
 
 impl Input {
     pub fn new() -> io::Result<Self> {
-        with(|link| {
+        typing(|link| {
             if link.controls == 0 {
                 link.down = [0; 4];
                 link.input(ask::INPUT, 1, 0)?;
@@ -243,7 +267,7 @@ impl Input {
 impl Drop for Input {
     fn drop(&mut self) {
         // If this fails, the devices still end when another session is displayed, and with this process.
-        let _ = with(|link| {
+        let _ = typing(|link| {
             link.controls -= 1;
             if link.controls == 0 {
                 link.input(ask::INPUT, 0, 0)?;
@@ -256,7 +280,7 @@ impl Drop for Input {
 /// An evdev code, of the keyboard or of a button. Returns the lit lamps: 1 Num Lock, 2 Caps Lock,
 /// 4 Scroll Lock.
 pub fn key(code: u32, down: bool) -> io::Result<u32> {
-    with(|link| {
+    typing(|link| {
         let lamps = link.input(ask::KEY, code, down.into())?;
         if let Some(part) = link.down.get_mut(code as usize / 64) {
             let bit = 1 << (code % 64);
@@ -268,7 +292,7 @@ pub fn key(code: u32, down: bool) -> io::Result<u32> {
 
 /// Whether we hold this key down.
 pub fn is_down(code: u32) -> bool {
-    let down = with(|link| {
+    let down = typing(|link| {
         Ok(link
             .down
             .get(code as usize / 64)
@@ -279,7 +303,7 @@ pub fn is_down(code: u32) -> bool {
 
 pub fn lamps() -> io::Result<u32> {
     // Creating what is there already changes nothing.
-    with(|link| {
+    typing(|link| {
         if link.controls > 0 {
             link.input(ask::INPUT, 1, 0)
         } else {
@@ -290,19 +314,13 @@ pub fn lamps() -> io::Result<u32> {
 
 static LAYOUT: Mutex<Vec<Area>> = Mutex::new(Vec::new());
 
-fn layout() -> MutexGuard<'static, Vec<Area>> {
-    LAYOUT
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// Where the monitors are, for `move_to`.
 pub fn set_layout(areas: Vec<Area>) {
-    *layout() = areas;
+    *locked(&LAYOUT) = areas;
 }
 
 pub fn origin(display: u32) -> Option<(i32, i32)> {
-    layout()
+    locked(&LAYOUT)
         .iter()
         .find(|area| area.id == display)
         .map(|area| area.origin)
@@ -310,15 +328,15 @@ pub fn origin(display: u32) -> Option<(i32, i32)> {
 
 /// In pixels of our desktop.
 pub fn move_to(x: i32, y: i32) -> io::Result<()> {
-    let (x, y) = pointer_position(&layout(), x, y).ok_or(io::ErrorKind::NotFound)?;
-    with(|link| link.input(ask::MOVE_TO, x, y)).map(drop)
+    let (x, y) = pointer_position(&locked(&LAYOUT), x, y).ok_or(io::ErrorKind::NotFound)?;
+    typing(|link| link.input(ask::MOVE_TO, x, y)).map(drop)
 }
 
 pub fn move_by(x: i32, y: i32) -> io::Result<()> {
-    with(|link| link.input(ask::MOVE_BY, x as u32, y as u32)).map(drop)
+    typing(|link| link.input(ask::MOVE_BY, x as u32, y as u32)).map(drop)
 }
 
 /// 120 is one notch.
 pub fn wheel(right: i32, up: i32) -> io::Result<()> {
-    with(|link| link.input(ask::WHEEL, right as u32, up as u32)).map(drop)
+    typing(|link| link.input(ask::WHEEL, right as u32, up as u32)).map(drop)
 }

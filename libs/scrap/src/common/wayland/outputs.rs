@@ -71,7 +71,8 @@ fn other(err: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 
 impl Link {
     fn open() -> io::Result<Self> {
-        let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or(io::ErrorKind::NotFound)?);
+        let folder =
+            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or(io::ErrorKind::NotFound)?);
         let named = std::env::var_os("WAYLAND_DISPLAY").map(PathBuf::from);
         let usual = ["wayland-0", "wayland-1"].map(PathBuf::from);
         let stream = named
@@ -82,7 +83,11 @@ impl Link {
         let connection = Connection::from_socket(stream).map_err(other)?;
         let queue = connection.new_event_queue();
         connection.display().get_registry(&queue.handle(), ());
-        let mut link = Self { connection, queue, state: State::default() };
+        let mut link = Self {
+            connection,
+            queue,
+            state: State::default(),
+        };
         // It names its monitors, and then their positions. A compositor that hangs must not hang us.
         let end = Instant::now() + Duration::from_secs(1);
         while Instant::now() < end && !link.is_complete() {
@@ -92,20 +97,31 @@ impl Link {
     }
 
     fn is_complete(&self) -> bool {
-        !self.state.outputs.is_empty() && self.state.outputs.iter().all(|(_, _, output)| output.width > 0 && !output.name.is_empty())
+        !self.state.outputs.is_empty()
+            && self
+                .state
+                .outputs
+                .iter()
+                .all(|(_, _, output)| output.width > 0 && !output.name.is_empty())
     }
 
     fn outputs(&self) -> Vec<Output> {
         let all = self.state.outputs.iter().map(|(_, _, output)| output);
-        all.filter(|output| output.width > 0 && output.height > 0).cloned().collect()
+        all.filter(|output| output.width > 0 && output.height > 0)
+            .cloned()
+            .collect()
     }
 
     /// Take in what has arrived, and wait at most this long for the first of it.
     fn read(&mut self, mut wait: Duration) -> io::Result<()> {
         loop {
-            self.queue.dispatch_pending(&mut self.state).map_err(other)?;
+            self.queue
+                .dispatch_pending(&mut self.state)
+                .map_err(other)?;
             self.connection.flush().map_err(other)?;
-            let Some(guard) = self.queue.prepare_read() else { continue };
+            let Some(guard) = self.queue.prepare_read() else {
+                continue;
+            };
             let mut poll = hbb_common::libc::pollfd {
                 fd: guard.connection_fd().as_raw_fd(),
                 events: hbb_common::libc::POLLIN,
@@ -128,34 +144,60 @@ impl State {
     }
 
     fn output(&mut self, number: u32) -> Option<&mut Output> {
-        self.outputs.iter_mut().find(|(other, _, _)| *other == number).map(|(_, _, output)| output)
+        self.outputs
+            .iter_mut()
+            .find(|(other, _, _)| *other == number)
+            .map(|(_, _, output)| output)
     }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
-    fn event(state: &mut Self, registry: &wl_registry::WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, handle: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        registry: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
         match event {
-            wl_registry::Event::Global { name, interface, version } if interface == wl_output::WlOutput::interface().name => {
-                let output = registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), handle, name);
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == wl_output::WlOutput::interface().name => {
+                let output =
+                    registry.bind::<wl_output::WlOutput, _, _>(name, version.min(4), handle, name);
                 state.ask_position(&output, name, handle);
                 state.outputs.push((name, output, Output::default()));
             }
-            wl_registry::Event::Global { name, interface, version }
-                if interface == zxdg_output_manager_v1::ZxdgOutputManagerV1::interface().name =>
-            {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } if interface == zxdg_output_manager_v1::ZxdgOutputManagerV1::interface().name => {
                 state.manager = Some(registry.bind(name, version.min(3), handle, ()));
                 for (number, output, _) in &state.outputs {
                     state.ask_position(output, *number, handle);
                 }
             }
-            wl_registry::Event::GlobalRemove { name } => state.outputs.retain(|(number, _, _)| *number != name),
+            wl_registry::Event::GlobalRemove { name } => {
+                state.outputs.retain(|(number, _, _)| *number != name)
+            }
             _ => {}
         }
     }
 }
 
 impl Dispatch<wl_output::WlOutput, u32> for State {
-    fn event(state: &mut Self, _: &wl_output::WlOutput, event: wl_output::Event, number: &u32, _: &Connection, _: &QueueHandle<Self>) {
+    fn event(
+        state: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        number: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
         if let (wl_output::Event::Name { name }, Some(output)) = (event, state.output(*number)) {
             output.name = name;
         }
@@ -163,15 +205,34 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
 }
 
 impl Dispatch<zxdg_output_manager_v1::ZxdgOutputManagerV1, ()> for State {
-    fn event(_: &mut Self, _: &zxdg_output_manager_v1::ZxdgOutputManagerV1, _: zxdg_output_manager_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &zxdg_output_manager_v1::ZxdgOutputManagerV1,
+        _: zxdg_output_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 
 impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
-    fn event(state: &mut Self, _: &zxdg_output_v1::ZxdgOutputV1, event: zxdg_output_v1::Event, number: &u32, _: &Connection, _: &QueueHandle<Self>) {
-        let Some(output) = state.output(*number) else { return };
+    fn event(
+        state: &mut Self,
+        _: &zxdg_output_v1::ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        number: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(output) = state.output(*number) else {
+            return;
+        };
         match event {
             zxdg_output_v1::Event::LogicalPosition { x, y } => (output.x, output.y) = (x, y),
-            zxdg_output_v1::Event::LogicalSize { width, height } => (output.width, output.height) = (width, height),
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                (output.width, output.height) = (width, height)
+            }
             zxdg_output_v1::Event::Name { name } => output.name = name,
             _ => {}
         }

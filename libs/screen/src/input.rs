@@ -23,10 +23,15 @@ const REL_WHEEL_HI_RES: u16 = 11;
 const REL_HWHEEL_HI_RES: u16 = 12;
 const NOTCH: i32 = 120;
 const LAST_KEY: u32 = 248;
-/// With Alt on the same keyboard, this key gives orders to the kernel itself. On the other device it
-/// is only the Print Screen key.
+/// With Alt on the same keyboard, this key gives orders to the kernel itself. On the wheel it is only
+/// the Print Screen key.
 const KEY_SYSRQ: u32 = 99;
-const BUTTONS: std::ops::RangeInclusive<u32> = 0x110..=0x117;
+/// The kernel and logind act on these by themselves, also at the login screen: power, sleep, and the
+/// switches for Bluetooth, Wi-Fi and mobile networks. Nobody would be there to switch the computer or
+/// its network on again.
+const CUTS_OFF: [u32; 8] = [116, 142, 205, 237, 238, 239, 246, 247];
+const MAIN_BUTTONS: std::ops::RangeInclusive<u32> = 0x110..=0x112;
+const SIDE_BUTTONS: std::ops::RangeInclusive<u32> = 0x113..=0x117;
 pub const POSITIONS: u32 = 65536;
 
 /// One open file is one device. It can be made and removed again and again.
@@ -116,7 +121,11 @@ impl Device {
 
 pub struct Input {
     keyboard: Device,
+    /// A device with these two axes is a joystick, which every account may read, unless it has exactly
+    /// the three main buttons and nothing else.
     pointer: Device,
+    /// Everything that a mouse has besides.
+    wheel: Device,
     lamps: u32,
     /// Parts of a notch that programs without fine scrolling have not seen yet.
     rest: [i32; 2],
@@ -127,31 +136,39 @@ impl Input {
         Ok(Self {
             keyboard: Device::open()?,
             pointer: Device::open()?,
+            wheel: Device::open()?,
             lamps: 0,
             rest: [0; 2],
         })
     }
 
     pub fn create(&mut self) -> io::Result<()> {
-        let events = |kinds: &[u16]| {
-            (
-                k::UI_SET_EVENT,
-                kinds.iter().map(|&kind| kind.into()).collect(),
-            )
-        };
+        let codes = |codes: &[u16]| codes.iter().map(|&code| code.into()).collect::<Vec<u32>>();
+        let is_ours = |code: &u32| *code != KEY_SYSRQ && !CUTS_OFF.contains(code);
         self.keyboard.create(
             "RustDesk keyboard",
             &[
-                events(&[EV_KEY, EV_LED]),
-                (
-                    k::UI_SET_KEY,
-                    (1..=LAST_KEY).filter(|&code| code != KEY_SYSRQ).collect(),
-                ),
+                (k::UI_SET_EVENT, codes(&[EV_KEY, EV_LED])),
+                (k::UI_SET_KEY, (1..=LAST_KEY).filter(is_ours).collect()),
                 (k::UI_SET_LED, vec![0, 1, 2]),
             ],
             &[],
         )?;
-        let rel = [
+        self.pointer.create(
+            "RustDesk pointer",
+            &[
+                (k::UI_SET_EVENT, codes(&[EV_KEY, EV_ABS])),
+                (k::UI_SET_KEY, MAIN_BUTTONS.collect()),
+                (k::UI_SET_ABS, vec![0, 1]),
+            ],
+            &[0, 1],
+        )?;
+        // One without a left button is no mouse for the desktop.
+        let buttons = MAIN_BUTTONS
+            .chain(SIDE_BUTTONS)
+            .chain([KEY_SYSRQ])
+            .collect();
+        let axes = [
             REL_X,
             REL_Y,
             REL_HWHEEL,
@@ -159,33 +176,40 @@ impl Input {
             REL_WHEEL_HI_RES,
             REL_HWHEEL_HI_RES,
         ];
-        self.pointer.create(
-            "RustDesk pointer",
+        self.wheel.create(
+            "RustDesk wheel",
             &[
-                events(&[EV_KEY, EV_REL, EV_ABS]),
-                (k::UI_SET_KEY, BUTTONS.chain([KEY_SYSRQ]).collect()),
-                (k::UI_SET_REL, rel.iter().map(|&code| code.into()).collect()),
-                (k::UI_SET_ABS, vec![0, 1]),
+                (k::UI_SET_EVENT, codes(&[EV_KEY, EV_REL])),
+                (k::UI_SET_KEY, buttons),
+                (k::UI_SET_REL, codes(&axes)),
             ],
-            &[0, 1],
+            &[],
         )
     }
 
     pub fn exists(&self) -> bool {
-        self.keyboard.exists || self.pointer.exists
+        self.keyboard.exists || self.pointer.exists || self.wheel.exists
     }
 
     /// The kernel releases all keys that are down.
     pub fn remove(&mut self) -> io::Result<()> {
         (self.lamps, self.rest) = (0, [0; 2]);
-        self.keyboard.remove().and(self.pointer.remove())
+        let removed = [
+            self.keyboard.remove(),
+            self.pointer.remove(),
+            self.wheel.remove(),
+        ];
+        removed.into_iter().collect()
     }
 
     pub fn key(&mut self, code: u32, down: bool) -> io::Result<()> {
         let device = match code {
-            KEY_SYSRQ => &mut self.pointer,
+            // The viewer has its own command to restart the computer.
+            code if CUTS_OFF.contains(&code) => return Ok(()),
+            KEY_SYSRQ => &mut self.wheel,
             1..=LAST_KEY => &mut self.keyboard,
-            code if BUTTONS.contains(&code) => &mut self.pointer,
+            code if MAIN_BUTTONS.contains(&code) => &mut self.pointer,
+            code if SIDE_BUTTONS.contains(&code) => &mut self.wheel,
             _ => return Err(io::ErrorKind::InvalidInput.into()),
         };
         device.send(&[(EV_KEY, code as u16, down.into())])
@@ -201,7 +225,7 @@ impl Input {
 
     pub fn move_by(&mut self, x: i32, y: i32) -> io::Result<()> {
         const FAR: i32 = 32767;
-        self.pointer.send(&[
+        self.wheel.send(&[
             (EV_REL, REL_X, x.clamp(-FAR, FAR)),
             (EV_REL, REL_Y, y.clamp(-FAR, FAR)),
         ])
@@ -225,7 +249,7 @@ impl Input {
                 events.push((EV_REL, whole, sum / NOTCH));
             }
         }
-        self.pointer.send(&events)
+        self.wheel.send(&events)
     }
 
     /// The desktop switches the lamps of every keyboard, and so tells the state of the lock keys.

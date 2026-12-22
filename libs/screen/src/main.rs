@@ -1,122 +1,74 @@
-//! `rustdesk-screen SESSION VT`
+//! `rustdesk-screen picture|input SESSION VT SERVICE`
 //!
-//! The service starts it beside the server process of a Wayland desktop, with their common socket as
-//! standard input. The kernel shows displayed buffers and takes typing only from root, and GNOME
-//! refuses its own interfaces to everybody while the screen is locked. So this small program does both,
-//! for one session and only while that session is displayed. It ends with the server process.
+//! The service starts it twice beside the server process of a Wayland desktop. The kernel shows
+//! displayed buffers and takes typing only from root, and GNOME refuses its own interfaces to everybody
+//! while the screen is locked. So one of the two reads the picture and the other one types, for one
+//! session and only while that session is displayed. They are two so that a graphics driver that hangs
+//! cannot hold up the release of a key. Each has its own socket to the server process as standard input,
+//! and ends with it or with the service.
 #![cfg(target_os = "linux")]
 
 mod card;
 mod input;
 mod kernel;
 mod rights;
+mod session;
+mod socket;
 
 use card::Card;
 use input::Input;
-use rustdesk_screen::{
-    ask, Answer, Displays, Done, Message, Picture, Request, MAX_DESCRIPTORS, NOT_SHOWN, OK,
-    REFUSED, SAME,
-};
+use rustdesk_screen::{ask, Displays, Done, Picture, Request, DARK, NOT_SHOWN, OK, REFUSED, SAME};
+use session::Session;
+use socket::{receive, send, Received};
 use std::{
-    ffi::CString,
-    fs::File,
-    io::{self, Read as _},
-    os::{
-        fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
-        unix::fs::{FileExt as _, MetadataExt as _},
-    },
+    io,
+    os::{fd::OwnedFd, unix::fs::MetadataExt as _},
     time::{Duration, Instant},
 };
 
-const SOCKET: libc::c_int = libc::STDIN_FILENO;
 const MAX_CARDS: usize = 16;
-/// Compositors that get their devices from `seatd` leave no trace at logind. They have begun after
-/// this time, or else it does not matter for long.
-const UNKNOWN_FIRST: Duration = Duration::from_secs(20);
+/// How often to try a card of which logind knows nothing.
 const UNKNOWN_AGAIN: Duration = Duration::from_secs(5);
-
-/// Whether the session of our server process is the one on display.
-struct Session {
-    id: String,
-    /// `tty2` for example, and where the kernel tells which one is displayed. The kernel knows it at
-    /// once, and logind knows whose session that is.
-    terminal: Option<(String, File)>,
-}
-
-impl Session {
-    fn new(id: &str, vt: &str) -> io::Result<Self> {
-        let vt: u32 = vt.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
-        // A seat without virtual terminals has the number 0.
-        let terminal = match vt {
-            0 => None,
-            vt => Some((
-                format!("tty{vt}"),
-                File::open("/sys/class/tty/tty0/active")?,
-            )),
-        };
-        Ok(Self {
-            id: id.to_owned(),
-            terminal,
-        })
-    }
-
-    fn is_shown(&self) -> bool {
-        if let Some((name, active)) = &self.terminal {
-            let mut text = [0u8; 16];
-            match active.read_at(&mut text, 0) {
-                Ok(length) if text[..length].strip_suffix(b"\n") == Some(name.as_bytes()) => {}
-                _ => return false,
-            }
-        }
-        // `sd_seat_get_active` reads the same file.
-        value("/run/systemd/seats/seat0", "ACTIVE=").as_ref() == Some(&self.id)
-    }
-
-    /// Whether the compositor controls this card. `None`: it does not get its devices from logind,
-    /// or has not begun yet.
-    fn controls(&self, card: usize) -> Option<bool> {
-        let file = format!("/run/systemd/sessions/{}", self.id);
-        value(&file, "CONTROLLER=")?;
-        let devices = value(&file, "DEVICES=").unwrap_or_default();
-        let card = format!("226:{card}");
-        Some(devices.split_whitespace().any(|device| device == card))
-    }
-}
-
-/// logind replaces its files as a whole, so none is read half written.
-fn value(path: &str, name: &str) -> Option<String> {
-    let mut text = String::new();
-    open(path)
-        .ok()?
-        .take(64 * 1024)
-        .read_to_string(&mut text)
-        .ok()?;
-    let line = text.lines().find_map(|line| line.strip_prefix(name))?;
-    Some(line.to_owned())
-}
-
-fn open(path: &str) -> io::Result<File> {
-    let path = CString::new(path)?;
-    let fd = unsafe { libc::open(path.as_ptr(), rights::OPEN) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
 
 fn card_path(number: usize) -> String {
     format!("/dev/dri/card{number}")
 }
 
-struct Screen {
+fn status_of(err: io::Error) -> i32 {
+    match err.kind() {
+        io::ErrorKind::InvalidInput => REFUSED,
+        _ => err.raw_os_error().unwrap_or(libc::EIO),
+    }
+}
+
+trait Work {
+    fn answer(&mut self, request: &Request) -> io::Result<()>;
+    /// What has to be done without a request. Returns when it has to be done again.
+    fn look(&mut self) -> io::Result<Option<Duration>>;
+}
+
+fn serve(mut work: impl Work) -> io::Result<()> {
+    let mut look_again: Option<Instant> = None;
+    loop {
+        match receive(look_again)? {
+            Received::Request(request) => work.answer(&request)?,
+            Received::TimeIsUp => {}
+            Received::End => return Ok(()),
+        }
+        if look_again.map_or(true, |again| again <= Instant::now()) {
+            look_again = work.look()?.map(|wait| Instant::now() + wait);
+        }
+    }
+}
+
+struct Pictures {
     session: Session,
     cards: [Option<Card>; MAX_CARDS],
     /// When a card can be tried that logind does not know about.
     try_unknown: Instant,
-    input: io::Result<Input>,
 }
 
-impl Screen {
+impl Pictures {
     /// Whoever opens a card that nobody controls gets the control, and for that moment a desktop that
     /// is just starting cannot have it and may give up. So a card is opened when the compositor has it.
     fn open_cards(&mut self) -> io::Result<()> {
@@ -181,228 +133,157 @@ impl Screen {
                 }
             }
         }
-        answer.status = rustdesk_screen::DARK;
+        answer.status = DARK;
         Ok(())
     }
 
-    fn input(&mut self, request: &Request, answer: &mut Done) -> io::Result<()> {
-        let input = match &mut self.input {
-            Ok(input) => input,
-            Err(err) => {
-                return Err(io::Error::from_raw_os_error(
-                    err.raw_os_error().unwrap_or(libc::ENODEV),
-                ))
-            }
-        };
-        let (a, b) = (request.a, request.b);
-        match request.code {
-            ask::INPUT if a == 1 => input.create()?,
-            ask::INPUT if a == 0 => input.remove()?,
-            ask::KEY if b < 2 => input.key(a, b == 1)?,
-            ask::MOVE_TO => input.move_to(a, b)?,
-            ask::MOVE_BY => input.move_by(a as i32, b as i32)?,
-            ask::WHEEL => input.wheel(a as i32, b as i32)?,
-            _ => return Err(io::ErrorKind::InvalidInput.into()),
+    /// The check before the work keeps this process away from a card that another desktop is taking.
+    /// The one after it is for the picture: while the kernel was asked, which can take long, another
+    /// session may have come on display.
+    fn status(&self, status: i32, result: io::Result<()>) -> i32 {
+        match result {
+            _ if !self.session.is_shown() => NOT_SHOWN,
+            Ok(()) => status,
+            Err(err) => status_of(err),
         }
-        answer.lamps = input.lamps();
-        Ok(())
     }
+}
 
+impl Work for Pictures {
     fn answer(&mut self, request: &Request) -> io::Result<()> {
         let shown = self.session.is_shown();
-        if !shown {
-            self.leave();
-        }
-        let status = |result: io::Result<()>, status: i32| match result {
-            _ if !shown => NOT_SHOWN,
-            Ok(()) => status,
-            Err(err) if err.kind() == io::ErrorKind::InvalidInput => REFUSED,
-            Err(err) => err.raw_os_error().unwrap_or(libc::EIO),
-        };
-        match request.code {
-            ask::DISPLAYS => {
-                let mut answer = Displays::default();
-                let result = if shown {
-                    self.displays(&mut answer)
-                } else {
-                    Ok(())
-                };
-                answer.status = status(result, OK);
-                send(request, answer, &[])
-            }
-            ask::PICTURE | ask::POINTER => {
-                let (mut answer, mut buffers) = (Picture::default(), Vec::new());
-                let result = match request.code {
-                    _ if !shown => Ok(()),
-                    ask::PICTURE => self.picture(request, &mut answer, &mut buffers),
-                    _ => self.pointer(&mut answer, &mut buffers),
-                };
-                answer.status = status(result, answer.status);
-                if answer.status != OK {
-                    buffers.clear();
-                }
-                answer.descriptors = buffers.len() as u32;
-                send(request, answer, &buffers)
-            }
-            _ => {
-                let mut answer = Done::default();
-                let result = if shown {
-                    self.input(request, &mut answer)
-                } else {
-                    Ok(())
-                };
-                answer.status = status(result, OK);
-                send(request, answer, &[])
-            }
-        }
-    }
-
-    /// Another session is displayed: what is typed must not go there.
-    fn leave(&mut self) {
-        if let Ok(input) = &mut self.input {
-            if let Err(err) = input.remove() {
-                // The devices end with this program at the latest.
-                eprintln!("rustdesk-screen: the input devices were not removed: {err}");
-                std::process::exit(1);
-            }
-        }
-    }
-
-    /// What has to be done without a request. Returns when it has to be done again.
-    fn look(&mut self) -> Option<Duration> {
-        let again = self.cards.iter_mut().flatten().filter_map(Card::look).min();
-        if !matches!(&self.input, Ok(input) if input.exists()) {
-            return again;
-        }
-        // No key may stay down on the desktop of somebody else.
-        if !self.session.is_shown() {
-            self.leave();
-        }
-        let soon = Duration::from_millis(250);
-        Some(again.map_or(soon, |again| again.min(soon)))
-    }
-}
-
-fn send(request: &Request, mut answer: impl Answer, buffers: &[OwnedFd]) -> io::Result<()> {
-    answer.set_serial(request.serial);
-    const SPACE: usize = MAX_DESCRIPTORS * std::mem::size_of::<libc::c_int>();
-    let bytes = answer.bytes();
-    let mut part = libc::iovec {
-        iov_base: bytes.as_ptr() as *mut _,
-        iov_len: bytes.len(),
-    };
-    // Aligned for `cmsghdr`.
-    let mut control = [0u64; (SPACE + 32) / 8];
-    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-    (message.msg_iov, message.msg_iovlen) = (&mut part, 1);
-    if !buffers.is_empty() {
-        let size = std::mem::size_of_val(buffers);
-        if size > SPACE {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = unsafe { libc::CMSG_SPACE(size as u32) } as _;
-        // SAFETY: `control` has room for the head and `size` bytes, and the length above says so.
-        unsafe {
-            let head = &mut *libc::CMSG_FIRSTHDR(&message);
-            (head.cmsg_level, head.cmsg_type) = (libc::SOL_SOCKET, libc::SCM_RIGHTS);
-            head.cmsg_len = libc::CMSG_LEN(size as u32) as _;
-            let target = libc::CMSG_DATA(head).cast::<libc::c_int>();
-            for (index, buffer) in buffers.iter().enumerate() {
-                target.add(index).write_unaligned(buffer.as_raw_fd());
-            }
-        }
-    }
-    if unsafe { libc::sendmsg(SOCKET, &message, libc::MSG_NOSIGNAL) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-enum Received {
-    Request(Request),
-    TimeIsUp,
-    /// The server process has ended.
-    End,
-}
-
-fn receive(until: Option<Instant>) -> io::Result<Received> {
-    let mut poll = libc::pollfd {
-        fd: SOCKET,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // Rounded up, so that it is never too early.
-    let limit = until.map_or(-1, |until| {
-        until.saturating_duration_since(Instant::now()).as_millis() as libc::c_int + 1
-    });
-    match unsafe { libc::poll(&mut poll, 1, limit) } {
-        0 => return Ok(Received::TimeIsUp),
-        1 => {}
-        _ => {
-            let err = io::Error::last_os_error();
-            return if err.kind() == io::ErrorKind::Interrupted {
-                Ok(Received::TimeIsUp)
+        if request.code == ask::DISPLAYS {
+            let mut answer = Displays::default();
+            let result = if shown {
+                self.displays(&mut answer)
             } else {
-                Err(err)
+                Ok(())
+            };
+            let status = if shown {
+                self.status(OK, result)
+            } else {
+                NOT_SHOWN
+            };
+            if status != OK {
+                answer = Displays::default();
+            }
+            answer.status = status;
+            return send(request, answer, &[]);
+        }
+        let (mut answer, mut buffers) = (Picture::default(), Vec::new());
+        let result = match request.code {
+            _ if !shown => Ok(()),
+            ask::PICTURE => self.picture(request, &mut answer, &mut buffers),
+            ask::POINTER => self.pointer(&mut answer, &mut buffers),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        };
+        answer.status = if shown {
+            self.status(answer.status, result)
+        } else {
+            NOT_SHOWN
+        };
+        if answer.status != OK {
+            buffers.clear();
+            answer = Picture {
+                status: answer.status,
+                mark: answer.mark,
+                ..Default::default()
             };
         }
+        answer.descriptors = buffers.len() as u32;
+        send(request, answer, &buffers)
     }
-    let mut request = Request::default();
-    let bytes = request.bytes_mut();
-    // With `MSG_TRUNC`, the result is the real length of a message that is too long.
-    let length = unsafe {
-        libc::recv(
-            SOCKET,
-            bytes.as_mut_ptr().cast(),
-            bytes.len(),
-            libc::MSG_TRUNC,
-        )
-    };
-    match length {
-        0 => Ok(Received::End),
-        length if length == bytes.len() as isize => Ok(Received::Request(request)),
-        length if length < 0 => Err(io::Error::last_os_error()),
-        _ => Err(io::ErrorKind::InvalidData.into()),
+
+    fn look(&mut self) -> io::Result<Option<Duration>> {
+        Ok(self.cards.iter_mut().flatten().filter_map(Card::look).min())
+    }
+}
+
+struct Typing {
+    session: Session,
+    input: Input,
+}
+
+impl Typing {
+    fn type_(&mut self, request: &Request) -> io::Result<()> {
+        let (a, b) = (request.a, request.b);
+        match request.code {
+            ask::INPUT if a == 1 => self.input.create(),
+            ask::INPUT if a == 0 => self.input.remove(),
+            ask::KEY if b < 2 => self.input.key(a, b == 1),
+            ask::MOVE_TO => self.input.move_to(a, b),
+            ask::MOVE_BY => self.input.move_by(a as i32, b as i32),
+            ask::WHEEL => self.input.wheel(a as i32, b as i32),
+            _ => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+
+    /// Another session is displayed: no key may go there or stay down there. If the devices cannot be
+    /// removed, they end with this process.
+    fn is_shown(&mut self) -> io::Result<bool> {
+        let shown = self.session.is_shown();
+        if !shown {
+            self.input.remove()?;
+        }
+        Ok(shown)
+    }
+}
+
+impl Work for Typing {
+    fn answer(&mut self, request: &Request) -> io::Result<()> {
+        let mut answer = Done::default();
+        answer.status = match self.is_shown()? {
+            false => NOT_SHOWN,
+            true => self.type_(request).map_or_else(status_of, |()| OK),
+        };
+        answer.lamps = self.input.lamps();
+        send(request, answer, &[])
+    }
+
+    fn look(&mut self) -> io::Result<Option<Duration>> {
+        if !self.input.exists() {
+            return Ok(None);
+        }
+        self.is_shown()?;
+        Ok(Some(Duration::from_millis(250)))
     }
 }
 
 fn run() -> io::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [id, vt] = arguments.as_slice() else {
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let [part, id, vt, service] = arguments[..] else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the service starts this program",
         ));
     };
+    socket::check()?;
     let session = Session::new(id, vt)?;
-    let input = Input::open();
-    if let Err(err) = &input {
-        eprintln!("rustdesk-screen: no typing, /dev/uinput: {err}");
-    }
-    let mut groups: Vec<_> = (0..MAX_CARDS)
-        .filter_map(|number| Some(std::fs::metadata(card_path(number)).ok()?.gid()))
-        .collect();
-    groups.sort_unstable();
-    groups.dedup();
-    rights::give_up(&groups)?;
-
-    let mut screen = Screen {
-        session,
-        cards: Default::default(),
-        try_unknown: Instant::now() + UNKNOWN_FIRST,
-        input,
-    };
-    let mut look_again: Option<Instant> = None;
-    loop {
-        match receive(look_again)? {
-            Received::Request(request) => screen.answer(&request)?,
-            Received::TimeIsUp => {}
-            Received::End => return Ok(()),
+    let service: libc::pid_t = service.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
+    match part {
+        "picture" => {
+            let cards = (0..MAX_CARDS).map(card_path);
+            let mut groups: Vec<_> = cards
+                .filter_map(|path| Some(std::fs::metadata(path).ok()?.gid()))
+                .collect();
+            groups.sort_unstable();
+            groups.dedup();
+            rights::give_up(service, &groups, true, &kernel::OF_CARDS)?;
+            serve(Pictures {
+                session,
+                cards: Default::default(),
+                try_unknown: Instant::now(),
+            })
         }
-        if look_again.map_or(true, |again| again <= Instant::now()) {
-            look_again = screen.look().map(|wait| Instant::now() + wait);
+        "input" => {
+            let input = Input::open().map_err(|err| {
+                io::Error::new(err.kind(), format!("no typing, /dev/uinput: {err}"))
+            })?;
+            rights::give_up(service, &[], false, &kernel::OF_INPUT)?;
+            serve(Typing { session, input })
         }
+        _ => Err(io::ErrorKind::InvalidInput.into()),
     }
 }
 

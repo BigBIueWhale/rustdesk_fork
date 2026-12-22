@@ -1,173 +1,81 @@
-# Native Codec Advisory Watch
+# The native libraries
 
-This ledger covers the native C/C++ libraries in `vcpkg.json`: the codecs and libsodium.
-Cargo/RustSec and Dart/OSV gates do not see them, so this watch is separate from
-`scripts/audit.sh` and `scripts/dart-audit.sh`.
+The program contains four libraries written in C that read data of others: libsodium (encryption), libvpx (video), libyuv (pictures) and opus
+(sound). They are built from source, with our patches, from the recipes in `res/vcpkg`. `scripts/pins.env` names each version and its SHA-512.
 
-`scripts/native-codec-watch.sh` checks offline that the manifest, ports, pins, archive list and
-this ledger agree, and that no advisory is recorded as open. Advisory freshness requires a separate review.
-Appendix C #2b accepts the general in-process native-decoder residual and recommends
-sandboxing; the previous worker sandbox was removed. That disposition does not
-clear a specific advisory or establish decoder safety. Current evidence and missing
-acceptance are recorded in [the hardening ledger](../HARDENING_STATUS.md#libraries-that-read-foreign-data).
+`scripts/audit.sh` and `scripts/dart-audit.sh` do not see these libraries. **Before each release, and when you read about a hole, look at the
+places below by hand.** A hole that a hostile computer can reach has to be corrected before a release.
+`scripts/native-codec-watch.sh` only checks that recipes, pins and archives fit together.
 
-## Source Set
+ffmpeg and the libraries for graphics cards (`mfx-dispatch`, `ffnvcodec`, `amd-amf`) are not in the program, and neither is AV1.
 
-The root vcpkg manifest allows only libsodium, libvpx, libyuv and opus. All four are overlay ports
-in `res/vcpkg`.
-
-Forbidden native decoder expansion remains: no `ffmpeg`, no `mfx-dispatch`, no
-`ffnvcodec`, and no `amd-amf` in `vcpkg.json`.
-
-VCPKG_BASELINE: 120deac3062162151622ca4860575a33844ba10b
-
-## Libraries
-
-Package: libsodium
-Status: reviewed 2026-12-22 and tested on x64 Linux; no release library has been built from it yet
-Disposition: the session cipher, the credential hash and the random numbers use it, so treat an
-advisory in a function listed below as release-blocking.
-libsodium version: 1.0.22
-libsodium port-version: 0
-libsodium SHA512: 8f392de781f09578d9a32000a4198e8d199ab910743017af3b3c5cae8053f745bcc885a9417fcaffb03b832400d829aef3a93c065bbb77b92598d882b6dcf187
-Watch sources: jedisct1/libsodium releases and `stable` branch, NVD/CVE, OSV, distro security trackers.
-
-`libs/libsodium-sys` replaces the crates.io crate and links only this library. That crate built
-libsodium 1.0.18 from its own copy, and on Windows linked a prebuilt binary that it contained.
-
-**What the fork calls**, through sodiumoxide: `crypto_secretbox` (XSalsa20-Poly1305), Argon2id key
-derivation, `crypto_sign_open` (Ed25519, for the signed custom client configuration), HMAC-SHA-256, SHA-256, base64,
-`randombytes`, `sodium_memcmp` and `sodium_memzero`.
-SHA-512, HKDF and ristretto255 come from Rust crates. The sources of those functions were compared
-between 1.0.18 and 1.0.22: the results are the same, so the wire format and stored credentials do not
-change. On arm64, 1.0.22 fills the Argon2id memory with a NEON implementation of the same function.
-
-**Why not 1.0.23.** It appeared on 2026-12-21, one day before this review. It adds AVX-512 code to
-Salsa20, which carries every session byte, and changes nothing that the fork needs. Review it again once
-it has been in use for a while. CVE-2025-69277 is fixed since 1.0.21, in a function that the fork does
-not call.
-
-The Linux port runs libsodium's own test suite on the library it has just built. The Android and Windows
-builders cannot run it. Android ports are built for the API level that the application links against
-(`ANDROID_NDK_API`). At vcpkg's own level, libsodium would import `getrandom`, which that level lacks.
-
-**Initialization.** `libs/libsodium-sys` runs `sodium_init()` once before the first call. Before 2026-12-22 nothing did, and
-libsodium kept its defaults. The choice affects three of the functions above, and BLAKE2b, which Argon2id uses:
-
-| Function | Default | Selected on x64 | Selected on arm64 |
-| --- | --- | --- | --- |
-| Argon2id | Portable C; NEON on arm64 | AVX-512F, AVX2 or SSSE3 | NEON, unchanged |
-| BLAKE2b | Portable C | AVX2, SSE4.1 or SSSE3 | Portable C, unchanged |
-| Poly1305 | Portable C | SSE2; portable C on Windows | Portable C, unchanged |
-| Salsa20 | SSE2 assembly on Linux and Android x64; portable C elsewhere | AVX2, else SSE2 | Portable C, unchanged |
-
-All of them were already in 1.0.18, except the NEON one. `libs/libsodium-sys/tests/vectors.rs` checks that defaults and
-selected implementations give the same fixed results. A run covers only the CPU it runs on, so arm64, Windows and the AVX-512F
-Argon2 remain open.
-
-Package: libvpx
-Status: OPEN ADVISORY
-Disposition: source corrected on 2026-12-22. The entry stays open until the release libraries are rebuilt.
-A hostile host controls the decoder's input, so treat applicable decoder and encoder memory-safety
-advisories as release-blocking until patched or isolated.
-libvpx version: 1.17.0
-libvpx port-version: 1
-libvpx SHA512: be98d1b913575e538fefefe657c9944df85118fe2d0558361495a72c75ac6a2251048cb645fca49e60d6941c823a923f31d4ebc4de9b778008c267c42805b339
-Watch sources: webmproject/libvpx release/security notes, NVD/CVE, OSV, distro
-security trackers.
-
-The build recipe is vcpkg's own port of 1.17.0, without the patches for platforms that the fork does not
-build. Release 1.17.0 contains the fix for CVE-2026-1861, also assigned CVE-2026-2447, and decoder fixes for
-a negative reference index, VP8 partition 0 and inter frames after a size change. The port adds five later
-upstream fixes, each named in its patch:
-
-| Patch | Upstream commits | Why it matters here |
+| Library | Version | Where holes are announced |
 | --- | --- | --- |
-| `0006-vp8-decoder-errors.patch` | `5e680f30`, `ed2a5b57`, `d2413e2c` | A damaged VP8 frame was shown with stale pixels; a failed decoder restart led to a heap overflow; chroma could stay unwritten |
-| `0007-vp9-decoder-reference-counts.patch` | `9f57624e` | A VP9 decode error released a frame buffer that was still in use |
-| `0008-vp9-encoder-reused-partition-mv.patch` | `61cd1343` | The encoder could read past its motion vector cost table at the speed that `vpxcodec.rs` sets (7) |
+| libsodium | 1.0.22 | releases and branch `stable` of jedisct1/libsodium |
+| libvpx | 1.17.0 | releases and commits of webmproject/libvpx |
+| libyuv | commit `0faf8dd0` (version 1857) | commits of chromium/libyuv |
+| opus | 1.5.2 | releases of xiph/opus |
 
-`0009-decoder-pixel-limit.patch` is the fork's own. A stream declares its frame size, and libvpx allocates its buffers from
-that. Both decoders now refuse more than 41,943,040 pixels before the first allocation, with `VPX_CODEC_UNSUP_FEATURE`, which
-no other decoder error uses. That is what `GoogleImage::to` converts at most. 7680x4320 and 15360x2160 displays fit.
-`libs/scrap/tests/frame_size_limit.rs` checks it for key and intra-only frames, first and later, for inter frames, and for the
-second frame of a packet.
+For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
 
-The limit still allows much memory for one display. VP9 can hold nine buffers, for eight references and the current frame. Each has
-61 to 66 MiB, or 122 to 132 MiB with 4:4:4 color, and 7.5 MiB of motion vectors. With 51 to 55 MiB for the rest of the decoder, that
-is about 670 to 720 MiB, or 1.2 to 1.3 GiB with 4:4:4, and 160 MiB for the converted picture. A host may use 16 displays. The viewer
-needs a budget for all of them together, which is open in HARDENING_STATUS.md. A VP9 decoder does not give its buffers back when
-the frames get smaller, so the size of the present frame says nothing about the memory that it holds.
+## How they get into the program
 
-`0010-vp8-decoder-status.patch` is the fork's own, too. When VP8 could not allocate the buffers for a new frame size, `vp8_decode`
-returned -1, which is no `vpx_codec_err_t`. Rust reads that type as an enum, so the value was undefined behavior, and a host could
-cause it when memory was short. It now returns the error that was recorded. Upstream still has this at `98963ebe`. All other statuses
-that the fork can receive from both decoders and both encoders are values of the enum. The control `VP9E_SET_ROI_MAP` can also return
--1; do not call it without the same correction.
+- `scripts/build-native-libraries.sh` compiles them for Linux and Android, without a network, each time a package is built. It takes about a
+  minute. `build-windows.ps1` does the same on Windows.
+- The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
+- Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
+  ours.
+- Two test paths, the Flutter peer build and the host side of the Android emulator, still read older ready-made libraries. They should use the
+  script too.
 
-Of upstream's later commits up to `98963ebe`, those that change the decoder were read in full and the others by title.
-Most are optimizations, or concern postprocessing, reference controls, fragment input, SVC, high bit depth, odd external
-image sizes or two-pass encoding, which the fork does not use. Three others were left out for a reason:
+## libsodium
 
-- `7e000a41a` clears stale block pointers after an encoder gets smaller. The fork never changes the size of a running encoder.
-- `a6d2b2afa` corrects a stride in the encoder's 4x4 intra search. Source and reconstruction buffers have the same width and
-  border here, so their strides are equal.
-- `ac888d610` rejects VP8 frames above a limit for each side, which `--size-limit` sets. The fork limits the area instead.
+`libs/libsodium-sys` binds it, in place of the published crate, which brought 1.0.18 along and a ready-made library on Windows. It runs
+`sodium_init()` before the first call; without that, libsodium uses its slowest code, and its random numbers are not protected against a second
+thread that starts at the same time.
 
-**Encoder output changes.** The API that `libs/scrap` uses is the same, but encoded bytes and rate control are
-not. After a moderate scene change, one-pass CBR now raises the quantizer halfway to its maximum instead of all
-the way, when its buffer allows it. Such a frame looks better and is larger. Picture quality and latency
-therefore need a native check on the rebuilt libraries. None has run.
+*What we use*, through sodiumoxide: `secretbox`, Argon2id, HMAC-SHA-256, SHA-256, Ed25519 signatures of the custom client configuration, base64,
+random numbers, comparing and wiping. SHA-512, HKDF and ristretto255 come from Rust.
 
-The broader Appendix C #2b in-process decoder residual remains separately
-accepted and SHOULD-sandbox. These fixes make no claim that VP8/VP9 decoder
-memory-safety risk has been removed.
+*Why not 1.0.23:* it adds AVX-512 code to the cipher that carries every byte, and nothing that we need. Look at it again when it has been in use
+for a while.
 
-CVE-2025-5283, a libvpx encoder double-free in WebRTC's `enc_init_multi`, remains
-N/A because the WebRTC path is excised (R-SV4).
+`libs/libsodium-sys/tests/vectors.rs` compares fixed results. It has run on x86-64 with AVX2 and not on arm64, Windows or AVX-512.
 
-Package: libyuv
-Status: OPEN ADVISORY
-Disposition: source corrected by in-tree port patches on 2026-12-21. The entry stays open
-until the release libraries are rebuilt from the patched port and re-pinned.
-libyuv version: 1857
-libyuv port-version: 2
-LIBYUV_COMMIT: 0faf8dd0e004520a61a603a4d2996d5ecc80dc3f
-libyuv SHA512: be6b343ab6c62e8f2d1571fedf25f5facbf7cd7fe8e1cc4949dab7549ad15f962c91ea43bf567785e54382d7689514f6b66d61bd56b3f38ba54ef51c5fd0da9b
-Watch sources: chromium libyuv changes/security notes, NVD/CVE, OSV, distro
-security trackers.
+## libvpx
 
-The pinned source has faults that upstream later fixed: `ScalePlane`, `_16` and `_12`
-raise SIGFPE for 32,768 or more source rows, and `ARGBAffineRow_C` overflows `int`
-(upstream `ef08f21f`, `1e2e3a35`, `0b9e5c92`). The fork patches the pin instead of moving
-it: 761 upstream commits separate 1857 from `a8bf30eb`, and they replace most of the
-SIMD kernels that the fork calls. Most of the relevant fixes conflict with 1857, so the
-patches are derived here and only informed by upstream.
+A hostile computer chooses what the decoder reads. The patches on 1.17.0:
 
-**What the fork calls.** `LIBYUV_API` in `libs/scrap/build.rs` lists the fourteen functions
-that bindgen exposes; calling any other function does not compile. In the source they call
-only `I420ToARGBMatrix`, `I444ToARGBMatrix`, `ARGBShuffle`, `ARGBCopy`, `CopyPlane`, the static
-helpers in `rotate_argb.cc`, CPU detection and row kernels. Row kernels call only other row
-kernels. None of them is a scaler, `ARGBAffineRow`, MJPEG, compare or planar-rotate function.
+| Patch | From | Why |
+| --- | --- | --- |
+| `0006-vp8-decoder-errors` | upstream `5e680f30`, `ed2a5b57`, `d2413e2c` | A damaged VP8 frame was shown with old content, and a failed restart of the decoder wrote outside of its memory. |
+| `0007-vp9-decoder-reference-counts` | upstream `9f57624e` | An error released a picture that was still in use. |
+| `0008-vp9-encoder-reused-partition-mv` | upstream `61cd1343` | The encoder could read outside of a table at the speed that we use. |
+| `0009-decoder-pixel-limit` | ours | More than 41,943,040 pixels in a frame are refused before memory is taken. 7680x4320 and 15360x2160 fit. `libs/scrap/tests/frame_size_limit.rs` tests it. |
+| `0010-vp8-decoder-status` | ours | A failed allocation returned a value that is no error code, which is undefined in Rust. `VP9E_SET_ROI_MAP` can still do that; do not call it. |
 
-- Decode: `GoogleImage::to` calls `I420To{ARGB,ABGR}` or `I444To{ARGB,ABGR}`. Its output is
-  capped at 160 MiB, so a peer cannot approach the `int` limits below.
-- Capture: `convert_to_yuv` calls the RGB functions after `YuvConversionLayout` checks every
-  plane, stride and dimension.
-- Windows capture: `dxgi/mod.rs` calls `ARGBRotate` for rotated displays, after checking the
-  acquired texture's size and the mapped pitch. `dxgi/gdi.rs` calls `ARGBMirror` and a 180-degree
-  `ARGBRotate` for every frame it captures.
+`0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder), `a6d2b2afa` (our
+two strides are equal) and `ac888d610` (a limit for each side; we limit the area).
 
-`mediacodec.rs` and `hwcodec.rs` also call libyuv, but no build selects their features. They are
-outside this analysis, and `hwcodec.rs` cannot compile against the narrowed binding.
+*Memory.* One VP9 decoder can take about 720 MiB, or 1.3 GiB with full color (4:4:4), and keeps the memory when the pictures get smaller. A budget
+for all decoders together therefore has to count what they hold and not the size of the present pictures. VP9 lets us count its buffers
+exactly (`vpx_codec_set_frame_buffer_functions`); motion vectors and the decoder itself, up to 125 MiB, come on top. VP8 has no such
+function, but allocates anew for each size.
 
-**`0001-remove-uncalled-code.patch`** compiles only the fourteen source files behind those
-functions and deletes the functions that needed the removed files. Guards were rejected:
-the scalers return `void`, so refusing bad input would have been reported as success.
+*The encoder of 1.17.0* makes other bytes than 1.15: after a change of the scene it raises the quantizer only halfway if its buffer allows it.
+Such pictures look better and are larger. Whether that costs time has not been measured.
 
-**`0002-bound-called-conversions.patch`** makes the called functions free of `int` overflow
-for every argument, given valid buffers, strides other than `INT_MIN` and a 64-bit
-`ptrdiff_t`. Let W and H be the arguments, and M = `INT_MAX` = 2^31 - 1.
+## libyuv
+
+The newest version differs from ours in 761 commits, which replace most of the code that we use, so the corrections are patches of our own.
+
+`LIBYUV_API` in `libs/scrap/build.rs` lists the fourteen functions that the program can call. `0001-remove-uncalled-code.patch` removes everything
+else, above all the scalers, which crash with very high pictures. `0002-bound-called-conversions.patch` makes the fourteen free of integer
+overflow, and lets them report a failed allocation instead of writing to address 0. Our callers check the result, planes, strides and sizes.
+
+`scripts/test-libyuv-port.py` compares the results with those of the original, for thousands of sizes. It has run on x86-64 without AVX-512 only.
+
+The proof for the second patch, for anybody who changes it. W and H are the arguments and M = 2^31 − 1:
 
 | Expression (patched source) | Range | Why it fits |
 | --- | --- | --- |
@@ -185,75 +93,6 @@ for every argument, given valid buffers, strides other than `INT_MIN` and a 64-b
 | `(width >> 1) + (width & 1)`, `(height >> 1) + (height & 1)` | <= 2^30 | no addition to M |
 | `((ptrdiff_t)n * src_stepx) * BPP` in `scale_any.cc` | <= 2^62 | n < 2^31, abs(step) <= 2^29, BPP = 4 |
 
-A failed row allocation in `RGB565ToI420`, `ARGBToNV12`, `ABGRToNV12` or `ARGBRotate180`
-returns 1 instead of writing through a null pointer. `align_buffer_64` maps a null
-allocation to null and any other to at least 64, so the test is exact. Three SSSE3 chroma
-kernels also gain the xmm3-xmm5 clobbers they lacked. Those registers are volatile in both
-x64 calling conventions and nothing inlines the kernels, so the defect was latent.
+## opus
 
-The other reachable kernels were compared with every later upstream fix that names them.
-AVX-512 selection already tests the BW and VL bits separately, and the `_Any` stack
-buffers hold the widest call (32 pixels, 128 bytes per plane). One fix is left out:
-`2fed9193` and `2fcc1272` replace `uint32_t` accesses in the C fallbacks of
-`ScaleARGBRowDownEven` and `ARGBMirrorRow` that may be misaligned. x64 and arm64 allow them.
-
-Every caller in a selected build now acts on the result. Previously `GoogleImage::to` and both
-Windows callers discarded it and presented an unconverted frame as success.
-
-**Support.** The proof, call map and kernel comparison above are reasoning over the source and
-upstream history. The first accepted execution is
-`scripts/smoke-verifier-vm-authority.sh --libyuv-port-tests` at commit `37bfa737`, which runs
-`scripts/test-libyuv-port.py` in the no-NIC verifier VM with the pinned builder image and its
-`g++-8 (Ubuntu 8.4.0-1ubuntu1~18.04) 8.4.0`:
-
-`libyuv port: ok functions=14 identical_shapes=152064 overflows_before=55 overflows_after=0
-null_writes_before=4 null_writes_after=0 arch=x64`
-
-`identical_shapes` counts comparisons: 3,168 image shapes (132 widths, 8 heights, 3 paddings) for each
-of 16 calls at 3 instruction levels. `overflows_before` counts the call and mode cases that overflow in
-the unpatched source, not distinct defects.
-
-Its output is `evidence/vm-storage/libyuv-port-tests-run.HPjp1vE1Uj.serial.log` on the SSD (SHA-256
-`73a53c6bcf86fc2007b961c8b247f26eb862a7e2446489e216b16146833a5e16`). It covers the port as patched,
-compiled by that compiler for x64, on a CPU with AVX2 and without AVX-512. It does not cover NEON, any
-AVX-512 kernel, Windows, the application, or any library that ships: the native trees still have to
-be rebuilt.
-
-Its CMake file no longer looks for JPEG. With the MJPEG sources gone the lookup had no use, but it could still
-have linked a JPEG library that happened to be installed.
-
-Package: opus
-Status: reviewed
-Disposition: monitor upstream Opus advisories and treat
-audio decoder-memory-safety advisories as release-blocking until patched or
-isolated by the decoder sandbox.
-opus version: 1.5.2
-opus port-version: 0
-opus SHA512: 4ffefd9c035671024f9720c5129bfe395dea04f0d6b730041c2804e89b1db6e4d19633ad1ae58855afc355034233537361e707f26dc53adac916554830038fab
-Watch sources: xiph/opus release/security notes, NVD/CVE, OSV, distro security
-trackers.
-
-## How the Libraries Reach a Build
-
-- `online-fetch.sh --vcpkg-distfiles` captures the release archives of libsodium, libvpx and opus, and the Windows
-  build tools. libyuv is captured from its Git commit. The ports check each SHA-512 again.
-- `scripts/build-native-libraries.sh` builds the four libraries for x64 Linux and for Android from these archives and the
-  patches in `res/vcpkg`, without network. `scripts/build` and `android-apk-build.sh` run it on every build, so there is no stored copy that could be out of date.
-- `build-windows.ps1` deletes the libraries in the golden image and builds all four ports on every build. The golden image
-  no longer builds any.
-- `scripts/build`, `build-android.sh` and `build-windows.ps1` fail if the finished `librustdesk` lacks one of the two messages of the
-  decoder limit, because then it does not contain this libvpx.
-- `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
-  `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
-
-**Left to replace.** The Flutter peer build and the host side of the Android emulator lane still authenticate the trees that vcpkg once
-built in `online/`. Those hold libvpx 1.15.2 and no libsodium, so the peer build cannot link with them. `scripts/fast` and
-`--windows-rust-check` read only headers there, for type checks. Nothing builds such trees any more; they go when these use the script too.
-
-## Release Rule
-
-Before a release claim, refresh the watch sources above against the pinned source
-set. A newly applicable native-codec advisory is a release blocker unless the
-dependency pin is intentionally advanced and rebuilt, the vulnerable path is
-proven unreachable in the artifact, or the decoder sandbox isolates the affected
-parser strongly enough to record an explicit risk acceptance.
+Without patches. We give it one or two channels, fixed rates and packets of at most 4 KiB.

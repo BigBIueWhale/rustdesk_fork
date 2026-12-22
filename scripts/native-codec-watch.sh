@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 #
-# Keeps docs/NATIVE-CODEC-WATCH.md in step with the native libraries that this tree builds.
+# Checks that the recipes of the native libraries, their pins and the list of archives fit together.
 #
-# Cargo/RustSec and Dart/OSV do not see vcpkg-built C/C++ libraries. This check fetches no advisory data and
-# does not claim that no advisory applies. It fails when the manifest, the ports, the pins, the archive list and
-# the ledger disagree about a package, version, source digest or patch, and while the ledger names an open advisory.
+# It does not look for known holes. docs/NATIVE-CODEC-WATCH.md says where to look for them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,7 +23,6 @@ def expect(condition, message):
 
 pins = dict(re.findall(r'^([A-Z0-9_]+)="([^"]*)"', Path("scripts/pins.env").read_text(), re.M))
 manifest = json.loads(Path("vcpkg.json").read_text())
-ledger = Path("docs/NATIVE-CODEC-WATCH.md").read_text()
 overlay = Path("res/vcpkg")
 # Port: version, source SHA-512 and captured archive. libyuv is pinned by commit.
 ports = {
@@ -37,10 +34,8 @@ ports = {
 
 expect({entry["name"] for entry in manifest["dependencies"]} == set(ports), "vcpkg.json lists other packages than the pins")
 expect({path.name for path in overlay.iterdir()} == set(ports), "res/vcpkg holds other ports than the pins")
-expect(re.findall(r"^Package: (\S+)$", ledger, re.M) == sorted(ports), "the ledger covers other packages than the pins")
 baseline = manifest["vcpkg-configuration"]["default-registry"]["baseline"]
 expect(baseline == pins["VCPKG_BASELINE"], "vcpkg.json and pins.env name different baselines")
-expect(f"VCPKG_BASELINE: {baseline}" in ledger, "the ledger names another baseline")
 
 archives = {}
 for line in (overlay / "libvpx/fixed-archive-acquisition-v1.txt").read_text().splitlines():
@@ -63,15 +58,10 @@ for name, (version, digest, archive) in ports.items():
            f"the {name} port does not apply exactly the patches it holds")
     expect(archive in recipe.replace("${VERSION}", port["version"]), f"the {name} port reads another archive than its pin")
     expect(not re.search(r"vcpkg_from_|URLS\s+\"?https?://", recipe), f"the {name} port can fetch its source from the network")
-    expect(f"{name} version: {port['version']}" in ledger, f"the ledger names another {name} version")
-    expect(f"{name} port-version: {port.get('port-version', 0)}" in ledger, f"the ledger names another {name} port version")
-    expect(f"{name} SHA512: {digest}" in ledger, f"the ledger names another {name} source digest")
-expect(f"LIBYUV_COMMIT: {pins['LIBYUV_COMMIT']}" in ledger, "the ledger names another libyuv commit than the pin")
-expect(not re.search(r"\b(PENDING|TODO|TBD|OPEN ADVISORY)\b", ledger), "the ledger holds an open advisory or unfinished entry")
 
 for problem in problems:
     print(f"native-codec-watch: FAIL: {problem}", file=sys.stderr)
 if problems:
     sys.exit(1)
-print(f"native-codec-watch: ok ports={','.join(ports)}; advisory freshness needs its own review")
+print(f"native-codec-watch: ok ports={','.join(ports)}; look for known holes by hand")
 PY

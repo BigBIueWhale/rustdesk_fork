@@ -11,12 +11,10 @@ those were all excised (R-S6/R-T15c, R-A4).
 
 This document is the technical map for the PAKE crate. The authoritative R-V3
 handoff is [`docs/CRYPTO-AUDIT-SCOPE.md`](../../docs/CRYPTO-AUDIT-SCOPE.md),
-which keeps the production credential derivation, wire driver, authorization
-edge, and encrypted transport in the same review scope. The spec mandates an
-independent expert audit of *"the §10.4 construction, the state machine, the
-constant-time paths, and the KDF/secretbox parameters"* before exposed
-operation. **R-V3 remains outstanding**; this project-authored map, its tests,
-and the historical AI review are not independent sign-off.
+which also covers the derivation of the credential, the wire driver, the place
+where a session is authorized, and the encrypted transport. **Nobody independent
+has reviewed this yet (R-V3)**; this map, its tests and the review by an AI are no
+substitute.
 
 The four sections below follow those audit obligations. Pointers use file and
 symbol names rather than source line numbers so ordinary edits cannot silently
@@ -82,7 +80,7 @@ One suite, one draft version, one DSI set — **no negotiation, no downgrade**
 from the live socket, so NAT/port-forwarding cannot desync it. A CI
 mismatch makes the generator differ and the handshake fails closed.
 
-**Generator string → generator point, `generator_string` / `derive_generator`.**
+**Generator string → generator point, `derive_generator`.**
 `gs = lv_cat(SUITE_DSI, PRS, zpad, CI, sid)`, where the zero-pad fills the first
 SHA-512 input block (`S_IN_BYTES = 128`) and **the pad field is itself
 length-prefixed** by `lv_cat` (§10.4 trap — see §3). Then
@@ -152,11 +150,11 @@ Audit focus per R-V3. The four documented `draft-21` traps and the defenses:
    transcript is appended raw to `lv_cat(ISK_DSI, sid, K)`; re-`lv_cat`-wrapping
    it computes a *valid-looking but wrong* ISK (`49ddbd…`) — caught by the
    published-vector KAT.
-3. **Length-prefixed zero-pad (`generator_string`).** `lv_cat`
+3. **Length-prefixed zero-pad (`derive_generator`).** `lv_cat`
    length-prefixes the zpad field itself; omitting that prefix is the classic
    CPace generator-string mistake.
 4. **`o_cat` ordering.** Order-independent concat with the `b"oc"`
-   prefix, larger operand first (`lexicographically_larger`: bytewise, with a
+   prefix, larger operand first (bytewise, with a
    shared prefix broken by total length) — so both peers compute an identical
    transcript without exchanging an ordering.
 
@@ -255,5 +253,5 @@ derivation, the CPace construction and consuming state machine, wire mapping and
 deadlines, the authorization transition, and the two-key secretbox frame
 lifecycle. The exact mandatory roots and required external deliverable are in
 [`docs/CRYPTO-AUDIT-SCOPE.md`](../../docs/CRYPTO-AUDIT-SCOPE.md). Findings must
-be filed against `requirements.html` §10.4 / §11 and resolved or risk-accepted
-in writing before the pre-audit disclosure is removed.
+be answered in writing, each one, before the project says anything else than that
+no independent review has happened.

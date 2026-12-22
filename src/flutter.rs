@@ -771,13 +771,16 @@ impl CursorShapeMailbox {
         F: FnOnce() -> Option<u64>,
     {
         self.delivery_failed = false;
-        let Some(mut current) = self.current.clone() else {
+        let Some(current) = self.current.as_mut() else {
             self.published = None;
             return CursorShapeRearm::Idle;
         };
+        // Keep this in `current` as well. Its acknowledgement would otherwise look like that of
+        // another shape and announce this one again.
         if matches!(&current.state, CursorShapeState::Available(_)) {
             current.include_data = true;
         }
+        let current = current.clone();
         let Some(publication) = next_publication() else {
             self.clear();
             return CursorShapeRearm::Exhausted;

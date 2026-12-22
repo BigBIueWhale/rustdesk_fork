@@ -896,7 +896,7 @@ main() {
     validate_private_result "$pass_a" pass-a
     # R-B2 double-build determinism (DEFAULT — the correct build proves its OWN reproducibility).
     # A second build of identical source MUST produce a byte-identical SIGNED APK, or the recorded
-    # SHA is unfalsifiable. build-debian.sh makes this assertion for the .deb; mirror it here so the
+    # SHA is unfalsifiable. scripts/build makes this assertion for the .deb; mirror it here so the
     # DEFAULT `build-android.sh` invocation self-proves A==B and DIES on any drift — assume nothing,
     # trust nothing. Each pass gets a freshly extracted exact-commit writable tree; the inner R-B9 cleanup
     # remains defense in depth. (Set DOUBLE_BUILD=0 only for an explicit single-pass diagnostic or when the

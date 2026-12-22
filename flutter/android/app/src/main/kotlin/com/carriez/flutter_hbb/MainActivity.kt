@@ -9,18 +9,18 @@ package com.carriez.flutter_hbb
 
 import ffi.FFI
 
-import android.content.ComponentName
+import android.Manifest
+import android.app.ActivityManager
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Bundle
-import android.os.Build
-import android.os.IBinder
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
-import androidx.annotation.RequiresApi
-import com.hjq.permissions.XXPermissions
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -29,11 +29,8 @@ import java.util.UUID
 
 
 class MainActivity : FlutterActivity() {
-    private enum class MainServiceUnbindOutcome {
-        ABSENT,
-        REMOVED,
-        FAILED,
-    }
+    /** The one open permission request. [id] names the request in the Flutter engine of this Activity. */
+    private class PermissionRequest(val type: String, val id: String, val refusedOnce: Boolean)
 
     companion object {
         internal data class ClientSessionOwner(val generation: Long, val sessionId: String) {
@@ -69,25 +66,47 @@ class MainActivity : FlutterActivity() {
             stoppedClientSessionOwners.clear()
             return owners
         }
+
+        /** The instance that owns the Flutter engine and the outgoing sessions. */
+        private var running: MainActivity? = null
+
+        /** The task of that instance, or null if it is ending or its task was removed. */
+        internal fun runningTask(context: Context): ActivityManager.AppTask? {
+            val activity = running?.takeUnless { it.isFinishing || it.isDestroyed } ?: return null
+            val taskId = activity.taskId
+            return context.getSystemService(ActivityManager::class.java).appTasks.firstOrNull {
+                try {
+                    it.taskInfo.taskId == taskId
+                } catch (_: IllegalArgumentException) {
+                    false // This task was removed since the list was made.
+                }
+            }
+        }
     }
 
     private val channelTag = "mChannel"
     private val logTag = "mMainActivity"
-    private var mainService: MainService? = null
-    private var isServiceBound = false
+    private var isDuplicate = false
     private var activityFlutterMethodChannel: MethodChannel? = null
     private var clientSessionOwnerGeneration = 0L
     private var clientSessionOwner: ClientSessionOwner? = null
     private var isActivityStopped = false
+    private var permissionRequest: PermissionRequest? = null
+
+    // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
+    override fun provideFlutterEngine(context: Context): FlutterEngine? =
+        if (isDuplicate) FlutterEngine(context, null, false) else null
+
+    override fun shouldDestroyEngineWithHost(): Boolean = true
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        if (isDuplicate) {
+            return
+        }
         if (!VoiceCallAudioCoordinator.initialize(applicationContext)) {
             Log.e(logTag, "Failed to initialize process-wide audio capture ownership")
         }
         super.configureFlutterEngine(flutterEngine)
-        if (MainService.currentStatus() != null) {
-            bindMainService(createIfNeeded = false)
-        }
         val channel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             channelTag
@@ -99,6 +118,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (permissionRequest == null) {
+            // This Activity is on top of its task again, so no permission screen is above it.
+            MainService.permissionScreenClosed()
+        }
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -108,21 +131,138 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun requestMediaProjection() {
+    private fun requestMediaProjection(serviceRuns: Boolean) {
         val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
+            putExtra(EXT_FOR_RUNNING_SERVICE, serviceRuns)
         }
-        startActivityForResult(intent, REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION)
+        startActivity(intent)
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION && resultCode == RES_FAILED) {
-            flutterMethodChannel?.invokeMethod("on_media_projection_canceled", null)
+    /**
+     * Asks the person for [type]. The answer goes to Dart as `on_android_permission_result`. Android
+     * delivers the result of a system screen before this Activity resumes, so no request is open
+     * while the person can make another one.
+     */
+    private fun requestPermission(type: String, id: String): Boolean {
+        if (permissionRequest != null) {
+            return false
         }
+        permissionRequest = PermissionRequest(type, id, shouldShowRequestPermissionRationale(type))
+        if (isPermissionGranted(this, type)) {
+            finishPermissionRequest()
+            return true
+        }
+        MainService.permissionScreenOpens()
+        when (type) {
+            Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS ->
+                requestPermissions(arrayOf(type), REQ_PERMISSION)
+            Manifest.permission.MANAGE_EXTERNAL_STORAGE ->
+                openPermissionScreen(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
+                openPermissionScreen(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            else -> finishPermissionRequest()
+        }
+        return true
+    }
+
+    private fun openPermissionScreen(action: String) {
+        try {
+            startActivityForResult(
+                Intent(action, Uri.fromParts("package", packageName, null)),
+                REQ_PERMISSION,
+            )
+        } catch (e: ActivityNotFoundException) {
+            Log.e(logTag, "This device has no screen for $action", e)
+            finishPermissionRequest()
+        }
+    }
+
+    /** Reports the state of the permission itself, not what the closed screen returned. */
+    private fun finishPermissionRequest() {
+        val request = permissionRequest ?: return
+        permissionRequest = null
+        MainService.permissionScreenClosed()
+        activityFlutterMethodChannel?.invokeMethod(
+            "on_android_permission_result",
+            mapOf(
+                "type" to request.type,
+                "id" to request.id,
+                "result" to isPermissionGranted(this, request.type),
+            ),
+        )
+    }
+
+    // The results of our own permission screens are not passed on to the Flutter engine (R-X6).
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_PERMISSION) {
+            finishPermissionRequest()
+        } else {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode != REQ_PERMISSION) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+            return
+        }
+        val request = permissionRequest ?: return
+        if (request.type == Manifest.permission.RECORD_AUDIO &&
+            grantResults.isNotEmpty() &&
+            isMicrophoneRefusedForGood(request)
+        ) {
+            openPermissionScreen(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+        } else {
+            finishPermissionRequest()
+        }
+    }
+
+    /**
+     * After repeated refusal Android no longer shows its dialog, and "Grant" would do nothing. Only
+     * the settings of the app remain. Android reports a dialog that the person left with Back in the
+     * same way, so the first such answer is only remembered, and the next one opens them.
+     */
+    private fun isMicrophoneRefusedForGood(request: PermissionRequest): Boolean {
+        val granted = isPermissionGranted(this, request.type)
+        val refusedNow = shouldShowRequestPermissionRationale(request.type)
+        val preferences = getPreferences(Context.MODE_PRIVATE)
+        val refusedBefore = preferences.getBoolean(KEY_MICROPHONE_REFUSED, false)
+        val refused = !granted
+        if (refused != refusedBefore) {
+            preferences.edit().putBoolean(KEY_MICROPHONE_REFUSED, refused).apply()
+        }
+        return !granted && refusedBefore && !refusedNow && !request.refusedOnce
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // On Android 11 and 12 an old Recents card can start a second instance. It must not touch the
+        // engine or the sessions of the running one, so it only brings that one to the front.
+        val runningTask = runningTask(this)
+        if (runningTask != null) {
+            Log.w(logTag, "Closing a second MainActivity")
+            isDuplicate = true
+            super.onCreate(null)
+            try {
+                runningTask.moveToFront()
+            } catch (e: RuntimeException) {
+                // The task can disappear at any time. An exception here would end the service too.
+                Log.w(logTag, "The running MainActivity cannot come to the front", e)
+            }
+            finishAndRemoveTask()
+            return
+        }
+        running = this
+        // Android gives a recreated Activity its first Intent again. Its link was already offered.
+        if (savedInstanceState != null ||
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        ) {
+            intent = mainActivityIntent(this)
+        }
         // Invalidate the previous Flutter engine's native admission before super.onCreate can
         // attach and run this Activity's engine. Dart binds this generation to its isolate-wide
         // UUID before the UI starts; delayed calls from an older engine then fail closed.
@@ -156,60 +296,18 @@ class MainActivity : FlutterActivity() {
             }
         }
         clientSessionOwner = null
+        permissionRequest = null
 
         activityFlutterMethodChannel?.setMethodCallHandler(null)
         if (flutterMethodChannel === activityFlutterMethodChannel) {
             flutterMethodChannel = null
         }
         activityFlutterMethodChannel = null
+        if (running === this) {
+            running = null
+        }
 
-        unbindMainService()
         super.onDestroy()
-    }
-
-    private fun bindMainService(createIfNeeded: Boolean): Boolean {
-        if (isServiceBound) {
-            return true
-        }
-        val flags = if (createIfNeeded) Context.BIND_AUTO_CREATE else 0
-        return try {
-            bindService(
-                Intent(this, MainService::class.java),
-                serviceConnection,
-                flags
-            ).also { bound ->
-                isServiceBound = bound
-                if (!bound) {
-                    Log.w(logTag, "Failed to bind MainService")
-                }
-            }
-        } catch (e: RuntimeException) {
-            Log.e(logTag, "MainService binding failed", e)
-            false
-        }
-    }
-
-    private fun unbindMainService(): MainServiceUnbindOutcome {
-        if (!isServiceBound) {
-            mainService = null
-            return MainServiceUnbindOutcome.ABSENT
-        }
-        return try {
-            unbindService(serviceConnection)
-            isServiceBound = false
-            mainService = null
-            MainServiceUnbindOutcome.REMOVED
-        } catch (e: IllegalArgumentException) {
-            Log.w(logTag, "MainService binding was already gone", e)
-            isServiceBound = false
-            mainService = null
-            MainServiceUnbindOutcome.ABSENT
-        } catch (e: RuntimeException) {
-            // Retain the binding bookkeeping so an explicit retry is still possible. Clearing it
-            // here would turn an uncertain framework outcome into a false local absence claim.
-            Log.e(logTag, "Failed to remove the MainService binding", e)
-            MainServiceUnbindOutcome.FAILED
-        }
     }
 
     private fun requestMainServiceHealthCheck(): Boolean {
@@ -217,12 +315,7 @@ class MainActivity : FlutterActivity() {
             action = ACT_ENSURE_CONTROLLED_SERVICE
         }
         return try {
-            val component = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-            if (component == null) {
+            if (startForegroundService(intent) == null) {
                 Log.e(logTag, "Android refused the explicit MainService health-check start")
                 false
             } else {
@@ -231,28 +324,6 @@ class MainActivity : FlutterActivity() {
         } catch (e: RuntimeException) {
             Log.e(logTag, "Failed to request the explicit MainService health check", e)
             false
-        }
-    }
-
-    private fun requestMainServiceHealthAndBind(): Boolean {
-        if (!requestMainServiceHealthCheck()) {
-            return false
-        }
-        return bindMainService(createIfNeeded = false)
-    }
-
-    private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            Log.d(logTag, "onServiceConnected")
-            val binder = service as MainService.LocalBinder
-            mainService = binder.getService()
-            isServiceBound = true
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            Log.d(logTag, "onServiceDisconnected")
-            mainService = null
-            isServiceBound = false
         }
     }
 
@@ -298,15 +369,15 @@ class MainActivity : FlutterActivity() {
                     val status = MainService.currentStatus()
                     if (status == null) {
                         // Fresh launch and the post-Force-Stop baseline are
-                        // observation-only. Do not create or bind a Service,
-                        // and never ask for capture consent from app startup.
+                        // observation-only. Do not create a Service, and never
+                        // ask for capture consent from app startup.
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    if (!requestMainServiceHealthAndBind()) {
+                    if (!requestMainServiceHealthCheck()) {
                         result.error(
                             "MAIN_SERVICE_HEALTH_FAILED",
-                            "Failed to request or bind the existing MainService health check",
+                            "Failed to request the existing MainService health check",
                             null,
                         )
                         return@setMethodCallHandler
@@ -315,18 +386,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "start_screen_sharing" -> {
                     val status = MainService.currentStatus()
-                    if (status != null && !requestMainServiceHealthAndBind()) {
+                    if (status != null && !requestMainServiceHealthCheck()) {
                         result.error(
                             "MAIN_SERVICE_HEALTH_FAILED",
-                            "Failed to request or bind the existing MainService health check",
-                            null,
-                        )
-                        return@setMethodCallHandler
-                    }
-                    if (status == null && !bindMainService(createIfNeeded = true)) {
-                        result.error(
-                            "MAIN_SERVICE_BIND_FAILED",
-                            "Failed to create the inert MainService binding",
+                            "Failed to request the existing MainService health check",
                             null,
                         )
                         return@setMethodCallHandler
@@ -335,38 +398,29 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                         return@setMethodCallHandler
                     }
-                    requestMediaProjection()
+                    requestMediaProjection(serviceRuns = status != null)
                     result.success(true)
                 }
                 "stop_service" -> {
                     Log.d(logTag, "Stop service")
-                    // A stopped service with a BIND_AUTO_CREATE client is not destroyed until the
-                    // client unbinds. onDestroy is MainService's sole resource-teardown owner.
-                    var stopFailed = false
-                    val stopped = try {
-                        stopService(Intent(this, MainService::class.java))
+                    // A capture prompt from before Stop must not start the service again.
+                    PermissionRequestTransparentActivity.dismissAll()
+                    // The service is only ever started, never bound, so this ends it. onDestroy is
+                    // MainService's sole resource-teardown owner.
+                    try {
+                        result.success(stopService(Intent(this, MainService::class.java)))
                     } catch (e: RuntimeException) {
-                        stopFailed = true
                         Log.e(logTag, "Failed to request MainService Stop", e)
-                        false
-                    }
-                    // This must run even when Context.stopService throws.
-                    val unbound = unbindMainService()
-                    if (stopFailed || unbound == MainServiceUnbindOutcome.FAILED) {
                         result.error(
                             "MAIN_SERVICE_STOP_FAILED",
-                            "MainService Stop or Activity unbind did not complete",
+                            "MainService Stop did not complete",
                             null,
-                        )
-                    } else {
-                        result.success(
-                            stopped || unbound == MainServiceUnbindOutcome.REMOVED
                         )
                     }
                 }
                 "check_permission" -> {
                     if (call.arguments is String) {
-                        result.success(XXPermissions.isGranted(context, call.arguments as String))
+                        result.success(isPermissionGranted(this, call.arguments as String))
                     } else {
                         result.success(false)
                     }
@@ -379,9 +433,10 @@ class MainActivity : FlutterActivity() {
                         result.success(false)
                     } else {
                         try {
-                            requestPermission(context, type, id)
-                            result.success(true)
+                            result.success(requestPermission(type, id))
                         } catch (e: RuntimeException) {
+                            permissionRequest = null
+                            MainService.permissionScreenClosed()
                             Log.e(logTag, "Failed to dispatch Android permission request", e)
                             result.error(
                                 "PERMISSION_REQUEST_FAILED",
@@ -397,15 +452,6 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     } else {
                         result.success(false)
-                    }
-                }
-                "check_video_permission" -> {
-                    mainService?.let {
-                        result.success(it.checkMediaPermission())
-                    } ?: let {
-                        result.success(
-                            MainService.currentStatus()?.mediaProjectionReady == true
-                        )
                     }
                 }
                 "check_service" -> {
@@ -428,9 +474,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "stop_input" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        InputService.ctx?.disableSelf()
-                    }
+                    InputService.ctx?.disableSelf()
                     InputService.ctx = null
                     Companion.flutterMethodChannel?.invokeMethod(
                         "on_state_changed",
@@ -440,11 +484,10 @@ class MainActivity : FlutterActivity() {
                 }
                 "cancel_notification" -> {
                     if (call.arguments is Int) {
-                        val id = call.arguments as Int
-                        mainService?.cancelNotification(id)
-                    } else {
-                        result.success(true)
+                        getSystemService(NotificationManager::class.java)
+                            .cancel(clientNotificationId(call.arguments as Int))
                     }
+                    result.success(true)
                 }
                 "enable_soft_keyboard" -> {
                     // https://blog.csdn.net/hanye2020/article/details/105553780
@@ -466,7 +509,7 @@ class MainActivity : FlutterActivity() {
                 GET_VALUE -> {
                     if (call.arguments is String) {
                         if (call.arguments == KEY_IS_SUPPORT_VOICE_CALL) {
-                            result.success(isSupportVoiceCall())
+                            result.success(true)
                         } else {
                             result.error("-1", "No such key", null)
                         }

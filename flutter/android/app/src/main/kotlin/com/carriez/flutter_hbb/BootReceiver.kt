@@ -4,10 +4,8 @@ import android.Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.util.Log
 import android.widget.Toast
-import com.hjq.permissions.XXPermissions
 
 class BootReceiver : BroadcastReceiver() {
     private val logTag = "tagBootReceiver"
@@ -26,7 +24,7 @@ class BootReceiver : BroadcastReceiver() {
             // a toggle, so this is "re-homed, not left silently broken".
             // (R-X6: the old SYSTEM_ALERT_WINDOW dependency was already severed with the
             // excised floating window.)
-            if (!XXPermissions.isGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)){
+            if (!isPermissionGranted(context, REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)) {
                 Log.d(logTag, "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS is not granted")
                 return
             }
@@ -36,11 +34,7 @@ class BootReceiver : BroadcastReceiver() {
                 putExtra(EXT_INIT_FROM_BOOT, true)
             }
             Toast.makeText(context, "RustDesk is Open", Toast.LENGTH_LONG).show()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(it)
-            } else {
-                context.startService(it)
-            }
+            context.startForegroundService(it)
         }
     }
 }

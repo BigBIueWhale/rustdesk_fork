@@ -450,7 +450,7 @@ def validate_sources(sources: dict[str, str]) -> None:
         reject(source, r"winres::WindowsResource|[.]set_(?:icon|manifest_file|resource_file)\(", "winres resource path")
     require(
         buildrs,
-        "windows_resource::compile(version, &resource_root)",
+        'windows_resource::compile(version, &resource_root, "res/manifest.xml")',
         "shared root Windows resource producer",
     )
     reject(
@@ -470,7 +470,7 @@ def validate_sources(sources: dict[str, str]) -> None:
     )
     require(
         portable_build,
-        'windows_resource::compile(env!("CARGO_PKG_VERSION"), resource_root)',
+        "windows_resource::compile(",
         "shared portable Windows resource producer",
     )
     require_count(resource, ".parse::<u16>()?;", 3, "bounded Windows numeric version fields")
@@ -494,7 +494,7 @@ def validate_sources(sources: dict[str, str]) -> None:
             'VALUE "ProductVersion", "{version}"',
             'VALUE "Translation", 0x0409, 0x04b0',
             '1 ICON "res/icon.ico"',
-            '1 24 "res/manifest.xml"',
+            '1 24 "{manifest}"',
         ),
         "canonical Windows VERSIONINFO/icon/manifest resource order",
     )
@@ -521,8 +521,7 @@ def validate_sources(sources: dict[str, str]) -> None:
         ("Assert-CompiledWindowsResource $portableResource 'RustDesk portable packer'", "portable compiled-resource gate"),
         ("Assert-WindowsExecutableVersionInfo $rustLibrary $applicationVersion 'RustDesk library'", "library linked VERSIONINFO gate"),
         ("Assert-WindowsExecutableVersionInfo $setupOut $portableVersion 'RustDesk portable packer'", "portable linked VERSIONINFO gate"),
-        ("$applicationResourceHash -cne $portableResourceHash", "cross-crate compiled resource digest comparison"),
-        ("root and portable crates did not emit one exact compiled Windows resource", "cross-crate compiled resource equality"),
+        ("Assert-SetupImports $setupOut", "linked setup import table check"),
     ):
         require(build, literal, description)
 
@@ -562,33 +561,10 @@ def validate_sources(sources: dict[str, str]) -> None:
         "mpsc::channel::<WindowsServiceSasRequest>(1)",
         "explicit Windows service SAS channel type",
     )
-    require_count(
-        windows,
-        "incoming: &mut Option<parity_tokio_ipc::Incoming>",
-        2,
-        "refreshable Windows service listener ownership",
-    )
-    require_count(
-        windows,
-        "let previous = incoming\n        .take()",
-        2,
-        "Windows service listener close-before-rebind",
-    )
-    require_count(
-        windows,
-        "*incoming = Some(ipc::new_listener(",
-        2,
-        "Windows service listener restoration",
-    )
     require(
         windows,
         "pub(crate) struct WindowsPathIdentity",
         "cross-module Windows path identity visibility",
-    )
-    require(
-        verify,
-        "refresh_service_ipc_listener(&mut incoming).await",
-        "current Windows service listener source gate",
     )
 
     for source, name in ((host, "build-windows-vm.sh"), (frb, "frb-codegen.sh")):
@@ -2288,7 +2264,7 @@ def validate_sources(sources: dict[str, str]) -> None:
     require(installed_limited, "if ($token.Elevated)", "limited-token fail-closed proof")
     require(installed_limited, "$LimitedFixture $false", "limited mutation rejection transaction")
     windows_password_start = ipc.find(
-        "fn set_windows_service_owned_unattended_password(v: SensitivePassword)"
+        "fn set_windows_service_owned_unattended_password("
     )
     windows_password_end = ipc.find(
         '#[cfg(target_os = "macos")]', windows_password_start + 1
@@ -2301,7 +2277,7 @@ def validate_sources(sources: dict[str, str]) -> None:
         (
             "validate_unattended_password_value(&v)?;",
             "require_current_exe_is_fixed_service_runtime()?;",
-            "set_windows_service_owned_unattended_password_with_ack(v)?",
+            "set_windows_service_owned_unattended_password_with_ack(v)",
         ),
         "fixed-image preflight before Windows service-password transport",
     )

@@ -166,8 +166,6 @@ fn is_cm_egress_data(data: &Data) -> bool {
         | Data::CmFileResponse(_)
         | Data::VoiceCallCommand(_) => true,
         #[cfg(target_os = "windows")]
-        Data::PrivacyModeState(_) => true,
-        #[cfg(target_os = "windows")]
         Data::ClipboardFile(_) => true,
         _ => false,
     }
@@ -854,8 +852,7 @@ fn cm_message_is_admissible_before_login(data: &Data) -> bool {
     match data {
         Data::Login { .. } | Data::Close | Data::Disconnected => true,
         #[cfg(target_os = "windows")]
-        Data::AuthorizedClipboardNonFile { .. }
-        | Data::AuthorizedPrivacyModeState { .. } => true,
+        Data::AuthorizedClipboardNonFile { .. } => true,
         _ => false,
     }
 }
@@ -1704,62 +1701,6 @@ where
                                 Data::Disconnected => {
                                     self.close = false;
                                     log::info!("cm ipc connection disconnect");
-                                    break;
-                                }
-                                #[cfg(target_os = "windows")]
-                                Data::AuthorizedPrivacyModeState {
-                                    id,
-                                    cm_auth_token,
-                                    state,
-                                    impl_key,
-                                } => {
-                                    if self.client_owner.is_some() {
-                                        log::warn!(
-                                            "Rejected auxiliary privacy callback on an activated CM stream"
-                                        );
-                                        break;
-                                    }
-                                    let connection_authority = match validate_connection_authority(
-                                        id,
-                                        ipc::CmAuthConnType::Remote,
-                                        cm_auth_token.clone(),
-                                    )
-                                    .await
-                                    {
-                                        Ok(authority) => authority,
-                                        Err(err) => {
-                                            log::warn!(
-                                                "Rejected CM privacy callback without server-validated authority: conn_id={}, err={}",
-                                                id,
-                                                err
-                                            );
-                                            ipc::CmConnectionAuthority::default()
-                                        }
-                                    };
-                                    if !connection_authority.valid {
-                                        log::warn!(
-                                            "Rejected CM privacy callback without matching live Remote connection: conn_id={}",
-                                            id
-                                        );
-                                        break;
-                                    }
-                                    if let Err(error) = send_privacy_mode_state_to_current_owner(
-                                        id,
-                                        &cm_auth_token,
-                                        state,
-                                        impl_key,
-                                    ) {
-                                        log::warn!(
-                                            "Rejected CM privacy callback without an exact current client owner: conn_id={}, err={}",
-                                            id,
-                                            error
-                                        );
-                                    }
-                                    break;
-                                }
-                                #[cfg(target_os = "windows")]
-                                Data::PrivacyModeState(_) => {
-                                    log::warn!("Rejected response-only CM privacy-state message");
                                     break;
                                 }
                                 Data::ChatMessage { text } => {
@@ -3769,28 +3710,6 @@ async fn remove_dir(
     )
 }
 
-#[cfg(target_os = "windows")]
-fn send_privacy_mode_state_to_current_owner(
-    id: i32,
-    cm_auth_token: &str,
-    state: crate::privacy_mode::PrivacyModeState,
-    impl_key: String,
-) -> Result<(), CmEgressAdmissionError> {
-    let clients = CLIENTS.read().unwrap();
-    let client = clients
-        .clients
-        .get(&id)
-        .filter(|client| {
-            !cm_auth_token.is_empty()
-                && hbb_common::sodiumoxide::utils::memcmp(
-                    client.cm_auth_token.as_bytes(),
-                    cm_auth_token.as_bytes(),
-                )
-        })
-        .ok_or(CmEgressAdmissionError::ReceiverGone)?;
-    client.tx.send(Data::PrivacyModeState((state, impl_key)))
-}
-
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
 #[inline]
 pub fn handle_incoming_voice_call(
@@ -5310,102 +5229,6 @@ mod tests {
             *lock_cm_egress_test(&ui.removed),
             vec![(id, admitted_generation, true, true)]
         );
-        assert!(!CLIENTS.read().unwrap().clients.contains_key(&id));
-        assert_controlled_route_vacant(id);
-    }
-
-    #[cfg(target_os = "windows")]
-    #[tokio::test(flavor = "current_thread")]
-    async fn r_s11it_authorized_privacy_callback_targets_the_exact_activated_owner() {
-        let id = 2_000_100_006;
-        assert!(CLIENTS.write().unwrap().clients.remove(&id).is_none());
-        assert_controlled_route_vacant(id);
-
-        let incumbent_ui = CmRouteTestUi::default();
-        let (incumbent_runner, mut incumbent_peer) = cm_route_test_runner(incumbent_ui.clone());
-        let incumbent_validation_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        incumbent_peer.send(&cm_test_login(id)).await.unwrap();
-        let incumbent_task = tokio::spawn(run_cm_route_test_runner(
-            incumbent_runner,
-            Arc::clone(&incumbent_validation_calls),
-            false,
-        ));
-        tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            while lock_cm_egress_test(&incumbent_ui.added).is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("incumbent CM owner must activate within the focused bound");
-
-        assert_eq!(
-            send_privacy_mode_state_to_current_owner(
-                id,
-                "stale-token",
-                crate::privacy_mode::PrivacyModeState::OffUnknown,
-                "stale-impl".to_owned(),
-            ),
-            Err(CmEgressAdmissionError::ReceiverGone)
-        );
-
-        let auxiliary_ui = CmRouteTestUi::default();
-        let (mut auxiliary_runner, mut auxiliary_peer) = cm_route_test_runner(auxiliary_ui.clone());
-        auxiliary_peer
-            .send(&Data::AuthorizedPrivacyModeState {
-                id,
-                cm_auth_token: "test-token".to_owned(),
-                state: crate::privacy_mode::PrivacyModeState::OffByPeer,
-                impl_key: "privacy-impl".to_owned(),
-            })
-            .await
-            .unwrap();
-        let auxiliary_validation_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let observed_calls = Arc::clone(&auxiliary_validation_calls);
-        let auxiliary_task = tokio::spawn(async move {
-            auxiliary_runner
-                .run_with_authority_validator(
-                    move |actual_id, conn_type, cm_auth_token| {
-                        observed_calls.fetch_add(1, Ordering::AcqRel);
-                        assert_eq!(actual_id, id);
-                        assert_eq!(conn_type, ipc::CmAuthConnType::Remote);
-                        assert_eq!(cm_auth_token, "test-token");
-                        let authority: ResultType<ipc::CmConnectionAuthority> =
-                            Ok(ipc::CmConnectionAuthority {
-                                valid: true,
-                                file: false,
-                                clipboard: false,
-                            });
-                        std::future::ready(authority)
-                    },
-                    || false,
-                )
-                .await;
-        });
-        join_cm_route_test_runner(auxiliary_task).await;
-
-        let callback = tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            incumbent_peer.next(),
-        )
-        .await
-        .expect("privacy callback must be bounded")
-        .expect("privacy callback frame must be readable")
-        .expect("privacy callback frame must be valid");
-        assert!(matches!(
-            callback,
-            Data::PrivacyModeState((
-                crate::privacy_mode::PrivacyModeState::OffByPeer,
-                ref impl_key,
-            )) if impl_key == "privacy-impl"
-        ));
-        assert_eq!(auxiliary_validation_calls.load(Ordering::Acquire), 1);
-        assert!(lock_cm_egress_test(&auxiliary_ui.added).is_empty());
-        assert!(lock_cm_egress_test(&auxiliary_ui.removed).is_empty());
-        assert_eq!(lock_cm_egress_test(&incumbent_ui.added).len(), 1);
-
-        incumbent_peer.send(&Data::Close).await.unwrap();
-        join_cm_route_test_runner(incumbent_task).await;
-        assert_eq!(incumbent_validation_calls.load(Ordering::Acquire), 1);
         assert!(!CLIENTS.read().unwrap().clients.contains_key(&id));
         assert_controlled_route_vacant(id);
     }

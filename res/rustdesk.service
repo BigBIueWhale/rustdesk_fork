@@ -16,12 +16,14 @@ ExecStart=/usr/bin/rustdesk --service
 KillMode=mixed
 TimeoutStopSec=30
 User=root
-# The portable supervisor protocol owns this directory on every init system.
-# systemd creates the same root-only shape and preserves crash evidence across
-# automatic restarts; a clean stop may remove it after the supervisor exits.
+# The portable supervisor protocol owns this directory on every init system. It
+# holds only the supervisor lock and the record of the service child, both for
+# root alone. systemd creates the same shape but must not delete it at a stop: a
+# supervisor under another manager may hold the lock, and the package scripts
+# recognize a running supervisor by it. Purging the package removes the directory.
 RuntimeDirectory=rustdesk
 RuntimeDirectoryMode=0700
-RuntimeDirectoryPreserve=restart
+RuntimeDirectoryPreserve=yes
 # R-T1: launcher limits supplement in-process fd/session and pre-key bounds.
 # Percentage memory ceilings supplement finite application admission.
 # Failure recovery may repeat while failures persist; a deliberate stop stays stopped.

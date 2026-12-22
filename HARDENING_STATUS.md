@@ -242,14 +242,12 @@ checks and all 74 payload hashes verified. `floating-app-build-27bf28eb.json`
 binds that reusable artifact, four zero listener deltas and exact VM/RAM retirement;
 no native panel scenario ran. PE/linker validation, concurrent logging remain.
 
-**Android permission denial — Kotlin component correction verified.**
-`c868c6eb` delivers ordinary/permanent denial through the exact-request callback,
-preserving grants and OS consent instead of leaving Flutter pending for 120 seconds.
-The unchanged nineteen-case comparison uses real XXPermissions 18.5 and passes
-after both denial failures are reproduced. Evidence and joined cleanup:
-`permission-{before-2b554b43,fixed-c868c6eb}.json`. Actual Android dialogs,
-looper/MethodChannel, complete settings, final APK/device and release acceptance
-remain OPEN; native-workflow work is open above.
+**Android permission requests — platform calls instead of XXPermissions; not compiled, native evidence OPEN.**
+`MainActivity` asks for the microphone, notifications, all-files access and the battery exemption through
+Android's own API and reports the state of the permission itself when it returns. The library, its callback
+adapter and the adapter's test are deleted, so the nineteen-case comparison at `c868c6eb` no longer describes
+the product. Open in an emulator, for each permission: already granted, granted, refused, refused for good,
+granted later in the settings, and the Activity recreated or closed while the system screen is open.
 
 **Floating-panel viewport ownership — Flutter component correction verified.**
 `f08e0ba3` passes each panel's local viewport into position adjustment and
@@ -458,7 +456,8 @@ The candidate lock requires Dart >=3.11.0-0, so this needs coherent Android/Wind
 input migration as well. Candidate Android first-pin provenance now passes at
 `8ebb6205`, TUF `YlFxrmrMzM`: all six embedding/ARM64/x86_64 JAR/POM objects match
 the exact Google object generations, publisher metadata size/MD5, and SHA-256 of
-the separately operated CFUG mirror. Metadata remains stable, POM coordinates,
+CFUG's server. (2026-12-22: that server passes on Google's own objects, so it was not a
+second source.) Metadata remains stable, POM coordinates,
 eleven embedding dependencies, archive CRC/inventory and ELF architecture pass.
 The hashes also equal the earlier direct Google discovery at `2fad6b89`.
 The publisher's SHA-1 sidecars are absent; the accepted provenance uses object
@@ -507,12 +506,17 @@ Screenshot saving and recording-directory selection use the new API; Windows/mac
 secondary windows register the selector, and macOS imports sqflite_darwin.
 Resolution/API evidence is in `flutter-plugin-migration-2aa4157d.json`;
 `flutter-plugin-archives-ba16484a.json` binds all fourteen changed archives to
-publisher metadata, exact pub.dev bytes, independently served CFUG bytes and the
-lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
+publisher metadata, exact pub.dev bytes, the bytes that CFUG serves and the
+lock (767,477 bytes). CFUG passes on the storage objects of pub.dev, so a second source
+for these archives is still OPEN. Both new Android plugins use `flutter.compileSdkVersion`
 (36 in the candidate SDK) and declare AGP 8.13.1; the selector declares Kotlin
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
 `fc3d40987ffbc03c0aa675d990852264c126e67a358a4a78797c2ee6d6d5d931`.
+That cache cannot be derived again: it holds `file_selector_linux`, which `96295b57`
+vendored. The pin is now `762b722d1c885f5f893314480d02bcbf377261b63058f27c847e32a769a8595a`,
+the 271-package cache of the current lock. A rebuild from the seed and the lock's archives gives
+the old pin with that package and the new one without it; the acquisition itself is still **OPEN**.
 All 31,327 seed entries and hardlink groups survive. Publication at `6133c546`
 and no-network enforced-lock replay at `7719eed1` preserve the manifest, lock,
 SDK and both cache digests, with five kernel-checked read-only input mounts.
@@ -3210,15 +3214,15 @@ host mutation, including physical resolution changes, only for `Remote`; capture
 per-video QoS feedback are admitted only for the appropriate `Remote` or `ViewCamera` source. Sink checks separately
 confine clipboard text, audio and voice-call state,
 cursor/window capture, whiteboard, Windows session behavior, and file clipboard. `FileTransfer` retains only
-its connection-owned filesystem and file-clipboard authority. This is the required structural disposition
+its connection-owned filesystem authority. This is the required structural disposition
 for CVE-2026-58056 and the broader R-S19 class; the §2 trusted-password-holder model does not remove this
 defense-in-depth requirement.
 
 Exact-owner adjuncts keep authority from crossing otherwise valid sessions: screenshot requests are keyed by
 connection, capture source, and display; viewer clipboard application is limited to the default remote-control
 session; Android MediaProjection demand comes from the typed Remote owner set; and Windows CLIPRDR forwarding
-requires the confined file/clipboard authority. Voice-call accept, close, and teardown admit only an owning
-`Remote`/`ViewCamera` connection with pending or active call state. Linux FUSE reads now own one
+admits only `Remote` sessions with file and clipboard authority. Voice-call accept, close, and teardown admit
+only an owning `Remote`/`ViewCamera` connection with pending or active call state. Linux FUSE reads now own one
 pending response slot per context, keyed by connection and a process-wide stream ID that never
 wraps or repeats, including after context replacement. The first matching response consumes the
 slot; wrong-connection, wrong-stream, stale and duplicate responses cannot complete another read.
@@ -3238,6 +3242,53 @@ SHA-256 `3eefece25f3019bd3b9370b8274558ae81b8ab1bfe3a0e0ca67609597359f6d3`).
 It records a separate transient unknown UDP endpoint in the external during snapshot; no continuous
 listener-invariance claim or host mutation. Mounted FUSE, kernel/VFS behavior, concurrency/resources,
 cross-platform, whole-app and release acceptance remain OPEN.
+
+**Shared video state, session admission and the clipboard — source corrected; Linux unit tests pass; other
+compiles and native acceptance OPEN.** The codec choice, rate control and refresh that all viewers share are reachable only
+through a `VideoPeer` (`src/server/connection/video_peer.rs`). `Remote` and `ViewCamera` sessions get one
+at authorization, other types never do, and dropping it retires everything the session registered. A viewer
+that shares no codec with the viewers before it is left out instead of leaving all of them without one, and
+it is told so. While no viewer can decode anything, video is encoded only for an incoming recording. A
+refresh reaches only the displays its session is watching; peer refreshes, codec changes and recording
+changes are granted at most every 500 ms, and the last one is kept. A failed GDI fallback returns the
+capture error, so the service backs off instead of spinning. A keyed session counts toward the 16-session
+cap before it logs in and has 30 seconds to do so; a second login ends it. The host clipboard, text and
+files, belongs to `Remote` sessions only on every platform, and local file-clipboard messages leave through
+the gate that admits the peer's.
+
+At `91af1a9c` the library compiled for Linux with the file clipboard and without Flutter, and its 13 tests,
+the 14 codec tests of `scrap` and the 27 tests of the viewer-video lane passed in the verifier VM. They cover
+negotiation and its lease, pacing, own-display refresh, recording without viewers, the session cap and login
+deadline, the second login, the clipboard of each type, and the decision after a capture error. They do not
+cover a real capturer, a complete login or two real viewers. **Still required:** Windows, macOS, Android and
+Flutter compiles; all five session types alone and together against real peers; and, on Windows, unplugging
+the last monitor. **Open defects of this area:**
+
+- A viewer that falls behind makes the server restart the shared capture (`VideoEgressItem::RefreshRequired`),
+  at most once per frame it receives, and so does one that drops and renews its subscription. A second,
+  slower viewer therefore disturbs the first, and a hostile one can do so on purpose. The remedy is a
+  key-frame request to the running encoder, not a slower restart.
+- A dead connection keeps one of the 16 places. A session holds it for its 30-second silence limit and its
+  cleanup. A tunnel holds it until TCP keepalive fails after about 60 seconds, or, with data in flight, until
+  retransmission gives up, which takes minutes. At the cap the owner's reconnect gets the login error "Too
+  many active sessions", and the viewer retries only connection errors (`check_if_retry`). R-F5 requires
+  recovery without a manual reconnect.
+- A dead `Remote` or `ViewCamera` session limits every viewer to 2 frames per second from the third second
+  until its 30-second timeout, because one overdue latency probe caps the shared rate
+  (`VideoQoS::adjust_fps`). R-F5.
+- On Windows the connection manager registers a file-clipboard route for every session type
+  (`src/ui_cm_interface.rs:1626`). When files are copied locally, a session whose peer has not enabled the
+  file clipboard sets one process-wide stop flag (`:2089`), and a `Remote` session's paste that is waiting for
+  its peer is then abandoned (`wf_cliprdr.c:1733`). Only `Remote` sessions should have a route.
+- A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
+  (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
+  R-F5.
+- During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
+  all of them share one input. The specification does not say who may hear it.
+- A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer
+  does, but the server neither ends the session nor stops its video.
+- At the macOS login window an agent runs as root (Apple TN2083) and Terminal is not refused, so it would be
+  a root shell. Windows refuses Terminal before logon. R-X8 decides this only for Linux.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -5072,20 +5123,18 @@ static screen.
 TARGET/PACKAGE/DEVICE EVIDENCE OPEN.** One private serialized status owner publishes only the exact active
 service generation and MediaProjection readiness. Current begin is idempotent, replacement resets
 readiness, stale updates/retirement cannot affect a replacement, and Activity-visible status remains
-observation rather than capture/listener/connection authority. Passive attachment to an existing
-service binds with flags `0`; `BIND_AUTO_CREATE` is used only for explicit initialization when no status
-is published. Dart Start/Stop requests have one bounded in-flight latch and never overwrite observed status;
+observation rather than capture/listener/connection authority. Nothing binds to the service; it exists
+only while it is started. Dart Start/Stop requests have one bounded in-flight latch and never overwrite observed status;
 current native snapshots and lifecycle publications alone change that observation, identical observations do
-not rebuild, and MediaProjection status cannot re-enter Start. Explicit Stop contains the framework request and
-always attempts Activity unbinding even if `Context.stopService` throws; absent, removed, and uncertain bindings
-remain distinct, uncertain bookkeeping is retained for retry, and failure stays visible. The sole resource
+not rebuild, and MediaProjection status cannot re-enter Start. Explicit Stop is the framework request alone, and
+its failure stays visible. The sole resource
 teardown remains `MainService.onDestroy`. The duplicate callable `destroy()`/plain `stopSelf()` path,
 generationless companion booleans, and dead clipboard capture-status replica are absent; the internal exact-
 failed-start `stopSelfResult(startId)` path remains intentional. One historical confined run compiled and executed
 the exact production status owner with the now-deleted standalone driver; no retained Kotlin unit or instrumentation
 regression currently covers it. The focused Flutter regression is authored and wired but unexecuted here;
 the native emulator baseline now exercises installed Activity start, observed projection-ready status, passive
-task removal/reopen, and Force Stop finality. Explicit Stop, uncertain binding, failed start, service replacement,
+task removal/reopen, and Force Stop finality. Explicit Stop, failed start, service replacement,
 stale status, repeated-resource, physical-device, and release-artifact scenarios remain open in the global matrix.
 R-S11en owns the complete contract.
 
@@ -5135,9 +5184,11 @@ exist; it does not upgrade those checks into target-native, package, latency, so
   the merged manifest, approved permissions and component inventory, explicit non-exported service/activity
   boundaries, `allowBackup=false`, and the single exported launcher/deep-link activity. A current APK build,
   install, and device run remain part of the open mobile/release matrix.
-- **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source/build gate closed. API 24 is the
+- **R-X6/R-S14 Android legacy JAR-signature META-INF authority** — Source gate closed. API 30 is the
   intentional support floor; v1 signing is disabled, v2/v3 are required, and `apksigner -Werr` plus final-
   manifest inspection precede artifact hashing. Android 5/6 compatibility is intentionally absent.
+  Code for older versions remains in `InputService.kt`: the checks for Android 7 and 8 and `endGestureBelowO`. The lane
+  that owns that file deletes it; the checks for Android 13 stay. The other Kotlin files have none left.
 - **R-S15 — viewer PeerConfig write authority** — Source closed. Peer strings and service IDs are bounded;
   unsolicited privacy-mode status cannot persist policy; and peer platform/version metadata affects only
   runtime keyboard compatibility, never the operator-owned saved keyboard mode.
@@ -6023,31 +6074,46 @@ multiple-process/log-family behavior, filesystem permissions/races, actual daily
 rollover, native other-platform, flood/soak, R-S0/R-F5 and release acceptance remain OPEN.
 The single-record bounding follow-up is unfinished; the pivot continues with input behavior.
 
-**Windows service log namespace — OPEN by user pivot; native exploitability unverified.**
-The LocalSystem service calls `Config::initialize_windows_service_owned_root` and
-then `init_log(false, "service")` (`src/platform/windows.rs:2970`). The retained,
-ACL-checked root is `ProgramData/<app>/config`, but `Config::log_path` takes its
-parent and selects the sibling `log`; `init_log` appends `service`. The MSI's
-protected SYSTEM/Administrators `PermissionEx` applies to `App.MachineConfigFolder`,
-not that sibling. `windows_machine_config::initialize` no-reparse walks its config
-path and validates the final config handle's owner/DACL; that proof is neither a
-log-directory proof nor a retained authority for later log pathname operations.
-The pinned flexi_logger 0.27.4 builder uses `create_dir_all` and following metadata;
-its writer uses ordinary create/truncate opens, timestamp rotation uses pathname
-rename, and retention removes pathname matches. These operations have no connection
-to the retained configuration handle. The source gap is established; default installed
-ACLs, a non-admin-controlled parent/log entry and actual protected-file effects have
-not been exercised on Windows, so no completed LPE or native refusal is claimed.
-The planned `service-log-authority-53724d08.json` capsule was not finalized before
-the user pivot;  Future work must establish one retained privileged logging
-namespace across creation, reopen, rotation and cleanup, preserving authorized logging
-and retention. Installed Windows acceptance must observe legitimate logging/restart/
-rotation and foreign-owner, reparse, hard-link and replacement refusals without changing
-protected sentinels. A path-selection-only patch or relabeling pre-existing untrusted
-contents would not establish that contract. Windows VM storage acceptance and native
-execution remain open; no Windows VM or unfinished single-record work ran here. Linux's
-service-role home selection was also traced to the effective UID's passwd home, without
-establishing native log-directory/leaf safety. R-S0 remain OPEN.
+**Windows service namespace (from `2a27745b`) — OPEN: not compiled or run on Windows.** Source
+reasoning only; the argument is in the 2026-12-21 "Windows service namespace" entry of the deep audit.
+
+- Files: at start the service itself makes `ProgramData\<Product>` and `config` trustworthy. It puts the
+  ACL of an administrator's directory right in place, and moves a link or another account's directory
+  aside and replaces it. The same happens to a `config` that others could change, because an old password
+  file could have been put back; remote access is then off until an administrator sets a new password.
+  While the service runs, it replaces such a `config` with a new directory written from memory. Logs and
+  recordings use directories held without sharing delete access; flexi_logger is unchanged and writes
+  by path below them. Users may list these directories, except `config`, but not read what the service
+  writes in them. Recordings of earlier releases are made private shortly after the start, up to 100,000
+  entries; old logs stay readable in the directories that are moved aside.
+- Installer: it creates, secures and removes nothing in ProgramData, and the build checks the finished MSI
+  for that. Stored credentials, logs and recordings survive upgrade, rollback, repair and uninstall, except
+  that the service does not reuse a credential which others could have exchanged.
+- Pipes: the five service endpoints, and the main endpoint of the service-owned server, are named
+  below `ProtectedPrefix\Administrators`. Listeners are never recreated and their ACL follows the
+  logged-on user. A failed bind of `_service`, `_service_sas` or `_service_password` is retried; a failed
+  bind of the main, `_service_credential` or `_service_main_control` pipe ends the server child, which is
+  relaunched, so remote access is down meanwhile.
+- Elevated processes: profile ACLs are checked and set by handle; links, foreign owners and
+  unfixed paths are refused; logs go to an administrator-only `log-elevated`.
+- Accepted limit: a user who creates `ProgramData\<Product>` before the first installation can block the first
+  service start with a program that keeps a file in it open, keeps the directory itself open without sharing
+  delete access, or creates the name again whenever it is moved. The installation then fails and is rolled
+  back, and nothing starts after a reboot: the owner must install again while that program is not running. A
+  second, recorded location was considered and rejected in the audit entry.
+- Accepted limit: an account that an administrator gave control of the product directory, and that keeps a
+  handle to it, can put an older `config` back while the service is stopped.
+- Linux's service-role home selection was traced to the effective UID's passwd home; its log
+  directory and leaf safety are not established.
+
+Still needed: a Windows compile; then an installed run that first shows a standard user refused, and the
+service accepted, when creating a name below the protected pipe prefix. It must also upgrade over
+existing logs, recordings and a stored password and keep that password, do the same with the upgrade rolled
+back after the new service has run, switch sessions while a user holds a pipe open, log on after a cold
+boot, rotate logs, open every service directory in Explorer as a non-elevated administrator and see no
+"Continue", grant and revoke ACLs on the configuration while the service runs and while it is stopped, start over
+a planted junction and a planted directory, plant a directory and a link under a credential file's name, and
+find earlier recordings closed to a standard user.
 
 **Retired TCP-disable query (`658d5270`).** The unused
 `is_disable_tcp_listen()` resolver is deleted. Both former rendezvous callers
@@ -6505,7 +6571,7 @@ offered, the non-default one is always the Amyuni virtual display, so the settin
 effect was to send a request naming no backend to a driver whose peer toggle R-S16 pins
 off. The authenticated Remote request can still name either offered backend; a
 service-owned write would have added privileged IPC for the unnamed case alone. Packaging
-is not a reason for the removal: the release stages no backend's native files (next entry).
+was not a reason for the removal: the release then staged no backend's native files.
 The card, its default-value FFI getter and both option reads are deleted; a value left in
 a configuration file is inert. A named backend is used exactly or refused, and an unnamed
 request gets the platform default. The Remote activation path, the advertised backends
@@ -6513,33 +6579,68 @@ and the pinned privacy-mode row are unchanged.
 
 Support is source reasoning, plus one Linux compile of `src/privacy_mode.rs` at `c030adf7`
 (`--linux-service-artifact-build`). That build has no `flutter` feature, so the FFI and Dart
-removals and all Windows code remain uncompiled, and the selection-rule unit test
-`backend_is_the_exact_supported_request_or_the_platform_default` has not run. The rendered
+removals and all Windows code remain uncompiled. The selection-rule unit test
+`backend_is_the_exact_supported_request_or_the_platform_default` passes on Linux
+(`--named-tests` at `349158d3`); it calls the rule with literal backend names, not a Windows
+backend. The rendered
 settings fixture returns an empty backend list (`settings_navigation_cases.dart.inc`), so no
 test renders the pinned "Enable privacy mode" row. Installed Windows activation, refusal and restart evidence remains OPEN.
 
-**Windows privacy mode has no working backend on a clean install — R-S0 defect OPEN.**
-Both default backends, exclude-from-capture and magnifier, share
-`win_topmost_window.rs`, whose activation returns `Ok(false)` when `WindowInjection.dll`
-is not beside the executable. Nothing in `build.py`, `scripts/`, `res/msi` or
-`flutter/windows` builds or stages that DLL; the inherited workflow that built it was
-already disabled when `a2e2180b` deleted it. Turning privacy mode on therefore answers
-`PrvOnFailedPlugin` ("Please install plugins"). The virtual display needs an Amyuni driver
-that is not staged either, and cannot run before Windows 10 build 19041. The host still
-advertises these backends and reports privacy mode as supported, because neither check
-looks for the DLL or the driver. This is source evidence, not an installed Windows run.
+**Windows privacy mode covers the screens without code injection — corrected in source; compile and
+installed Windows evidence OPEN (R-S0, R-S11v).** On a clean install no backend worked: the only one that
+could start needed `WindowInjection.dll`, which nothing built or staged, yet the host advertised privacy
+mode. The DLL and its injection into a copy of `RuntimeBroker.exe` are gone. Privacy mode now starts
+`rustdesk-privacy-cover.exe`, built from `libs/privacy_cover` and installed beside the service
+executable. The process is the cover: it is started to blank the screens and ended to show them.
 
-**Viewer privacy-mode state and saved backend — R-S0 defect OPEN.** There are two causes.
-The viewer stores a host's backend name only if its own `get_supported_privacy_mode_impl()`
-lists it (`src/client/io_loop.rs`). That list is empty on Linux, Android and iOS, holds
-only the macOS backend on macOS, and on Windows depends on that machine's OS version and
-installed service. Separately, for a request that names no backend the host echoes the
-empty name instead of the backend it chose, and the viewer substitutes
-`privacy_mode_impl_mag`, which may be wrong. When no name is stored, the toolbar shows
-privacy mode off while it is on and cannot turn it off, and a reconnect loses the chosen
-backend. R-S15 prescribes this viewer check and calls that machine-dependent list a
-compile-time set, so the correction must change the requirement text as well as the code.
-This is source evidence; no viewer has been run.
+- *Authority.* It runs on a copy of the server's LocalSystem token, without privileges, with Administrators
+  only to deny, and with the UIAccess flag. That flag puts its topmost windows in the highest window band,
+  above the Start menu, notifications, Task Manager and the touch keyboard. No token of the logged-on user
+  gets the flag, because any program of that user could copy it and drive elevated windows. Its job admits
+  one process, and extension points are off.
+- *Reach.* It covers every screen on the user's desktop and on the secure desktop (UAC, lock screen,
+  Ctrl+Alt+Del) before it reports ready, follows screen changes, and covers other desktops when they
+  appear. It checks its place ten times a second and ends when it was not in place for two seconds, for
+  more than a fifth of a longer time, or ten separate times within a minute. It also ends when one of its
+  threads hangs.
+- *Report.* The server tells the owning connection directly over that connection's control channel. The old
+  path through the connection manager, a process of the logged-on user, is deleted. The viewer then shows
+  privacy mode as off and does not ask for it again in that session; the saved choice stays (R-S15).
+- *Way out.* Ctrl+P is handled in the cover, so it works while the server hangs. If the remote user blocks
+  the keyboard, Windows accepts only Ctrl+Alt+Del, so the cover always shows both ways, and the peer cannot
+  block again for 15 seconds after a release.
+- *Offer.* The server advertises privacy mode only after a trial with invisible covers has succeeded on
+  that machine. After five failures in about half a minute it tries again only when the login of a Remote
+  session or a request asks, and those wait briefly for the result. Tunnels, file transfers and terminals
+  neither wait nor start a trial. A real cover that fails because of the band, the capture
+  exclusion or the entry to a desktop withdraws the offer until the server restarts. Windows that share the
+  cover's band, such as the On-Screen Keyboard, end the cover but do not withdraw the offer. A portable run
+  never offers it.
+- *Virtual display.* This backend is deleted. Its driver is not shipped, R-S16 pins that driver off, and
+  a crash left the physical screens detached.
+
+The Linux compile (`--linux-service-artifact-build`) covers almost none of this slice: only the shared parts
+of `privacy_mode.rs`, `ipc.rs`, `ui_cm_interface.rs`, `connection.rs`, `client.rs` and `io_loop.rs`. The cover,
+`win_topmost_window.rs`, `win_mag.rs`, the Windows parts of the shared files and the packaging still need the
+Windows build. The shared code compiles and its 17 matching tests pass on Linux at `e5f761d6`; the cover has
+not been compiled or run. Installed Windows evidence for all of the above is OPEN; the audit lists what only
+a native run can settle. Known limits: a new screen is bare for up to 100 ms, Ctrl+P needs the
+user's desktop, screen readers still speak, Keyboard Filter on some Windows editions can suppress
+Ctrl+Alt+Del, and a Ctrl+P typed by the remote user is expected to end privacy mode too, as before. Older
+viewers of this fork ignore the answer that a request came too early: they show the dialog "Turned off" and
+leave the switch on, although privacy mode is off.
+
+**Viewer privacy-mode state and saved backend — corrected in source; no viewer has been run (R-S0, R-S15).**
+The viewer stored a host's backend name only if its own machine's list held it. That list was empty on
+Linux, Android and iOS, so the switch showed "off" while privacy mode was on and could not turn it off. The
+viewer now checks one compile-time set of names that is the same everywhere. A host now answers a request
+that names no backend with the one it chose, instead of an empty name that the viewer replaced by
+`privacy_mode_impl_mag`. The switch is shown whenever privacy mode is on, also when the host had offered
+nothing at login, and turning it off no longer needs Display 1. The switch says "on" only after the host has
+confirmed it on this connection; until then the saved choice is asked for and not shown. A request that
+comes before the host knows its answer leaves the saved choice alone, the dialog says to reconnect, and the
+next connection asks again. OPEN: the Dart change has not been analyzed or run, and no real
+viewer has met a host.
 
 **Desktop About metadata (`199d5fd7`).** The empty custom-server metadata getter,
 its native/web bridge methods and the About request are removed. Version, build
@@ -8201,22 +8302,30 @@ SSD for overlays, input/seed media, source archives and tool temporary files. Th
 names its location and refuses unless that ext4 `nosuid,nodev` disk is itself mounted. RAM admission is
 guest memory plus 1 GiB overhead and 6 GiB host headroom; disk admission is the scratch limit plus 64 GiB
 of headroom for the disk's other projects. The live monitor enforces the scratch limit, both
-headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. The launchers take
-the machine-wide RAM-heavy slot themselves, wait for it up to six hours, and refuse at once when one of
-their own callers holds it. Exit status 75 means that resources were unavailable, and 2 that a caller holds the slot; neither tested
-anything. The source is checked before the wait and again once the slot is taken.
+headrooms, a 3 GiB limit on a published artifact and a 1 GiB limit on run diagnostics. Exit status 75 means
+that resources were unavailable, and 2 that a caller holds the slot; neither result counts. The source is
+checked before the wait and again on admission.
+
+At most two runs overlap. Each owns a ticket that all of its processes keep locked: its place in the queue,
+then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
+MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
+reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
+a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
+what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
+the queue, overlaps with no run.
 
 No single process death leaves a guest without its monitor or a lock with an orphan. Every process of a
-run inherits three locks: the slot, the shared input root and the workspace root. The kernel kills the
+run inherits the lock on its ticket. The kernel kills the
 deadline process, exporters and captures when the launcher dies, the supervisor when the deadline process
 dies, and QEMU when the supervisor dies; each checks its parent after arming that signal. The supervisor
 stops QEMU when the monitor exits. When the launcher dies, the monitor stays until it has killed every
-other process that holds the run's own workspace lock. A launcher deletes its workspace only when no other
-process holds that lock.
+other process that holds the ticket. A launcher deletes its workspace only when no other process holds it.
 
 The workspace survives a crash or reboot, so it is itself a durable marker. A leftover workspace blocks new
-runs, and `reconcile` deletes only `run.*` workspaces and only while holding the workspace-root lock, which
-proves that no process of the run is left. A failed run whose cleanup is complete keeps its diagnostics
+runs, and `reconcile` deletes only `run.*` workspaces whose ticket nobody holds, which proves that no process
+of the run is left; another run may be active meanwhile. A failed run whose cleanup is complete keeps its diagnostics
 without blocking the next run (the newest sixteen); uncertain cleanup still blocks. Builds publish to the
 SSD, and a lane cannot write the shared boot cache.
 
@@ -8235,8 +8344,27 @@ Evidence from the real launcher, kept in the SSD directory `evidence/vm-storage/
 - At lane commit `37bfa737`, cold boot derivation (`base-readonly.log`) and the run-admission cases
   (`run-admission.log`) passed. The native helper cases passed in `--ledger-token-count`.
 
-No retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real
-reboot, the acquisition launcher with these changes, and a guest that exceeds a share limit in a real run.
+Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evidence/vm-slots/`:
+
+- `round-2/probe-2.log` (SHA-256 `4ecea3389ede72f0cfa3539afc55f17e069ff9b18bda4521a0c739d5ef3ab849`, lane commit `e5243077`): two
+  guests ran at once while fourteen launchers waited. One SIGKILL each of a waiting launcher and its helper, a
+  launcher with a workspace, and the launcher, monitor, supervisor and deadline process of a run with a guest.
+  Each time the reservation ended with the last process, within 0.9 s, and the run beside it went on and
+  passed. `reconcile` removed the dead workspace while that run was active.
+- `round-3/probe-3.log` (SHA-256 `db2f2386e4ac4f238511733055f277840b9537839b7fb15d32e58c4e19a87421`, lane commit `f18ceb42`): SIGKILL
+  between admission and the marker, and between the marker and the workspace. With a test-only commit that
+  subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
+  When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
+  its launcher ended with 75; the older one passed.
+- Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
+  test fixture itself; both races are corrected.
+
+These runs waited behind up to thirteen launchers from before the queue and never overlapped with one. No
+retained run added a non-loopback host listener. Not executed: a product compile from a lane, a real reboot,
+the acquisition launcher with the queue, a real shortage of host memory, and a guest that exceeds a share limit
+in a real run. A run that an outsider starves of memory between its admission and its guest's start ends with
+75 and loses its place. `online-fetch.sh --verifier-vm-inputs` runs on the host without a ticket; it only adds
+absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
 The default authority workload stops before its admission cases because
@@ -12250,7 +12378,167 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Linux wallpaper restoration — OPEN; corrected in source and compiled for Linux; no test or native evidence yet.**
+- **Rust test profiles that generate the Flutter bridge — corrected in source, no VM evidence yet, OPEN.**
+  Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
+  `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
+  `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
+  anything. The function now uses the SDK and the migrated cache of `--flutter-model-tests`, with a private
+  writable Pub root over the read-only package trees. It serves twelve profiles: `--option-ack-tests`,
+  `--linux-file-receive-caller-tests`, `--remote-restart-tests`, `--viewer-credential-tests`,
+  `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
+  `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
+  `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
+  `online/candidates/flutter-plugin-migration`, which was absent from this machine on 2026-12-21.
+  - *What one passing `--option-ack-tests` run leaves open.* It proves the generator, the option-ack Dart
+    client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
+    other ten profiles have not compiled since `d8d31d75`.
+  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
+    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
+    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
+    select 3.24.5 and the older cache, which cannot resolve the current lock.
+
+- **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
+  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
+  file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
+  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
+  publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
+  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused. On 2026-12-22
+  a mirror also served the same bytes for each of the 1,218 signed files, so the first list of keys rests on both.
+  - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
+    any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
+    not prove who owns a key.
+  - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
+    files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
+    those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
+    `XXPermissions` is built by JitPack, not by its author.
+  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
+    Gradle's writing options, when the file trusts
+    anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
+    and the Windows builder refuse that variable too.
+  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
+    `com.github.getActivity:XXPermissions`, and Flutter's own repository only the group `io.flutter`. No locked plugin
+    declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
+  - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
+    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other versions, must
+    regenerate the file, and must add Flutter's own engine artifacts, which it leaves out. The staged Gradle home
+    was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
+    warmed again from empty with this file in place before a release build uses it.
+
+- **One Flutter version for every platform — 3.47.9; acquisition prepared, switch OPEN.** Debian, Android,
+  Windows, `dart-verify.sh`, `frb-codegen.sh` and the Android Rust check still select 3.24.5, which cannot resolve
+  `flutter/pubspec.lock`; model tests, bridge profiles and the Linux app use 3.47.5. 3.47.9 adds the Windows
+  timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
+  nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
+  - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
+    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory; under
+    `online/candidates/flutter-sdk`, because the builders accept only one Flutter archive in `online/inputs`),
+    `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
+    13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
+  - The first and the third keep files on the root disk and refuse to start unless 30 GiB stay free there. The
+    second keeps only two lists. Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the build, the run fails and
+    publishes nothing; the next size is an 8 GiB guest with a 7 GiB container, which needs 15 GiB of host memory.
+  - *Engine files for Gradle.* Google Storage gives only an MD5, and CFUG's server passes on the same objects. The second
+    source is the pinned SDK archive: its `flutter.jar` files hold every class and library, and its generator writes the
+    same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
+    refused. The SDK archive itself still has only Google as its source.
+  - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
+  - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
+    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets a container try the host and
+    requires that a rule counts it. It has not run yet and comes before any other acquisition.
+  - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
+    another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
+    scratch on the SSD. A build with less memory has not been tried.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
+    no library of the new embedding needs more. Each
+    plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
+    SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
+    appear inside the SDK directory, or Flutter configures a CMake build to download one.
+  - *Same landing as the switch.* Delete the 3.24.5 and 3.47.5 pins and modes and the stock-Flutter peer mode;
+    regenerate `verification-metadata.xml`; give every builder the private writable Pub root; turn off Flutter's
+    own deep linking, which is on by default since 3.27, in the Android manifest and the iOS `Info.plist`.
+  - *`XXPermissions`.* The app makes three calls to it for four permissions. From API 30 the platform offers all of
+    them directly, so replacing it removes JitPack instead of trusting it.
+
+- **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
+  `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
+  wrong `background_mode` or a refused engine flag in its extras ended the process, and the unattended
+  service with it. An app could also start any number of instances, each with its own engine. The first of
+  them ended every running viewer session.
+  - `LaunchActivity` is now the only exported component. It has no window and no Flutter code, takes a
+    `rustdesk://` link of at most 512 characters, and opens `MainActivity` with an Intent and options of our own.
+  - `LaunchActivity` runs in the process `:launch`, without the service, the storage key and the Rust library.
+    Android reads the caller's extras in the receiving process, on 12 and later even before `onCreate`, so
+    malformed ones can still end that process.
+  - `MainActivity` is not exported, is `singleTask`, and is started without a result, so it has one instance.
+    `singleTask` alone would not do: Android puts an Activity that is started for a result into the caller's
+    task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
+  - Should Android start a second instance nevertheless, it closes without running Dart and brings the running
+    one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
+    way to stop one without capture. The Share page now has a Stop button whenever the service runs.
+  - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
+    capture prompt now has a task of its own, and Android removes that one when the person leaves it.
+
+  Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
+  2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
+  restricted standby bucket, unless it has the battery exemption; after the update, an old Recents card that a
+  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid; and
+  a service that keeps running with a closed port, only because its cleanup failed, is not reported as running, so
+  it has no Stop button.
+  Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
+  and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
+  session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
+  all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
+  `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
+  icon leaves one Recents card; a second instance, forced on Android 11 or 12, closes and leaves the sessions
+  and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
+  sessions; Stop works without capture; and a cold start through the second process is fast enough.
+
+- **Android consent through injected input (R-S14) — OPEN; corrected in source; not compiled, no device evidence.**
+  A peer that connected while no capture was granted could tap Android's capture prompt itself: input needed
+  only a Remote session. AOSP 11 to 16 filters covered touches in that dialog, not injected ones.
+  - Without a held projection, input of a peer is dropped. The connection stays, and a touch whose start was
+    dropped does not continue later.
+  - While a permission screen that the app opened is showing, a press, touch, wheel turn or key of a peer
+    closes it instead. Movement is only dropped, so a person can grant something during a session. The lock
+    screen is excepted, because it covers that screen and a peer may unlock the phone.
+  - Stop and the end of the service close an open capture prompt, and only one prompt is open at a time. A
+    prompt that appears only after its service ended closes itself.
+
+  What a person at the phone has to do: after a reboot, after a crash, and after Android ended the capture (its
+  Stop control, or the screen lock from Android 15 QPR1 on), unlock the phone and approve the capture prompt.
+  It appears when a peer connects, or with "Start screen sharing". Until then a peer sees nothing and controls
+  nothing; file transfer works. A held projection keeps working unattended, also with the screen locked where
+  Android keeps it.
+  Known limits: a peer with granted capture has full control (R-S16) and can open Android's settings itself and
+  grant there what it wants; the rule covers the screens that the app opens. A peer that keeps clicking or
+  typing can stop the person from granting anything through the app; the person can use Android's own settings
+  or press Stop. On large screens Android may show a settings page in another task and report it closed at once.
+  Open in an emulator: injected taps leave the capture prompt unanswered with and without an earlier capture;
+  the same taps without the rule answer it; "Grant" tapped by a peer opens a screen that its next press closes;
+  a person grants the microphone while the pointer of a desktop viewer moves;
+  a peer unlocks a locked phone while such a screen is open below; a touch across the start or end of capture
+  keeps the connection; and Stop closes the prompt.
+
+- **Android unattended access after a crash — OPEN; a notice is implemented; not compiled, no device evidence.**
+  Nothing starts `MainService` again after its process ended (`START_NOT_STICKY`, R-D7a). Only a person or a
+  reboot restores the listener. The argument that a restarted service may not enter the foreground holds only
+  without the battery exemption, which the app asks for. The remaining reasons are that capture cannot return
+  without a person and that a hostile input would be offered again.
+  `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
+  there when the process starts, it notifies. It stays silent if Android's record for that process says that a
+  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  out of the short list by crashing `:launch`; the notice then appears.
+  Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
+  something starts it, also after an update. It needs the notification permission, reaches only a person at the
+  phone, and is in English until it is translated.
+  Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
+  apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
+  main process ends.
+
+- **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and
   restoration errors reached only the debug log. Nothing survived a crash. In installed service mode
@@ -12276,9 +12564,10 @@ sandbox implementation and checker-repair history remain in Git.
 
   Supported by source reasoning over the product and the upstream desktop sources, plus `rustfmt` and
   the Linux x86_64 product compile at `c030adf7` (`--linux-service-artifact-build`).
-  Unit tests of the record and of the hide, lost-reply, restore and recovery sequence are written
-  but have not been compiled or run.
-  Still open: independent review and those tests; recovery at server start (it now runs at the next
+  The 15 unit tests of the record, the desktop parsing and the hide, lost-reply, restore and recovery
+  sequence pass (`--named-tests` at `349158d3`). They use a model of the settings daemon, not Xfce or
+  GNOME.
+  Still open: independent review; recovery at server start (it now runs at the next
   Remote login or removal, so a crash without a reconnect leaves the background
   hidden until then); and native runs of the installed unit on Xfce with distinct backgrounds and on
   GNOME with a dark picture, covering disconnect, SIGKILL, logout and a change made by the user.
@@ -12289,7 +12578,7 @@ sandbox implementation and checker-repair history remain in Git.
   see the option in the one that is not served.
 
 - **Pre-key admission and the macOS credential replica (R-T1/R-T12/R-S9/R-S10/R-P14b) — source corrected;
-  Linux product compiled; tests, other targets and native acceptance OPEN.** Unauthenticated
+  Linux product compiled and unit tests pass; other targets and native acceptance OPEN.** Unauthenticated
   connections no longer cause credential IPC or change credential state on any platform.
   - *macOS credential.* One timer-driven owner in the LaunchAgent renews the replica
     (`src/ipc/credential_replica.rs`). It is a lease that ends 5 seconds after it was requested; `Config`
@@ -12346,9 +12635,14 @@ sandbox implementation and checker-repair history remain in Git.
   - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
     deny logins.
   - *Compiled so far.* The Linux x86_64 product build at `c030adf7` (`--linux-service-artifact-build`)
-    compiles the accept loop, slots, server and CPace changes. It does not compile
-    `src/ipc/credential_replica.rs`, which only macOS and the Linux tests include.
-  - *Required evidence.* Windows, Android and macOS compiles; the focused tests; an owner login under
+    compiles the accept loop, slots, server and CPace changes. The Linux library tests also compile
+    `src/ipc/credential_replica.rs`, which otherwise only macOS includes, but not the macOS code that
+    calls it.
+  - *Tests that pass on Linux* (`--named-tests` at `349158d3`): 2 of the accept policy, 6 of the slots and
+    refusal budget, 1 of connection-task retirement, 1 that drives a failed handshake over a loopback
+    socket, and 4 of the credential lease.
+  - *Required evidence.* Windows, Android and macOS compiles; the `cpace_it`, `config_it`, recovery and
+    limiter tests; an owner login under
     one-source and distributed floods; connect-and-reset on Windows; and, on macOS, password change, console
     switch, service restart, renewal failure and descriptor limit with the signed artifacts.
 
@@ -12718,8 +13012,26 @@ sandbox implementation and checker-repair history remain in Git.
   staged package and only `REBOOT=ReallySuppress`. Interactive/silent invocations select
   `INSTALLUILEVEL_DEFAULT`/`INSTALLUILEVEL_NONE`; `InstallerUiLevelGuard` restores the
   exact prior level on return. The unsigned status policy accepts only 0/3010 and rejects
-  1641. There is no bootstrapper-created `msiexec` discovery/spawn/wait path; this is not
+  1641. Setup returns 3010 to its caller and tells an interactive user to restart; before, it returned 0.
+  There is no bootstrapper-created `msiexec` discovery/spawn/wait path; this is not
   a claim that Windows Installer creates no service or extension-owned action processes.
+
+  *DLL search (source corrected; the linked binary is not yet checked).* Setup runs as administrator from
+  the folder it was downloaded to, and `6b7dcc50` made it import `msi.dll`, which is not a KnownDLL, so a
+  planted `msi.dll` ran as administrator before `main`. `libs/portable/build.rs` now links it with
+  `/DEPENDENTLOADFLAG:0x800`, delay-loads `msi.dll`, `bcrypt.dll` and `userenv.dll`, and `main` first calls
+  `SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32)`. The first option covers every static import from
+  Windows 10 1607 on, the minimum in `docs/DEPLOYMENT.md`; the other two cover everything loaded later, also by
+  Windows itself. `build-windows.ps1` checks both in the linked file. Setup also has its own manifest without
+  Common-Controls 6 and refuses to run beside `rustdesk-setup.exe.local`, because Windows can take a
+  side-by-side `comctl32.dll` from there. A process of the same user that creates and hides that folder at the
+  right moments could still win this race; it could as well replace the downloaded setup itself.
+  The license dialog no longer has the WiX Print button, which loaded an extension DLL into the elevated
+  installer interface (`res/msi/Package/UI/MyLicenseDlg.wxs`). The installed application needs no change: its
+  folder under Program Files is writable by administrators only, the runner loads `librustdesk.dll` by absolute
+  path with `LOAD_LIBRARY_SEARCH_*` flags (`flutter/windows/runner/main.cpp`), and `platform::windows::bootstrap`
+  restricts later loads before the service or the interface starts.
+
   The focused R-S11e-20 invariants bind feature/API, property, UI restoration, child absence,
   and status policy. The historical entry at `6b7dcc50` records three passed Linux portable
   tests and a Windows-MSVC cross-target check; empty generated-input fixtures made that check
@@ -12730,9 +13042,61 @@ sandbox implementation and checker-repair history remain in Git.
   [MsiInstallProductW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msiinstallproductw),
   [MsiSetInternalUI](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msisetinternalui),
   and [REBOOT policy](https://learn.microsoft.com/en-us/windows/win32/msi/reboot).
-  **OPEN:** current Windows interactive/silent install, repair, upgrade, uninstall,
-  reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
+  `--installer-package-tests` passed at `30931616`: 18 Linux tests of the encoder, decoder and command line. They do
+  not compile the Windows half of `main.rs`.
+  **OPEN:** a Windows compile and link of setup, with the import check; a planted `msi.dll` beside it in a
+  Windows VM, before and after the change; current Windows interactive/silent install, repair, upgrade,
+  uninstall, reboot-required/refusal behavior, native service/action tables, exact signed artifacts,
   cold R-B2/R-B10 equality, and independent review.
+
+- **Package versions that grow with every release (R-R2/R-B2) — source corrected; builds and native upgrades
+  OPEN.** `hardened.1` to `.6` carried one version on every platform: MSI `1.4.7` with one ProductCode, which
+  Windows Installer refuses with error 1638, Debian `1.4.7`, and Android versionCode 2065. Updates did not
+  install reliably, and an older signed APK installed over a newer one. `scripts/package-identity.py` now
+  derives every package version from `FORK_VERSION`; [`docs/VERSIONING.md`](docs/VERSIONING.md#package-versions)
+  gives the forms, the upgrade and downgrade tables and their limits. `rustdesk --version`, and with it protocol
+  negotiation, is unchanged. The Debian, MSI and APK builds compare the version inside the finished package with
+  `FORK_VERSION`, and the MSI step requires the packaged application to report the same release.
+  - *Supported by:* reasoning over the package managers' documented rules, and `scripts/test-package-identity.py`,
+    which checks the order of 15 releases pairwise and against the first six. Nothing was built.
+  - *Windows identity.* The fork and the original RustDesk own the same folder, service and registry keys, but
+    shared their component codes too. Because `1.4.7007` compares as newer than the original's `1.4.8`, installing
+    the fork over it could remove the original and skip our `RustDesk.exe`, whose file version is lower, and still
+    report success. The fork now has its own component codes and replaces only its own releases, which it
+    recognizes by the ProductCode they record or by the one that `hardened.1` to `.6` share. Launch conditions,
+    which also apply to a silent installation, refuse every other RustDesk, including the installations that
+    `rustdesk-setup.exe` up to `hardened.5` made without Windows Installer. The UpgradeCode stays the original's,
+    because Windows Installer finds another product only by that code.
+  - *Outside our control:* `rustdesk-setup.exe` up to `hardened.5`, and the original's `.exe` before 1.5.0,
+    overwrite an installed fork release without asking. From 1.5.0 on, the original's `.exe` refuses, because
+    our package writes `WindowsInstaller=1`; keep that value.
+  - *Open:* Debian, Android and Windows builds; upgrade from the released `hardened.6` packages, and a refused
+    downgrade, on each platform; on Windows also the refusals over the original's MSI (1.4.8 and 1.5.x) and over a
+    self-installed `hardened.5`, interactive and silent; and which entries Windows lists under installed apps.
+    The package writes one under the key `RustDesk`, and Windows Installer adds one under the ProductCode. No
+    documentation says that Windows shows the first, which is why the second is not hidden.
+
+- **Debian removal and upgrade under another service manager (R-R2/R-S11by) — source corrected; native
+  acceptance OPEN.** `prerm` stopped only the supervisor of systemd or the init script, and the init script
+  reports success without a pidfile. Under runit or a manual manager, removal succeeded while remote access kept
+  running. `prerm` and `preinst` now open the supervisor's own lease, `/run/rustdesk/service-supervisor.lock`,
+  before that stop, try it afterwards, and refuse while it is held. `RuntimeDirectoryPreserve=yes` in the unit
+  keeps systemd from deleting the lease at a stop; otherwise a second attempt found only the new lease of the unit
+  that the first refusal had started again. Purging removes `/run/rustdesk`. The scripts do not kill the other supervisor: runit would restart
+  it, and it is not theirs. The kernel kills the service child when its supervisor dies, so a free lease means
+  that remote access has ended. `preinst` also refuses a downgrade, and `postinst` starts the service again after
+  a failed upgrade or removal, which used to leave it stopped.
+  - *Not recognized:* a supervisor from a release up to `hardened.6`, which holds no lease, and one whose lease
+    file was deleted because an administrator replaced the unit without `RuntimeDirectoryPreserve=yes`.
+  - *Leftover child record:* the record now also survives a stop, for example after a forced kill. It names the
+    PID, start time and boot ID of the child, so a record from an earlier boot is discarded. If another process has
+    the PID in the same boot, the service refuses to start ("identity mismatch") until a reboot or until
+    `/run/rustdesk/service-child.record` is deleted. The `linux-service-child` slice removes this: it discards
+    a record whose start time differs.
+  - *Tested* at `30931616` with real dpkg and systemd (`--debian-maintainer-tests`, a fixture package with these scripts and a
+    harmless unit): removal, also a second attempt, and upgrade are refused while another process holds the
+    lease; so is a downgrade; the package stays installed; upgrade, removal and purge then work.
+  - *Open:* the same with the real package and supervisor, and under SysV, OpenRC and runit.
 
 - **R-S11bv/R-S11e-88 — Windows uninstall never deletes unowned certificate state — SOURCE
   IMPLEMENTED; CURRENT NATIVE MSI/UNINSTALL AND EXACT-ARTIFACT ACCEPTANCE OPEN.**
@@ -12740,8 +13104,8 @@ sandbox implementation and checker-repair history remain in Git.
   build inputs are absent. No migration, current-user-only, reduced-fingerprint, or
   best-effort scanner replaces them. The current package has no certificate-creation or
   ownership operation; a future such feature needs a reviewed exact ownership/rollback model.
-  R-S11bx governs the sole exact declarative runtime-broker `RemoveFile` row: there is no
-  RustDesk-authored cleanup custom-action DLL, not a remaining one-action DLL.
+  Under R-S11bx the package authors no cleanup at all: neither a `RemoveFile` row nor a
+  RustDesk-authored cleanup custom-action DLL.
   R-S11e-20's current source invariants guard absence and the declarative component boundary.
   Historical source/XML checks at `73098ba9` and later DLL deletion at `15c79658` are
   provenance only; superseded action inventories and old requirements digests are not current status.
@@ -12763,8 +13127,8 @@ sandbox implementation and checker-repair history remain in Git.
   The current release's empty `build.py` resource catalog and plain `build.py --flutter`
   invocation stage no Amyuni payload. A future removal operation needs durable exact
   current-product/device-instance ownership; shared hardware ID, INF, name, presence,
-  driver, or a narrower enumeration is insufficient. R-S11bx requires complete
-  RustDesk-authored cleanup-DLL absence and the exact declarative runtime-broker row.
+  driver, or a narrower enumeration is insufficient. R-S11bx requires the absence of
+  RustDesk-authored cleanup DLLs and rows.
   Focused R-S11e-20 source invariants bind both removal absence and the retained install/use
   surface. Historical source/XML/component cross-checks are archived at `3db2ca3b`;
   the full Windows-library cross-check failed on missing cross-build dependencies and
@@ -12777,18 +13141,16 @@ sandbox implementation and checker-repair history remain in Git.
   **OPEN:** current native MSI-table attribution and install/repair/upgrade/uninstall
   behavior with independently owned devices preserved; exact signed artifacts, cold
   R-B2/R-B10 equality, bounded resources, and independent review.
-- **R-S11bx/R-S11e-90 — Windows runtime-broker cleanup is declarative — SOURCE IMPLEMENTED;
-  NATIVE MSI TABLE, INSTALLED LIFECYCLE, AND CURRENT ARTIFACT EVIDENCE OPEN UNDER R-B2/R-B10.** The package-owned
-  `App.exe` component contains exactly one non-wildcard
-  `<RemoveFile Id="Remove.RuntimeBroker" Name="RuntimeBroker_rustdesk.exe" On="uninstall" />`. The standard
-  Windows Installer `RemoveFiles` action therefore owns deletion of that exact sibling when the component is removed.
+- **R-S11bx/R-S11e-90 — No runtime-generated Windows executable and no cleanup authoring — SOURCE IMPLEMENTED;
+  NATIVE MSI TABLE, INSTALLED LIFECYCLE, AND CURRENT ARTIFACT EVIDENCE OPEN UNDER R-B2/R-B10.** The runtime copy
+  `RuntimeBroker_rustdesk.exe` no longer exists, so its `RemoveFile` row is deleted. An upgrade from an older package
+  still removes a copy it left, because Windows Installer evaluates the old package's own row when it removes it.
   `res/msi/CustomActions` and `Package/Fragments/CustomActions.wxs` are absent; source and build metadata contain no
   RustDesk-authored cleanup property, schedule, `CustomActionData`, native cleanup binary/export/project, preprocessing
   hook, project reference, or DUtil/WcaUtil dependency. The exact WiX 4.0.5 SDK, Firewall, Heat, Netfx, UI, and Util
   inputs are individually size/digest pinned in `scripts/pins.env` and acquired as one verified transaction.
 
-  R-S11f, R-S11bx, and Appendix C #39 define the current authoring boundary. Focused shared and independent checks bind
-  the exact row and component ownership, retired surface absence, and locked WiX inputs. These source checks do not
+  R-S11f, R-S11bx, and Appendix C #39 define the current authoring boundary. Source checks do not
   establish the contents of a native MSI or installed behavior. R-B2/R-B10 still require native action/binary-table
   enumeration and attribution, install/repair/major-upgrade/uninstall execution, a clean exact-commit Windows build,
   and artifact identity. Typed pinned WiX extensions may contribute expected extension-owned actions; no final empty
@@ -13289,6 +13651,18 @@ sandbox implementation and checker-repair history remain in Git.
   Unix-only Docker daemon, private bridge/firewall/NAT, and sealed Git runtime. The exact admitted UID:GID
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
+
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its cases passed in the guest at
+  `93cde5cc` on 2026-12-22 (`--host-network-tests`). Until
+  2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
+  an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
+  UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
+  after it ends. Own means a descendant of the launcher or a holder of its inherited exclusive run lock. Limits:
+  a socket that opens and closes between two samples, one that is only in transit in a message, an orphan that
+  has also closed the lock, and an orphan whose `/proc` entry cannot be read stay unseen. QEMU itself has no kernel rule against listening. The verifier
+  launcher needs no such check, because seccomp denies IP sockets to its whole process tree. New non-loopback
+  listeners of other programs are printed as a note. `smoke-flutter-presentation-windows.sh`, which is not
+  admitted to run, still fails on any new non-loopback TCP listener of the host.
 
   Acquisition serial retention passed native replay at source `2235b68a1d01a5b890dda5a5d3c5b654c51e65c1`.
   The existing archiver retains a bounded, no-clobber, fsynced 0600 serial copy outside disposable scratch;
@@ -21011,31 +21385,25 @@ independent reproduction; and external review.
 ### R-S11it/R-S11e-283 — terminal CM stream and route-setup ownership
 
 **PRE-LOGIN SOURCE DEFECT CORRECTED; PORTABLE ROUTE-COLLISION CONTROL PASSES;
-SIX WINDOWS RUNNER TESTS AND EXACT INSTALLED CM/ROUTE EVIDENCE REMAIN OPEN.** Review
+FIVE WINDOWS RUNNER TESTS AND EXACT INSTALLED CM/ROUTE EVIDENCE REMAIN OPEN.** Review
 disproved the former source-closure claim: before Login, `PrivacyModeState`,
 `FileTransferLog`, and `ClipboardFileEnabled` could mutate UI state, and Windows
 `ClipboardFile` could stop the global clipboard context before its late `conn_id` check.
 The inherited unused `ClickTime` request/response and its process-global replica are now
 deleted end to end instead of being retained behind an ownership guard. The first correction
-also incorrectly treated the legitimate
-Windows privacy teardown callback as an ordinary pre-Login client effect and therefore
-made that callback unreachable. The runner now distinguishes one activated client stream
+had a Windows privacy callback on this path; it is deleted, because the server now tells the
+owner of privacy mode directly (R-S11v). The runner distinguishes one activated client stream
 from independently authorized one-shot actions. Before activation it accepts only Login,
-close/disconnect, Windows' server-validated non-file clipboard read, and the typed Windows
-privacy callback. The callback carries the originating connection's CM token, fixes its
-connection type to Remote at the receiver, repeats live connection validation, then under
-the registry lock requires the same token on the exact current owner before it publishes
-only the response form and terminates its auxiliary stream. The old bare-ID callback and
-broadcast helper are absent. Response-only clipboard and privacy messages are terminal.
+close/disconnect and Windows' server-validated non-file clipboard read. Response-only
+clipboard messages are terminal.
 Production `ipc_task` still invokes the
 same whole-stream runner exactly once and binds its private validation seam to
 `validate_cm_connection_authority`; there is no retry or alternate authority path.
 
-Six Windows Rust tests drive that runner through the real framed `ConnectionTmpl`
+Five Windows Rust tests drive that runner through the real framed `ConnectionTmpl`
 transport with an in-memory duplex endpoint. They cover inert pre-Login refusal,
 malformed framing, first-Login activation and repeated-Login finality, route collision,
-readiness-send failure, a token-validated one-shot privacy callback delivered to the exact
-activated owner without auxiliary client admission, no client commit on refusal, and
+readiness-send failure, no client commit on refusal, and
 observation that exact client removal occurs while the route remains occupied. A
 clipboard-crate regression drives the real controlled-route registry with test-only mint
 accounting and proves a

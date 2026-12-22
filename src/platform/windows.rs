@@ -1,5 +1,5 @@
 use super::{CursorData, ResultType};
-use crate::{ipc, privacy_mode::win_topmost_window};
+use crate::ipc;
 use hbb_common::{
     allow_err,
     anyhow::anyhow,
@@ -8,7 +8,6 @@ use hbb_common::{
     libc::{c_int, wchar_t},
     log,
     message_proto::{DisplayInfo, Resolution, WindowsSession},
-    sha2::{Digest, Sha256},
     tokio::{
         self,
         sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore},
@@ -18,22 +17,20 @@ use hbb_common::{
 use std::{
     collections::HashMap,
     ffi::{CString, OsStr, OsString},
-    fs,
-    io::{self, prelude::*},
+    io,
     mem,
     os::{
         raw::c_ulong,
         windows::{
             ffi::OsStrExt,
             ffi::OsStringExt,
-            fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
     path::*,
     ptr::null_mut,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc as std_mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -67,7 +64,7 @@ use winapi::{
         winnt::{
             JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, TokenElevation,
             ES_AWAYMODE_REQUIRED, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
-            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TEMPORARY, FILE_READ_ATTRIBUTES,
+            FILE_ATTRIBUTE_DIRECTORY, FILE_READ_ATTRIBUTES,
             FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, HANDLE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, PROCESS_QUERY_LIMITED_INFORMATION, SYNCHRONIZE,
@@ -82,7 +79,7 @@ use windows::{
     Win32::{
         Foundation::{
             CloseHandle as WinCloseHandle, LocalFree as WinLocalFree, ERROR_IO_INCOMPLETE,
-            ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NO_MORE_FILES,
+            ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NOT_FOUND, ERROR_NO_DATA, ERROR_NO_MORE_FILES,
             ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
             ERROR_PIPE_NOT_CONNECTED, GENERIC_READ, HANDLE as WinHANDLE, HLOCAL as WinHLOCAL,
             RPC_E_CHANGED_MODE,
@@ -100,10 +97,10 @@ use windows::{
         },
         Storage::FileSystem::{
             CreateFileW as WinCreateFileW, ReadFile as WinReadFile,
-            ReplaceFileW as WinReplaceFileW, WriteFile as WinWriteFile,
+            WriteFile as WinWriteFile,
             FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_MODE,
             FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, OPEN_EXISTING as WIN_OPEN_EXISTING,
-            PIPE_ACCESS_DUPLEX, REPLACEFILE_WRITE_THROUGH as WIN_REPLACEFILE_WRITE_THROUGH,
+            PIPE_ACCESS_DUPLEX,
             SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
         },
         System::Com::{
@@ -130,8 +127,8 @@ use windows::{
         System::IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED},
         UI::Shell::{
             FOLDERID_Desktop, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
-            FOLDERID_ProgramFilesX86, FOLDERID_UserProfiles, FOLDERID_Windows, IShellLinkW,
-            SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT,
+            FOLDERID_ProgramFilesX86, FOLDERID_UserProfiles, IShellLinkW, SHGetKnownFolderPath,
+            ShellLink, KF_FLAG_DEFAULT,
         },
     },
 };
@@ -145,15 +142,13 @@ use windows_service::{
 };
 use winreg::{enums::*, RegKey};
 
-mod acl;
-pub use acl::set_path_permission;
+mod ipc_listener;
+pub(crate) use ipc_listener::WindowsIpcListener;
 
 pub const FLUTTER_RUNNER_WIN32_WINDOW_CLASS: &'static str = "FLUTTER_RUNNER_WIN32_WINDOW";
 pub const SET_FOREGROUND_WINDOW: &'static str = "SET_FOREGROUND_WINDOW";
 
 const FILE_ATTRIBUTE_REPARSE_POINT_FLAG: u32 = 0x400;
-static BROKER_UPDATE_NONCE: AtomicU64 = AtomicU64::new(0);
-static BROKER_UPDATE_MUTEX: Mutex<()> = Mutex::new(());
 
 pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
     unsafe {
@@ -602,6 +597,8 @@ define_windows_service!(ffi_service_main, service_main);
 fn service_main(arguments: Vec<OsString>) {
     if let Err(e) = run_service(arguments) {
         log::error!("run_service failed: {}", e);
+        // The failure may be that this process has no log to write to.
+        Config::report_windows_event(&format!("The service stopped: {e:#}"));
     }
 }
 
@@ -892,7 +889,7 @@ struct WindowsSensitivePipe {
 
 impl WindowsSensitivePipe {
     fn create_initial_server(postfix: &'static str) -> ResultType<Self> {
-        let path_value = config::Config::ipc_path(postfix);
+        let (path_value, _) = ipc::windows_server_pipe(postfix);
         let path = wide_string(&path_value);
         let security = ipc::windows_sensitive_pipe_security(postfix)?;
         let sddl = wide_string(&security.sddl);
@@ -976,8 +973,7 @@ impl WindowsSensitivePipe {
     }
 
     fn connect_client(postfix: &str, deadline: Instant) -> ResultType<Self> {
-        let path_value = config::Config::ipc_path(postfix);
-        let path = wide_string(&path_value);
+        let path = wide_string(&ipc::windows_client_pipe_path(postfix));
         loop {
             windows_sensitive_deadline_live(deadline, "Windows sensitive pipe connection")?;
             let flags = FILE_FLAG_OVERLAPPED | SECURITY_IDENTIFICATION | SECURITY_SQOS_PRESENT;
@@ -1036,7 +1032,14 @@ impl WindowsSensitivePipe {
         let accepted = match unsafe { ConnectNamedPipe(self.handle.0, Some(&mut operation.value)) }
         {
             Ok(()) => Ok(true),
-            Err(err) if windows_error_is(&err, ERROR_PIPE_CONNECTED) => Ok(true),
+            // A client may connect to a new instance, or connect and leave, before the first
+            // accept. Neither is a listener failure; authorization finds out which it was.
+            Err(err)
+                if windows_error_is(&err, ERROR_PIPE_CONNECTED)
+                    || windows_error_is(&err, ERROR_NO_DATA) =>
+            {
+                Ok(true)
+            }
             Err(err) if windows_error_is(&err, ERROR_IO_PENDING) => {
                 match operation.wait(self.handle.0, deadline)? {
                     WindowsSensitiveWait::Complete(_) => Ok(true),
@@ -1620,26 +1623,51 @@ fn authorize_service_scoped_ipc_connection(
     true
 }
 
-async fn refresh_service_ipc_listener(
-    incoming: &mut Option<ipc::IpcListener>,
-) -> ResultType<()> {
-    let previous = incoming
-        .take()
-        .ok_or_else(|| anyhow!("Windows _service IPC listener was absent during refresh"))?;
-    drop(previous);
-    *incoming = Some(ipc::new_listener(crate::POSTFIX_SERVICE).await?);
-    Ok(())
+/// How often the service looks after what it owns: it restores changed permissions on its
+/// configuration and binds a listener it does not have. A missing service listener costs only its
+/// own operations and never stops the service, which also carries remote access.
+const WINDOWS_SERVICE_UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
+
+fn restore_windows_service_configuration(last_error: &mut Option<String>) {
+    let error = Config::maintain_windows_service_root()
+        .err()
+        .map(|err| err.to_string());
+    if error != *last_error {
+        if let Some(err) = &error {
+            log::error!("Could not restore the service configuration's permissions: {err}");
+        }
+        *last_error = error;
+    }
 }
 
-async fn refresh_service_sas_ipc_listener(
-    incoming: &mut Option<ipc::IpcListener>,
-) -> ResultType<()> {
-    let previous = incoming
-        .take()
-        .ok_or_else(|| anyhow!("Windows service SAS IPC listener was absent during refresh"))?;
-    drop(previous);
-    *incoming = Some(ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await?);
-    Ok(())
+/// Hands the request channel to the password listener once one exists. Until then the service keeps
+/// it, so that only the loss of a running listener closes the channel.
+fn bind_service_password_listener(
+    requests: &mut Option<mpsc::Sender<WindowsServiceOwnedPasswordRequest>>,
+) -> Option<WindowsSensitivePasswordListener> {
+    match start_windows_service_owned_password_listener(requests.as_ref()?.clone()) {
+        Ok(listener) => {
+            requests.take();
+            Some(listener)
+        }
+        Err(err) => {
+            log::error!("Service password changes are unavailable for now: {err}");
+            None
+        }
+    }
+}
+
+async fn next_service_connection(
+    listener: &mut Option<ipc::IpcListener>,
+) -> io::Result<parity_tokio_ipc::Connection> {
+    let accepted = match listener.as_mut() {
+        Some(listener) => listener.next().await,
+        None => None,
+    };
+    match accepted {
+        Some(accepted) => accepted,
+        None => std::future::pending().await,
+    }
 }
 
 const WINDOWS_SERVICE_IPC_TRANSACTION_BUDGET: usize = 4;
@@ -2591,6 +2619,11 @@ fn windows_process_identity(
 }
 
 fn launch_windows_service_server(session_id: DWORD) -> ResultType<WindowsServiceProcessTree> {
+    // The child reads the configuration once, when it starts, and refuses it if others could have
+    // changed it.
+    if let Err(err) = Config::maintain_windows_service_root() {
+        log::warn!("Could not check the configuration before launching the server: {err}");
+    }
     let job = create_windows_service_process_job()?;
     let exe = require_current_exe_is_fixed_service_runtime()?;
     let supervisor_identity = ipc::current_windows_process_identity_key()?;
@@ -2983,49 +3016,14 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
 
     let (credential_request_tx, mut credential_request_rx) =
         mpsc::channel(WINDOWS_SERVICE_CREDENTIAL_REQUEST_CAPACITY);
-    let mut incoming = Some(match ipc::new_listener(crate::POSTFIX_SERVICE).await {
-        Ok(incoming) => incoming,
-        Err(err) => {
-            status_handle.set_service_status(windows_service_status(
-                ServiceState::Stopped,
-                ServiceControlAccept::empty(),
-                ServiceExitCode::ServiceSpecific(1),
-                0,
-                Duration::default(),
-            ))?;
-            return Err(err);
-        }
-    });
-    let mut sas_incoming = Some(
-        match ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await {
-            Ok(incoming) => incoming,
-            Err(err) => {
-                status_handle.set_service_status(windows_service_status(
-                    ServiceState::Stopped,
-                    ServiceControlAccept::empty(),
-                    ServiceExitCode::ServiceSpecific(1),
-                    0,
-                    Duration::default(),
-                ))?;
-                return Err(err);
-            }
-        },
-    );
-    let password_listener = match start_windows_service_owned_password_listener(
-        credential_request_tx,
-    ) {
-        Ok(listener) => listener,
-        Err(err) => {
-            status_handle.set_service_status(windows_service_status(
-                ServiceState::Stopped,
-                ServiceControlAccept::empty(),
-                ServiceExitCode::ServiceSpecific(1),
-                0,
-                Duration::default(),
-            ))?;
-            return Err(err);
-        }
-    };
+    let mut unclaimed_password_requests = Some(credential_request_tx);
+    let mut incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await.ok();
+    let mut sas_incoming = ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX)
+        .await
+        .ok();
+    let mut password_listener = bind_service_password_listener(&mut unclaimed_password_requests);
+    let mut next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
+    let mut upkeep_error = None;
     let mut desired_session_id = current_service_session_id();
     let mut process_tree = {
         let _transition = status_transition.lock().unwrap();
@@ -3195,14 +3193,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     log::warn!("Service-owned SAS requester closed before authorization");
                 }
             }
-            accepted = async {
-                match sas_incoming.as_mut() {
-                    Some(incoming) => incoming.next().await,
-                    None => None,
-                }
-            } => {
+            accepted = next_service_connection(&mut sas_incoming) => {
                 match accepted {
-                    Some(Ok(stream)) => {
+                    Ok(stream) => {
                         if stop_latched.load(Ordering::Acquire) {
                             continue;
                         }
@@ -3229,10 +3222,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                             sas_request_tx.clone(),
                         ));
                     }
-                    Some(Err(err)) => {
-                        break Err(anyhow!("Windows SAS IPC listener failed: {err}"))
-                    }
-                    None => break Err(anyhow!("Windows SAS IPC listener ended")),
+                    Err(err) => log::warn!("Could not accept a Windows SAS IPC client: {err}"),
                 }
             }
             completed = transaction_tasks.join_next(), if !transaction_tasks.is_empty() => {
@@ -3283,13 +3273,22 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                         desired_session_id,
                         current_session_id
                     );
-                    if let Err(err) = refresh_service_ipc_listener(&mut incoming).await {
-                        break Err(err);
-                    }
-                    if let Err(err) = refresh_service_sas_ipc_listener(&mut sas_incoming).await {
-                        break Err(err);
-                    }
                     desired_session_id = current_session_id;
+                }
+                if Instant::now() >= next_upkeep {
+                    next_upkeep = Instant::now() + WINDOWS_SERVICE_UPKEEP_INTERVAL;
+                    restore_windows_service_configuration(&mut upkeep_error);
+                    if incoming.is_none() {
+                        incoming = ipc::new_listener(crate::POSTFIX_SERVICE).await.ok();
+                    }
+                    if sas_incoming.is_none() {
+                        sas_incoming =
+                            ipc::new_listener(ipc::WINDOWS_SERVICE_SAS_IPC_POSTFIX).await.ok();
+                    }
+                    if password_listener.is_none() {
+                        password_listener =
+                            bind_service_password_listener(&mut unclaimed_password_requests);
+                    }
                 }
                 if credential_tasks.is_empty() {
                     if let Err(err) = reconcile_windows_service_process(
@@ -3314,14 +3313,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                     }
                 }
             }
-            accepted = async {
-                match incoming.as_mut() {
-                    Some(incoming) => incoming.next().await,
-                    None => None,
-                }
-            } => {
+            accepted = next_service_connection(&mut incoming) => {
                 match accepted {
-                    Some(Ok(stream)) => {
+                    Ok(stream) => {
                         if stop_latched.load(Ordering::Acquire) {
                             continue;
                         }
@@ -3345,8 +3339,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
                             transaction_slot,
                         ));
                     }
-                    Some(Err(err)) => break Err(anyhow!("Windows _service IPC listener failed: {err}")),
-                    None => break Err(anyhow!("Windows _service IPC listener ended")),
+                    Err(err) => log::warn!("Could not accept a Windows _service IPC client: {err}"),
                 }
             }
             }
@@ -3356,7 +3349,9 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     let mut shutdown_error = loop_result.err();
     stop_latched.store(true, Ordering::Release);
     stop_apply.lock().unwrap().request_stop();
-    password_listener.quiesce().await;
+    if let Some(password_listener) = password_listener.as_ref() {
+        password_listener.quiesce().await;
+    }
     credential_ledger.begin_shutdown();
     while let Ok(request) = credential_request_rx.try_recv() {
         let WindowsServiceOwnedPasswordRequest {
@@ -3389,6 +3384,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
     }
     drop(incoming);
     drop(sas_incoming);
+    restore_windows_service_configuration(&mut upkeep_error);
     let mut stop_checkpoint = 1u32;
     let mut stop_status_error = None;
     {
@@ -4724,10 +4720,6 @@ fn user_profiles_dir() -> ResultType<PathBuf> {
     known_folder_path(&FOLDERID_UserProfiles, "SHGetKnownFolderPath(UserProfiles)")
 }
 
-fn windows_dir() -> ResultType<PathBuf> {
-    known_folder_path(&FOLDERID_Windows, "SHGetKnownFolderPath(Windows)")
-}
-
 fn default_install_path_buf() -> ResultType<PathBuf> {
     Ok(program_files_dir()?.join(crate::get_app_name()))
 }
@@ -4769,87 +4761,6 @@ pub(crate) fn trusted_system_tool_path(tool: &str) -> ResultType<PathBuf> {
     let path = trusted_system_dir()?.join(tool);
     require_existing_file_no_reparse(&path, "trusted Windows system tool")?;
     Ok(path)
-}
-
-pub fn check_update_broker_process() -> ResultType<PathBuf> {
-    let _update_guard = BROKER_UPDATE_MUTEX.lock().unwrap();
-    let installed_exe = require_current_exe_is_fixed_service_runtime()?;
-    let install_dir = installed_exe
-        .parent()
-        .ok_or_else(|| anyhow!("fixed Windows service executable has no parent directory"))?;
-    let source = trusted_system_tool_path("RuntimeBroker.exe")?;
-    let destination = install_dir.join(win_topmost_window::INJECTED_PROCESS_EXE);
-
-    if destination.exists() {
-        require_existing_file_no_reparse(&destination, "installed privacy broker")?;
-        if sha256_file(&source)? == sha256_file(&destination)? {
-            return Ok(destination);
-        }
-    }
-
-    let pending = install_dir.join(format!(
-        ".{}.{}.pending",
-        win_topmost_window::INJECTED_PROCESS_EXE,
-        BROKER_UPDATE_NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut input = fs::File::open(&source)?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .attributes(FILE_ATTRIBUTE_TEMPORARY)
-        .open(&pending)?;
-    let copy_result = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
-    drop(output);
-    if let Err(err) = copy_result {
-        let _ = fs::remove_file(&pending);
-        return Err(err.into());
-    }
-    if sha256_file(&source)? != sha256_file(&pending)? {
-        let _ = fs::remove_file(&pending);
-        bail!("pending privacy broker does not match the trusted Windows image");
-    }
-
-    if destination.exists() {
-        require_existing_file_no_reparse(&destination, "installed privacy broker")?;
-        let destination_wide = null_terminated_wide(destination.as_os_str(), "broker destination")?;
-        let pending_wide = null_terminated_wide(pending.as_os_str(), "pending broker")?;
-        let replace_result = unsafe {
-            WinReplaceFileW(
-                PCWSTR(destination_wide.as_ptr()),
-                PCWSTR(pending_wide.as_ptr()),
-                PCWSTR::null(),
-                WIN_REPLACEFILE_WRITE_THROUGH,
-                None,
-                None,
-            )
-        };
-        if let Err(err) = replace_result {
-            let _ = fs::remove_file(&pending);
-            return Err(err.into());
-        }
-    } else if let Err(err) = fs::rename(&pending, &destination) {
-        let _ = fs::remove_file(&pending);
-        return Err(err.into());
-    }
-    require_existing_file_no_reparse(&destination, "installed privacy broker")?;
-    if sha256_file(&source)? != sha256_file(&destination)? {
-        bail!("installed privacy broker does not match the trusted Windows image");
-    }
-    Ok(destination)
-}
-
-fn sha256_file(path: &Path) -> ResultType<[u8; 32]> {
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher.finalize().into())
 }
 
 pub fn toggle_blank_screen(v: bool) {
@@ -5003,8 +4914,21 @@ pub fn bootstrap() -> bool {
             Config::initialize_windows_service_owned_root(&program_data, false)
         });
         if let Err(err) = root {
-            eprintln!("Failed to initialize Windows service-owned config root: {err}");
+            Config::report_windows_event(&format!(
+                "The service-owned server cannot use its configuration: {err:#}"
+            ));
             return false;
+        }
+        // The recorder creates its files by path, so the directory is fixed before anything can
+        // record. Without it only recording is lost.
+        if let Err(err) = Config::pin_windows_recording_directory() {
+            Config::report_windows_event(&format!(
+                "Incoming recording is off for this run: {err:#}"
+            ));
+            config::OVERWRITE_SETTINGS.write().unwrap().insert(
+                config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING.to_owned(),
+                "N".to_owned(),
+            );
         }
     }
     // R-X4: exe-name license EXE_RENDEZVOUS_SERVER injection removed (direct-IP only).
@@ -5564,22 +5488,6 @@ pub(super) fn change_resolution_directly(
     }
 }
 
-pub fn user_accessible_folder() -> ResultType<PathBuf> {
-    if let Ok(program_data) = program_data_dir() {
-        if program_data.exists() {
-            return Ok(program_data);
-        }
-    }
-
-    // NOTICE: "C:\Windows\Temp" requires permanent authorization.
-    let windows_temp = windows_dir()?.join("Temp");
-    if windows_temp.exists() {
-        return Ok(windows_temp);
-    }
-
-    bail!("no valid user accessible folder")
-}
-
 #[inline]
 pub fn get_char_from_vk(vk: u32) -> Option<char> {
     get_char_from_unicode(get_unicode_from_vk(vk)?)
@@ -5902,37 +5810,14 @@ pub fn try_set_window_foreground(window: HWND) {
 }
 
 pub(crate) mod reg_display_settings {
-    use hbb_common::{bail, log, ResultType};
+    use hbb_common::ResultType;
     use std::collections::HashMap;
     use std::io::ErrorKind;
     use winreg::{enums::*, RegValue};
     const REG_GRAPHICS_DRIVERS_PATH: &str = "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers";
     const REG_CONNECTIVITY_PATH: &str = "Connectivity";
     const REG_RECENT_VALUE: &str = "Recent";
-    const MAX_REGISTRY_SUBKEY_NAME_UTF16: usize = 255;
     type ConnectivitySnapshot = HashMap<String, RegValue>;
-
-    #[derive(Debug)]
-    pub(crate) struct RegRecovery {
-        subkey: String,
-        old_recent: RegValue,
-    }
-
-    fn connectivity_subkey_path(subkey: &str) -> ResultType<String> {
-        if subkey.is_empty()
-            || subkey.contains('\\')
-            || subkey.chars().any(|value| value.is_control())
-        {
-            bail!("invalid display connectivity registry subkey");
-        }
-        if subkey.encode_utf16().count() > MAX_REGISTRY_SUBKEY_NAME_UTF16 {
-            bail!("display connectivity registry subkey is too long");
-        }
-        Ok(format!(
-            "{}\\{}\\{}",
-            REG_GRAPHICS_DRIVERS_PATH, REG_CONNECTIVITY_PATH, subkey
-        ))
-    }
 
     pub(crate) fn read_reg_connectivity() -> ResultType<ConnectivitySnapshot> {
         let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
@@ -5944,7 +5829,6 @@ pub(crate) mod reg_display_settings {
         let mut map_connectivity = HashMap::new();
         for key in reg_connectivity.enum_keys() {
             let key = key?;
-            connectivity_subkey_path(&key)?;
             let reg_item = reg_connectivity.open_subkey_with_flags(&key, KEY_READ)?;
             match reg_item.get_raw_value(REG_RECENT_VALUE) {
                 Ok(value) => {
@@ -5955,113 +5839,6 @@ pub(crate) mod reg_display_settings {
             }
         }
         Ok(map_connectivity)
-    }
-
-    pub(crate) fn diff_recent_connectivity(
-        map1: ConnectivitySnapshot,
-        map2: ConnectivitySnapshot,
-    ) -> ResultType<Vec<RegRecovery>> {
-        let mut recoveries = Vec::new();
-        for (subkey, value2) in map2 {
-            if let Some(value1) = map1.get(&subkey) {
-                connectivity_subkey_path(&subkey)?;
-                if value1 != &value2 {
-                    recoveries.push(RegRecovery {
-                        subkey,
-                        old_recent: RegValue {
-                            bytes: value1.bytes.clone(),
-                            vtype: value1.vtype.clone(),
-                        },
-                    });
-                }
-            }
-        }
-        Ok(recoveries)
-    }
-
-    fn restore_one_reg_connectivity(reg_recovery: &RegRecovery) -> ResultType<()> {
-        let path = connectivity_subkey_path(&reg_recovery.subkey)?;
-        let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
-        let reg_item = hklm.open_subkey_with_flags(path, KEY_SET_VALUE)?;
-        reg_item.set_raw_value(REG_RECENT_VALUE, &reg_recovery.old_recent)?;
-        Ok(())
-    }
-
-    pub(crate) fn restore_reg_connectivity(recoveries: &[RegRecovery]) -> ResultType<()> {
-        let mut failed = false;
-        for recovery in recoveries {
-            if let Err(err) = restore_one_reg_connectivity(recovery) {
-                failed = true;
-                log::error!(
-                    "Failed to restore display connectivity subkey '{}': {}",
-                    recovery.subkey,
-                    err
-                );
-            }
-        }
-        if failed {
-            bail!("one or more display connectivity values could not be restored");
-        }
-        Ok(())
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        fn recent_map(subkey: &str, bytes: &[u8]) -> ConnectivitySnapshot {
-            HashMap::from([(
-                subkey.to_owned(),
-                RegValue {
-                    bytes: bytes.to_vec(),
-                    vtype: RegType::REG_BINARY,
-                },
-            )])
-        }
-
-        #[test]
-        fn connectivity_recovery_contains_only_enumerated_subkey_and_snapshot() {
-            let recoveries = diff_recent_connectivity(
-                recent_map("fixed-child", b"before"),
-                recent_map("fixed-child", b"after"),
-            )
-            .unwrap();
-
-            assert_eq!(recoveries.len(), 1);
-            let recovery = &recoveries[0];
-            assert_eq!(recovery.subkey, "fixed-child");
-            assert_eq!(recovery.old_recent.bytes, b"before");
-            assert_eq!(recovery.old_recent.vtype, RegType::REG_BINARY);
-            assert_eq!(
-                connectivity_subkey_path(&recovery.subkey).unwrap(),
-                "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers\\Connectivity\\fixed-child"
-            );
-        }
-
-        #[test]
-        fn connectivity_recovery_rejects_invalid_subkeys() {
-            for subkey in ["", "nested\\child", "line\nbreak"] {
-                assert!(connectivity_subkey_path(subkey).is_err());
-            }
-            assert!(connectivity_subkey_path(&"x".repeat(256)).is_err());
-        }
-
-        #[test]
-        fn connectivity_recovery_retains_every_changed_subkey() {
-            let mut before = recent_map("first", b"first-before");
-            before.extend(recent_map("second", b"second-before"));
-            let mut after = recent_map("first", b"first-after");
-            after.extend(recent_map("second", b"second-after"));
-
-            let mut recoveries = diff_recent_connectivity(before, after).unwrap();
-            recoveries.sort_by(|left, right| left.subkey.cmp(&right.subkey));
-
-            assert_eq!(recoveries.len(), 2);
-            assert_eq!(recoveries[0].subkey, "first");
-            assert_eq!(recoveries[0].old_recent.bytes, b"first-before");
-            assert_eq!(recoveries[1].subkey, "second");
-            assert_eq!(recoveries[1].old_recent.bytes, b"second-before");
-        }
     }
 }
 

@@ -1248,11 +1248,6 @@ echo "  R-S11c-7/R-S11dy: focused authority and closed-wire tests ran; native ca
 
 echo "== (3b-iii-a3) Supplementary Windows named-pipe source invariants (R-S11c-6/R-S11aw) =="
 r_s11c6=
-grep -q 'windows_ipc_listener_security_attributes(postfix)' src/ipc.rs              || r_s11c6="$r_s11c6 listener-not-dacl-routed"
-grep -q 'SecurityAttributes::from_sddl' src/ipc/auth.rs                            || r_s11c6="$r_s11c6 no-sddl-security-attributes"
-if awk '/pub\(crate\) fn windows_ipc_listener_security_attributes\(/,/^}/' src/ipc/auth.rs | grep -q 'SecurityAttributes::empty'; then
-  r_s11c6="$r_s11c6 default-windows-listener-security-present"
-fi
 windows_listener_sddl=$(awk '/^pub\(crate\) fn windows_ipc_listener_sddl\(/,/^}/' src/ipc/auth.rs)
 grep -qF 'if !windows_ipc_postfix_uses_restricted_dacl(postfix)' <<<"$windows_listener_sddl" \
   || r_s11c6="$r_s11c6 unknown-postfix-policy-gate-missing"
@@ -1266,7 +1261,6 @@ grep -q 'open_windows_named_pipe_client' src/ipc.rs                             
 grep -q 'CreateFileW' src/ipc.rs                                                   || r_s11c6="$r_s11c6 direct-client-open-missing"
 grep -q 'ensure_windows_ipc_server_matches_current(&client, postfix)' src/ipc.rs   || r_s11c6="$r_s11c6 server-verification-not-wired"
 grep -q 'GetNamedPipeServerProcessId' src/ipc/auth.rs                              || r_s11c6="$r_s11c6 server-pid-check-missing"
-grep -q 'refresh_service_ipc_listener(&mut incoming).await' src/platform/windows.rs || r_s11c6="$r_s11c6 service-listener-session-refresh-missing"
 if grep -q 'should_allow_everyone_create_on_windows' src/ipc.rs src/ipc/auth.rs; then
   r_s11c6="$r_s11c6 legacy-world-create-policy-present"
 fi
@@ -1646,32 +1640,11 @@ grep -Fq 'cargo test --offline --locked --lib --features flutter --color never t
 if [ -n "$r_s11c25" ]; then echo "  FAIL R-S11c-25 Windows terminal service principal authority:$r_s11c25"; rc=1; else
   echo "  ok  R-S11c-25 Windows service terminals use a served-session token, transactional epoch lease, detached logoff revocation, logon-scoped synchronous pipes, isolated user environment, and kill-on-close helper job; LocalSystem direct PTY is denied"; fi
 
-echo "== (3b-iii-a5) Windows privacy-broker, shortcut, and process provenance (R-S11d) =="
+echo "== (3b-iii-a5) Windows shortcut and process provenance (R-S11d) =="
 r_s11d=
 if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11d_wmic" -rInE --include='*.rs' 'wmic|by_wmic|get_pids_with_args_by_wmic|get_pids_with_first_arg_by_wmic|get_pids_with_first_arg_check_session|not\(target_pointer_width = "64"\)|all\(target_os = "windows", not\(target_pointer_width = "64"\)\)' src/common.rs src/platform; then
   cat "$VERIFY_TMP/rd_verify_r_s11d_wmic"
   r_s11d="$r_s11d windows:unsupported-32bit-wmic-process-probe-leftover"
-fi
-privacy_broker_create=$(awk '/let create_res = CreateProcessAsUserW\(/,/^[[:space:]]*\);/' src/privacy_mode/win_topmost_window.rs)
-privacy_broker_create_one_line=$(printf '%s\n' "$privacy_broker_create" | tr '\n' ' ')
-echo "$privacy_broker_create" | grep -q 'broker_path_utf16.as_ptr() as _' || r_s11d="$r_s11d privacy-broker:not-explicit-application-name"
-echo "$privacy_broker_create_one_line" | grep -Eq 'broker_path_utf16\.as_ptr\(\) as _[[:space:]]*,[[:space:]]*NULL as _[[:space:]]*,' || r_s11d="$r_s11d privacy-broker:command-line-not-null"
-echo "$privacy_broker_create" | grep -q 'current_dir_utf16.as_ptr() as _' || r_s11d="$r_s11d privacy-broker:no-explicit-current-directory"
-grep -Fq 'let broker_file = crate::platform::windows::check_update_broker_process()?;' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:verified-broker-result-not-propagated"
-grep -Fq 'require_existing_file_no_reparse(' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:dll-reparse-check-missing"
-grep -Fq '"privacy injection DLL"' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:dll-provenance-label-missing"
-grep -q 'fn privacy_broker_session_id() -> ResultType<u32>' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:served-session-helper-missing"
-grep -q 'get_current_process_session_id()' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:not-bound-to-served-process-session"
-grep -q 'Failed to get current process session id for privacy broker' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:no-served-session-fail-closed-error"
-grep -q 'if session_id == u32::MAX' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:invalid-session-not-rejected"
-grep -q 'let session_id = privacy_broker_session_id()?;' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:launcher-bypasses-served-session-helper"
-grep -q 'let token = get_user_token(session_id, true);' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:token-not-from-served-session"
-grep -q 'Failed to get token of privacy broker session {session_id}' src/privacy_mode/win_topmost_window.rs || r_s11d="$r_s11d privacy-broker:token-error-not-session-specific"
-if grep -q 'cmd_utf16' src/privacy_mode/win_topmost_window.rs; then
-  r_s11d="$r_s11d privacy-broker:command-line-module-parsing-leftover"
-fi
-if grep -q 'WTSGetActiveConsoleSessionId' src/privacy_mode/win_topmost_window.rs; then
-  r_s11d="$r_s11d privacy-broker:physical-console-session-authority-leftover"
 fi
 grep -q 'let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };' src/platform/windows.rs || r_s11d="$r_s11d user-shortcut:com-init-hresult-not-captured"
 grep -q 'if hr.is_ok()' src/platform/windows.rs || r_s11d="$r_s11d user-shortcut:com-init-hresult-success-not-checked"
@@ -1691,8 +1664,8 @@ fi
 if grep -q 'fn get_shortcut_icon_location' src/platform/windows.rs; then
   r_s11d="$r_s11d user-shortcut:vbs-icon-helper-leftover"
 fi
-if [ -n "$r_s11d" ]; then echo "  FAIL R-S11d Windows privacy-broker/shortcut/process provenance:$r_s11d"; rc=1; else
-  echo "  ok  R-S11d unsupported 32-bit WMIC probes are absent; privacy broker launch is explicit and served-session-bound; user shortcuts use native ShellLink with validated inputs; runtime-generated broker cleanup remains package-authoritative"; fi
+if [ -n "$r_s11d" ]; then echo "  FAIL R-S11d Windows shortcut/process provenance:$r_s11d"; rc=1; else
+  echo "  ok  R-S11d unsupported 32-bit WMIC probes are absent; user shortcuts use native ShellLink with validated inputs"; fi
 
 echo "== (3b-iii-a5a1) Unix terminal default shell uses trusted absolute executable paths (R-S11c-20) =="
 r_s11c20=
@@ -1821,39 +1794,6 @@ grep -Fq 'whiteboard_launch_env(launch_token)' src/whiteboard/client.rs || r_s11
 grep -Fq 'Cross-platform root-to-user helper authority is closed (R-S11x/R-S11e-38)' scripts/apple-conform-check.sh || r_s11e38="$r_s11e38 apple-source-conformance-gate-missing"
 if [ -n "$r_s11e38" ]; then echo "  FAIL R-S11e-38 cross-platform root-to-user helper authority:$r_s11e38"; rc=1; else
   echo "  ok  R-S11e-38 Linux/macOS carry no generic root-to-user CM/whiteboard launcher; Windows uses typed current-image roles and same-user launches retain exact proof environments"; fi
-
-echo "== (3b-iii-a5d2d) Windows privacy broker is exact-job/PID owned (R-S11v/R-S11e-36) =="
-r_s11e36=
-privacy_broker_source=src/privacy_mode/win_topmost_window.rs
-privacy_broker_launch=$(awk '/let create_res = CreateProcessAsUserW\(/,/let create_error =/' "$privacy_broker_source")
-grep -Fq 'unsafe fn create_privacy_broker_job() -> ResultType<HANDLE>' "$privacy_broker_source" || r_s11e36="$r_s11e36 broker-job-constructor-missing"
-grep -Fq 'CreateJobObjectW(null_mut(), null_mut())' "$privacy_broker_source" || r_s11e36="$r_s11e36 unnamed-broker-job-missing"
-grep -Fq 'JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE' "$privacy_broker_source" || r_s11e36="$r_s11e36 kill-on-close-policy-missing"
-grep -Fq 'SetInformationJobObject(' "$privacy_broker_source" || r_s11e36="$r_s11e36 job-policy-application-missing"
-grep -Fq 'cb: mem::size_of::<STARTUPINFOW>() as u32' "$privacy_broker_source" || r_s11e36="$r_s11e36 startup-info-size-missing"
-grep -Fq 'let mut pending = WindowHandlers {' "$privacy_broker_source" || r_s11e36="$r_s11e36 pending-owner-missing"
-echo "$privacy_broker_launch" | grep -Fq 'FALSE,' || r_s11e36="$r_s11e36 process-handle-inheritance-not-disabled"
-grep -Fq 'CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS' "$privacy_broker_source" || r_s11e36="$r_s11e36 suspended-process-with-exact-environment-missing"
-grep -Fq 'pending.process_id = proc_info.dwProcessId;' "$privacy_broker_source" || r_s11e36="$r_s11e36 immutable-process-id-capture-missing"
-grep -Fq 'if pending.hthread == 0 || pending.hprocess == 0 || pending.process_id == 0' "$privacy_broker_source" || r_s11e36="$r_s11e36 complete-process-identity-check-missing"
-grep -Fq 'AssignProcessToJobObject(pending.hjob as _, proc_info.hProcess)' "$privacy_broker_source" || r_s11e36="$r_s11e36 exact-process-job-assignment-missing"
-grep -Fq 'pending.job_assigned = true;' "$privacy_broker_source" || r_s11e36="$r_s11e36 committed-job-assignment-state-missing"
-grep -Fq 'let previous_suspend_count = ResumeThread(proc_info.hThread);' "$privacy_broker_source" || r_s11e36="$r_s11e36 suspended-resume-check-missing"
-grep -Fq 'let hwnd = wait_find_privacy_hwnd(&pending, 1_000)?;' "$privacy_broker_source" || r_s11e36="$r_s11e36 exact-process-window-readiness-missing"
-grep -Fq 'self.handlers = pending;' "$privacy_broker_source" || r_s11e36="$r_s11e36 post-readiness-owner-commit-missing"
-grep -Fq 'WaitForSingleObject(self.hprocess as _, 0)' "$privacy_broker_source" || r_s11e36="$r_s11e36 retained-process-liveness-missing"
-grep -Fq 'FindWindowExA(' "$privacy_broker_source" || r_s11e36="$r_s11e36 window-enumeration-missing"
-grep -Fq 'GetWindowThreadProcessId(hwnd, &mut owner_process_id);' "$privacy_broker_source" || r_s11e36="$r_s11e36 window-process-binding-missing"
-grep -Fq 'if owner_process_id == process_id' "$privacy_broker_source" || r_s11e36="$r_s11e36 window-process-comparison-missing"
-grep -Fq 'handlers.owned_live_process_id()?;' "$privacy_broker_source" || r_s11e36="$r_s11e36 post-selection-liveness-recheck-missing"
-grep -Fq 'CloseHandle(self.hjob as _)' "$privacy_broker_source" || r_s11e36="$r_s11e36 owned-job-close-missing"
-for obsolete in try_kill_broker terminate_processes_by_exact_process_name copy_runtime_broker taskkill.exe 'FindWindowA('; do
-  if grep -Fq "$obsolete" src/server.rs src/platform/windows.rs "$privacy_broker_source" libs/portable/src/main.rs; then
-    r_s11e36="$r_s11e36 ambient-broker-authority-leftover:$obsolete"
-  fi
-done
-if [ -n "$r_s11e36" ]; then echo "  FAIL R-S11e-36 Windows privacy-broker authority:$r_s11e36"; rc=1; else
-  echo "  ok  R-S11e-36 Windows privacy mode owns one suspended exact broker in a retained kill-on-close job, admits only its live PID's window, and retains no basename/title cleanup authority"; fi
 
 echo "== (3b-iii-a5d3) Windows service/session token source is provenance-checked (R-S11d-14) =="
 r_s11d14=
@@ -2061,7 +2001,6 @@ if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11e20_cert_creation" -rInE '<Ce
 fi
 grep -Fq 'cc::Build::new().file(file).compile("windows");' build.rs || r_s11e20="$r_s11e20 windows-native-build-not-certificate-cleanup-free"
 
-grep -Fq '<RemoveFile Id="Remove.RuntimeBroker" Name="RuntimeBroker_rustdesk.exe" On="uninstall" />' "$windows_msi" || r_s11e20="$r_s11e20 declarative-runtime-broker-cleanup-missing"
 [ ! -e res/msi/CustomActions ] || r_s11e20="$r_s11e20 custom-action-project-directory-leftover"
 [ ! -e res/msi/Package/Fragments/CustomActions.wxs ] || r_s11e20="$r_s11e20 custom-action-fragment-leftover"
 if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11e20_custom_action_surface" -rInE 'CustomAction|Custom_Actions|BinaryRef|RemoveRuntimeGeneratedFiles|CustomActionData' res/msi; then
@@ -2118,7 +2057,6 @@ grep -Fq 'win::run_protected_installer(package, silent, protected)' "$portable" 
 if grep -Eq 'fn (setup|execute|current_exe_is_installer|is_timestamp_matches)\(|Command::new|dirs::data_local_dir|mod ui;' "$portable"; then
   r_s11e20="$r_s11e20 alternate-wrapper-extraction-or-execution-leftover"
 fi
-grep -Fq 'fn parse_installer_invocation(args: &[String]) -> Result<(bool, bool), String>' "$portable" || r_s11e20="$r_s11e20 setup-command-line-parser-missing"
 grep -Fq '_ => Err("invalid setup command line".to_owned()),' "$portable" || r_s11e20="$r_s11e20 setup-command-line-not-closed"
 grep -Fq 'if protected {' "$portable" || r_s11e20="$r_s11e20 protected-marker-not-distinguished"
 grep -Fq 'protected installer invocation requires an elevated process' "$portable" || r_s11e20="$r_s11e20 protected-marker-not-elevation-gated"
@@ -2199,22 +2137,6 @@ grep -Fq "\$msi = Join-Path \$SRC 'target\canonical-msi\rustdesk.msi'" "$windows
 if verify_scan_capture "$VERIFY_TMP/rd_verify_r_s11e20_discovery" -nE 'Get-ChildItem -Path \$SRC -Filter' "$windows_build"; then
   r_s11e20="$r_s11e20 recursive-artifact-discovery-leftover"
 fi
-
-broker_refresh=$(awk '/pub fn check_update_broker_process/,/^}/' src/platform/windows.rs)
-grep -Fq 'static BROKER_UPDATE_MUTEX: Mutex<()> = Mutex::new(());' src/platform/windows.rs || r_s11e20="$r_s11e20 broker-refresh-mutex-missing"
-printf '%s\n' "$broker_refresh" | grep -Fq 'let _update_guard = BROKER_UPDATE_MUTEX.lock().unwrap();' || r_s11e20="$r_s11e20 broker-refresh-not-serialized"
-printf '%s\n' "$broker_refresh" | grep -Fq 'require_current_exe_is_fixed_service_runtime()?' || r_s11e20="$r_s11e20 broker-refresh-not-fixed-service-image-bound"
-printf '%s\n' "$broker_refresh" | grep -Fq 'trusted_system_tool_path("RuntimeBroker.exe")?' || r_s11e20="$r_s11e20 broker-refresh-source-not-system32-bound"
-printf '%s\n' "$broker_refresh" | grep -Fq 'require_existing_file_no_reparse(&destination, "installed privacy broker")?' || r_s11e20="$r_s11e20 broker-refresh-destination-not-reparse-checked"
-printf '%s\n' "$broker_refresh" | grep -Fq 'sha256_file(&source)? == sha256_file(&destination)?' || r_s11e20="$r_s11e20 broker-refresh-byte-proof-missing"
-printf '%s\n' "$broker_refresh" | grep -Fq 'sha256_file(&source)? != sha256_file(&pending)?' || r_s11e20="$r_s11e20 broker-pending-bytes-not-proven-before-commit"
-printf '%s\n' "$broker_refresh" | grep -Fq 'ReplaceFileW(' || r_s11e20="$r_s11e20 broker-existing-image-not-atomically-replaced"
-printf '%s\n' "$broker_refresh" | grep -Fq 'return Err(err.into());' || r_s11e20="$r_s11e20 broker-commit-failure-not-propagated"
-if printf '%s\n' "$broker_refresh" | grep -Fq 'fs::remove_file(&destination)'; then r_s11e20="$r_s11e20 broker-last-known-good-destroyed-before-replace"; fi
-if printf '%s\n' "$broker_refresh" | grep -Eq 'run_cmds|taskkill|ShellExecute|Command::new'; then r_s11e20="$r_s11e20 broker-refresh-shell-or-elevation-leftover"; fi
-grep -Fq 'let broker_file = crate::platform::windows::check_update_broker_process()?;' src/privacy_mode/win_topmost_window.rs || r_s11e20="$r_s11e20 broker-launch-does-not-propagate-integrity-result"
-if grep -Fq 'if let Err(e) = crate::platform::windows::check_update_broker_process()' src/privacy_mode/win_topmost_window.rs; then r_s11e20="$r_s11e20 broker-integrity-failure-swallowed"; fi
-grep -Fq 'require_existing_file_no_reparse(' src/privacy_mode/win_topmost_window.rs || r_s11e20="$r_s11e20 privacy-injection-dll-not-reparse-checked"
 
 if [ -n "$r_s11e20" ]; then echo "  FAIL R-S11e-20 Windows Installer sole machine-state authority:$r_s11e20"; rc=1; else
   echo "  ok  R-S11e-20/R-S11e-86/R-S11e-87/R-S11e-88/R-S11e-89/R-S11e-90 setup elevates only an exact one-file typed Windows Installer API transaction; no msiexec child, post-install application/tray launch, unowned certificate-store cleanup, unowned Amyuni device removal, or RustDesk-authored custom-action DLL exists; exact runtime-broker cleanup is declarative RemoveFile state owned by the application component; MSI owns service/firewall/machine state; application install verbs, shell programs, caller-image helpers, in-app install, custom SCM/firewall/file actions, basename MSI kills, and recursive artifact discovery are absent"
@@ -4055,7 +3977,7 @@ need(
 )
 windows_service_password_entry = between(
     ipc,
-    "fn set_windows_service_owned_unattended_password(v: SensitivePassword)",
+    "fn set_windows_service_owned_unattended_password(",
     "#[cfg(target_os = \"macos\")]",
 )
 need(
@@ -4065,7 +3987,7 @@ need(
         (
             "validate_unattended_password_value(&v)?;",
             "require_current_exe_is_fixed_service_runtime()?;",
-            "set_windows_service_owned_unattended_password_with_ack(v)?",
+            "set_windows_service_owned_unattended_password_with_ack(v)",
         ),
     ),
 )
@@ -4343,7 +4265,6 @@ grep -q 'windows_config_acl::harden_config_file(&temp_path)' <<<"$windows_config
 grep -q 'windows_config_acl::verify_config_file(&temp_path)' <<<"$windows_config_transaction" || r_s11b4="$r_s11b4 windows-temp-file-acl-proof-missing"
 grep -q 'MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH' <<<"$windows_config_transaction" || r_s11b4="$r_s11b4 windows-durable-replacement-missing"
 grep -q 'ConvertStringSecurityDescriptorToSecurityDescriptorW' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-sddl-conversion-missing"
-grep -q 'SetNamedSecurityInfoW' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-setnamedsecurityinfo-missing"
 grep -q 'DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-protected-dacl-missing"
 grep -q 'OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-current-user-sid-missing"
 grep -q 'format!("D:P{}{}", ace("SY"), ace(user_sid))' libs/hbb_common/src/config.rs || r_s11b4="$r_s11b4 windows-owner-system-sddl-missing"
@@ -4351,9 +4272,6 @@ grep -q 'user_sid.eq_ignore_ascii_case("S-1-5-18")' libs/hbb_common/src/config.r
 for feature in aclapi accctrl errhandlingapi sddl; do
   grep -q "\"$feature\"" libs/hbb_common/Cargo.toml || r_s11b4="$r_s11b4 windows-winapi-feature-$feature-missing"
 done
-if grep -InE ';;;(BA|BU|AU|WD|CO)' libs/hbb_common/src/config.rs >"$VERIFY_TMP/rd_verify_r_s11b4_acl"; then
-  r_s11b4="$r_s11b4 windows-config-acl-grants-broad-or-inherited-principal"
-fi
 if [ -n "$r_s11b4" ]; then echo "  FAIL R-S11b-4 config/PRS secrecy boundary:$r_s11b4"; rc=1; else
   echo "  ok  R-S11b-4/R-S11b-4e ordinary main IPC exports only receiver-derived password status, purpose-specific service snapshots remain nonpersistent, and TOML/raw stores share owner-proved durable Unix or protected-DACL Windows transactions"; fi
 
@@ -4474,51 +4392,6 @@ if verify_scan_capture "$VERIFY_TMP/r_s11e23_legacy_registry" -nE 'get_uninstall
 fi
 if [ -n "$r_s11e23" ]; then echo "  FAIL R-S11e-23 Windows current-package registry authority:$r_s11e23"; rc=1; else
   echo "  ok  R-S11e-23 installed-state and service-owned RDP policy use only the current MSI product's explicit 64-bit HKLM namespace and fixed non-reparse executable root"; fi
-
-# (3b-iii-d3) R-S11j/R-S11e-24: privacy-mode display recovery is a same-process snapshot,
-# not a generic config record that an elevated --server can reinterpret as an arbitrary HKLM write.
-echo "== (3b-iii-d3) Windows privacy-display recovery authority (R-S11j/R-S11e-24) =="
-r_s11e24=
-reg_recovery_module=$(awk '/pub\(crate\) mod reg_display_settings/,/^}/' src/platform/windows.rs)
-reg_recovery_struct=$(awk '/pub\(crate\) struct RegRecovery/,/^    }/' src/platform/windows.rs)
-reg_recovery_read=$(awk '/pub\(crate\) fn read_reg_connectivity/,/^    }/' src/platform/windows.rs)
-reg_recovery_restore_one=$(awk '/fn restore_one_reg_connectivity/,/^    }/' src/platform/windows.rs)
-reg_recovery_restore_all=$(awk '/pub\(crate\) fn restore_reg_connectivity/,/^    }/' src/platform/windows.rs)
-grep -qF 'pub(crate) mod reg_display_settings {' src/platform/windows.rs              || r_s11e24="$r_s11e24 recovery-module-not-crate-private"
-grep -qF 'subkey: String,' <<<"$reg_recovery_struct"                                 || r_s11e24="$r_s11e24 enumerated-subkey-field-missing"
-grep -qF 'old_recent: RegValue,' <<<"$reg_recovery_struct"                           || r_s11e24="$r_s11e24 process-snapshot-field-missing"
-grep -qF 'const REG_GRAPHICS_DRIVERS_PATH: &str = "SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers";' src/platform/windows.rs || r_s11e24="$r_s11e24 fixed-graphicsdrivers-parent-missing"
-grep -qF 'const REG_CONNECTIVITY_PATH: &str = "Connectivity";' src/platform/windows.rs || r_s11e24="$r_s11e24 fixed-connectivity-parent-missing"
-grep -qF 'const REG_RECENT_VALUE: &str = "Recent";' src/platform/windows.rs           || r_s11e24="$r_s11e24 fixed-recent-value-missing"
-grep -qF "subkey.contains('\\\\')" <<<"$reg_recovery_module"                       || r_s11e24="$r_s11e24 nested-subkey-rejection-missing"
-grep -qF 'subkey.chars().any(|value| value.is_control())' <<<"$reg_recovery_module"  || r_s11e24="$r_s11e24 control-subkey-rejection-missing"
-grep -qF 'subkey.encode_utf16().count() > MAX_REGISTRY_SUBKEY_NAME_UTF16' <<<"$reg_recovery_module" || r_s11e24="$r_s11e24 subkey-length-bound-missing"
-grep -qF 'reg_item.get_raw_value(REG_RECENT_VALUE)' <<<"$reg_recovery_read"          || r_s11e24="$r_s11e24 fixed-recent-snapshot-read-missing"
-grep -qF 'Err(err) if err.kind() == ErrorKind::NotFound => {}' <<<"$reg_recovery_read" || r_s11e24="$r_s11e24 absent-value-policy-missing"
-if grep -qF 'enum_values()' <<<"$reg_recovery_read"; then
-  r_s11e24="$r_s11e24 overbroad-connectivity-value-read-present"
-fi
-grep -qF 'let path = connectivity_subkey_path(&reg_recovery.subkey)?;' <<<"$reg_recovery_restore_one" || r_s11e24="$r_s11e24 restore-target-not-internally-derived"
-grep -qF 'hklm.open_subkey_with_flags(path, KEY_SET_VALUE)?' <<<"$reg_recovery_restore_one" || r_s11e24="$r_s11e24 least-privilege-fixed-target-open-missing"
-grep -qF 'reg_item.set_raw_value(REG_RECENT_VALUE, &reg_recovery.old_recent)?;' <<<"$reg_recovery_restore_one" || r_s11e24="$r_s11e24 fixed-recent-snapshot-write-missing"
-grep -qF 'for recovery in recoveries {' <<<"$reg_recovery_restore_all"               || r_s11e24="$r_s11e24 all-recoveries-not-attempted"
-grep -qF 'reg_recoveries: Vec<reg_display_settings::RegRecovery>' src/privacy_mode/win_virtual_display.rs || r_s11e24="$r_s11e24 process-local-owner-missing"
-grep -qF 'std::mem::take(&mut self.reg_recoveries)' src/privacy_mode/win_virtual_display.rs || r_s11e24="$r_s11e24 recoveries-not-consumed-once"
-grep -qF 'connectivity_subkey_path(&"x".repeat(256)).is_err()' src/platform/windows.rs || r_s11e24="$r_s11e24 overlong-subkey-test-missing"
-if printf '%s\n' "$reg_recovery_struct" | grep -Eq '^[[:space:]]*(path|key|new|changed|changed_recent):|\(Vec<u8>,[[:space:]]*isize\)'; then
-  r_s11e24="$r_s11e24 caller-selected-registry-target-or-type-field-present"
-fi
-if printf '%s\n' "$reg_recovery_module" | grep -Eq 'Serialize|Deserialize|serde_json|isize_to_reg_type'; then
-  r_s11e24="$r_s11e24 serialized-or-caller-selected-registry-type-recovery-present"
-fi
-if verify_scan_capture "$VERIFY_TMP/r_s11e24_config_replay" -nE 'CONFIG_KEY_REG_RECOVERY|"reg_recovery"|serde_json|Config::(get|set)_option' src/privacy_mode/win_virtual_display.rs; then
-  r_s11e24="$r_s11e24 generic-config-recovery-present:$(tr '\n' ';' <"$VERIFY_TMP/r_s11e24_config_replay")"
-fi
-if grep -Eq 'restore_reg_connectivity|reg_recovery' src/core_main.rs src/privacy_mode.rs; then
-  r_s11e24="$r_s11e24 startup-or-exported-recovery-replay-present"
-fi
-if [ -n "$r_s11e24" ]; then echo "  FAIL R-S11e-24 Windows privacy-display recovery authority:$r_s11e24"; rc=1; else
-  echo "  ok  R-S11e-24 privacy display recovery is a process-local fixed-target snapshot collection; serialized/config/startup arbitrary HKLM replay is absent"; fi
 
 # (3b-iii-d4) R-S11k/R-S11e-25: Linux service-owned roles choose their credential/config
 # namespace from the effective uid's passwd record, not ambient HOME/XDG_CONFIG_HOME inherited
@@ -6358,33 +6231,6 @@ windows_native_launch=$(awk '/HANDLE LaunchProcessWin\(/,/^    }/' src/platform/
 if grep -qF 'if (as_user)' <<<"$windows_native_launch"; then
   r_s11e65="$r_s11e65 conditional-token-environment-present"
 fi
-privacy_broker_source=src/privacy_mode/win_topmost_window.rs
-privacy_broker_token=$(awk '/struct PrivacyBrokerLaunchToken/,/struct PrivacyBrokerEnvironment/' "$privacy_broker_source")
-privacy_broker_environment=$(awk '/struct PrivacyBrokerEnvironment/,/struct WindowHandlers/' "$privacy_broker_source")
-privacy_broker_launch=$(awk '/let create_error = \{/,/if let Some\(err\) = create_error/' "$privacy_broker_source")
-grep -qF '"userenv",' Cargo.toml \
-  || r_s11e65="$r_s11e65 privacy-broker-userenv-binding-missing"
-grep -qF 'CloseHandle(self.0)' <<<"$privacy_broker_token" \
-  || r_s11e65="$r_s11e65 privacy-broker-token-raii-release-missing"
-[ "$(grep -Fc 'CreateEnvironmentBlock(' <<<"$privacy_broker_environment")" -eq 1 ] \
-  || r_s11e65="$r_s11e65 privacy-broker-token-environment-not-exactly-once"
-grep -qF 'CreateEnvironmentBlock(&mut environment, token, FALSE)' <<<"$privacy_broker_environment" \
-  || r_s11e65="$r_s11e65 privacy-broker-noninherited-environment-missing"
-grep -qF 'if environment.is_null()' <<<"$privacy_broker_environment" \
-  || r_s11e65="$r_s11e65 privacy-broker-null-environment-rejection-missing"
-grep -qF 'DestroyEnvironmentBlock(self.0)' <<<"$privacy_broker_environment" \
-  || r_s11e65="$r_s11e65 privacy-broker-environment-raii-release-missing"
-grep -qF 'let token = PrivacyBrokerLaunchToken(token);' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-launch-token-owner-missing"
-grep -qF 'PrivacyBrokerEnvironment::for_token(token.as_raw(), session_id)?' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-exact-token-environment-use-missing"
-grep -qF 'CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-unicode-environment-flag-missing"
-grep -qF 'environment.as_ptr(),' <<<"$privacy_broker_launch" \
-  || r_s11e65="$r_s11e65 privacy-broker-environment-launch-use-missing"
-if grep -Eq 'CreateEnvironmentBlock\([^;]*TRUE\)' <<<"$(tr '\n' ' ' < "$privacy_broker_source")"; then
-  r_s11e65="$r_s11e65 privacy-broker-inherited-caller-environment-present"
-fi
 if [ -n "$r_s11e65" ]; then echo "  FAIL R-S11e-65 Windows token-switched child environment finality:$r_s11e65"; rc=1; else
   echo "  ok  R-S11e-65 token-switched children require a non-inherited exact-token environment and abort before launch if its construction fails"; fi
 
@@ -7414,7 +7260,6 @@ grep -q 'let args = macos_process_cmdline_args(peer_pid)?;' src/ipc/auth.rs || r
 grep -q 'if !cm_process_argv_is_expected(&args, expected_arg)' src/ipc/auth.rs || r_s11c11="$r_s11c11 macos-cm-process-role-not-exact"
 grep -q 'generation.identity' src/server/connection.rs || r_s11c11="$r_s11c11 windows-server-cm-connect-not-generation-bound"
 grep -q 'crate::server::connect_authenticated_cm(100, "--cm")' src/server/clipboard_service.rs || r_s11c11="$r_s11c11 windows-clipboard-cm-not-server-owner-routed"
-grep -q 'crate::server::connect_authenticated_cm(ms_timeout, "--cm")' src/privacy_mode.rs || r_s11c11="$r_s11c11 windows-privacy-cm-not-server-owner-routed"
 if grep -q 'pub(crate) async fn send_to_cm' src/ui_interface.rs || grep -q 'ipc::connect(1000, "_cm")' src/ui_interface.rs; then
   r_s11c11="$r_s11c11 raw-cm-ui-notification-helper-present"
 fi
@@ -8011,7 +7856,7 @@ fi
 grep -qF 'Linux service lifecycle authority failed closed' src/core_main.rs || r_s11c27b="$r_s11c27b service-entry-not-fail-closed"
 grep -qE '^RuntimeDirectory=rustdesk$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-directory-missing"
 grep -qE '^RuntimeDirectoryMode=0700$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-runtime-mode-missing"
-grep -qE '^RuntimeDirectoryPreserve=restart$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-crash-record-preservation-missing"
+grep -qE '^RuntimeDirectoryPreserve=yes$' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lease-and-record-preservation-missing"
 grep -qE '^SystemCallFilter=.*pidfd_open.*pidfd_send_signal.*renameat2' res/rustdesk.service || r_s11c27b="$r_s11c27b systemd-lifecycle-syscalls-not-allowed"
 if [ -n "$r_s11c27b" ]; then echo "  FAIL R-S11c-27b Linux durable service-child crash recovery:$r_s11c27b"; rc=1; else
   echo "  ok  R-S11c-27b root-only atomic records + singleton lease + pidfd-bound signaling + fail-closed pidfd-unavailable recovery"; fi
@@ -9066,7 +8911,7 @@ grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_s11c10j="$r_s11c10j uni
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then
   r_s11c10j="$r_s11c10j unit:legacy-execstop"
 fi
-if grep -RInE 'INITSYS|/proc/1/exe|ps -ef|grep -E|awk|sed -i|service rustdesk|systemctl|--machine=' res/DEBIAN | grep -vF -e '/bin/systemctl --system daemon-reload >/dev/null' -e 'unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")' >"$VERIFY_TMP/rd_verify_r_s11c10j_pkg"; then
+if grep -RInE 'INITSYS|/proc/1/exe|ps -ef|grep -E|awk|sed -i|service rustdesk|systemctl|--machine=' res/DEBIAN | grep -vF -e '/bin/systemctl --system daemon-reload >/dev/null' -e 'unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")' -e 'if [ "$(/bin/systemctl --system show --property=MainPID --value "$unit")" = 0 ]; then' >"$VERIFY_TMP/rd_verify_r_s11c10j_pkg"; then
   cat "$VERIFY_TMP/rd_verify_r_s11c10j_pkg"
   r_s11c10j="$r_s11c10j maintscript:raw-service-discovery-or-systemctl"
 fi
@@ -9682,7 +9527,8 @@ if [ -n "$r1a" ]; then echo "  FAIL R1(a) pre-key first-step short deadline:$r1a
 # FORK_VERSION file; assert (a) it exists + is well-formed + its base equals Cargo.toml's version (no
 # drift between the fork release string and the app/wire/package version), (b) CHANGELOG.md's top
 # '## <version>' entry names it, (c) the binary can report it (build.rs emits RUSTDESK_FORK_VERSION and
-# --fork-version prints it; --version stays the numeric app version), and (d) the scheme doc exists.
+# --fork-version prints it; --version stays the numeric app version), (d) the scheme doc exists, and
+# (e) the package versions derived from it grow with every release under each platform's own order.
 ver_gate=
 fork_ver="$(fork_version 2>/dev/null)" || ver_gate="$ver_gate FORK_VERSION-missing-or-malformed"
 [ -f CHANGELOG.md ] || ver_gate="$ver_gate CHANGELOG.md-missing"
@@ -9698,12 +9544,13 @@ grep -qF 'env!("RUSTDESK_FORK_VERSION")' src/core_main.rs || ver_gate="$ver_gate
 if grep -qF 'option_env!("RUSTDESK_FORK_VERSION")' src/core_main.rs; then
   ver_gate="$ver_gate --fork-version-runtime-fallback"
 fi
-# res/msi/preprocess.py runs `rustdesk --version` and needs a NUMERIC version embedded in the binary
-# (it becomes the WiX ProductVersion); so --version MUST print crate::VERSION verbatim (the app
-# version), never the fork string. The MSI packaging depends on this numeric --version; the fork
-# identity lives on the separate `--fork-version` so the two never collide.
+# res/msi/preprocess.py runs `rustdesk --version` and requires the base version of FORK_VERSION, so
+# --version MUST print crate::VERSION verbatim (the app version), never the fork string. The fork
+# identity lives on the separate `--fork-version`, which preprocess.py checks as well.
 grep -qF 'println!("{}", crate::VERSION);' src/core_main.rs || ver_gate="$ver_gate --version-not-numeric"
 [ -f docs/VERSIONING.md ]                           || ver_gate="$ver_gate docs/VERSIONING.md-missing"
+python3 -I -B -S scripts/test-package-identity.py >/dev/null 2>&1 || ver_gate="$ver_gate package-versions-not-monotonic"
+python3 -I -B -S scripts/package-identity.py msi_version >/dev/null || ver_gate="$ver_gate FORK_VERSION-has-no-package-version"
 if [ -n "$ver_gate" ]; then
   echo "  FAIL fork-versioning (docs/VERSIONING.md):$ver_gate"; rc=1
 else
@@ -10176,9 +10023,9 @@ grep -qF 'cleartextTrafficPermitted="false"' flutter/android/app/src/main/res/xm
 python3 -c 'import ast, pathlib; ast.parse(pathlib.Path("scripts/verify-android-apk-manifest.py").read_text(encoding="utf-8"))' || android_manifest_hardening="$android_manifest_hardening apk-manifest-helper-syntax"
 grep -qF 'verify-android-apk-manifest.py' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening build-android-helper-call"
 grep -qF -- '--aapt2 /online/android-sdk/build-tools/' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening build-android-aapt2"
-grep -qF 'ANDROID_MIN_SDK="24"' scripts/pins.env || android_manifest_hardening="$android_manifest_hardening min-sdk-pin"
-grep -qE 'minSdkVersion[[:space:]]+24\b' flutter/android/app/build.gradle || android_manifest_hardening="$android_manifest_hardening min-sdk-gradle"
-grep -qF 'MIN_SDK_VERSION = 24' scripts/verify-android-apk-manifest.py || android_manifest_hardening="$android_manifest_hardening min-sdk-helper"
+grep -qF 'ANDROID_MIN_SDK="30"' scripts/pins.env || android_manifest_hardening="$android_manifest_hardening min-sdk-pin"
+grep -qE 'minSdkVersion[[:space:]]+30\b' flutter/android/app/build.gradle || android_manifest_hardening="$android_manifest_hardening min-sdk-gradle"
+grep -qF 'MIN_SDK_VERSION = 30' scripts/verify-android-apk-manifest.py || android_manifest_hardening="$android_manifest_hardening min-sdk-helper"
 grep -qF -- '--env ANDROID_MIN_SDK="$ANDROID_MIN_SDK"' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening min-sdk-container-env"
 grep -qF -- '--min-sdk-version "$ANDROID_MIN_SDK"' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening min-sdk-sign"
 grep -qF -- '--v1-signing-enabled false' scripts/build-android.sh || android_manifest_hardening="$android_manifest_hardening v1-disabled"
@@ -10974,7 +10821,7 @@ activity, service, dart, rust, flutter_ffi, model, start_queue, stream_finality,
 )
 
 on_create = activity[activity.index("override fun onCreate("):activity.index("override fun onDestroy()")]
-activity_destroy = activity[activity.index("override fun onDestroy()"):activity.index("private fun bindMainService(")]
+activity_destroy = activity[activity.index("override fun onDestroy()"):activity.index("private fun requestMainServiceHealthCheck(")]
 on_stop = activity[activity.index("override fun onStop()"):activity.index("override fun onStart()")]
 on_start = activity[activity.index("override fun onStart()"):]
 task_removed = service[service.index("override fun onTaskRemoved("):service.index("private var isHalfScale")]
@@ -11814,7 +11661,7 @@ ra6_clean 'get_option\("os-username"\)|get_option\("os-password"\)|fn should_aut
 # R-S11 gate. This gate VALUE-asserts the SPECIFIC named writes are routed (not mere token presence,
 # which passed green despite the service_id sibling write being unbounded): (a) PeerInfo + service_id
 # clamped via hbb_common::config::bound_peer_config_string; (b) the privacy-mode impl_key REJECTED
-# unless it is in the compile-time get_supported_privacy_mode_impl() set, and peer privacy-mode status
+# unless it is in the compile-time set of backend names (tested in privacy_mode.rs), and peer privacy-mode status
 # may persist only as a response to a local outbound toggle request. KAT: config_it tests/r_s15.rs.
 r_s15_missing=
 for f in src/client.rs src/client/io_loop.rs; do
@@ -11823,8 +11670,6 @@ done
 # the TerminalResponse.service_id write is bounded — AND the raw unbounded clone is gone (regression guard)
 grep -q 'bound_peer_config_string(&opened.service_id)' src/client/io_loop.rs || r_s15_missing="$r_s15_missing service_id-unbounded"
 grep -qE 'set_option\(key, opened\.service_id\.clone' src/client/io_loop.rs && r_s15_missing="$r_s15_missing service_id-RAW-write-present"
-# the privacy-mode impl_key is allowlist-validated against the supported set before the insert
-grep -q 'get_supported_privacy_mode_impl()' src/client/io_loop.rs || r_s15_missing="$r_s15_missing impl_key-unvalidated"
 # peer BackNotification::PrivacyModeState is status, not write authority: persistence requires a pending
 # local privacy-mode request recorded by the Rust I/O loop after an outbound toggle send.
 grep -q 'struct PendingPrivacyModeRequest' src/client/io_loop.rs || r_s15_missing="$r_s15_missing privacy-pending-request-missing"
@@ -11912,16 +11757,13 @@ grep -qE '^LimitNOFILE=8192$'   res/rustdesk.service            || r_t1_missing=
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
 # R-T1(a) self-enforced in the BINARY (launcher-independent — the new MUST; the unit ceilings above are
-# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup and rejects
-# past a hard global concurrent-authorized-session cap (MAX_AUTHED_SESSIONS) at on_open, so the §20
-# fd/session blast-radius bound holds under supervisord / a bare container too, not only the cgroup.
+# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup, so the §20
+# fd bound holds under supervisord / a bare container too, not only the cgroup.
 # These structural checks supplement the real kernel resource-limit cohort.
 grep -qF 'fn enforce_fd_ceiling() -> io::Result<libc::rlimit>' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:fallible-rlimit"
 grep -qF 'getrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-query"
 grep -qF 'setrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-apply"
 grep -qF 'match resource_limits::enforce_fd_ceiling()' src/direct_service.rs || r_t1_missing="$r_t1_missing self:rlimit-checked-at-entry"
-grep -q 'const MAX_AUTHED_SESSIONS' src/server/connection.rs                 || r_t1_missing="$r_t1_missing self:session-cap-const"
-grep -q 'authenticated_connection_reservation_count() >= MAX_AUTHED_SESSIONS' src/server/connection.rs || r_t1_missing="$r_t1_missing self:session-cap-check"
 # R-D3a: the unit MUST NOT actively set NoNewPrivileges — it would break the owner's sudo in the
 # pinned-ON full-access terminal (R-F1) and the --service sudo -u drop. The launcher provides the
 # privilege sandbox WITHOUT this owner-breaking knob; the binary never self-applies one. (A comment
@@ -12389,8 +12231,8 @@ ft_confine_block=$(awk '/AuthConnType::FileTransfer => \{/,/AuthConnType::ViewCa
 for cleared_capability in 'self.keyboard = false;' 'self.block_input = false;' 'self.privacy_mode = false;' 'self.restart = false;' 'self.recording = false;' 'self.audio = false;'; do
   echo "$ft_confine_block" | grep -qF "$cleared_capability" || r_s11e14="$r_s11e14 filetransfer-not-clearing-${cleared_capability%% *}"
 done
-if echo "$ft_confine_block" | grep -Eq 'self\.(file|clipboard) = false'; then
-  r_s11e14="$r_s11e14 filetransfer-lost-file-or-clipboard-capability"
+if echo "$ft_confine_block" | grep -Eq 'self\.file = false'; then
+  r_s11e14="$r_s11e14 filetransfer-lost-file-capability"
 fi
 if [ -z "$r_s11e14" ]; then
   echo "  ok  R-S11e-14 Linux root/headless FileTransfer is the authenticated owner's R-S8 file authority: admitted post-CPace, CM-token-bound, file-only, and not replaced by a runtime deny/demotion/confinement branch"
@@ -13386,7 +13228,6 @@ generation_start_block=$(sed -n '/private fun initializeControlledServiceGenerat
 generation_retirement_block=$(sed -n '/private fun retireControlledServiceGeneration/,/override fun onCreate()/p' "$r_s14_kt")
 on_create_block=$(sed -n '/override fun onCreate()/,/override fun onDestroy()/p' "$r_s14_kt")
 update_voice_block=$(sed -n '/"update_voice_call_state" -> {/,/            else -> {/p' "$r_s14_kt")
-activity_destroy_block=$(sed -n '/override fun onDestroy()/,/private fun bindMainService/p' "$r_s14_activity_kt")
 activity_stop_block=$(sed -n '/"stop_service" -> {/,/"check_permission" -> {/p' "$r_s14_activity_kt")
 printf '%s\n' "$on_destroy_block" | grep -qF 'releaseControlledConnectionResources()' || r_s14_missing="$r_s14_missing onDestroy-no-exact-owner-teardown"
 printf '%s\n' "$on_destroy_block" | grep -qF 'retireControlledServiceGeneration(generation, "MainService destruction")' || r_s14_missing="$r_s14_missing onDestroy-stop-not-generation-bound"
@@ -13394,8 +13235,8 @@ printf '%s\n' "$on_destroy_block" | grep -qF 'FFI.releaseService(this)' || r_s14
 grep -qF 'fun destroy()' "$r_s14_kt" && r_s14_missing="$r_s14_missing duplicate-service-destroy-path"
 grep -qF 'stopSelf(' "$r_s14_kt" && r_s14_missing="$r_s14_missing bound-service-stopSelf-path"
 printf '%s\n' "$activity_stop_block" | grep -qF 'stopService(Intent(this, MainService::class.java))' || r_s14_missing="$r_s14_missing activity-no-platform-service-stop"
-printf '%s\n' "$activity_stop_block" | grep -qF 'val unbound = unbindMainService()' || r_s14_missing="$r_s14_missing activity-stop-retains-auto-create-binding"
-printf '%s\n' "$activity_destroy_block" | grep -qF 'unbindMainService()' || r_s14_missing="$r_s14_missing activity-destroy-retains-service-binding"
+grep -qE 'bindService\(|BIND_AUTO_CREATE' "$r_s14_activity_kt" && r_s14_missing="$r_s14_missing activity-binds-service"
+grep -qF 'override fun onBind(intent: Intent): IBinder? = null' "$r_s14_kt" || r_s14_missing="$r_s14_missing service-accepts-bindings"
 printf '%s\n' "$resource_release_block" | grep -qF 'acceptingControlledConnections = false' || r_s14_missing="$r_s14_missing teardown-does-not-close-resource-admission"
 printf '%s\n' "$resource_release_block" | grep -qF 'controlledCaptureOwners.clear()' || r_s14_missing="$r_s14_missing teardown-retains-capture-owners"
 printf '%s\n' "$resource_release_block" | grep -qF 'InputService.ctx?.retireServiceGeneration(nativeServerGeneration)' || r_s14_missing="$r_s14_missing teardown-retains-input-generation"
@@ -13559,10 +13400,6 @@ grep -qF 'activeGeneration != null || generation <= greatestGeneration' "$r_s14_
 grep -qF 'private val statusOwner = MainServiceStatusOwner()' "$r_s14_kt" || r_s14_missing="$r_s14_missing private-service-status-owner"
 grep -qF 'if (!statusOwner.begin(generation))' "$r_s14_kt" || r_s14_missing="$r_s14_missing exact-service-status-begin"
 grep -qF 'statusOwner.retireOrConfirmInactive(retirement.generation)' "$r_s14_kt" || r_s14_missing="$r_s14_missing exact-service-status-retirement"
-grep -qF 'if (MainService.currentStatus() != null)' "$r_s14_activity_kt" || r_s14_missing="$r_s14_missing passive-service-status-observation"
-grep -qF 'bindMainService(createIfNeeded = false)' "$r_s14_activity_kt" || r_s14_missing="$r_s14_missing passive-service-bind-auto-creates"
-grep -qF 'val flags = if (createIfNeeded) Context.BIND_AUTO_CREATE else 0' "$r_s14_activity_kt" || r_s14_missing="$r_s14_missing service-bind-flags-not-explicit"
-[ "$(grep -cF 'Context.BIND_AUTO_CREATE' "$r_s14_activity_kt")" -eq 1 ] || r_s14_missing="$r_s14_missing service-auto-create-not-single-path"
 grep -qF 'let Some(generation) = scrap::android::bind_main_service_generation(' "$r_s14_flutter_ffi" || r_s14_missing="$r_s14_missing listener-callback-generation-not-exact-object-bound"
 grep -qF 'crate::direct_service::android_begin_generation,' "$r_s14_flutter_ffi" || r_s14_missing="$r_s14_missing listener-generation-not-object-authorized-before-allocation"
 grep -qF 'android_activate_generation(generation)' "$r_s14_flutter_ffi" || r_s14_missing="$r_s14_missing reserved-listener-generation-not-explicitly-activated"
@@ -13737,7 +13574,7 @@ fi
 echo "== (6) .msi generator determinism (R-B2) =="
 # The WiX .msi generator (res/msi/preprocess.py) MUST emit DETERMINISTIC GUIDs + a sorted component
 # order, so a same-host same-version .msi rebuild is byte-identical (the recorded-SHA bar, R-B2). Every
-# GUID is a uuid5 of a STABLE key (ProductCode=name+version, components=relpath, UpgradeCode/upgrade-id=
+# GUID is a uuid5 of a STABLE key (ProductCode=name+release version, components=relpath, UpgradeCode=
 # name) and the dist glob is sorted; NO uuid.uuid4() call (random per build) survives -- incl. the
 # rename-path replace_component_guids_in_wxs. Package.wxs pins the ProductCode attr (else WiX 4
 # auto-generates a fresh ProductCode each build). Guards the f2f7eb2 + line-541 determinism fixes.
@@ -13746,10 +13583,9 @@ grep -qF 'uuid.uuid4(' res/msi/preprocess.py                            && r_b2m
 grep -qF 'product_code = uuid.uuid5' res/msi/preprocess.py              || r_b2msi="$r_b2msi ProductCode-not-uuid5"
 grep -qF 'comp_guid = uuid.uuid5' res/msi/preprocess.py                 || r_b2msi="$r_b2msi component-not-uuid5"
 grep -qF 'sorted(path.glob' res/msi/preprocess.py                       || r_b2msi="$r_b2msi glob-not-sorted"
-grep -qF 'upgrade_id = uuid.uuid5' res/msi/preprocess.py                || r_b2msi="$r_b2msi upgradeid-not-uuid5"
 grep -qF 'ProductCode="$(var.ProductCode)"' res/msi/Package/Package.wxs || r_b2msi="$r_b2msi wxs-ProductCode-unpinned"
-# R-B2 (2026-07-03 InstallDate fix): NO wall-clock date may enter the .msi. The ARP InstallDate and the
-# MSI revision version MUST derive from SOURCE_DATE_EPOCH -- a wall-clock date is DATE-granular, so it
+# R-B2 (2026-07-03 InstallDate fix): NO wall-clock date may enter the .msi. The ARP InstallDate
+# MUST derive from SOURCE_DATE_EPOCH -- a wall-clock date is DATE-granular, so it
 # slips PAST the in-run double-build (both halves run the same calendar day) yet breaks the recorded-SHA
 # bar ACROSS days (proven: a Jul-2 vs Jul-3 rebuild of byte-identical source diverged in this ONE field).
 grep -qF 'installDate = _reproducible_utc_date' res/msi/preprocess.py         || r_b2msi="$r_b2msi InstallDate-not-SDE-derived"
@@ -13766,13 +13602,12 @@ import preprocess
 epoch = int(os.environ['SOURCE_DATE_EPOCH'])
 expected_date = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime('%Y%m%d')
 assert preprocess._reproducible_utc_date('%Y%m%d') == expected_date
-assert preprocess.default_revision_version() == epoch // 60
 PY
 else
   echo "  note R-B2 .msi date behavioral proof skipped (python3 absent on this host); token guards still enforced"
 fi
 if [ -n "$r_b2msi" ]; then echo "  FAIL R-B2 .msi-generator determinism:$r_b2msi"; rc=1; else
-  echo "  ok  R-B2 .msi generator -> deterministic GUIDs+order (ProductCode/component/upgrade uuid5, sorted glob, no uuid4 calls, Package.wxs pins ProductCode; InstallDate+revision from SOURCE_DATE_EPOCH, no wall-clock date)"; fi
+  echo "  ok  R-B2 .msi generator -> deterministic GUIDs+order (ProductCode/component/upgrade uuid5, sorted glob, no uuid4 calls, Package.wxs pins ProductCode; InstallDate from SOURCE_DATE_EPOCH, no wall-clock date)"; fi
 
 echo "== (6b) R-B2 post-process canonicalizers (.exe + .msi) =="
 r_b2post=

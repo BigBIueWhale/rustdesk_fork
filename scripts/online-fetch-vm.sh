@@ -28,6 +28,8 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     1:--maintenance-stage-flutter-plugin-cache|1:--maintenance-probe-android-candidate-gradle|\
+    1:--maintenance-stage-next-flutter|1:--maintenance-discover-gradle-dependencies|\
+    1:--maintenance-stage-next-engine-sources|\
     1:--maintenance-discover-flutter-plugin-archives|1:--maintenance-discover-android-gradle|1:--fixed-archives|\
     1:--rust-test-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-discover-flutter-android-maven|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|1:--maintenance-stage-flutter-presentation-candidate|1:--maintenance-discover-flutter-presentation-pub|\
     1:--maintenance-build-deb-builder-bootstrap-candidate|\
@@ -94,9 +96,11 @@ readonly ENTRY_PREFLIGHT="$SCRIPT_DIR/verify-online-fetch-vm-entry.sh"
 readonly BOOT_DERIVER="$SCRIPT_DIR/derive-verifier-vm-boot-assets.sh"
 readonly CAPTURE_HELPER="$SCRIPT_DIR/bounded-unix-stream-capture.py"
 readonly CLEANUP_HELPER="$SCRIPT_DIR/verify-private-tree-closure.py"
+readonly RUN_SOCKETS="$SCRIPT_DIR/vm-run-sockets.py"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly SERIAL_LIMIT=16777216
 readonly SUCCESS_RECEIPT_LIMIT=65536
+ONLINE_GROWTH_GIB=0
 if [ "$MODE" = authority-smoke ]; then
     readonly VM_TIMEOUT_SECONDS=180
     readonly OVERLAY_SIZE=8G
@@ -131,9 +135,31 @@ elif [ "$REQUEST" = --maintenance-stage-polkit-runtime-candidate ] \
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
 elif [ "$REQUEST" = --maintenance-stage-flutter-plugin-cache ]; then
-    readonly VM_TIMEOUT_SECONDS=900
+    # The SDK, the project and both caches are on the guest's disk. Memory holds one container
+    # that is limited to 2 GiB, tmpfs included, and 1 GiB for the kernel, Docker and BuildKit.
+    # Model tests do more with the same SDK image and cache in smaller guests.
+    readonly VM_TIMEOUT_SECONDS=1200
     readonly OVERLAY_SIZE=12G
-    readonly VM_MEMORY=12288
+    readonly VM_MEMORY=3072
+    ONLINE_GROWTH_GIB=2
+elif [ "$REQUEST" = --maintenance-stage-next-flutter ]; then
+    # Two archives stream to disk; nothing is unpacked.
+    readonly VM_TIMEOUT_SECONDS=1200
+    readonly OVERLAY_SIZE=8G
+    readonly VM_MEMORY=2048
+    ONLINE_GROWTH_GIB=4
+elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
+    # Toolchains, SDK, Gradle home and outputs are on the guest's disk. The build container is
+    # limited to 5 GiB: a 1 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
+    readonly VM_TIMEOUT_SECONDS=3600
+    readonly OVERLAY_SIZE=24G
+    readonly VM_MEMORY=6144
+elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
+    # The five stages run one after another; the graph stage sets the memory and the disk.
+    readonly VM_TIMEOUT_SECONDS=7200
+    readonly OVERLAY_SIZE=32G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=10
 elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G
@@ -159,6 +185,7 @@ else
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
 fi
+readonly ONLINE_GROWTH_GIB
 
 RUN=
 RUN_ID=
@@ -342,6 +369,19 @@ capture_listeners() {
         | LC_ALL=C /usr/bin/sort -u
 }
 
+# Only the sockets of this run's own processes decide the run. RUN_ADMISSION_FD holds the lock.
+refuse_own_listeners() {
+    /usr/bin/python3 -I -S "$RUN_SOCKETS" --launcher "$$" --lock "$INPUT_ROOT" \
+        || fail 'a process of this run has a network listener, or its sockets cannot be read'
+}
+
+# The host's other programs open and close ports at any time. This is a note, not a verdict.
+note_other_listeners() {
+    /usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_AFTER" | /usr/bin/awk \
+        '$2 !~ /^(127\.|\[::1\]|\[::ffff:127\.)/ {
+            print "online-fetch VM: note: another program now listens on " $0 }' >&2
+}
+
 verify_private_socket() {
     local path=$1 mode
     [ -S "$path" ] && [ ! -L "$path" ] || return 1
@@ -462,12 +502,12 @@ prepare_success_receipt() {
     buildx_line="ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate"
     runtime_line=not-applicable
     if [ "$MODE" = authority-smoke ]; then
-        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
+        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
     fi
-    outer_line="ONLINE_FETCH_VM_OUTER=pass host_uid=$HOST_UID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied listeners=none-added docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=$elapsed_seconds receipt=$SUCCESS_RECEIPT_FINAL"
+    outer_line="ONLINE_FETCH_VM_OUTER=pass host_uid=$HOST_UID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=$elapsed_seconds receipt=$SUCCESS_RECEIPT_FINAL"
     {
         /usr/bin/printf '%s\n' \
-            'format=rustdesk-online-fetch-success-v5' \
+            'format=rustdesk-online-fetch-success-v6' \
             "run=$run_name" \
             "run_identity=$RUN_ID" \
             "request=$REQUEST" \
@@ -481,7 +521,7 @@ prepare_success_receipt() {
             "listener_inventory_sha256=$listener_sha" \
             "listener_inventory_bytes=$listener_bytes" \
             'listener_inventory_format=protocol-endpoint-v1' \
-            'listener_additions=none' \
+            'run_owned_listeners=none' \
             "serial_archive=$SERIAL_ARCHIVE" \
             "serial_sha256=$serial_sha" \
             "serial_bytes=$serial_bytes" \
@@ -574,6 +614,7 @@ cleanup() {
     case "$retired" in
         0) ;;
         2) [ "$status" -ne 0 ] || status=1 ;;
+        75) status=75 ;;
         *) cleanup_failed=1 ;;
     esac
     if [ -n "$RUN" ] && [ -d "$RUN" ] && [ ! -L "$RUN" ] \
@@ -606,7 +647,7 @@ cleanup() {
         remove_success_receipt_temporary || cleanup_failed=1
     fi
     if [ "$RUN_COMPLETE" -eq 1 ] && [ "$status" -eq 0 ] && [ "$cleanup_failed" -eq 0 ]; then
-        /usr/bin/printf 'ONLINE_FETCH_VM_OUTER=pass host_uid=%s source=%s network=qemu-user-only hostfwd=absent udp=denied listeners=none-added docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=%s receipt=%s\n' \
+        /usr/bin/printf 'ONLINE_FETCH_VM_OUTER=pass host_uid=%s source=%s network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=%s receipt=%s\n' \
             "$HOST_UID" "$SOURCE_COMMIT" "$VM_ELAPSED_SECONDS" "$SUCCESS_RECEIPT_FINAL"
     fi
     if [ -n "$RUN_ADMISSION_FD" ]; then
@@ -663,7 +704,8 @@ admit_source() {
     unwatched_sources="$(git_closed -C "$REPO_ROOT" ls-files -v | /usr/bin/awk '!/^H / { print }')" \
         || fail 'cannot inspect the source index flags'
     [ -z "$unwatched_sources" ] || fail 'the index hides source changes from git status'
-    for source in vm-transient-storage.py vm-transient-storage.sh verify-private-tree-closure.py; do
+    for source in vm-transient-storage.py vm-transient-storage.sh verify-private-tree-closure.py \
+        vm-run-sockets.py; do
         [ "$(git_closed hash-object --no-filters -- "$SCRIPT_DIR/$source")" = \
           "$(git_closed -C "$REPO_ROOT" rev-parse --verify "$SOURCE_COMMIT:scripts/$source")" ] \
             || fail "host helper differs from its committed bytes: $source"
@@ -672,7 +714,19 @@ admit_source() {
 # Refuse a wrong source before the wait for the slot, and one that changed during it. The
 # request's own checks then run after the wait.
 admit_source
+# The guest writes to online/ and the boot cache may be published, both of which verifier runs read.
+VM_WRITES_INPUTS=1
 vm_storage_preflight
+if [ "$ONLINE_GROWTH_GIB" -gt 0 ]; then
+    # Acquired files stay on this file system, which other work on this machine shares.
+    online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
+    [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 30))" ] \
+        || {
+            printf 'this run adds up to %s GiB to online/ and must leave 30 GiB free; %s GiB are free\n' \
+                "$ONLINE_GROWTH_GIB" "$online_free_gib" >&2
+            vm_refuse 75 'the root disk is too full'
+        }
+fi
 admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     candidate="$REPO_ROOT/online/candidates/verifier-media-kernel"
@@ -840,6 +894,7 @@ readonly SEED=$VM_TRANSIENT/seed.iso
 readonly SOURCE_BUNDLE=$VM_TRANSIENT/source.bundle
 readonly REQUEST_FILE=$RUN/request
 readonly SOURCE_TREE_FILE=$RUN/source.tree
+readonly HOST_ADDRESSES_FILE=$RUN/host.addresses
 readonly SOURCE_BUNDLE_SHA_FILE=$RUN/source.bundle.sha256
 readonly SERIAL_SOCKET=$RUN/serial.sock
 readonly QMP_SOCKET=$RUN/qmp.sock
@@ -854,10 +909,7 @@ readonly SERIAL_ARCHIVE=$RUN_ROOT/online-fetch-${RUN##*/}.serial.log
 readonly CAPTURE_RECEIPT=$RUN/capture.receipt
 readonly QEMU_PIDFILE=$RUN/qemu.pid
 readonly LISTENERS_BEFORE=$RUN/listeners.before
-readonly LISTENERS_DURING=$RUN/listeners.during
 readonly LISTENERS_AFTER=$RUN/listeners.after
-readonly NEW_DURING=$RUN/listeners.new-during
-readonly NEW_AFTER=$RUN/listeners.new-after
 readonly RESULT_EXPORT=$RUN/result
 
 if [ "$MODE" = authority-smoke ]; then
@@ -971,7 +1023,11 @@ SOURCE_BUNDLE_SHA256="$(/usr/bin/sha256sum "$SOURCE_BUNDLE" | /usr/bin/awk '{pri
 /usr/bin/printf '%s\n' "$REQUEST" >"$REQUEST_FILE"
 /usr/bin/printf '%s\n' "$SOURCE_TREE" >"$SOURCE_TREE_FILE"
 /usr/bin/printf '%s\n' "$SOURCE_BUNDLE_SHA256" >"$SOURCE_BUNDLE_SHA_FILE"
-/usr/bin/chmod 0400 "$REQUEST_FILE" "$SOURCE_TREE_FILE" "$SOURCE_BUNDLE_SHA_FILE"
+# The guest denies itself these as well, because a public address of the host is in no fixed range.
+/usr/sbin/ip -4 -o address show \
+    | /usr/bin/awk '{sub(/\/.*/, "", $4); print $4}' | LC_ALL=C /usr/bin/sort -u >"$HOST_ADDRESSES_FILE"
+/usr/bin/grep -Fxq 127.0.0.1 "$HOST_ADDRESSES_FILE" || fail "cannot read the host's own addresses"
+/usr/bin/chmod 0400 "$REQUEST_FILE" "$SOURCE_TREE_FILE" "$SOURCE_BUNDLE_SHA_FILE" "$HOST_ADDRESSES_FILE"
 vm_source_command /usr/bin/qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OVERLAY" "$OVERLAY_SIZE"
 [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$OVERLAY")" = "$HOST_UID:$HOST_GID:600:1" ] \
     || fail 'pass-private acquisition overlay metadata differs'
@@ -999,7 +1055,7 @@ polkit_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stag
 debian_runtime_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-debian-runtime-candidate.py"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-debian-runtime-candidate.py")"
 xrandr_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh")"
 window_manager_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-window-manager-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-window-manager-candidate.sh")"
-source_before="$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-android-maven.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")"
+source_before="$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-android-maven.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")"
 capture_listeners >"$LISTENERS_BEFORE"
 
 vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_ONLINE_FETCH \
@@ -1008,7 +1064,7 @@ vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_ONLINE
     "docker-buildx=$BUILDX_BINARY" "buildkit.tgz=$BUILDKIT_BUNDLE" \
     "git.deb=$GIT_PACKAGE" \
     "source.bundle=$SOURCE_BUNDLE" "request=$REQUEST_FILE" \
-    "source.tree=$SOURCE_TREE_FILE" \
+    "source.tree=$SOURCE_TREE_FILE" "host.addresses=$HOST_ADDRESSES_FILE" \
     "source.bundle.sha256=$SOURCE_BUNDLE_SHA_FILE"
 /usr/bin/chmod 0400 "$PAYLOAD"
 /usr/bin/mkdir "$RUN/seed"
@@ -1065,19 +1121,14 @@ start_virtiofsd systemd-cache "$SYSTEMD_EXPORT" "$SYSTEMD_EXPORT_ID" \
     "$SYSTEMD_VIRTIOFS_SOCKET" "$SYSTEMD_VIRTIOFSD_LOG"
 start_virtiofsd bounded-result "$RESULT_EXPORT" "$RESULT_EXPORT_ID" \
     "$RESULT_VIRTIOFS_SOCKET" "$RESULT_VIRTIOFSD_LOG"
-capture_listeners >"$LISTENERS_DURING"
-/usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
-if [ -s "$NEW_DURING" ]; then
-    /usr/bin/cat "$NEW_DURING" >&2
-    fail 'host listener endpoint added during VM startup'
-fi
+refuse_own_listeners
 
 vm_started_seconds=$SECONDS
 vm_storage_check
 vm_bound /usr/bin/timeout --signal=TERM --kill-after=10s "$((VM_TIMEOUT_SECONDS + VM_STORAGE_SECONDS))s" \
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" run --memory-mib "$VM_MEMORY" \
     --storage-profile "$VM_STORAGE_PROFILE" \
-    --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
+    --ticket "$VM_TICKET" --run "$RUN" --qmp "$QMP_SOCKET" --qemu \
     /usr/bin/qemu-system-x86_64 \
         -name rustdesk-online-fetch-acquisition \
         -machine q35 \
@@ -1149,13 +1200,10 @@ for _ in $(/usr/bin/seq 1 300); do
     [ -f "$RESULT_EXPORT/transaction.stdout" ] && break
     /usr/bin/sleep 0.05
 done
-capture_listeners >"$LISTENERS_DURING"
-/usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_DURING" >"$NEW_DURING"
-if [ -s "$NEW_DURING" ]; then
-    /usr/bin/cat "$NEW_DURING" >&2
-    fail 'host listener endpoint added during VM startup'
-fi
-
+while is_live_process_generation "$VM_OWNER_PID" "$VM_OWNER_START"; do
+    refuse_own_listeners
+    /usr/bin/sleep 2
+done
 vm_status=0
 wait "$VM_OWNER_PID" || vm_status=$?
 VM_OWNER_PID=
@@ -1206,12 +1254,9 @@ if [ -r "/proc/$VM_PID/stat" ] \
    && [ "$(process_start_time "$VM_PID" 2>/dev/null)" = "$VM_START" ]; then
     fail 'exact QEMU process remains after joined acquisition-VM completion'
 fi
+refuse_own_listeners
 capture_listeners >"$LISTENERS_AFTER"
-/usr/bin/comm -13 "$LISTENERS_BEFORE" "$LISTENERS_AFTER" >"$NEW_AFTER"
-if [ -s "$NEW_AFTER" ]; then
-    /usr/bin/cat "$NEW_AFTER" >&2
-    fail 'host listener endpoint added after VM completion'
-fi
+note_other_listeners
 retire_private_socket_path "$SERIAL_SOCKET" \
     || fail 'serial channel cleanup is ambiguous'
 for socket in "${VIRTIOFS_SOCKETS[@]}"; do
@@ -1265,7 +1310,7 @@ fi
     || fail 'online-fetch Buildx authority receipt is absent'
 if [ "$MODE" = authority-smoke ]; then
     /usr/bin/grep -Fq \
-        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
+        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
         "$RESULT_EXPORT/transaction.stdout" \
         || fail 'focused acquisition runtime receipt is absent'
     for export_root in "$CACHE_EXPORT/inputs" "$CACHE_EXPORT/retired" "$SYSTEMD_EXPORT"; do
@@ -1301,7 +1346,7 @@ fi
     || fail 'xrandr runtime acquisition source changed during acquisition'
 [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-window-manager-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-window-manager-candidate.sh")" = "$window_manager_stage_before" ] \
     || fail 'window-manager acquisition source changed during acquisition'
-[ "$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-android-maven.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")" = "$source_before" ] \
+[ "$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-android-maven.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")" = "$source_before" ] \
     || fail 'live orchestration source changed during acquisition'
 [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_COMMIT" ] \
     && [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" = "$SOURCE_TREE" ] \

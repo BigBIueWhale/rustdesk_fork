@@ -5,7 +5,7 @@ extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
 }
 
-pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
+pub const PRIVACY_MODE_IMPL: &str = super::PRIVACY_MODE_IMPL_MACOS;
 
 pub struct PrivacyModeImpl {
     impl_key: String,

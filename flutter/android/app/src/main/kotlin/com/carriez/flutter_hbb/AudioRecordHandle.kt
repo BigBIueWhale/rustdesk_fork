@@ -11,7 +11,6 @@ import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
-import android.os.Build
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import kotlin.concurrent.thread
@@ -45,9 +44,6 @@ internal class AudioRecordHandle(private val context: Context) {
         mode: AudioCaptureMode,
         mediaProjection: MediaProjection?,
     ): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return false
-        }
         if (ActivityCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO,
@@ -253,9 +249,6 @@ internal class AudioRecordHandle(private val context: Context) {
     }
 
     fun switchToVoiceCall(): Boolean {
-        if (!isSupportVoiceCall()) {
-            return false
-        }
         val recorder = audioRecorder
         if (captureMode == AudioCaptureMode.VOICE_CALL &&
             recorder?.recordingState == AudioRecord.RECORDSTATE_RECORDING

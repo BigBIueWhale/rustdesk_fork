@@ -20,31 +20,51 @@ belong in one private, bounded, identity-checked workspace on the SSD.
 [vm-transient-storage.py](./vm-transient-storage.py) alone defines where that is.
 It refuses when the SSD itself is not mounted and never uses another filesystem.
 
-Before bulk files are created, admission checks two resources separately:
-
-- RAM: guest memory, 1 GiB for QEMU and its helpers, and 6 GiB of headroom for
-  the machine's other workloads. Scratch costs no RAM.
-- Disk: the workload's scratch limit and 64 GiB of headroom for the other
-  projects on the SSD.
-
-Insufficient resources refuse. The shared lock, hard file ceilings and live
-monitor remain active through exact process joins and workspace retirement. The
-monitor also bounds what a verification guest can write through its shares: 3 GiB
-for a published artifact and 1 GiB for the run diagnostics.
+The hard file ceilings and the live monitor remain active through exact process
+joins and workspace retirement. The monitor also bounds what a verification guest
+can write through its shares: 3 GiB for a published artifact and 1 GiB for the run
+diagnostics.
 
 No process of a run outlives its launcher. The kernel kills the VM, its exporters
 and the capture processes when the launcher dies, the monitor kills whatever else
 still holds the run's lock, and a VM whose monitor or supervisor dies is stopped.
 
-The launchers take the machine's RAM-heavy slot (`locks/heavy.lock` on the SSD)
-themselves and wait up to six hours for the job that holds it. **Do not hold that
-lock around a launcher**: it cannot get a slot that its own caller holds, so it
-refuses at once with status 2, as for other wrong usage; do not retry that. Status 75
-means that the slot, RAM or disk was not available, so a retry may succeed. Nothing
-was tested in either case; any other failure is a real one.
+### The run queue
+
+The launchers queue by themselves, for up to six hours. At most two runs overlap.
+`bash scripts/smoke-verifier-vm-authority.sh --queue` shows who runs, who waits and
+why, since when, and the reserved and available memory.
+
+A run starts when all of these hold:
+
+- Its memory fits: guest memory plus 1 GiB for QEMU and its helpers, on top of what
+  the active runs reserved but have not used yet, while 6 GiB stay free for the
+  machine's other workloads.
+- Its disk limits fit on the SSD beside those of the active run and 64 GiB of headroom.
+- No earlier run could start instead. A later run may pass the first one in the queue
+  for 15 minutes; then the queue lets the active runs finish. A run that would not fit
+  even alone does not hold up the others.
+- It is alone, if it changes what the others read: every acquisition, and the run in
+  the main checkout that publishes the boot cache.
+
+If memory or disk falls below the headroom, the younger run stops first. The older one
+gives it ten seconds to return its memory, unless half of the headroom is gone.
+
+Every process of a run inherits the lock on its ticket in `vm/queue/`. The reservation
+counts as long as that lock is held, so it ends with the last process of the run and
+not because of a timeout. Runs also hold `locks/heavy.lock` in shared mode. Any other
+RAM-heavy job takes that lock exclusively, so it never overlaps with a run and gets its
+turn after the runs that came before it. **Do not
+hold that lock around a launcher**: it would wait for its own caller, so it refuses at
+once with status 2, as for other wrong usage; do not retry that. Do not take the lock
+to wait for a turn either, because that stops new runs until the active ones finish.
+
+Status 75 means that there was no turn in time, or that RAM or disk ran short before or
+during the run. Its results do not count, and a retry may succeed. Any other failure
+is a real one.
 
 Run anything that may queue detached. The source is checked before the wait and
-again as soon as the slot is taken, and the run refuses if it changed in between.
+again as soon as the run is admitted, and the run refuses if it changed in between.
 Leave the worktree unchanged until the run ends: every run compares its harness
 files again at the end, and some workloads compare the whole tree.
 
@@ -67,6 +87,35 @@ never writes the shared boot cache; test a changed deriver with `--base-readonly
 Create the worktree with `umask 022`, or run `chmod -R go-w` on it once: the
 launcher refuses to run from group-writable source.
 
+### Running chosen Rust tests
+
+`--named-tests` builds the test targets of one workspace package from the current commit and
+runs the tests that the filters match:
+
+```
+bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER...
+bash scripts/smoke-verifier-vm-authority.sh --named-tests rustdesk lib linux-pkg-config direct_service:: privacy_mode::tests::backend_
+bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all
+```
+
+- `TARGETS` is a comma-separated list of `lib`, `test:NAME` and `bin:NAME`.
+- `FEATURES` is a comma-separated list, or `-` for none. `rustdesk` and `scrap` need
+  `linux-pkg-config`. The `flutter` feature is refused, because this mode generates no Rust bridge;
+  `src/flutter*.rs` is therefore not compiled.
+- A `FILTER` is a cargo test filter: it matches every test whose name contains it. One run takes up
+  to 25. `--all` alone runs every test of the targets.
+
+The run fails if a filter matches no test that can run, if a target contributes none, if a test
+fails, or if the tests that ran are not exactly the tests that matched. The output has one
+`NAMED_TESTS_FILTER` line with the match count per filter and target, and one `NAMED_TEST=ok` or
+`NAMED_TEST=ignored` line per test. An ignored test never counts as a match. A failed build prints
+the compiler errors.
+
+It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes; within
+that, the build may take 10 minutes and the tests of each target 2 minutes. The tests run one at a
+time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
+root. Tests that need more have their own modes.
+
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
@@ -80,10 +129,11 @@ and, for the verifier launcher, an empty marker of the same name in
 `.harness-state/verifier-vm/` remain, and every new run refuses. Then:
 
 1. Run `python3 -I -S scripts/vm-transient-storage.py reconcile`. It deletes the
-   workspace only when it can take the workspace lock. Every process of a run
-   inherits that lock, so holding it proves that none is left, in this boot or an
-   earlier one. If it refuses, a process of the run is still alive.
-2. Move the diagnostics `run.*` to `evidence/`, and remove the marker with `rmdir`.
+   workspaces whose ticket nobody holds, which proves that no process of the run is
+   left, in this boot or an earlier one. Another run may be active meanwhile; its
+   workspace stays.
+2. Move the diagnostics `run.*` that the refusal names to `evidence/`, and remove the
+   marker of the same name with `rmdir`. Leave the entries of an active run alone.
    If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
 
 ## Inputs and run order
@@ -106,6 +156,19 @@ Digest provenance is recorded alongside the pins; missing, pending or mismatched
 inputs fail closed. Independent cold builds must satisfy R-B2's artifact equality
 and source-manifest binding before release acceptance.
 
+Gradle refuses every plugin, library and metadata file that
+[verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not
+list with its SHA-256. Never let Gradle write that file: it would record whatever it
+downloaded. Regenerate it from an acquired Gradle cache with
+[authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py), which checks
+each file against its publisher and a second, independent source and records both. It refuses a
+signing key that [signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for
+the group of the file; check a new key before you add it. Review the diff.
+
+`settings.gradle` refuses to build when verification is off or lenient, or when the file trusts
+anything without a SHA-256. Gradle does not verify what it derived from its downloads in an earlier
+run, such as transformed libraries. Warm the cache of a release build from an empty Gradle home.
+
 Recover the existing Android signing identity using
 [ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).
 `gen-android-keystore.sh` creates a new identity; it cannot recover or replace
@@ -121,7 +184,8 @@ the key required by the committed certificate pin. Verify artifacts using
 | [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | Bootstrap authentication and guest-only acquisition into the canonical offline inputs. |
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) | Host orchestration for the authenticated no-NIC verifier VM and its focused workload modes. |
 | [smoke-verifier-vm-authority-guest.sh](./smoke-verifier-vm-authority-guest.sh) | Guest authority setup, workload execution, evidence and owned cleanup. |
-| [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, RAM and disk admission, the RAM-heavy slot, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
+| [vm-transient-storage.py](./vm-transient-storage.py), [vm-transient-storage.sh](./vm-transient-storage.sh) | SSD workspace location, the run queue with its RAM and disk reservations, storage limits, monitoring, retirement and crash recovery for Linux VM orchestration. |
+| [run-named-tests.py](./run-named-tests.py) | Guest side of `--named-tests`: builds the chosen test targets and checks which tests matched and ran. |
 | [vm-host-network.py](./vm-host-network.py) | Inherited host socket restrictions and listener-observation retention for offline verification. |
 | [build-release.sh](./build-release.sh) | Release transaction coordinating independent builds, artifact comparison and publication. |
 | [build-debian.sh](./build-debian.sh), [build-android.sh](./build-android.sh) | Debian x86_64 and Android aarch64 artifact recipes admitted inside the verifier VM. |
@@ -129,6 +193,8 @@ the key required by the committed certificate pin. Verify artifacts using
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
+| [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
+| [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

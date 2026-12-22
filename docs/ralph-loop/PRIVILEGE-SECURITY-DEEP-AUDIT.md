@@ -155700,3 +155700,8 @@ So a clip from host A does not reach host B if both were open when it came; upst
 format, so older peers see an ordinary clip. The receiver writes `ExcludeClipboardContentFromMonitorProcessing`,
 `org.nspasteboard.ConcealedType`, `x-kde-passwordManagerHint` or `EXTRA_IS_SENSITIVE`. Not read: the two Windows formats
 that forbid only the history or only the cloud. On a Windows host the field also crosses the IPC in `ClipboardNonFile`.
+
+*Support.* 60 tests pass in the verifier VM with Rust 1.75 on Linux: the rule, the size limit, the session check, the
+mark from one native clipboard format to another, and the IPC. They ran on `fdcb5dc8`, a variant of this code that also
+compiles the JNI bridge and the Android clipboard code on Linux. Never compiled: Kotlin, the Android branches of
+`client.rs` and `flutter.rs`, and the marks of Windows and macOS. Nothing ran on a device or against a real clipboard.

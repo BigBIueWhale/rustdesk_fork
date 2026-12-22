@@ -621,7 +621,7 @@ case "$#:${1:-}" in
             || { echo 'host network test input/run overrides are forbidden' >&2; exit 2; }
         MODE=host-network-tests
         ;;
-    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests)
+    5:--linux-service-receiver-tests|5:--linux-service-convergence-failure-tests|5:--linux-service-notification-failure-tests|5:--linux-service-network-drain-tests|5:--linux-service-authorization-timeout-tests|5:--linux-service-committed-requester-exit-tests|5:--linux-service-startup-tests|5:--linux-service-incumbent-tests|5:--linux-service-collision-tests|5:--linux-service-exclusive-tests|5:--linux-service-desktop-exclusive-tests|5:--linux-service-crash-tests|5:--linux-service-child-crash-tests|5:--linux-service-parent-death-tests|5:--linux-service-handoff-tests|5:--linux-service-stopped-child-tests|5:--linux-service-record-cleanup-tests|5:--linux-service-recovery-refusal-tests|5:--linux-service-openrc-tests|5:--linux-service-owner-access-tests)
         [ "$2" = --peer-commit ] && [ "$4" = --peer-manifest-sha256 ] \
             && [[ "$3" =~ ^[0-9a-f]{40}$ ]] && [[ "$5" =~ ^[0-9a-f]{64}$ ]] \
             && [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
@@ -657,6 +657,8 @@ case "$#:${1:-}" in
             LINUX_RECEIVER_PROFILE=handoff
         elif [ "$1" = --linux-service-openrc-tests ]; then
             LINUX_RECEIVER_PROFILE=openrc
+        elif [ "$1" = --linux-service-owner-access-tests ]; then
+            LINUX_RECEIVER_PROFILE=owner-access
         elif [ "$1" = --linux-service-stopped-child-tests ]; then
             LINUX_RECEIVER_PROFILE=stopped-child
         elif [ "$1" = --linux-service-record-cleanup-tests ]; then
@@ -1018,6 +1020,7 @@ case "$#:${1:-}" in
         printf 'Installed Linux authorization deadline: %s --linux-service-authorization-timeout-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed Linux admitted requester exit: %s --linux-service-committed-requester-exit-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed-layout OpenRC lifecycle: %s --linux-service-openrc-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
+        printf 'Installed service while another account floods its sockets, with sudo in the terminal: %s --linux-service-owner-access-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Installed Linux IPC startup: %s --linux-service-startup-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
         printf 'Bounded Linux service artifacts (compile only): %s --linux-service-artifact-build\n' "${0##*/}" >&2
         printf 'Installed Linux live IPC preservation: %s --linux-service-incumbent-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256\n' "${0##*/}" >&2
@@ -1400,6 +1403,9 @@ elif [ "$MODE" = hbb-common-fs ]; then
     elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
         readonly VM_TIMEOUT_SECONDS=300
         readonly VM_MEMORY=6144
+    elif [ "$RUST_TEST_PROFILE" = file-metadata ]; then
+        readonly VM_TIMEOUT_SECONDS=600
+        readonly VM_MEMORY=8192
     else
         # Accepted runs took up to 299 seconds.
         readonly VM_TIMEOUT_SECONDS=450
@@ -3240,7 +3246,7 @@ if [ "$MODE" = debian-maintainer-tests ]; then
     debian_maintainer_sources=("$SCRIPT_DIR/test-debian-maintainer-native.py"
         "$REPO_ROOT/res/DEBIAN/preinst" "$REPO_ROOT/res/DEBIAN/postinst"
         "$REPO_ROOT/res/DEBIAN/prerm" "$REPO_ROOT/res/DEBIAN/postrm"
-        "$REPO_ROOT/res/rustdesk.init")
+        "$REPO_ROOT/res/rustdesk.init" "$REPO_ROOT/res/rustdesk.service")
     for source in "${debian_maintainer_sources[@]}"; do
         [ -f "$source" ] && [ ! -L "$source" ] || fail 'Debian maintainer source is absent or ambiguous'
         verify_committed_test_source "$source"
@@ -3551,6 +3557,10 @@ verify_sha256 "$GIT_PACKAGE" "$SHA256_VERIFIER_VM_GIT_PACKAGE"
     && [ "$(/usr/bin/dpkg-deb --field "$GIT_PACKAGE" Architecture)" = amd64 ] \
     || fail 'authenticated verifier-VM Git package identity differs'
 /usr/bin/qemu-img check -q "$BASE" || fail 'Debian verifier-VM base failed qcow2 validation'
+# Only this image has a libsodium to link; the image of the release build has none.
+hbb_uses_devcheck_image() {
+    [ "$HBB_LOGIND_NATIVE" -eq 1 ] || { [ "$MODE" = hbb-common-fs ] && [ "$RUST_TEST_PROFILE" = file-metadata ]; }
+}
 if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-pa-authority-tests ] || [ "$MODE" = linux-service-uid-tests ] \
    || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ]; then
@@ -3559,7 +3569,7 @@ if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$ONLINE_INPUTS")" = \
              "$HOST_UID:$HOST_GID:700" ] \
         || fail 'sealed focused-test input root metadata differs'
-    if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+    if hbb_uses_devcheck_image; then
         focused_input_files=(
             "$CARGO_VENDOR_CONFIG:$SIZE_CARGO_VENDOR_CONFIG:$SHA256_CARGO_VENDOR_CONFIG"
             "$DEV_CHECK_IMAGE_ARCHIVE:$SIZE_DEV_CHECK_IMAGE_ARCHIVE:$SHA256_DEV_CHECK_IMAGE_ARCHIVE"
@@ -4744,7 +4754,7 @@ elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-pa-authority-tests ]; then
     focused_inputs_before="$(
         /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT"
-        if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+        if hbb_uses_devcheck_image; then
             /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
                 "$CARGO_VENDOR_CONFIG" "$DEV_CHECK_IMAGE_ARCHIVE" "$VIRTIOFSD_PACKAGE"
             /usr/bin/sha256sum -- \
@@ -5718,6 +5728,8 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
         linux_receiver_guest_flag=--linux-service-handoff-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         linux_receiver_guest_flag=--linux-service-openrc-tests
+    elif [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        linux_receiver_guest_flag=--linux-service-owner-access-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = stopped-child ]; then
         linux_receiver_guest_flag=--linux-service-stopped-child-tests
     elif [ "$LINUX_RECEIVER_PROFILE" = record-cleanup ]; then
@@ -6541,7 +6553,10 @@ elif [ "$MODE" = linux-service-receiver-tests ]; then
     linux_receiver_binary_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/rustdesk" | /usr/bin/awk '{print $1}')
     linux_receiver_probe_sha=$(/usr/bin/sha256sum "$ANDROID_PEER_INPUT_ROOT/probe_client" | /usr/bin/awk '{print $1}')
     require_exact_fixed_receipt 'verify-linux-service-password-ipc: source checks passed' 'supplementary password IPC source checks'
-    if [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        require_exact_fixed_receipt "LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source=$ANDROID_RUNTIME_PEER_COMMIT binary_sha256=$linux_receiver_binary_sha probe_sha256=$linux_receiver_probe_sha fixture=installed-layout unit=shipped cleanup=joined" 'owner access while another account floods the service'
+        require_exact_fixed_receipt 'LINUX_SERVICE_DESKTOP_SESSION=retired logind=actual x11=owned users=removed' 'owned desktop session retirement'
+    elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         for generation in 1 2; do
             require_exact_fixed_receipt "LINUX_OPENRC_LOGIN=pass generation=$generation uid=4002 cpace=mutual remote=peer-info probe_sha256=$linux_receiver_probe_sha" 'OpenRC owned service login'
         done
@@ -6716,6 +6731,7 @@ elif [ "$MODE" = debian-package-tests ]; then
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian package guest completion'
     printf '%s\n' "$debian_package_receipt"
 elif [ "$MODE" = debian-maintainer-tests ]; then
+    require_exact_fixed_receipt 'DEBIAN_UNIT_MOUNT_NATIVE=pass former=hidden shipped=visible sudo=root systemd=actual' 'mounts of the shipped unit on the desktop'
     require_exact_fixed_receipt 'DEBIAN_MAINTAINER_NATIVE=pass baseline=disabled-state-lost candidate=disabled-state-preserved remove-purge=ok deconfigure=ok tools=actual package=fixture service=oneshot product=unexecuted' 'Debian maintainer native regression'
     require_exact_fixed_receipt "DEBIAN_MAINTAINER_VM=pass fixture_sha256=$(/usr/bin/sha256sum "$SCRIPT_DIR/test-debian-maintainer-native.py" | /usr/bin/awk '{print $1}') prerm_sha256=$(/usr/bin/sha256sum "$REPO_ROOT/res/DEBIAN/prerm" | /usr/bin/awk '{print $1}') source=readonly network=none docker=retired cleanup=joined" 'Debian maintainer finality'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian maintainer guest completion'
@@ -7625,7 +7641,7 @@ elif [ "$MODE" = hbb-common-fs ]; then
     elif [ "$RUST_TEST_PROFILE" = tcp-key-transition ]; then
         hbb_receipt_kind=TCP_KEY_TRANSITION_VM
     fi
-    if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+    if hbb_uses_devcheck_image; then
         hbb_image_index=$DEV_CHECK_IMAGE_ID
         hbb_image_config=$DEV_CHECK_IMAGE_CONFIG_ID
     fi
@@ -7643,7 +7659,7 @@ elif [ "$MODE" = hbb-common-fs ]; then
     if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
         mapfile -t receive_native_receipts < <(
             /usr/bin/grep -Eo \
-                "RECEIVE_NATIVE_AUTHORITY_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE artifact_sha256=[0-9a-f]{64} source_sha256=[0-9a-f]{64} cases=45 actors=22 receiver_uid=0 actor_uid=4001 scope=production-library installed=unexecuted vm_network=none children=joined fixture=retired" \
+                "RECEIVE_NATIVE_AUTHORITY_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE artifact_sha256=[0-9a-f]{64} source_sha256=[0-9a-f]{64} cases=17 receiver_uid=0 other_uid=4001 scope=production-library installed=unexecuted vm_network=none fixture=retired" \
                 "$SERIAL_LOG" || true
         )
         [ "${#receive_native_receipts[@]}" -eq 1 ] \
@@ -7731,7 +7747,7 @@ elif [ "$MODE" = linux-pa-authority-tests ]; then
             'native playback daemon retirement'
     else
     require_exact_fixed_receipt \
-        "LINUX_PA_AUTHORITY_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=16 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID pa_candidate=$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256 pa_native=monitor-capture-revocation-and-same-uid-peer-refusal uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "LINUX_PA_AUTHORITY_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=18 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID pa_candidate=$PA_RUNTIME_CANDIDATE_ARCHIVE_SHA256 pa_native=monitor-capture-revocation-and-same-uid-peer-refusal uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused Linux PulseAudio authority receipt'
     fi
     require_exact_fixed_receipt \
@@ -8182,7 +8198,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cont
         'CM_PROTO_ALLOC=pass cases=9 errors=reported retries=exact wire=exact probe=SIGABRT children=joined' \
         'connection directory conversion allocation recovery'
     require_exact_fixed_receipt \
-        'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=18 fields=exact wire=exact count_boundary=preserved validators=production builtin=empty' \
+        'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=14 fields=exact wire=exact validators=production' \
         'complete connection directory conversion and validation'
     require_exact_fixed_receipt \
         'CONTROL_QUEUE_ALLOC=pass refusals=3 healthy=5 probe=SIGABRT children=joined' \
@@ -8283,17 +8299,14 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audi
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
     mapfile -t audio_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=57 unchanged=before-after$'
+            'AUDIO_MAILBOX_ARTIFACT=pass sha256=[0-9a-f]{64} tests=53 unchanged=before-after$'
     )
     [ "${#audio_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'AUDIO_MAILBOX_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'audio-mailbox artifact receipt differs'
     require_exact_fixed_receipt \
-        "AUDIO_MAILBOX_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=57 target=linux-x86_64 scope=production-mailbox-and-generated-protobuf rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "AUDIO_MAILBOX_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=53 target=linux-x86_64 scope=production-mailbox-and-generated-protobuf rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'focused audio-mailbox receipt'
-    require_exact_fixed_receipt \
-        'ANDROID_RAW_TRANSFER=pass cases=4 rounds=3 copy_allocations=0 pointer=transferred producer_storage=reused payload=exact probe=SIGABRT children=joined scope=portable-linux' \
-        'Android owned raw-buffer transfer without allocation'
     require_exact_fixed_receipt \
         'AUDIO_MAILBOX_ALLOC=pass refusals=10 healthy=6 probe=SIGABRT children=joined' \
         'audio admission allocation refusal and healthy packet preservation'
@@ -8316,7 +8329,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = reso
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file-receive-caller ]; then
     mapfile -t file_receive_parent_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'FILE_RECEIVE_PARENT_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=44 groups=7 unchanged=before-between-after execution_seconds=[0-9]+$'
+            'FILE_RECEIVE_PARENT_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=41 groups=7 unchanged=before-between-after execution_seconds=[0-9]+$'
     )
     [ "${#file_receive_parent_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'FILE_RECEIVE_PARENT_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
@@ -8328,7 +8341,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file
         "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         'file-receive fresh bridge generation'
     require_exact_fixed_receipt \
-        "FILE_RECEIVE_PARENT_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=44 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "FILE_RECEIVE_PARENT_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=41 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'file-receive parent compilation and native caller results'
     require_exact_fixed_receipt \
         'FILE_RECEIVE_PARENT_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only' \
@@ -8474,7 +8487,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = loca
     require_exact_fixed_receipt \
         'LOCAL_FILE_LISTING_DART=pass cases=5 exports=2 native_errors=8 recovery=pass fixtures=retired' \
         'local file-listing actual Dart transport and recovery'
-    for listing_case in filesystem_errors entry_budget_recovery empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names; do
+    for listing_case in filesystem_errors many_entries empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names; do
         require_exact_fixed_receipt "LOCAL_FILE_LISTING_DART_CASE=pass name=$listing_case" \
             'local file-listing exact Dart case'
     done
@@ -8494,13 +8507,13 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = loca
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
     mapfile -t viewer_resume_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'VIEWER_RESUME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=24 unchanged=before-after execution_seconds=[0-9]+$'
+            'VIEWER_RESUME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=23 unchanged=before-after execution_seconds=[0-9]+$'
     )
     [ "${#viewer_resume_artifacts[@]}" -eq 1 ] \
         && [ "$(/usr/bin/grep -Fc 'VIEWER_RESUME_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
         || fail 'viewer resume artifact receipt differs'
     require_exact_fixed_receipt \
-        "VIEWER_RESUME_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=24 target=linux-x86_64 scope=production-viewer-connection-callers-and-cli-parser rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
+        "VIEWER_RESUME_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=23 target=linux-x86_64 scope=production-viewer-connection-callers-and-cli-parser rust=1.75.0 features=linux-pkg-config,flutter vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'viewer resume parent compilation and native component result'
     require_exact_fixed_receipt \
         'VIEWER_RESUME_CLI_CHECK=pass target=rustdesk features=linux-pkg-config,cli runtime=unexecuted' \
@@ -9159,7 +9172,7 @@ elif [ "$MODE" = android-rust-target-check ]; then
         'ANDROID-RUST-CHECK: aarch64 Android Rust library is GREEN' \
         'Android Rust target-check production verdict'
     require_exact_fixed_receipt \
-        "ANDROID_RUST_TARGET_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE target=aarch64-linux-android profile=focused-target-check builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 vcpkg_key=$VCPKG_ARM64_ANDROID_OUTPUT_KEY_V1 uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined" \
+        "ANDROID_RUST_TARGET_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE target=aarch64-linux-android profile=focused-target-check builder_index=$ANDROID_BUILDER_IMAGE_ID builder_runtime=$ANDROID_BUILDER_CONFIG_ID vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1 uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined" \
         'Android Rust target-check VM receipt'
     require_exact_fixed_receipt \
         'VERIFIER_VM_CLOUD_INIT=pass' \
@@ -9242,7 +9255,7 @@ elif [ "$MODE" = cm-file-replay ]; then
         'CM file current-source peer build'
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 1 ]; then
         require_exact_fixed_receipt \
-            'PRODUCTION_VIEWER_DIRECTORY_OK files=4 empty=2 nested=true unicode=true listing=exact done=once destination=exact-bytes source=preserved sidecars=absent teardown=joined' \
+            'PRODUCTION_VIEWER_DIRECTORY_OK files=4 empty=2 nested=true unicode=true listing=exact done=once destination=exact-bytes source=preserved part=absent teardown=joined' \
             'production viewer directory contents and finality'
         require_exact_fixed_receipt \
             'DIRECTORY_DOWNLOAD_REPLAY=pass auth=cpace viewer=production-session files=4 network=container-loopback cleanup=server-joined' \
@@ -9258,7 +9271,7 @@ elif [ "$MODE" = cm-file-replay ]; then
         'PA_RUNTIME_PRODUCT_PAIR=pass daemon=16.1 source=rd_pa_test.monitor signal=sine440 network=none uid=1000 cleanup=joined' \
         'private PulseAudio product-pair finality'
     require_exact_fixed_receipt \
-        'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=contender-refused-first-commit same-peer-overlap=successor-serves-after-predecessor-retire sidecar-collision=refused-preserved cleanup-failure=reported-replacement-preserved digest-cleanup-failure=reported-replacement-preserved direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-symlink=terminal-preserved viewer-after-refusal=new-connection-exact-bytes network=container-loopback cleanup=server-joined' \
+        'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=refused-preserved viewer-after-refusal=same-connection-exact-bytes network=container-loopback cleanup=server-joined' \
         'CM file production transaction'
     fi
     require_exact_fixed_receipt \
@@ -10319,7 +10332,7 @@ elif [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-pa-authority-tests ]; then
     focused_inputs_after="$(
         /usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$ONLINE_INPUTS" "$CARGO_VENDOR_ROOT"
-        if [ "$HBB_LOGIND_NATIVE" -eq 1 ]; then
+        if hbb_uses_devcheck_image; then
             /usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' -- \
                 "$CARGO_VENDOR_CONFIG" "$DEV_CHECK_IMAGE_ARCHIVE" "$VIRTIOFSD_PACKAGE"
             /usr/bin/sha256sum -- \
@@ -10736,7 +10749,11 @@ elif [ "$MODE" = ledger-token-count ]; then
     printf 'LEDGER_TOKEN_COUNT_OUTER=pass host_uid=%s commit=%s tree=%s input_sha256=%s recipe_sha256=%s network=none listeners=no-harness-addition inputs=readonly product=unexecuted cleanup=joined elapsed_seconds=%s\n' \
         "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" "$ledger_input_sha" "$ledger_recipe_sha" "$vm_elapsed_seconds"
 elif [ "$MODE" = linux-service-receiver-tests ]; then
-    if [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
+    if [ "$LINUX_RECEIVER_PROFILE" = owner-access ]; then
+        printf 'LINUX_SERVICE_OWNER_ACCESS_VM_OUTER=pass harness=%s peer_commit=%s manifest_sha256=%s binary_sha256=%s network=none cleanup=joined elapsed_seconds=%s\n' \
+            "$FOCUSED_TEST_COMMIT" "$ANDROID_RUNTIME_PEER_COMMIT" \
+            "$ANDROID_RUNTIME_PEER_MANIFEST_SHA256" "$linux_receiver_binary_sha" "$vm_elapsed_seconds"
+    elif [ "$LINUX_RECEIVER_PROFILE" = openrc ]; then
         printf 'LINUX_OPENRC_VM_OUTER=pass host_uid=%s harness=%s harness_tree=%s peer_commit=%s peer_tree=%s manifest_sha256=%s binary_sha256=%s generations=2 restarts=1 stops=1 logins=2 fixture=installed-layout manager=openrc script=shipped logind=actual network=none listeners=no-harness-addition inputs=readonly-landlocked docker=retired cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$FOCUSED_TEST_COMMIT" "$FOCUSED_TEST_TREE" \
             "$ANDROID_RUNTIME_PEER_COMMIT" "$ANDROID_RUNTIME_PEER_TREE" \
@@ -10979,13 +10996,13 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         printf 'AUDIO_BUFFER_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=28 scope=production-portable-pcm-buffer network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = audio-mailbox ]; then
-        printf 'AUDIO_MAILBOX_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=57 scope=production-mailbox-and-generated-protobuf network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+        printf 'AUDIO_MAILBOX_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=53 scope=production-mailbox-and-generated-protobuf network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = resolution-restoration ]; then
         printf 'RESOLUTION_RESTORATION_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=6 scope=production-record-identity-with-callback-fixtures network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = file-receive-caller ]; then
-        printf 'FILE_RECEIVE_PARENT_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=44 scope=complete-parent-file-receive-callers network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+        printf 'FILE_RECEIVE_PARENT_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=41 scope=complete-parent-file-receive-callers network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = cm-duration ]; then
         printf '%s\n' "${cm_duration_artifacts[@]}"
@@ -11017,7 +11034,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         printf 'LOCAL_FILE_LISTING_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=5 scope=generated-dart-api-to-complete-rust-cdylib network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
-        printf 'VIEWER_RESUME_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=24 scope=production-viewer-connection-callers-and-cli-parser network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+        printf 'VIEWER_RESUME_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=23 scope=production-viewer-connection-callers-and-cli-parser network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = remote-restart ]; then
         printf 'REMOTE_RESTART_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=9 scope=production-viewer-restart-admission network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \

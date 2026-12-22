@@ -914,15 +914,6 @@ pub(crate) async fn authenticate_tcp_stream(
     if confirmed_generation != credential_generation {
         bail!("CPace credential changed during handshake");
     }
-    #[cfg(target_os = "linux")]
-    if crate::common::is_service_owned_server_process() {
-        // In a box it takes no memory for connections that never get here.
-        let refresh = Box::pin(crate::ipc::recording_policy::refresh_for_server());
-        if let Err(error) = refresh.await {
-            log::error!("A session cannot start without the recording policy: {error}");
-            return Err(error);
-        }
-    }
     let local_addr = stream
         .local_addr()
         .unwrap_or(Config::get_any_listen_addr(true));
@@ -1298,10 +1289,7 @@ pub async fn start_server() {
             std::process::exit(1);
         }
         if !crate::platform::linux::service_child_is_unsupervised_recovery_fixture() {
-            if let Err(err) = crate::ipc::recording_policy::refresh_for_server().await {
-                log::error!("Linux service recording policy failed before admission: {err}");
-                std::process::exit(1);
-            }
+            crate::ipc::recording_policy::obtain_for_server().await;
         }
     }
     // Until the root service has released the credential, this process has none. An ended lease

@@ -4408,6 +4408,7 @@ mkdir -p "$stub/installed/$triplet/include" "$stub/installed/$triplet/lib"
 for d in opus vpx libyuv; do
   [ -d "/usr/include/$d" ] && ln -s "/usr/include/$d" "$stub/installed/$triplet/include/$d"
 done
+touch "$stub/installed/$triplet/lib/libvpx.a" "$stub/installed/$triplet/lib/libyuv.a"
 export VCPKG_ROOT="$stub"
 cargo check --locked --offline --config /tmp/cargo-config.toml --jobs 1 \
   --target "$target" --features "$features"

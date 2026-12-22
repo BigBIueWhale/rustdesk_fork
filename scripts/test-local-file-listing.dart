@@ -94,19 +94,13 @@ Future<void> main(List<String> arguments) async {
     check(payload.readAsStringSync() == 'retained', 'payload changed');
     print('LOCAL_FILE_LISTING_DART_CASE=pass name=filesystem_errors');
 
-    final budget = Directory('${root.path}/budget')..createSync();
-    for (var index = 0; index < 10000; index++) {
-      File('${budget.path}/entry-$index').createSync();
+    final many = Directory('${root.path}/many')..createSync();
+    for (var index = 0; index < 10001; index++) {
+      File('${many.path}/entry-$index').createSync();
     }
-    final excess = File('${budget.path}/.excluded-entry')
-      ..writeAsStringSync('retained hidden bytes');
-    await errors(budget, 'file enumeration budget exceeded');
-    check(excess.readAsStringSync() == 'retained hidden bytes', 'hidden bytes changed');
-    excess.deleteSync();
-    check(names(await flat(budget)).length == 10000 &&
-        (await emptyDirs(budget)).isEmpty && budget.listSync().length == 10000,
-        'exact boundary recovery failed');
-    print('LOCAL_FILE_LISTING_DART_CASE=pass name=entry_budget_recovery');
+    check(names(await flat(many)).length == 10001 && (await emptyDirs(many)).isEmpty,
+        'a large directory is not listed completely');
+    print('LOCAL_FILE_LISTING_DART_CASE=pass name=many_entries');
 
     Directory('${empty.path}/visible').createSync();
     Directory('${empty.path}/.hidden').createSync();

@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import termios
+import threading
 import time
 import tomllib
 import uuid
@@ -282,8 +283,8 @@ def child_record(supervisor=None, uid=4001):
         raise RuntimeError("child principal or direct parent differs")
     if any(int(status[key], 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb")):
         raise RuntimeError("child retained capabilities")
-    if status["NoNewPrivs"].strip() != "1":
-        raise RuntimeError("child no-new-privileges is absent")
+    if status["NoNewPrivs"].strip() != "0":
+        raise RuntimeError("the owner's programs would inherit no-new-privileges")
     executable = (proc / "exe").stat()
     expected = CHILD.stat()
     if (executable.st_dev, executable.st_ino) != (int(dev), int(ino)) or (int(dev), int(ino)) != (expected.st_dev, expected.st_ino):
@@ -707,7 +708,7 @@ def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, be
         if (status["Uid"].split() != ["0"] * 4 or not (supervisor / "exe").samefile(PRIMARY)
                 or (supervisor / "cmdline").read_bytes().split(b"\0")[1:] != [b"--service", b""]
                 or properties.get("MainPID") != str(record["supervisor"])
-                or properties.get("ControlGroup") != cgroup or properties.get("KillMode") != "mixed"
+                or properties.get("ControlGroup") != cgroup or properties.get("KillMode") != "process"
                 or properties.get("Restart") != "on-failure" or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
                 or (supervisor / "cgroup").read_text() != "0::" + cgroup + "\n"
                 or (helper / "cgroup").read_text() != (supervisor / "cgroup").read_text()
@@ -1147,7 +1148,7 @@ def admitted_password_shutdown(value, record, fail_convergence=False, unit_stop=
                 ["/usr/bin/systemctl", "show", "rustdesk.service",
                  "--property=MainPID,ActiveState,SubState,KillMode,Type,NotifyAccess,TimeoutStopUSec,NRestarts"]).stdout.splitlines())
             if stop_properties != {"MainPID": str(record["supervisor"]), "ActiveState": "deactivating",
-                                   "SubState": "stop-sigterm", "KillMode": "mixed", "Type": "notify",
+                                   "SubState": "stop-sigterm", "KillMode": "process", "Type": "notify",
                                    "NotifyAccess": "main", "TimeoutStopUSec": "30s",
                                    "NRestarts": properties["NRestarts"]}:
                 raise RuntimeError("normal stop did not retain the notified supervisor past the original timeout")
@@ -1897,8 +1898,9 @@ def keyed(value, phase, record, probe_sha):
 def installed_file_transfer(value, record, probe_sha):
     home = Path(pwd.getpwuid(4001).pw_dir)
     destination = home / "allowed-after-login"
+
     if home != Path("/tmp/rd-cm-file-replay") or any(
-            os.path.lexists(p) for p in (destination, home / "blocked-before-login", home / ".rustdesk-receive")):
+            os.path.lexists(p) for p in (destination, home / "blocked-before-login")):
         raise RuntimeError("installed file fixture is not fresh")
     before = credential()
     listener = direct_listener(record)
@@ -1922,26 +1924,21 @@ def installed_file_transfer(value, record, probe_sha):
 
     def completed_files(expected):
         deadline = time.monotonic() + 5
-        # Owner-loss cleanup is asynchronous; observe the whole destination and
-        # coordinator, including hidden entries, before admitting the successor.
+        # Owner-loss cleanup is asynchronous; observe the whole destination before
+        # admitting the successor.
         while True:
             names = set(os.listdir(destination))
-            coordinator = home / ".rustdesk-receive"
-            if names == set(expected) and coordinator.is_dir() and not os.listdir(coordinator):
+            if names == set(expected):
                 break
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"installed receive retained unexpected entries: {sorted(names)}")
             time.sleep(0.05)
         directory = destination.lstat()
-        coordinator_metadata = coordinator.lstat()
         print("LINUX_RECEIVER_FILE_DIRECTORY_OBSERVED=" + json.dumps(
             {"uid": directory.st_uid, "gid": directory.st_gid, "mode": oct(stat.S_IMODE(directory.st_mode)),
              "prelogin_exists": os.path.lexists(home / "blocked-before-login")}, sort_keys=True), flush=True)
         if (not stat.S_ISDIR(directory.st_mode)
                 or (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode)) != (4001, 4001, 0o755)
-                or not stat.S_ISDIR(coordinator_metadata.st_mode)
-                or (coordinator_metadata.st_uid, coordinator_metadata.st_gid,
-                    stat.S_IMODE(coordinator_metadata.st_mode)) != (4001, 4001, 0o700)
                 or os.path.lexists(home / "blocked-before-login")):
             raise RuntimeError("installed receive directory principal or pre-login refusal differs")
         observations = []
@@ -1950,11 +1947,11 @@ def installed_file_transfer(value, record, probe_sha):
             metadata = path.lstat()
             if (not stat.S_ISREG(metadata.st_mode)
                     or (metadata.st_uid, metadata.st_gid, stat.S_IMODE(metadata.st_mode), metadata.st_nlink,
-                        metadata.st_size) != (4001, 4001, 0o600, 1, len(payload))
+                        metadata.st_size) != (4001, 4001, 0o644, 1, len(payload))
                     or path.read_bytes() != payload):
                 raise RuntimeError(f"installed receive content or principal differs: {name}")
             observations.append({"name": name, "uid": metadata.st_uid, "gid": metadata.st_gid,
-                                 "mode": "0600", "bytes": metadata.st_size, "sha256": digest(path)})
+                                 "mode": "0644", "bytes": metadata.st_size, "sha256": digest(path)})
         print("LINUX_RECEIVER_FILE_CONTENT_OBSERVED=" + json.dumps(
             {"files": observations, "destination_entries": sorted(names), "coordination_entries": []},
             sort_keys=True), flush=True)
@@ -1975,7 +1972,7 @@ def installed_file_transfer(value, record, probe_sha):
                     or status["Gid"].split() != ["4001"] * 4 or int(status["PPid"]) != record["pid"]
                     or status["Groups"].split() not in ([], ["4001"])
                     or status["Umask"].strip() != "0022"
-                    or status["NoNewPrivs"].strip() != "1"
+                    or status["NoNewPrivs"].strip() != "0"
                     or any(int(status[key], 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb"))
                     or (executable.st_dev, executable.st_ino) != (installed.st_dev, installed.st_ino)
                     or (proc / "cmdline").read_bytes() != os.fsencode(CHILD) + b"\0--cm\0"
@@ -1984,8 +1981,7 @@ def installed_file_transfer(value, record, probe_sha):
                 raise RuntimeError("installed CM is not the exact unprivileged server child")
             cm = {"pid": pid, "start": int(fields[19]), "uid": uid, "gid": gid, "parent": record["pid"]}
             print("LINUX_RECEIVER_FILE_CM_OBSERVED=" + json.dumps(cm, sort_keys=True), flush=True)
-        # This existing probe observes its staged private files before disconnecting;
-        # run it as the receiver user. The independent-UID peers bracket that probe.
+        # The independent-UID peers bracket the probe of the receiver user.
         probe(4001, "cmfileauthority", [
             "[FT-CREATE-DONE id=17002]", "[FT-PREMATURE-WRITE-REFUSED id=17003]",
             "[FT-SHORT-WRITE-REFUSED id=17014]", "[FT-WRITE-COMMITTED id=17004]",
@@ -2042,8 +2038,7 @@ def installed_file_transfer(value, record, probe_sha):
                                   r"blocks=(?:[2-9]|[1-9][0-9]+) restored=2 barrier=passed\]", replaced)) != 1
                 or source_snapshot() != sources_before
                 or set(os.listdir(sources)) != {"a.jpg", "b.jpg"}
-                or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}
-                or os.listdir(home / ".rustdesk-receive")):
+                or set(os.listdir(destination)) != set(payloads) | {"unreadable-source.txt", "readable-source.jpg"}):
             raise RuntimeError("installed download refusal, recovery or source preservation differs")
         print("LINUX_RECEIVER_FILE_SOURCE_OBSERVED=" + json.dumps(
             {"sources": sources_before, "after_matches_before": True}, sort_keys=True), flush=True)
@@ -2449,7 +2444,8 @@ def network_shutdown(value, record, probe_sha):
             os.close(fd)
 
 
-def installed_desktop(scenario, close_session=False, settings=False, session_controller=False):
+def installed_desktop(scenario, close_session=False, settings=False, session_controller=False,
+                      display_in_logind=True):
     pam = pam_module()
     confdir = WORK / "pam"
     confdir.mkdir(mode=0o700)
@@ -2473,7 +2469,8 @@ def installed_desktop(scenario, close_session=False, settings=False, session_con
             "uid": account.pw_uid, "name": account.pw_name, "shell": account.pw_shell,
         }, sort_keys=True), flush=True)
         actor = subprocess.Popen(["/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)),
-                                  "--settings-pam-actor" if settings else "--pam-actor"],
+                                  "--settings-pam-actor" if settings else "--pam-actor" if display_in_logind
+                                  else "--unnamed-display-pam-actor"],
                                  env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         opened = pam.reply(actor)
         session = opened["session"]
@@ -3274,6 +3271,156 @@ def service_session_handoff(commit, binary_sha, probe_sha):
     print(f"LINUX_SERVICE_HANDOFF_NATIVE=pass supervisors=1 children=2 handoffs=1 logins=2 source={commit} "
           f"binary_sha256={binary_sha} probe_sha256={probe_sha} fixture=installed-layout unit=shipped "
           "logind=actual seats=none credential=preserved cleanup=joined", flush=True)
+
+
+def flood_service_sockets(blocking):
+    """Any local account may connect to the sockets of the root service. Do it as fast as possible, or wait for a
+    place in the full queue with many threads, which the kernel wakes in turn."""
+    guard_flood = Path("/run/rustdesk-verifier-vm").lstat()
+    if os.geteuid() != 4002 or guard_flood.st_uid != 0:
+        raise RuntimeError("the flood runs only as the other account of the owned VM")
+    stopped = []
+    signal.signal(signal.SIGTERM, lambda *_: stopped.append(True))
+    paths = [f"/run/RustDesk-service/ipc{name}"
+             for name in ("_service", "_service_password", "_service_credential")]
+    counts = {"connected": 0, "full": 0, "absent": 0}
+    held = []
+
+    def wait_in_line(path):
+        while True:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                try:
+                    peer.connect(path)
+                    counts["connected"] += 1
+                except OSError:
+                    counts["absent"] += 1
+                    time.sleep(0.001)
+
+    if blocking:
+        for path in paths * 64:
+            threading.Thread(target=wait_in_line, args=(path,), daemon=True).start()
+        while not stopped:
+            time.sleep(0.05)
+        print(json.dumps(counts), flush=True)
+        os._exit(0)
+    while not stopped:
+        for path in paths:
+            peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            peer.setblocking(False)
+            try:
+                peer.connect(path)
+            except BlockingIOError:
+                peer.close()
+                counts["full"] += 1
+            except (FileNotFoundError, ConnectionRefusedError):
+                peer.close()
+                counts["absent"] += 1
+                time.sleep(0.001)
+            else:
+                held.append(peer)
+                counts["connected"] += 1
+        while len(held) > 64:
+            held.pop(0).close()
+    print(json.dumps(counts), flush=True)
+
+
+def service_owner_access(commit, binary_sha, probe_sha):
+    """An ordinary computer: logind names no display, as with GNOME on Xorg, fs.suid_dumpable is 2, as on Ubuntu,
+    and another account floods the service. It starts, the owner logs in and has a whole terminal."""
+    unit = Path("/etc/systemd/system/rustdesk.service")
+    sudoers = Path("/etc/sudoers.d/rustdesk-owner-access")
+    if any(os.path.lexists(p) for p in (unit, sudoers, Path("/run/rustdesk"))) or os.path.ismount("/mnt/owner"):
+        raise RuntimeError("owner access requires absent service state")
+    shutil.copyfile(MEDIA / "repo/res/rustdesk.service", unit)
+    run(["/usr/bin/systemctl", "daemon-reload"])
+    dump_setting = Path("/proc/sys/fs/suid_dumpable")
+    dump_setting_before = dump_setting.read_text()
+    dump_setting.write_text("2\n")
+    os.mkdir("/mnt/owner")
+    sudoers.touch(mode=0o440)
+    sudoers.write_text("rdreceiver4001 ALL=(ALL) NOPASSWD: ALL\n")
+    value = "Receiver-owner-access-2026!"
+    other = ["/usr/bin/setpriv", "--reuid=4002", "--regid=4002", "--clear-groups", "--inh-caps=-all",
+             "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs"]
+    floods = []
+    logins = []
+
+    def probe(mode, env=ENV):
+        began = time.monotonic()
+        result = run([*other, str(PROBE), "127.0.0.1:21118", "--password-stdin", "ok", mode],
+                     input=value + "\n", timeout=45, allowed=(0, 1), env=env)
+        if result.returncode or result.stderr or result.stdout.splitlines()[-1:] != ["probe_client: PASS"]:
+            raise RuntimeError(f"owner {mode} failed: {result.stdout} {result.stderr}")
+        return result.stdout, time.monotonic() - began
+
+    try:
+        floods = [subprocess.Popen([*other, "/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)), way],
+                                   env=ENV, stdout=subprocess.PIPE)
+                  for way in ("--flood-service-sockets", "--wait-for-service-sockets") for _ in range(3)]
+        for cycle in range(3):
+            run(["/usr/bin/systemctl", "start", "rustdesk.service"], timeout=60)
+            record = ready()
+            if digest(Path(f"/proc/{record['supervisor']}/exe")) != binary_sha:
+                raise RuntimeError("owner access tests another binary")
+            if cycle == 0:
+                change(0, value, True)
+            ready(serving=True)
+            for _ in range(5):
+                stdout, seconds = probe("login")
+                if "[REMOTE-LOGIN-ADMITTED peer-info]" not in stdout:
+                    raise RuntimeError(f"owner login was not admitted: {stdout}")
+                logins.append(round(seconds, 3))
+            if child_record() != record:
+                raise RuntimeError("the service child was replaced during the flood")
+            if cycle == 0:
+                proc = Path(f"/proc/{record['pid']}")
+                status = dict(line.split(":", 1) for line in (proc / "status").read_text().splitlines()
+                              if ":" in line)
+                first = dict(line.split(":", 1) for line in Path("/proc/1/status").read_text().splitlines()
+                             if ":" in line)
+                if (status["Seccomp"].strip() != "0" or status["CapBnd"] != first["CapBnd"]
+                        or (proc / "ns/mnt").stat().st_ino != Path("/proc/1/ns/mnt").stat().st_ino):
+                    raise RuntimeError("the unit still limits the owner's programs")
+                if b"DISPLAY=:77" not in (proc / "environ").read_bytes().split(b"\0"):
+                    raise RuntimeError("the service did not find the display that logind does not name")
+                path = dict(entry.split(b"=", 1) for entry in Path(
+                    f"/proc/{record['supervisor']}/environ").read_bytes().split(b"\0") if b"=" in entry)[b"PATH"]
+                expected = f"owner:0:0:0:0:{path.decode()}:end"
+                stdout, _ = probe("terminal", {
+                    **ENV, "PROBE_TERMINAL_UNTIL": expected, "PROBE_TERMINAL_LINE":
+                    "sudo -n mount -t tmpfs owner-access /mnt/owner; a=$?; ip -o link show lo; b=$?; "
+                    "python3 -c 'import socket; socket.socket(socket.AF_INET6)'; c=$?; "
+                    'echo "owner:$(sudo -n id -u):$a:$b:$c:$PATH:end"'})
+                # What the child mounts must appear on the desktop: the file clipboard needs that.
+                if " /mnt/owner " not in Path("/proc/1/mountinfo").read_text():
+                    raise RuntimeError("a mount of the owner's terminal is not visible on the desktop")
+                print("LINUX_SERVICE_OWNER_TERMINAL=" + json.dumps(stdout), flush=True)
+            run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=60)
+        counts = []
+        for flood in floods:
+            flood.terminate()
+            counts.append(json.loads(flood.communicate(timeout=10)[0]))
+        print("LINUX_SERVICE_OWNER_ACCESS_OBSERVED=" + json.dumps(
+            {"flood": counts, "login_seconds": logins, "kernel": os.uname().release}, sort_keys=True), flush=True)
+        if any(count["connected"] < 1000 for count in counts) or max(logins) > 10:
+            raise RuntimeError("the flood did not reach the service or a login was slow")
+    except BaseException:
+        print(run(["/usr/bin/journalctl", "--unit=rustdesk.service", "--no-pager", "-n", "60"]).stdout, flush=True)
+        raise
+    finally:
+        for flood in floods:
+            if flood.poll() is None:
+                flood.kill()
+                flood.communicate(timeout=10)
+        run(["/usr/bin/systemctl", "stop", "rustdesk.service"], timeout=60)
+        if os.path.ismount("/mnt/owner"):
+            run(["/usr/bin/umount", "/mnt/owner"])
+        os.rmdir("/mnt/owner")
+        sudoers.unlink()
+        dump_setting.write_text(dump_setting_before)
+    print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop "
+          f"netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
+          f"probe_sha256={probe_sha} fixture=installed-layout unit=shipped cleanup=joined", flush=True)
 
 
 def service_openrc(commit, binary_sha, probe_sha):
@@ -4343,7 +4490,7 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
           f"binary_sha256={binary_sha} fixture=installed-layout unit=shipped legacy=unchanged cleanup=joined", flush=True)
 
 
-def tests(args, convergence_failure=False, notification_failure=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, recovery=False, child_crash=False, stopped_child=False, record_cleanup=False, parent_death=False, handoff=False, openrc=False):
+def tests(args, convergence_failure=False, notification_failure=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, recovery=False, child_crash=False, stopped_child=False, record_cleanup=False, parent_death=False, handoff=False, openrc=False, owner_access=False):
     guard()
     checked = run(["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
                    "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
@@ -4372,6 +4519,10 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
     if "not found" in run(["/usr/bin/ldd", str(PROBE)]).stdout:
         raise RuntimeError("network probe runtime dependency is missing")
     run(["/usr/bin/systemctl", "is-active", "systemd-logind.service", "polkit.service"])
+    if owner_access:
+        installed_desktop(lambda: service_owner_access(commit, spec["sha256"], probe_spec["sha256"]),
+                          display_in_logind=False)
+        return
     if openrc:
         install_openrc()
         installed_desktop(lambda: service_openrc(commit, spec["sha256"], probe_spec["sha256"]))
@@ -4681,7 +4832,7 @@ def tests(args, convergence_failure=False, notification_failure=False, network_d
           "fixture=installed-layout polkit=actual logind=actual child=supervised cleanup=joined", flush=True)
 
 
-def actor(uid=4001, display=77, settings=False):
+def actor(uid=4001, display=77, settings=False, display_in_logind=True):
     guard()
     # pam_systemd creates the user's runtime directory during open_session. The desktop
     # command creates its authority file after that session is registered.
@@ -4692,7 +4843,8 @@ def actor(uid=4001, display=77, settings=False):
         application = ["/usr/bin/setpriv", "--reuid=4001", "--regid=4001", "--clear-groups",
                        "--inh-caps=-all", "--ambient-caps=-all", "/usr/bin/python3", "-B", "-I", "-S",
                        str(MEDIA / "repo/scripts/test-linux-installed-settings.py"), "--session-graphical"]
-    pam_module().pam_actor(f"rdreceiver{uid}", "x11", WORK / "pam", display=f":{display}",
+    pam_module().pam_actor(f"rdreceiver{uid}", "x11", WORK / "pam",
+                          display=f":{display}" if display_in_logind else None,
                           desktop_command=command, application_command=application)
 
 
@@ -4736,6 +4888,8 @@ if __name__ == "__main__":
         install_polkit(*sys.argv[2:])
     elif sys.argv[1:] == ["--pam-actor"]:
         actor()
+    elif sys.argv[1:] == ["--unnamed-display-pam-actor"]:
+        actor(display_in_logind=False)
     elif sys.argv[1:] == ["--settings-pam-actor"]:
         actor(settings=True)
     elif sys.argv[1:] == ["--settings-desktop"]:
@@ -4778,6 +4932,12 @@ if __name__ == "__main__":
         tests(sys.argv[1:6], handoff=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--openrc":
         tests(sys.argv[1:6], openrc=True)
+    elif sys.argv[1:] == ["--flood-service-sockets"]:
+        flood_service_sockets(blocking=False)
+    elif sys.argv[1:] == ["--wait-for-service-sockets"]:
+        flood_service_sockets(blocking=True)
+    elif len(sys.argv) == 7 and sys.argv[-1] == "--owner-access":
+        tests(sys.argv[1:6], owner_access=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--stopped-child":
         tests(sys.argv[1:6], stopped_child=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--record-cleanup":

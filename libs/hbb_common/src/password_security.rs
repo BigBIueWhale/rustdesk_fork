@@ -58,7 +58,7 @@ pub fn encrypt_str_or_original(s: &str, max_len: usize) -> String {
         log::error!("Duplicate encryption!");
         return s.to_owned();
     }
-    if s.chars().count() > max_len {
+    if s.is_empty() || s.chars().count() > max_len {
         return String::default();
     }
     if let Ok(s) = encrypt(s.as_bytes()) {
@@ -100,7 +100,7 @@ pub fn encrypt_vec_or_original(v: &[u8], max_len: usize) -> Vec<u8> {
         log::error!("Duplicate encryption!");
         return v.to_owned();
     }
-    if v.len() > max_len {
+    if v.is_empty() || v.len() > max_len {
         return vec![];
     }
     if let Ok(s) = encrypt(v) {
@@ -513,7 +513,8 @@ mod test {
 
         let mut comparisons = 0;
         let mut compare = |input: &[u8]| {
-            let expected = input.starts_with(b"00") && input.len() > VERSION_LEN
+            // libsodium 1.0.18, which the development image links, takes bytes above 127 for '+' or '/'.
+            let expected = input.is_ascii() && input.starts_with(b"00") && input.len() > VERSION_LEN
                 && sodiumoxide::base64::decode(&input[VERSION_LEN..], Variant::Original)
                     .map(|value| value.len() >= secretbox::MACBYTES).unwrap_or(false);
             assert_eq!(is_encrypted(input), expected,

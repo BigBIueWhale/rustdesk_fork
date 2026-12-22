@@ -5901,6 +5901,23 @@ requirement and verifier traceability; it does not upgrade source evidence into 
   again; a program that runs as the desktop's own account can still occupy the places of the settings sockets, which
   no longer affects a login.
 
+### Windows: nothing ends the service but a stop (R-S0, R-S11e-19); installed test OPEN
+
+- No fault of the server child ends the service. A child that ended, could not be started or left the service's
+  questions unanswered for a minute is replaced, after 1 to 30 seconds and without an end
+  (`src/platform/windows/restarts.rs`). Before, a slow shutdown after a change of the session or a failed first
+  launch stopped the service for good, and a child that hung was kept.
+- A child that does not end when asked is ended by force after 12 seconds. While Windows names no session, the child
+  stays where it is. A child with tunnels stays until they are closed.
+- If the service itself fails, its process ends without reporting a stop, and Windows starts it again after 1, 5 and
+  then every 30 seconds. The service sets this itself when it starts, because Windows Installer fails with error 1939
+  when a package asks for it. The flag for stops with an error code is not used: Microsoft says that it takes effect
+  only after a restart of the system, and it would undo a stop that an administrator asked for.
+- `src/platform/windows.rs` has no `abort()` any more. A password change with an unknown end replaces the child, which
+  starts with what is stored.
+- Open: all of it on an installed Windows; an update started in the RustDesk terminal, whose programs belong to the
+  job that ends with the service; a listener that hangs while the local IPC of its process still answers.
+
 ### Credential action authority — R-S11ia through R-S11io
 
 **Source implemented; complete installed/native acceptance remains OPEN for all fifteen actions.**

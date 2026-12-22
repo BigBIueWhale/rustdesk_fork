@@ -155576,90 +155576,91 @@ had been lost. That state has a name in Rust (`unreleased`), and the page now na
 
 **Limits.** The Kotlin code and the Android part of the Rust code are not compiled, and nothing ran on a device.
 
-## 2026-12-22 — microphone and system sound at the same time on Linux and Android
+## 2026-12-22 — dead sessions, stopped captures, vanished displays and terminals of a former password
 
-Correction from base `d20eca36`, with the JNI helper of the clipboard slice merged first. Line numbers refer to that
-base. `.kt` names are in `flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/`.
+Source audit and correction, from base `d2de8c55`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
 
-**The paths before.**
+**1. A dead session kept its viewer out (MEDIUM for availability, confirmed).** A keyed connection holds one of
+16 places until it ends (`raii::ConnectionID::reserve`), and a session whose network is gone ends only after 30
+seconds without a message (`expiry_reason`). At the cap the next login got a login error, and
+`check_if_retry` retries connection errors only. Below the cap the dead session could still hold privacy mode
+or be attached to a persistent terminal, and both refusals were login errors too.
 
-| Case | Linux | Android |
-| --- | --- | --- |
-| No call | One capture of the output monitor, or of the input that the owner selected | One recorder, playback capture, also without a listener |
-| Accepted call | The system sound pauses (`audio_service.rs:57`), because `start_pa` serves one capture after the other (`pulse_audio.rs:392`) and the server knows one authority (`audio_service.rs:176`). Other sessions hear nothing | The same, because there is one recorder (`AudioRecordHandle.kt:32`) with a priority rule (`VoiceCallAudioCoordinator.kt:170`) |
-| Own call | The viewer listens on `_pa` too (`ui_session_interface.rs:2037`). The endpoint is one per user, and a live one refuses the next listener (`fs.rs:1049`), so a viewer that had made one call kept every later connection manager silent, and the reverse | The recorder and the slot are the same as for the sessions that control the phone |
-| Accepted and own call | As above | Two services take frames from one consuming slot (`ffi.rs:92`), so each gets a part |
-| Another session joins or leaves | No effect on the recording | No effect |
-| A second caller joins | It gets what the queues hold from before its call: up to 8 frames, the socket and the buffer of PulseAudio | The same with the slot, whose frame could also come from the call before |
-| End, refusal, change of owner | The lease ends after the connection manager was told | The recorder follows the connection manager's events, and one second stands in for their delay (`audio_service.rs:120`) |
-| Own call loses its connection | The subscription ends | `shutdown_workers` (`io_loop.rs:1917`) sends no event, so the recorder kept the microphone until the page closed |
-| Device disappears | The capture ends; the service asks again, at most once a second | The read fails, and the recorder stayed off until the next event |
-| Another input selected | `DEVICE_REVISION` makes both services look again | Not offered |
+A login now names its viewer by the session ID in `LoginRequest`, together with the peer's ID, name and the
+session type. If a session with the same four values is silent, the host ends it, waits at most 5 seconds until
+it is gone, and gives its place to the login. At the cap up to four connections may wait with their login, each
+for 10 seconds. If the former session is not silent yet and still holds the terminal or privacy mode, the viewer
+gets a reason after which it tries again. It gets the same one while a worker is still turning off the privacy
+mode of an ended session.
 
-**Design.** A sample cannot reach the wrong peer if nothing between the recorder and the sender is shared, and if the
-set of listeners is fixed while a recording of the microphone runs. So the thread of each audio service owns its
-recorder. On Linux that is a capture on its own connection. On Android Rust now calls Java for each recorder, instead
-of Java pushing frames into a slot. Labels in a shared stream were rejected: they would still need a rule for samples
-from before a call, and on Android that rule would span two state machines.
+*Can a peer use this against another one?* All four values come from the peer, so they prove nothing by
+themselves. Two facts protect a healthy session:
 
-*Why no peer hears from before its call.* `ServiceTmpl::on_subscribe` puts a listener among the new ones, and
-`send` and `send_to_ids` reach only admitted ones. Only `snapshot` admits, and only the thread that sends calls it
-(`admit_listeners`). It does so before it opens a recorder and between two frames, and then a microphone recording
-returns without sending again. So whoever is admitted during a recording gets nothing from it, and every later
-recorder starts empty. A peer that hangs up and calls again under the same connection ID is a new listener too.
+- The viewer draws the 64-bit session ID at random (`LoginConfigHandler::initialize`) and sends it only in
+  `create_login_msg`, over a connection that is already keyed. The host stores it in its registry, does not log
+  it and sends it to no peer. Another peer would have to guess it. A session ID of zero matches nothing.
+- Silence is found by the host alone. The loop of the session counts the periods of its latency probe in which
+  nothing arrived, and any message sets the count back to zero. The request to end and the check of the
+  silence happen under the lock of the registry. A peer that answers is therefore never replaced, not even by
+  its own viewer.
 
-*Why the microphone runs only for a call.* The microphone of a host is reached only through the static `MICROPHONE`,
-and only `VoiceCallInputLease::set_listener` adds a listener to it. The lease exists from `handle_voice_call` on, after
-the person accepted. For its end:
+What remains is a peer that knows the password and opens connections until every place is taken. That was
+possible before, and R-T1(a) accepts it.
 
-| End | What removes the listener |
-| --- | --- |
-| Refused or never answered | There was none |
-| Peer or person hangs up | `close_voice_call` drops the lease before its first wait |
-| Peer turns the sound off | `set_listener(false)`; the call goes on |
-| Connection ends or its credential changes | `on_close` drops the lease before its first wait |
-| Task cancelled, panic | `Drop for Connection` |
-| Own call | `VoiceCallAudio::stop` or its `Drop` |
-| Server process dies | On Linux the capture sees the end of its connection within 10 ms. On Android it is the same process, and Android releases its recorders |
-| Connection manager dies | Its PulseAudio connection closes with it |
-| Server hangs | The capture asks it every 100 ms and ends when an answer takes longer than two seconds at most |
+The periods are counted and not measured. A handler can block the loop of a session for seconds, for example
+while privacy mode is turned on. A clock would then blame the peer for messages that are waiting in the socket.
 
-On Android the coordinator also refuses or stops a recorder whose call it does not know, so both sides have to agree.
+**2. A dead session slowed down every viewer (LOW, confirmed).** One latency probe that was overdue for two
+seconds capped the shared rate at 2 frames per second (`video_qos.rs:711`), and its age also lowered the
+bitrate, until the session timed out. Silent sessions no longer count while another viewer answers. Congestion
+control is unchanged for a viewer that is slow and still answers. While nobody answers, the rate stays low.
 
-The connection manager of Android runs in the task of the session. While it switched one shared recorder, the lease had
-to outlive the message about the end and the wait for the peer's decoder. Nothing is switched now, so the lease goes
-first. The system sound still returns only after the decoder has stopped, so that the caller does not hear itself.
+**3. The last picture was sent again after the Android owner had ended the screen sharing (LOW for privacy,
+confirmed).** The frame slot reports a stopped capture as `WouldBlock`, like an unchanged screen. The run then
+encoded its retained picture again, up to ten times, or without an end if the encoder had returned nothing
+(`video_service.rs:1476-1503`). The slot now counts the starts of the capture. A run belongs to one of them and
+compares it at the top of its loop, while it waits for its viewers, and between the encoder and the sessions. A
+frame can wait in the queue of a session for as long as the network stalls. The independent review found that it
+could still leave after the stop. The queue therefore stores the number with the frame and compares it when it
+hands the frame out. The next frame of that display must be a key frame then. A frame that the transport has
+already accepted was sent before the stop and can arrive after it, and so can a screenshot that was taken before.
 
-*Locks between Rust and Kotlin.* Rust holds read locks of `ffi.rs` during most calls into Java, and such a call can wait
-for the monitor of the coordinator. The coordinator calls Rust under that monitor once, to register itself, so this
-call must not need any of those locks. It takes only `AUDIO_COORDINATOR`, which holds its own handle of the virtual
-machine and is never locked during a call into Java. The recorders are called without any lock.
+**4. A request for a vanished display ended the session (LOW, confirmed).** The viewer learns of a removed display
+later than the host. The session now remembers the largest number of displays that it has announced, and admits every
+index below that number without a new listing. The first version ignored a request whose display was missing, and
+took a failed listing for "no displays". On X11 each listing opens a connection of its own and can fail while the
+capture runs. The independent review found the consequence: a viewer that has lost its key frame asks once and
+then discards every frame until one comes (`client.rs`, `VideoMailboxState::refresh_requested`), so a lost refresh
+froze a living session for good. The requests now have the effect that they would have had just before the display
+vanished: the service of the display tries to capture it until the viewer selects another one. A switch or a
+capture list is also sent once and had the same defect. A change of the resolution and the choice of the codec do
+not depend on this check. An index that was not announced is compared with a new listing, or with the last list if
+that fails. The check of negative, duplicate and too many entries is unchanged.
 
-*Two captures in the connection manager.* It admits each one as before: kernel identity of the peer, the token of
-exactly this recording, and the check every 100 ms. The limit of two is a bound on resources, not an authority. Both
-share one thread, and every wait in `capture` is asynchronous, so a reader that stalls holds up only its own capture.
+**5. The Windows connection manager gave every session a file-clipboard route (LOW, confirmed).** Files that were
+copied on the host were offered to all of them, and a session without the file clipboard set the process-wide
+stop flag, which abandons a waiting paste (`wf_cliprdr.c:1748`). Only `Remote` has a route now. Two `Remote`
+sessions still share the flag.
 
-**What Android allows at the same time.** `AudioPolicyService::updateUidStates_l`, read whole in AOSP 11 and 16 and at
-the deciding lines in 12 to 15; nothing ran on a device.
+**6. Terminals of a former password (MEDIUM, confirmed; decided by the coordinator).** A persistent terminal service
+survived its session without a limit, and 100 of them refuse every new one (`terminal_service.rs:412`). Each
+service now stores the keyed digest of the credential of its last session. The cleanup thread compares it with
+the one in force ten times a second and notes when they first differ. After ten minutes it stops the service,
+unless a session is attached or has attached with the credential in force. Storing the former password again
+within that time keeps the terminal. The silence of the credential's owner on macOS and a change that Windows is
+still storing are not another credential. The shell and the processes of its terminal are stopped as at every other
+end of a service; a program that has detached itself survives.
 
-- Playback capture records from `REMOTE_SUBMIX`. That counts as a virtual source and is never silenced for the sake
-  of another recorder. It needs the consent for the screen, and both recorders need `RECORD_AUDIO`.
-- For a microphone the policy compares apps by UID, so two recorders of one app do not silence each other.
-- `VOICE_COMMUNICATION` is privacy-sensitive: other apps get silence while we record. If another app records in the
-  same way, the one that shows its UI wins, otherwise the later one. During a telephone call only the call records.
-  With input control enabled our app counts as an accessibility service and gets silence while another
-  app records privately. Silence is no error; the sound returns when the other app stops.
-- An app without a visible window needs a foreground service of the type `microphone` since Android 11. `MainService`
-  does not have it, see the ledger. An enabled accessibility service lends the right, because Android binds it with
-  `BIND_INCLUDE_CAPABILITIES`.
-- `AudioRecord.stop` interrupts a waiting read, which then returns what is left and finally 0. `release` during a read
-  is not safe, so only the reader releases.
+**Tests.** New tests cover a peer with only a different session ID, a different type, a session ID of zero and a
+session that answers again; two session loops over loopback sockets, one of which answers, while a third connection
+logs in at the cap; the promotion of a waiting login and the bound on them; the rate with silent and answering
+viewers; an encoder whose capture stops; queued frames whose capture has ended or was started again; each display
+request with an announced, an unannounced and a negative index while no display can be listed, among them the
+refresh of a watched one; the ten minutes of a terminal; and, on Windows only, the clipboard route of each session type. None of them
+loses a real network, unplugs a display, runs on Android or logs in through the connection manager.
 
-**Echo.** A session outside the call hears the caller, because the computer plays that voice. R-S11bq wants it so. For a
-loop, somebody who hears the system sound would have to send sound. A host takes sound only from a peer with a
-lease (`connection.rs:10648`), and `hears_system_sound` excludes exactly that peer.
-
-**Support.** Reasoning over the source, 20 Linux unit tests at `dcca806b`, and at `a0963d35` two captures at once from a
-real PulseAudio, each with only its own tone. The ledger says what the tests cover. The
-Rust part for Android was type-checked on Linux in a variant that does not land. Not compiled: Kotlin, Windows, macOS
-and the Android target. Nothing ran on a device or with an installed service.
+In the verifier VM, `--named-tests` compiled the library at `8194ea8e` with Rust 1.75 and the features
+`linux-pkg-config` and `unix-file-copy-paste`. All 153 tests that the filters matched passed, among them the new
+ones except the one for Windows. Not compiled: Windows, macOS, Android and the Flutter feature. The Android
+capture state and the Windows clipboard route are therefore supported by reasoning only.

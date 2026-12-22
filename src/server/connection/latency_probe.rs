@@ -3,6 +3,9 @@ use hbb_common::tokio::time::{Duration, Instant};
 const PERIOD: Duration = Duration::from_secs(1);
 const STALLED: Duration = Duration::from_secs(2);
 const RECOVERY_SPACING: Duration = Duration::from_millis(100);
+/// A peer that has sent nothing for this many periods is silent. It owes at least the answer to a
+/// probe.
+const SILENT_PERIODS: u8 = 5;
 
 /// One connection's outstanding latency measurement and next sampling deadline.
 pub(super) struct LatencyProbe {
@@ -10,6 +13,9 @@ pub(super) struct LatencyProbe {
     sequence: i64,
     pending: Option<(i64, Instant)>,
     recovery_probes: u8,
+    /// Counted and not measured, so that a session which was busy itself does not blame its peer:
+    /// between two periods the session has looked for input.
+    unheard_periods: u8,
 }
 
 impl LatencyProbe {
@@ -19,6 +25,7 @@ impl LatencyProbe {
             sequence: 0,
             pending: None,
             recovery_probes: 0,
+            unheard_periods: 0,
         }
     }
 
@@ -31,6 +38,7 @@ impl LatencyProbe {
             return Ok(None);
         }
         self.next_due = now + PERIOD;
+        self.unheard_periods = self.unheard_periods.saturating_add(1);
         if self.pending.is_some() {
             return Ok(None);
         }
@@ -42,6 +50,17 @@ impl LatencyProbe {
 
     pub(super) fn pending_age(&self, now: Instant) -> Option<Duration> {
         self.pending.map(|(_, started)| now.saturating_duration_since(started))
+    }
+
+    pub(super) fn peer_is_silent(&self) -> bool {
+        self.unheard_periods > SILENT_PERIODS
+    }
+
+    /// Any message shows that the peer is there. Returns whether it was silent.
+    pub(super) fn peer_was_heard(&mut self) -> bool {
+        let was_silent = self.peer_is_silent();
+        self.unheard_periods = 0;
+        was_silent
     }
 
     pub(super) fn complete(&mut self, sequence: i64, now: Instant, video: bool) -> Option<Duration> {
@@ -100,6 +119,25 @@ mod tests {
         assert!(probe.on_timer(now).unwrap().is_some());
         assert_eq!(probe.on_timer(now).unwrap(), None);
         println!("LATENCY_PROBE_SCHEDULE=pass outstanding=1 fresh_samples=2 spacing_ms=100 catchup=none");
+    }
+
+    #[test]
+    fn a_peer_is_silent_after_five_whole_periods_without_a_message() {
+        let start = Instant::now();
+        let mut probe = LatencyProbe::new(start);
+        let tick = |probe: &mut LatencyProbe, second: u64| {
+            probe.on_timer(start + Duration::from_secs(second)).unwrap();
+            probe.peer_is_silent()
+        };
+        // The first of six ticks can follow directly on the last message.
+        assert!((0..5).all(|second| !tick(&mut probe, second)));
+        assert!(tick(&mut probe, 5));
+        assert!(probe.peer_was_heard());
+        assert!(!probe.peer_was_heard() && !probe.peer_is_silent());
+
+        // A session that could not look for input meanwhile has seen no silence.
+        assert!(!tick(&mut probe, 60));
+        assert!(!tick(&mut probe, 120));
     }
 
     #[test]

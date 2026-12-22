@@ -545,6 +545,8 @@ impl Client {
         }
 
         let ticket = LocalConfig::get_ticket(&id);
+        let is_proved = lch.read().unwrap().proved_prs == derived_prs;
+        let provers = network_return::Provers::of(peer, &derived_prs);
         let prs = &derived_prs;
         let session = &lch;
         let key = |mut stream| async move {
@@ -554,17 +556,25 @@ impl Client {
         let keyed = match again {
             Some(last) => network_return::find(peer, prs, last, key).await,
             None => {
-                let stream = connect_tcp_local(peer, None, CONNECT_TIMEOUT)
-                    .await
-                    .context(Unreachable)?;
-                let (stream, keyed) = key(stream).await;
-                keyed.map(|ticket| (stream, ticket))
+                let connect = || async { connect_tcp_local(peer, None, CONNECT_TIMEOUT).await.context(Unreachable) };
+                if is_proved {
+                    provers.connect(connect, key).await?
+                } else {
+                    let (stream, keyed) = key(connect().await?).await;
+                    keyed.map(|ticket| (stream, ticket))
+                }
             }
         };
         if matches!(keyed, Err(WRONG)) {
             lch.write().unwrap().refused_prs = derived_prs.clone();
         }
         let (stream, ticket) = keyed?;
+        provers.was_right();
+        {
+            let mut lch = lch.write().unwrap();
+            lch.proved_prs = derived_prs.clone();
+            lch.provers = Some(provers);
+        }
         if let Some(next) = ticket {
             if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
@@ -649,16 +659,15 @@ impl Client {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let now = std::time::Instant::now;
         let Some(fs) = conn.as_framed_tcp_mut() else {
             return Err(ViewerKeyingError::UnsupportedTransport);
         };
-        let mut may_prove = || session.write().unwrap().lost_proofs.may_go(now());
-        let (keys, next_ticket) =
-            hbb_common::cpace::run_viewer(fs, prs, ticket, &mut may_prove)
-                .await
-                .map_err(ViewerKeyingError::Handshake)?;
-        session.write().unwrap().lost_proofs.one_was_right(now());
+        let may_prove = LostProofs::turn(|now| session.write().unwrap().lost_proofs.may_go(now));
+        let (keys, next_ticket) = hbb_common::cpace::run_viewer(fs, prs, ticket, may_prove)
+            .await
+            .map_err(ViewerKeyingError::Handshake)?;
+        let now = std::time::Instant::now();
+        session.write().unwrap().lost_proofs.one_was_right(now);
         conn.set_session_keys(keys);
         Ok(next_ticket)
     }
@@ -1571,27 +1580,29 @@ pub(crate) enum ViewModeChange {
 /// asks to come back later, would be asked again by a forgotten window all day. So a window has a store of
 /// proofs that fills up again. The false computer gets some 2,900 in a day, as many guesses as a host
 /// allows to one address (R-S10).
+///
+/// Somebody on the line can let the right computer answer now and then, and be the false one in between.
+/// So a right proof gives back only itself, and fills the store once in a while. He gets some 5,800 then.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LostProofs {
     /// When the store is full again.
     full: Option<std::time::Instant>,
-    right: Option<std::time::Instant>,
+    /// When a right proof has filled it.
+    filled: Option<std::time::Instant>,
 }
 
 impl LostProofs {
     /// On a train the network goes away in the middle of the exchange, again and again.
     const STORE: u32 = 20;
     const ONE_MORE_AFTER: Duration = Duration::from_secs(30);
-    /// The other side has just shown that it knows the password. So the connections of a tunnel, which all
-    /// return together, do not wait for each other.
-    const TRUSTED: Duration = Duration::from_secs(5);
+    const FILLED_AGAIN_AFTER: Duration = Duration::from_secs(600);
+    /// The connections of a tunnel, a hundred perhaps, open together or return together. While their proofs
+    /// are under way, the others wait for so long. A host waits longer.
+    const PATIENCE: Duration = Duration::from_secs(3);
 
     /// Whether a proof may go out now. It counts as lost from then on, so those that are under way at the
     /// same time and those that nobody waits for any more count too.
     fn may_go(&mut self, now: std::time::Instant) -> bool {
-        if self.right.map_or(false, |right| now.duration_since(right) < Self::TRUSTED) {
-            return true;
-        }
         let full = self.full.map_or(now, |full| full.max(now)) + Self::ONE_MORE_AFTER;
         let may_go = full - now <= Self::ONE_MORE_AFTER * Self::STORE;
         if may_go {
@@ -1600,8 +1611,32 @@ impl LostProofs {
         may_go
     }
 
+    /// Waits until a proof may go out, or returns false if that takes too long.
+    async fn turn(mut may_go: impl FnMut(std::time::Instant) -> bool) -> bool {
+        let began = std::time::Instant::now();
+        loop {
+            let now = std::time::Instant::now();
+            if may_go(now) {
+                return true;
+            }
+            if now - began >= Self::PATIENCE {
+                return false;
+            }
+            // Those under way come back after a round trip.
+            hbb_common::tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn one_was_right(&mut self, now: std::time::Instant) {
-        *self = Self { right: Some(now), full: None };
+        let is_due = |filled| now.duration_since(filled) >= Self::FILLED_AGAIN_AFTER;
+        if self.filled.map_or(true, is_due) {
+            *self = Self {
+                full: None,
+                filled: Some(now),
+            };
+        } else {
+            self.full = self.full.and_then(|full| full.checked_sub(Self::ONE_MORE_AFTER));
+        }
     }
 }
 
@@ -1631,6 +1666,10 @@ pub struct LoginConfigHandler {
     /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
     /// answer, and a good password may be stored nowhere else.
     pub(crate) refused_prs: String,
+    /// The one with which this session has reached the computer.
+    proved_prs: String,
+    /// What the computer has answered to it.
+    provers: Option<Arc<network_return::Provers>>,
     pub(crate) lost_proofs: LostProofs,
     pub remember: bool,
     config: PeerConfig,
@@ -3415,9 +3454,9 @@ struct NoPicture<'a, T: InvokeUiSession> {
     session: &'a Session<T>,
     display: usize,
     text: Option<String>,
-    /// How much of `scrap::picture_memory` has to be free before the display is worth another try, or zero.
+    /// The display is worth another try when `scrap::picture_memory::taken` is below this. Zero: it needs none.
     /// The viewer's loop then asks for a new frame.
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
 }
 
 impl<T: InvokeUiSession> NoPicture<'_, T> {
@@ -3445,14 +3484,14 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             self.session.msgbox(Self::TYPE, Self::TITLE, &text, "");
             self.text = Some(text);
         }
-        let wanted = missing.map_or(0, |missing| scrap::picture_memory::room().saturating_add(missing));
-        self.wanted_memory.store(wanted, Ordering::Relaxed);
+        let wanted = missing.map_or(0, scrap::picture_memory::next_try_below);
+        self.next_try.store(wanted, Ordering::Relaxed);
         true
     }
 
     /// There is a picture again, or the display starts anew.
     fn end(&mut self) {
-        self.wanted_memory.store(0, Ordering::Relaxed);
+        self.next_try.store(0, Ordering::Relaxed);
         if let Some(text) = self.text.take() {
             self.session.ui_handler.cancel_msgbox(&format!("{}-{}-{text}-", Self::TYPE, Self::TITLE));
         }
@@ -3471,7 +3510,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_receiver: VideoMailboxReceiver,
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
@@ -3487,7 +3526,7 @@ where
         let mut decode_rate = DecodeRate::default();
         let mut decoder_generation = None;
         let mut independent_stage_reported = false;
-        let mut no_picture = NoPicture { session: &session, display, text: None, wanted_memory };
+        let mut no_picture = NoPicture { session: &session, display, text: None, next_try };
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -6065,11 +6104,71 @@ mod tests {
         let proofs = day.filter(|now| lost.may_go(*now)).count();
         assert!((2890..=2910).contains(&proofs), "{proofs}");
 
-        let end = start + second * 24 * 3600;
-        lost.one_was_right(end);
-        assert!((0..100).all(|_| lost.may_go(end)));
-        let later = end + LostProofs::TRUSTED;
-        assert_eq!((0..100).filter(|_| lost.may_go(later)).count(), LostProofs::STORE as usize);
+    }
+
+    #[test]
+    fn a_false_computer_that_lets_the_right_one_answer_now_and_then_gains_little() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        let mut proofs = 0;
+        // Every 15 seconds one exchange goes through. Then the false one takes what it can get, but leaves
+        // one proof for the next exchange, because an empty store would end this.
+        for cycle in 0..24 * 3600 / 15 {
+            let begin = start + Duration::from_secs(15) * cycle;
+            if lost.may_go(begin) {
+                lost.one_was_right(begin);
+            }
+            for moment in 1..100 {
+                let now = begin + Duration::from_millis(150) * moment;
+                let mut then = lost;
+                if then.may_go(now) && then.may_go(now) {
+                    proofs += usize::from(lost.may_go(now));
+                }
+            }
+        }
+        assert!((2_800..=5_900).contains(&proofs), "{proofs}");
+    }
+
+    #[test]
+    fn a_right_proof_costs_nothing_however_often_the_line_goes_away() {
+        let start = std::time::Instant::now();
+        let mut lost = LostProofs::default();
+        // A train for ten hours: in each minute the line goes away once, and one exchange gets lost.
+        for minute in 0..600 {
+            let now = start + Duration::from_secs(60) * minute;
+            assert!(lost.may_go(now), "the lost one, minute {minute}");
+            assert!(lost.may_go(now), "the right one, minute {minute}");
+            lost.one_was_right(now);
+        }
+    }
+
+    /// As when a browser loads a page through a tunnel, or when the network is back.
+    #[tokio::test]
+    async fn the_connections_of_a_tunnel_wait_for_each_other_and_none_fails() {
+        let lost = Mutex::new(LostProofs::default());
+        let most = std::sync::atomic::AtomicUsize::new(0);
+        let under_way = std::sync::atomic::AtomicUsize::new(0);
+        // Not only the first time: the store was filled a moment ago.
+        for _ in 0..3 {
+            let began = std::time::Instant::now();
+            let connections = (0..128).map(|_| async {
+                use std::sync::atomic::Ordering::Relaxed;
+                assert!(LostProofs::turn(|now| lost.lock().unwrap().may_go(now)).await);
+                most.fetch_max(under_way.fetch_add(1, Relaxed) + 1, Relaxed);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                under_way.fetch_sub(1, Relaxed);
+                lost.lock().unwrap().one_was_right(std::time::Instant::now());
+            });
+            hbb_common::futures::future::join_all(connections).await;
+            let took = began.elapsed();
+            assert!(took < Duration::from_millis(1500), "{took:?}");
+        }
+        assert!(most.into_inner() <= 2 * LostProofs::STORE as usize);
+        // When the others are lost, it does not wait for ever.
+        while lost.lock().unwrap().may_go(std::time::Instant::now()) {}
+        let began = std::time::Instant::now();
+        assert!(!LostProofs::turn(|now| lost.lock().unwrap().may_go(now)).await);
+        assert!(began.elapsed() < LostProofs::PATIENCE * 2);
     }
 
     #[test]

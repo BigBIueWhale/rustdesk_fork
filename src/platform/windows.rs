@@ -2644,10 +2644,8 @@ impl WindowsServerChild {
         stop_latched: &AtomicBool,
         status_transition: &Mutex<()>,
     ) {
-        if let Some(port) = self.tree.as_ref().and_then(|tree| tree.page.take_login()) {
-            if let Err(err) = Config::confirm_public_port(port) {
-                log::error!("The former public port stays open: {err}");
-            }
+        for (port, family) in self.tree.iter().flat_map(|tree| tree.page.take_logins()) {
+            crate::direct_service::confirm_public_port(port, family);
         }
         let mut tried = self.door.ports();
         let reserved = &mut self.reserved;

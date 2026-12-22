@@ -274,6 +274,11 @@ sessions take no keys.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
   and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
   Windows has the same code, but has not been run there)
+- Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
+  folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
+  (tested on Linux; the notice has not been seen on Windows)
+- On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
+  their list. (tested with an emulated X server, not with the file managers themselves)
 
 **Open.**
 
@@ -352,8 +357,7 @@ sessions take no keys.
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
-  resolution, restarting the computer. All of them ran in component tests or older builds on Linux; none has been used in the
-  current program.
+  resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
   waits when the viewer or the network is slower, so nothing is lost. (tested with random output and with recordings of vi,
   less, git, htop, tmux and others)
@@ -406,11 +410,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   server process before, and he cannot make the service wait either. (used on Debian 12 with LightDM: login, logout, killed
   processes, `pkill`, a restart of the service and of the computer, with another account that tried to take the port all the
   time; the flood and the waiting are tested without an installed service)
-- A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
-  network folder, stays behind, and the next one starts beside it. (used) If another program had the port before, the
+- A server process that has taken no connection for a minute is replaced. (used) One that is stuck in the kernel, for example
+  by a network folder, stays behind, and the next one starts beside it (used), up to twenty for each account. If another program had the port before, the
   service tries again every five seconds (used), and the main window says so. (read)
 - Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
-  30 seconds. The terminal is one of root then (used), and files can be reached too. (type check only)
+  30 seconds, with a terminal and the files of root. Only a desktop ends that, and not somebody who logs in at the text prompt.
+  (used)
 - A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
@@ -424,14 +429,17 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
   lets its owner in. (tested with an installed service)
-- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root (used), and when its loop has not
-  turned for five minutes. (read) Only `systemctl stop` ends it for longer.
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root and when its loop has not turned for
+  five minutes. Only `systemctl stop` ends it for longer. (used)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
+  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
+  Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
@@ -439,6 +447,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
   list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
   GNOME 48 on Debian 13 in a virtual machine)
+- Wayland: several monitors, turned and scaled ones, one that is plugged in or pulled out during a session, also the last one, changing the
+  resolution, files and folders by copy and paste in both directions. (used in the same way)
+- "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
+  computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
+- `sudo /usr/share/rustdesk/rustdesk-screen test` tells an owner in a few seconds whether a Wayland desktop can be shown and controlled with
+  his graphics card. (used in a virtual machine)
 - The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
@@ -449,8 +463,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
-- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
-  through the clipboard, GNOME 46 and 50, KDE.
+- Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
 - Wayland: letters that the keyboard layout of the desktop lacks are left out.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.
@@ -458,6 +471,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
+  sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
+  refuse such a message. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
 - With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
@@ -530,8 +546,7 @@ Everything here is read only. A legitimate Apple computer is needed.
 - Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
   `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
   slow keeps the owner out like that. The check has to be given up instead. (read)
-- `scripts/fast check macos` checks the types of the whole program for macOS on Linux. Nothing is linked or run.
-- The iOS app does not compile: it is a viewer only, but the code takes the connection manager of a host along.
+- `scripts/fast check macos ios` checks the types of the whole program for both systems on Linux. Nothing is linked or run.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.
 - On iOS the stored settings are encrypted with a key from the Keychain and excluded from backups.
 
@@ -553,6 +568,11 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   from Linux: restart, update, a locked phone with a PIN, Stop over an update and a restart, the dimming, and a consent that was
   used after 8 minutes, although Android lets an unused one expire after five; changes were visible after 0.2 to 0.8 seconds.
   The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
+- *Before the PIN.* After a restart the owner can control a phone that nobody has unlocked yet, and enter the PIN from afar.
+  Until then there is only remote control: no files, no clipboard, no sound, no calls and no chat, and nothing is recorded. A
+  file transfer waits for the unlocking. With the unlocking the program starts anew, and the viewer connects again by itself,
+  after about four seconds. (used on Android 14 and 16 in an emulator, from Linux, also with a loss of power right after Stop
+  and in the middle of a change of the password: the former password was never valid again, and a stopped phone stayed stopped)
 - *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
@@ -571,21 +591,21 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
-- **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
-  to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
 - From version 36.1 on, the second release of Android 16, only a person at the phone can allow the fast capture: Android
   ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
   release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
   Without a screen lock it does not end. (read)
 - The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
-  without seeing them, which works. (used on 16) Whether typed digits reach it is not known. The viewer could draw the field.
+  without seeing them, which works. (used on 16) Typed digits do not reach it, because Android gives an accessibility service no
+  way to a window without a text field. (read) Its arrow keys do: the focus starts in the field and moves over the keys, the same
+  on 14 and 16. (tried by hand) So Input Control could enter typed digits that way and show how many there were.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
   Some makers end apps in ways of their own. (read)
 - When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
   after the session. (seen on 14, and read)
-- Not tried yet: a consent that is used only hours later, and a restart, crashes and Stop on another version than Android 14.
+- Not tried yet: a consent that is used only hours later, and crashes on another version than Android 14.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
@@ -610,6 +630,10 @@ only by the service. (read, tested on Linux)
 
 **Accepted.** Whoever reads that value can log in to this computer and to every other one with the same password. A symmetric
 password proof needs that. Use a different password for each computer.
+
+A phone keeps a second copy of that value where its PIN does not protect it, wrapped with a key of the Android key store, so that
+it can be reached before anybody has unlocked it. It goes with Stop and before a new password is stored, and is in no backup. Whoever can run programs of his
+own with the rights of the app or of the system on a stolen phone gets it without the PIN. The page asks for a password of its own.
 
 **Open.**
 
@@ -668,8 +692,9 @@ measured.
 **Works.**
 
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows, macOS
-  and Android, the bridge to Dart, and all Flutter tests. What needs a display, a second account or a sound server runs in a VM with
-  `--native-tests`, and so does what installs or starts the program ([`scripts/README.md`](scripts/README.md)).
+  and Android, the bridge to Dart, and all Flutter tests. `scripts/fast test` runs every test that needs no VM. What needs a display,
+  a second account or a sound server runs in a VM with `--native-tests`, and so does what installs or starts the program
+  ([`scripts/README.md`](scripts/README.md)).
 - `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
@@ -688,8 +713,7 @@ measured.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
   places.
-- Some old tests (`scripts/run-*-tests.py`) cut functions out of the source and compile them against stand-ins, and nothing runs
-  them any more. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
+- The VM launcher is still larger than what it does.
 - `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
   packages that exist, with their checksums.
 
@@ -717,7 +741,7 @@ automatic updates, host-key fingerprints and one-time passwords.
 
 ## Accepted risks
 
-- Whoever has the password has the computer, as with SSH.
+- Whoever has the password has the computer, as with SSH. On Linux he is root while there is neither a desktop nor a login screen.
 - Whoever controls a computer can read its stored value for the password and what is typed on it, and a compromised remote computer
   sees what is on the clipboard of a viewer that is connected with the clipboard on.
 - A flood from the owner's own address, or more new addresses than the listener can answer, can delay a login.

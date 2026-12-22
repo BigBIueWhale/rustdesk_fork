@@ -53,7 +53,15 @@ FORBIDDEN_COMPONENTS = {
     "androidx.profileinstaller.ProfileInstallReceiver",
 }
 
+# What Android may start before anybody has unlocked the phone (BeforeUnlock.kt).
+BEFORE_UNLOCK = {
+    (f"{PACKAGE}.BootReceiver", "receiver"),
+    (f"{PACKAGE}.InputService", "service"),
+    (f"{PACKAGE}.MainService", "service"),
+}
+
 BOOT_ACTIONS = {
+    "android.intent.action.LOCKED_BOOT_COMPLETED",
     "android.intent.action.BOOT_COMPLETED",
     "android.intent.action.MY_PACKAGE_REPLACED",
 }
@@ -241,6 +249,9 @@ def validate_components(errors, app):
         process = LAUNCH_PROCESS if name == LAUNCH_ACTIVITY else None
         if component.attrs.get("process") != process:
             errors.append(f"{where}: process must be {process or 'inherited from the application'}")
+        before_unlock = component.attrs.get("directBootAware", False)
+        if before_unlock is not ((name, component.tag) in BEFORE_UNLOCK):
+            errors.append(f"{where}: directBootAware must be {str((name, component.tag) in BEFORE_UNLOCK).lower()}")
         if component.tag in {"service", "receiver", "provider"} and exported is True:
             errors.append(f"{where}: services, receivers, and providers must not be exported")
 

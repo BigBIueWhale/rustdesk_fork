@@ -1761,11 +1761,19 @@ pub fn cm_handle_incoming_voice_call(
     call_id: i64,
     accept: bool,
 ) -> bool {
-    crate::ui_cm_interface::handle_incoming_voice_call(id, registry_generation, call_id, accept)
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::handle_incoming_voice_call(id, registry_generation, call_id, accept);
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return false;
 }
 
 pub fn cm_close_voice_call(id: i32, registry_generation: i64, call_id: i64) -> bool {
-    crate::ui_cm_interface::close_voice_call(id, registry_generation, call_id)
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::close_voice_call(id, registry_generation, call_id);
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return false;
 }
 
 pub fn set_voice_call_input_device(_is_cm: bool, _device: String) -> Result<()> {
@@ -1833,11 +1841,19 @@ pub fn main_suggest_password() -> SyncReturn<String> {
 }
 
 pub fn cm_get_clients_state() -> String {
-    crate::ui_cm_interface::get_clients_state()
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::get_clients_state();
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return "[]".to_owned();
 }
 
 pub fn cm_get_clients_length() -> usize {
-    crate::ui_cm_interface::get_clients_length()
+    #[cfg(not(target_os = "ios"))]
+    return crate::ui_cm_interface::get_clients_length();
+    // There is no host on iOS.
+    #[cfg(target_os = "ios")]
+    return 0;
 }
 
 pub fn main_init(app_dir: String, custom_client_config: String) {
@@ -2228,6 +2244,30 @@ pub fn main_is_can_input_monitoring(prompt: bool) -> SyncReturn<bool> {
 
 pub fn main_is_share_rdp() -> SyncReturn<bool> {
     SyncReturn(is_share_rdp())
+}
+
+/// Whether the password of the service has to be changed in the window for administrators. Only on Windows.
+pub fn main_needs_administrator_window() -> bool {
+    #[cfg(windows)]
+    return is_installed() && !crate::ipc::current_process_is_administrator().unwrap_or(false);
+    #[cfg(not(windows))]
+    false
+}
+
+/// Copies a password without leaving it in a clipboard history.
+pub fn main_copy_secret(text: String) -> Result<()> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return Ok(crate::clipboard::copy_secret(text)?);
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    Err(hbb_common::anyhow::anyhow!("the application copies this itself: {} characters", text.len()))
+}
+
+/// Opens it after Windows has asked. Returns false if the person at the screen does not agree.
+pub fn main_open_administrator_window() -> Result<bool> {
+    #[cfg(windows)]
+    return Ok(crate::platform::windows::open_administrator_window()?);
+    #[cfg(not(windows))]
+    Ok(false)
 }
 
 pub fn main_can_request_share_rdp_change() -> bool {

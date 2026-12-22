@@ -1655,6 +1655,49 @@ mod input_state_tests {
         assert_eq!(caps_lock_for(&event(KeyboardMode::Legacy, control, false)), None);
     }
 
+    #[test]
+    fn the_cursor_does_not_come_back_to_the_viewer_that_moves_it() {
+        use crate::server::connection::{control_egress_channel, ControlEgressItem};
+        use hbb_common::futures::FutureExt;
+        let service = EmptyExtraFieldService::new(NAME_POS.to_owned(), false);
+        let mut viewers: Vec<_> = [7, 9]
+            .into_iter()
+            .map(|id| {
+                let (sender, receiver) = control_egress_channel();
+                service.sp.on_subscribe(ConnInner::with_audio(id, Some(sender), None, None));
+                receiver
+            })
+            .collect();
+        let mut state = StatePos { cursor_pos: (0, 0) };
+        // The places that both viewers are told when the cursor has moved there.
+        let mut moved_to = |x| {
+            *LATEST_SYS_CURSOR_POS.lock().unwrap() = (None, (x, -17));
+            run_pos(service.clone(), &mut state).unwrap();
+            let told = |viewer: &mut crate::server::connection::ControlEgressReceiver| -> Vec<i32> {
+                std::iter::from_fn(|| viewer.recv().now_or_never().flatten())
+                    .map(|item| match item {
+                        ControlEgressItem::Message(message) => message.cursor_position().x,
+                        ControlEgressItem::Failed(_) => panic!("the queue of the viewer has failed"),
+                    })
+                    .collect()
+            };
+            viewers.iter_mut().map(told).collect::<Vec<Vec<i32>>>()
+        };
+        let nobody: Vec<Vec<i32>> = vec![vec![], vec![]];
+        *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input::default();
+        moved_to(1);
+        assert_eq!(moved_to(20), [vec![20], vec![20]]);
+        assert_eq!(moved_to(20), nobody);
+        update_latest_input_cursor_time(7);
+        assert_eq!(moved_to(21), [vec![], vec![21]]);
+        update_latest_input_cursor_time(9);
+        assert_eq!(moved_to(22), [vec![22], vec![]]);
+        // What moves later was not moved by that viewer.
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(moved_to(23), [vec![23], vec![23]]);
+        assert_eq!(moved_to(INVALID_CURSOR_POS), nobody);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs an X server: runs in the VM with --native-tests x11"]

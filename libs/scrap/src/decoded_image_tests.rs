@@ -56,7 +56,7 @@ fn convert_native_images(warmed: bool) {
                 } else {
                     assert!(!unused_refusal);
                     let error = result.unwrap_err();
-                    assert!(error.downcast_ref::<std::collections::TryReserveError>().is_some());
+                    assert!(matches!(error.downcast_ref(), Some(crate::Error::NoMemory { .. })), "{error}");
                     assert_eq!(refusals(), before + 1);
                     assert_eq!((destination.w, destination.h), (3, 1));
                     assert_eq!(destination.raw, b"old frame");

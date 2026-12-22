@@ -32,6 +32,8 @@ mod incoming_recording_status;
 mod direct_service;
 #[cfg(any(target_os = "android", test))]
 mod android_listener_lifecycle;
+#[cfg(target_os = "android")]
+mod before_unlock;
 #[cfg(not(any(target_os = "ios")))]
 pub use self::direct_service::*;
 /// cbindgen:ignore
@@ -81,6 +83,7 @@ mod tray;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod whiteboard;
 
+#[cfg(not(target_os = "ios"))]
 mod ui_cm_interface;
 mod ui_interface;
 mod password_mutation;

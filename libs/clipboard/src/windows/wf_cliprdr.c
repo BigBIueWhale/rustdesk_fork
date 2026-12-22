@@ -478,16 +478,11 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 	}
 
 	received = clipboard->req_fsize;
-	if (received > cb || received > instance->m_lSize.QuadPart - instance->m_lOffset.QuadPart ||
-		(received > 0 && !clipboard->req_fdata))
+	if (!cliprdr_take_range(clipboard->req_fdata, received, pv, cb,
+							instance->m_lSize.QuadPart - instance->m_lOffset.QuadPart))
 	{
 		wf_cliprdr_clear_file_response(clipboard);
 		return E_FAIL;
-	}
-
-	if (clipboard->req_fdata)
-	{
-		CopyMemory(pv, clipboard->req_fdata, received);
 	}
 	wf_cliprdr_clear_file_response(clipboard);
 

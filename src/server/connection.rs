@@ -30,8 +30,6 @@ use crate::common::DEVICE_NAME;
 use crate::flutter::connection_manager::run_channel;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 use hbb_common::anyhow::anyhow;
-#[cfg(target_os = "android")]
-use hbb_common::protobuf::EnumOrUnknown;
 use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
@@ -45,6 +43,10 @@ mod idle_timeout_tests;
 mod session_type_tests;
 #[cfg(any(target_os = "android", test))]
 mod phone_files;
+#[cfg(any(target_os = "android", test))]
+mod held_modifiers;
+#[cfg(target_os = "android")]
+use held_modifiers::hold_modifiers;
 mod host_end;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) use host_end::settled_password;
@@ -57,6 +59,8 @@ mod host_end_tests;
 mod peer_display_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_place_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod tunnel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6514,6 +6518,12 @@ impl Connection {
         } = mailboxes;
         // The connection is dropped before the mailboxes that its services still send to.
         let mut conn = self;
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            conn.clipboard = false;
+            conn.file = false;
+            conn.audio = false;
+        }
         let id = conn.inner.id();
         let mut rx_video = rx_video.with_connection_owner(id);
         let addr = hbb_common::try_into_v4(addr);
@@ -9049,6 +9059,14 @@ impl Connection {
             if !self.settle_session_place().await {
                 return false;
             }
+            #[cfg(target_os = "android")]
+            if crate::before_unlock::is_active()
+                && AuthConnType::requested_by(&lr) != AuthConnType::Remote
+            {
+                // A transfer that was interrupted by the restart goes on after the unlocking.
+                self.ask_to_retry(crate::before_unlock::ONLY_CONTROL).await;
+                return false;
+            }
             match lr.union {
                 Some(login_request::Union::FileTransfer(ft)) => {
                     if !Self::permission(
@@ -9472,54 +9490,7 @@ impl Connection {
                         );
                         return false;
                     }
-                    let key = match (&me.union, me.mode.enum_value()) {
-                        (Some(key_event::Union::ControlKey(key)), _)
-                            if crate::is_modifier(&me) =>
-                        {
-                            key.enum_value().ok()
-                        }
-                        (
-                            Some(key_event::Union::Chr(code)),
-                            Ok(KeyboardMode::Map | KeyboardMode::Translate),
-                        ) => {
-                            // Android KeyEvent keycodes, independent of the viewer platform.
-                            match *code {
-                                57 => Some(ControlKey::Alt),
-                                58 => Some(ControlKey::RAlt),
-                                59 => Some(ControlKey::Shift),
-                                60 => Some(ControlKey::RShift),
-                                113 => Some(ControlKey::Control),
-                                114 => Some(ControlKey::RControl),
-                                117 => Some(ControlKey::Meta),
-                                118 => Some(ControlKey::RWin),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-
-                    // A press is a complete tap; it cannot change an existing hold.
-                    if !me.press {
-                        if let Some(key) = key {
-                            if me.down {
-                                self.pressed_modifiers.insert(key);
-                            } else {
-                                self.pressed_modifiers.remove(&key);
-                            }
-                        }
-                    }
-
-                    for key in self
-                        .pressed_modifiers
-                        .iter()
-                        .copied()
-                        .chain(key.filter(|_| me.press))
-                    {
-                        let modifier = EnumOrUnknown::new(key);
-                        if !me.modifiers.contains(&modifier) {
-                            me.modifiers.push(modifier);
-                        }
-                    }
+                    hold_modifiers(&mut self.pressed_modifiers, &mut me);
 
                     if let Err(err) = validate_key_input(&me) {
                         log::warn!(
@@ -10405,6 +10376,10 @@ impl Connection {
                     Some(misc::Union::TogglePrivacyMode(t)) => {
                         self.toggle_privacy_mode(t).await;
                     }
+                    #[cfg(target_os = "android")]
+                    Some(misc::Union::ChatMessage(_)) if crate::before_unlock::is_active() => {
+                        self.explain_nobody_is_there("Chat").await;
+                    }
                     Some(misc::Union::ChatMessage(c)) => {
                         if let Some(text) = self.peer_text_gate.admit_chat(c.text) {
                             self.send_to_cm(ipc::Data::ChatMessage { text }).await;
@@ -10447,7 +10422,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            crate::platform::restart_computer();
+                            self.restart_computer();
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {
@@ -10615,6 +10590,13 @@ impl Connection {
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
                     if request.is_connect {
+                        #[cfg(target_os = "android")]
+                        if crate::before_unlock::is_active() {
+                            self.explain_nobody_is_there("Voice call").await;
+                            let refusal = new_voice_call_response(request.req_timestamp, false);
+                            self.send(refusal).await;
+                            return true;
+                        }
                         if !self.can_drive_voice_call() {
                             return true;
                         }
@@ -10856,6 +10838,18 @@ impl Connection {
                    them. You can still send files to folders such as Download. To see all files, \
                    allow the access on the phone, on the page \"Share screen\"."
                 .to_owned(),
+            ..Default::default()
+        });
+        self.send(msg_out).await;
+    }
+
+    #[cfg(target_os = "android")]
+    async fn explain_nobody_is_there(&mut self, title: &str) {
+        let mut msg_out = Message::new();
+        msg_out.set_message_box(MessageBox {
+            msgtype: "nook-nocancel-hasclose".to_owned(),
+            title: title.to_owned(),
+            text: crate::before_unlock::NO_CALLS.to_owned(),
             ..Default::default()
         });
         self.send(msg_out).await;
@@ -11876,6 +11870,27 @@ impl Connection {
                 );
             }
         }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn restart_computer(&self) {
+        const LIMIT: Duration = Duration::from_secs(90);
+        crate::platform::restart_computer();
+        let mut inner = self.inner.clone();
+        tokio::spawn(async move {
+            // After a restart, nobody is here any more.
+            time::sleep(LIMIT).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Restart remote device".to_owned(),
+                text: "The remote computer has not restarted.".to_owned(),
+                ..Default::default()
+            });
+            inner.send(Arc::new(msg_out));
+        });
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -13254,6 +13269,10 @@ impl Connection {
     }
 
     fn can_drive_voice_call(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if crate::before_unlock::is_active() {
+            return false;
+        }
         self.is_authed_remote_conn() || self.is_authed_view_camera_conn()
     }
 

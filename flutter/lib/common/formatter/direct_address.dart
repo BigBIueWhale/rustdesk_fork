@@ -74,25 +74,40 @@ bool hasRelayRouteSyntax(String address) {
       normalized.contains('/r@');
 }
 
-/// R-G2/R-SV10: IPv4 with an optional port, or a qualified ASCII hostname with
-/// a required port. Shared vectors exercise this and Rust's direct-peer predicate.
+/// An IPv4 or IPv6 address or a host name, each with or without a port. `DirectAddress::parse` in
+/// Rust accepts the same, and both are tested with the same examples.
 bool isDirectAddress(String address) {
   final normalized = normalizeDirectAddress(address);
-  if (normalized.isEmpty || normalized.length > 260) return false;
-  if (hasRelayRouteSyntax(normalized)) return false;
+  if (normalized.length > 260) return false;
+  if (normalized.startsWith('[')) {
+    final end = normalized.indexOf(']');
+    if (end < 0 || !_isIpv6Host(normalized.substring(1, end))) return false;
+    final rest = normalized.substring(end + 1);
+    return rest.isEmpty ||
+        (rest.startsWith(':') && _isDirectPort(rest.substring(1)));
+  }
   final parts = normalized.split(':');
-  if (parts.length == 1) return _isIpv4Host(parts[0]);
-  if (parts.length != 2 || !_isDirectPort(parts[1])) return false;
-  return _isIpv4Host(parts[0]) || _isDomainHost(parts[0]);
+  // Without brackets, the last group is a part of the address.
+  if (parts.length > 2) return _isIpv6Host(normalized);
+  if (parts.length == 2 && !_isDirectPort(parts[1])) return false;
+  return _isIpv4Host(parts[0]) || _isHostName(parts[0]);
 }
 
+/// The address in a link, which writes some characters as codes, or null.
+String? addressFromLink(String link) {
+  try {
+    return Uri.decodeComponent(link);
+  } on ArgumentError {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// In a link, a `%` begins such a code, so the one before a zone is `%25`.
+String addressToLink(String address) => address.replaceAll('%', '%25');
+
 bool _isAsciiDigit(int value) => value >= 48 && value <= 57;
-
-bool _isAsciiLetter(int value) =>
-    (value >= 65 && value <= 90) || (value >= 97 && value <= 122);
-
-bool _isAsciiAlphanumeric(int value) =>
-    _isAsciiDigit(value) || _isAsciiLetter(value);
 
 bool _isDirectPort(String port) {
   if (port.isEmpty || port.length > 5 || !port.codeUnits.every(_isAsciiDigit)) {
@@ -113,17 +128,24 @@ bool _isIpv4Host(String host) {
           int.parse(octet) <= 255);
 }
 
-bool _isDomainHost(String host) {
+/// With or without a zone, which is a number or the name of a network interface.
+bool _isIpv6Host(String host) {
+  final parts = host.split('%');
+  if (parts.length > 2) return false;
+  try {
+    Uri.parseIPv6Address(parts[0]);
+  } on FormatException {
+    return false;
+  }
+  return parts.length == 1 || RegExp(r'^[A-Za-z0-9._-]{1,15}$').hasMatch(parts[1]);
+}
+
+/// The system would read a name whose last part is a number, like `127.1` or `0x7f000001`, as an
+/// IPv4 address.
+bool _isHostName(String host) {
   final name = host.endsWith('.') ? host.substring(0, host.length - 1) : host;
-  if (name.length > 253) return false;
   final labels = name.split('.');
-  return labels.length >= 2 &&
-      labels.last.codeUnits.any(_isAsciiLetter) &&
-      labels.every((label) =>
-          label.isNotEmpty &&
-          label.length <= 63 &&
-          _isAsciiAlphanumeric(label.codeUnitAt(0)) &&
-          _isAsciiAlphanumeric(label.codeUnitAt(label.length - 1)) &&
-          label.codeUnits
-              .every((value) => _isAsciiAlphanumeric(value) || value == 45));
+  return name.length <= 253 &&
+      labels.every(RegExp(r'^(?!-)[A-Za-z0-9_-]{1,63}(?<!-)$').hasMatch) &&
+      !RegExp(r'^([0-9_-]+|0[xX][0-9a-fA-F]*)$').hasMatch(labels.last);
 }

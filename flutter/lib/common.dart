@@ -54,18 +54,18 @@ import 'package:flutter_hbb/native/common.dart'
 final globalKey = GlobalKey<NavigatorState>();
 final navigationBarKey = GlobalKey();
 
-final isAndroid = isAndroid_;
-final isIOS = isIOS_;
-final isWindows = isWindows_;
-final isMacOS = isMacOS_;
-final isLinux = isLinux_;
-final isDesktop = isDesktop_;
+bool get isAndroid => isAndroid_;
+bool get isIOS => isIOS_;
+bool get isWindows => isWindows_;
+bool get isMacOS => isMacOS_;
+bool get isLinux => isLinux_;
+bool get isDesktop => isDesktop_;
 final isWeb = isWeb_;
 final isWebDesktop = isWebDesktop_;
 final isWebOnWindows = isWebOnWindows_;
 final isWebOnLinux = isWebOnLinux_;
 final isWebOnMacOs = isWebOnMacOS_;
-var isMobile = isAndroid || isIOS;
+bool get isMobile => isAndroid || isIOS;
 var version = '';
 int androidVersion = 0;
 
@@ -1626,6 +1626,8 @@ FFI ffi(String? tag) {
 late FFI _globalFFI;
 
 FFI get gFFI => _globalFFI;
+@visibleForTesting
+set gFFI(FFI session) => _globalFFI = session;
 
 Future<void> initGlobalFFI() async {
   debugPrint("_globalFFI init");
@@ -1959,6 +1961,12 @@ typedef WindowKey = ({WindowType type, int? windowId});
 
 LastWindowPosition? _lastWindowPosition = null;
 final Debouncer _saveWindowDebounce = Debouncer(delay: Duration(seconds: 1));
+
+@visibleForTesting
+void forgetWindowPosition() {
+  _saveWindowDebounce.cancel();
+  _lastWindowPosition = null;
+}
 
 /// Save window position and size on exit
 /// Note that windowId must be provided if it's subwindow
@@ -2550,7 +2558,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
     if (hasRelayRouteSyntax(id!)) {
       return false;
     }
-    final cid = id;
+    final cid = bind.mainPeerIdOf(address: id);
     late final VoidCallback doConnect;
     // R-X6 (stricter): NO embedded credential is forwarded into any deep-link/CLI connect.
     // The session window is opened to the address only; the operator authenticates via the
@@ -2667,7 +2675,7 @@ String? urlLinkToForwardUrl(Uri uri) {
     return null;
   }
   // R-X6: the desktop URL IPC handoff carries only the normalized connect address.
-  return "$prefix$authority/$id";
+  return "$prefix$authority/${addressToLink(id)}";
 }
 
 List<String>? urlLinkToCmdArgs(Uri uri) {
@@ -2693,8 +2701,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   } else if (uri.authority == "connection" && uri.path.startsWith("/new/")) {
     // For compatibility
     command = '--connect';
-    id = uri.path.substring("/new/".length);
-    if (hasRelayRouteSyntax(id)) {
+    id = addressFromLink(uri.path.substring("/new/".length));
+    if (id == null || hasRelayRouteSyntax(id)) {
       debugPrint("Rejecting relay-route deep link syntax (R-G6/R-SV4).");
       return null;
     }
@@ -2710,8 +2718,8 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   } else if (options.contains(uri.authority)) {
     command = '--${uri.authority}';
     if (uri.path.length > 1) {
-      id = uri.path.substring(1);
-      if (hasRelayRouteSyntax(id)) {
+      id = addressFromLink(uri.path.substring(1));
+      if (id == null || hasRelayRouteSyntax(id)) {
         debugPrint("Rejecting relay-route deep link syntax (R-G6/R-SV4).");
         return null;
       }
@@ -2721,7 +2729,7 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
       !hasRelayRouteSyntax(uri.authority)) {
     // rustdesk://<connect-id>
     command = '--connect';
-    id = uri.authority;
+    id = addressFromLink(uri.authority);
   } else if (uri.path == '/r' || uri.path.startsWith('/r@')) {
     debugPrint("Rejecting relay-route deep link syntax (R-G6/R-SV4).");
     return null;
@@ -2819,9 +2827,10 @@ connect(BuildContext context, String address,
   // R-G2/R-SV5: validate the normalized direct address before dispatch.
   // Client::_start independently enforces the same peer grammar in Rust.
   if (!isDirectAddress(address)) {
-    showToast(translate('Direct address required (IP or host:port)'));
+    showToast(translate('This is not an address. Use an IPv4 or IPv6 address or a host name, with or without a port.'));
     return;
   }
+  address = bind.mainPeerIdOf(address: address);
   assert(!(isFileTransfer && isTcpTunneling && isRDP),
       "more than one connect type");
 

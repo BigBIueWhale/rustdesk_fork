@@ -1,4 +1,3 @@
-import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -11,14 +10,6 @@ enum ChatPageType {
   mobileMain,
   desktopCM,
 }
-
-Widget Function(void Function()) chatSendButtonBuilder(ChatModel model,
-        {required Color color}) =>
-    (_) => defaultSendButton(
-      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 0),
-      color: color,
-      icon: Icons.send_rounded,
-    )(model.sendDraft);
 
 class ChatPage extends StatelessWidget implements PageShape {
   late final ChatModel chatModel;
@@ -108,82 +99,224 @@ class ChatPage extends StatelessWidget implements PageShape {
                     padding: const EdgeInsets.all(8),
                     child: Text(translate('chat-history-limited-tip')),
                   ),
-                Expanded(child: LayoutBuilder(builder: (context, constraints) {
-                  final chat = DashChat(
-                    onSend: chatModel.send,
-                    currentUser: chatModel.me,
-                    messages: chatModel
-                            .messages[chatModel.currentKey]?.chatMessages ??
-                        [],
-                    readOnly: readOnly,
-                    inputOptions: InputOptions(
-                      focusNode: chatModel.inputNode,
-                      textController: chatModel.textController,
-                      inputTextStyle: TextStyle(
-                          fontSize: 14,
-                          color: Theme.of(context).textTheme.titleLarge?.color),
-                      inputDecoration: InputDecoration(
-                        isDense: true,
-                        hintText: translate('Write a message'),
-                        filled: true,
-                        fillColor: Theme.of(context).colorScheme.background,
-                        contentPadding: EdgeInsets.all(10),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(10.0),
-                          borderSide: const BorderSide(
-                            width: 1,
-                            style: BorderStyle.solid,
+                Expanded(
+                  child: SelectionArea(
+                    child: Column(
+                      children: [
+                        Expanded(
+                          child: ChatMessages(
+                            messages: chatModel.messages[chatModel.currentKey]
+                                    ?.chatMessages ??
+                                const [],
+                            me: chatModel.me,
                           ),
                         ),
-                      ),
-                      sendButtonBuilder: chatSendButtonBuilder(
-                        chatModel,
-                        color: MyTheme.accent,
-                      ),
+                        if (!readOnly)
+                          ChatInput(chatModel,
+                              hint: translate('Write a message')),
+                      ],
                     ),
-                    messageOptions: MessageOptions(
-                      showOtherUsersAvatar: false,
-                      showOtherUsersName: false,
-                      textColor: Colors.white,
-                      maxWidth: constraints.maxWidth * 0.7,
-                      messageTextBuilder: (message, _, __) {
-                        final isOwnMessage = message.user.id.isBlank!;
-                        return Column(
-                          crossAxisAlignment: isOwnMessage
-                              ? CrossAxisAlignment.end
-                              : CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(message.text,
-                                style: TextStyle(color: Colors.white)),
-                            Text(
-                              "${message.createdAt.hour}:${message.createdAt.minute.toString().padLeft(2, '0')}",
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 8,
-                              ),
-                            ).marginOnly(top: 3),
-                          ],
-                        );
-                      },
-                      messageDecorationBuilder:
-                          (message, previousMessage, nextMessage) {
-                        final isOwnMessage = message.user.id.isBlank!;
-                        return defaultMessageDecoration(
-                          color:
-                              isOwnMessage ? MyTheme.accent : Colors.blueGrey,
-                          borderTopLeft: 8,
-                          borderTopRight: 8,
-                          borderBottomRight: isOwnMessage ? 2 : 8,
-                          borderBottomLeft: isOwnMessage ? 8 : 2,
-                        );
-                      },
-                    ),
-                  );
-                  return SelectionArea(child: chat);
-                })),
+                  ),
+                ),
               ],
             ).paddingOnly(bottom: 8);
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// The messages of one conversation, with the newest first in the list and lowest on the screen.
+class ChatMessages extends StatefulWidget {
+  final List<ChatMessage> messages;
+  final ChatUser me;
+
+  const ChatMessages({Key? key, required this.messages, required this.me})
+      : super(key: key);
+
+  @override
+  State<ChatMessages> createState() => _ChatMessagesState();
+}
+
+class _ChatMessagesState extends State<ChatMessages> {
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: () => FocusScope.of(context).requestFocus(FocusNode()),
+      child: LayoutBuilder(
+        builder: (context, constraints) => Stack(
+          children: [
+            ListView.builder(
+              controller: _scrollController,
+              reverse: true,
+              padding: EdgeInsets.zero,
+              itemCount: widget.messages.length,
+              itemBuilder: (context, i) => _message(
+                context,
+                widget.messages[i],
+                i + 1 < widget.messages.length ? widget.messages[i + 1] : null,
+                constraints.maxWidth * 0.7,
+              ),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 10,
+              child: ListenableBuilder(
+                listenable: _scrollController,
+                builder: (context, _) => _scrollController.hasClients &&
+                        _scrollController.offset > 200
+                    ? _toNewest(context)
+                    : const SizedBox.shrink(),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _toNewest(BuildContext context) => SizedBox(
+        height: 30,
+        child: RawMaterialButton(
+          elevation: 5,
+          fillColor: Theme.of(context).scaffoldBackgroundColor,
+          shape: const CircleBorder(),
+          onPressed: () => _scrollController.animateTo(0,
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeInOut),
+          child: Icon(Icons.arrow_downward,
+              size: 18, color: Theme.of(context).primaryColor),
+        ),
+      );
+
+  Widget _message(BuildContext context, ChatMessage message,
+      ChatMessage? previous, double maxWidth) {
+    final isOwn = message.user.id == widget.me.id;
+    final startsDay = previous == null ||
+        !DateUtils.isSameDay(previous.createdAt, message.createdAt);
+    final time = message.createdAt;
+    return Column(
+      children: [
+        if (startsDay)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            child: Text(
+              DateUtils.isSameDay(time, DateTime.now())
+                  ? _clock(time)
+                  : '${MaterialLocalizations.of(context).formatMediumDate(time)} ${_clock(time)}',
+              style: const TextStyle(color: Colors.grey),
+            ),
+          ),
+        Container(
+          alignment: isOwn
+              ? AlignmentDirectional.centerEnd
+              : AlignmentDirectional.centerStart,
+          margin: EdgeInsets.only(
+            left: 10,
+            right: 10,
+            top: startsDay
+                ? 0
+                : previous.user.id == message.user.id
+                    ? 2
+                    : 15,
+          ),
+          child: Container(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            padding: const EdgeInsets.all(11),
+            decoration: BoxDecoration(
+              color: isOwn ? MyTheme.accent : Colors.blueGrey,
+              borderRadius: BorderRadiusDirectional.only(
+                topStart: const Radius.circular(8),
+                topEnd: const Radius.circular(8),
+                bottomStart: Radius.circular(isOwn ? 8 : 2),
+                bottomEnd: Radius.circular(isOwn ? 2 : 8),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment:
+                  isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                Text(message.text, style: const TextStyle(color: Colors.white)),
+                Text(
+                  _clock(time),
+                  style: const TextStyle(color: Colors.white, fontSize: 8),
+                ).marginOnly(top: 3),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static String _clock(DateTime time) =>
+      '${time.hour}:${time.minute.toString().padLeft(2, '0')}';
+}
+
+/// The field for a new message. Enter sends it, as the focus node of the model decides; Shift+Enter begins a line.
+class ChatInput extends StatelessWidget {
+  final ChatModel model;
+  final String? hint;
+
+  const ChatInput(this.model, {Key? key, this.hint}) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 16, 8, 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                focusNode: model.inputNode,
+                controller: model.textController,
+                minLines: 1,
+                maxLines: 5,
+                style: TextStyle(
+                    fontSize: 14,
+                    color: Theme.of(context).textTheme.titleLarge?.color),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: hint,
+                  filled: true,
+                  fillColor: Theme.of(context).colorScheme.background,
+                  contentPadding: const EdgeInsets.all(10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10.0),
+                    borderSide: const BorderSide(
+                      width: 1,
+                      style: BorderStyle.solid,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: model.textController,
+              builder: (context, value, _) => value.text.isEmpty
+                  ? const SizedBox.shrink()
+                  : InkWell(
+                      onTap: model.sendDraft,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6),
+                        child: Icon(Icons.send, color: MyTheme.accent),
+                      ),
+                    ),
+            ),
+          ],
         ),
       ),
     );

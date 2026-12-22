@@ -721,7 +721,9 @@ where
             let result = proof();
             let _ = result_tx.send(result);
         })
-        .map_err(|err| anyhow!("Could not start macOS Security.framework proof worker: {err}"))?;
+        .map_err(|err| {
+            anyhow::anyhow!("Could not start macOS Security.framework proof worker: {err}")
+        })?;
     let owner = MacosSecurityProofWorker {
         worker: Some(worker),
     };
@@ -2061,7 +2063,7 @@ fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
     if address.is_empty() || address.len() > DESKTOP_URL_IPC_MAX_ADDRESS_BYTES {
         bail!("desktop URL IPC address is empty or oversized");
     }
-    if !hbb_common::is_direct_address(address) {
+    if hbb_common::direct_address::from_link(address).is_none() {
         bail!("desktop URL IPC address is not a direct address");
     }
     Ok(())
@@ -5239,10 +5241,10 @@ struct MacosServiceOwnedCredentialReplicaAdmission {
 impl MacosServiceOwnedCredentialRequester {
     fn admit(
         self,
-        stream: &Connection,
+        stream: &Conn,
         operation_id: hbb_common::uuid::Uuid,
     ) -> ResultType<MacosServiceOwnedCredentialReplicaAdmission> {
-        let post_request_authorization = ipc_auth::service_scoped_ipc_authorization_snapshot(
+        let post_request_authorization = ipc_auth::service_scoped_ipc_authorization_snapshot_from_stream(
             stream,
             password::SERVICE_CREDENTIAL_IPC_POSTFIX,
         );
@@ -5872,7 +5874,7 @@ async fn resolve_macos_service_owned_unattended_password_status(
         PasswordMutationStatus::Complete(result) => result,
         PasswordMutationStatus::Prepared | PasswordMutationStatus::Pending => {
             match tokio::time::timeout(
-                Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS),
+                std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS),
                 password_mutations().wait_for_complete(&operation_id, kind),
             )
             .await
@@ -9262,9 +9264,11 @@ mod test {
             ))
             .is_err()
         );
-        assert!(
-            DesktopUrlIpcRequest::from_url(format!("{prefix}connect/example.com")).is_err()
-        );
+        for address in ["example.com", "[2001:db8::1]:21118", "%5Bfe80::1%25eth0%5D"] {
+            let url = format!("{prefix}connect/{address}");
+            let open = DesktopUrlIpcRequest::from_url(url.clone()).unwrap();
+            assert_eq!(open, DesktopUrlIpcRequest::OpenUrl { url });
+        }
         assert!(
             DesktopUrlIpcRequest::from_url(format!(
                 "{prefix}connect/127.0.0.1:21118?password=secret"
@@ -9280,7 +9284,7 @@ mod test {
         assert!(
             DesktopUrlIpcRequest::from_url(format!(
                 "{prefix}connect/{}",
-                "a".repeat(DESKTOP_URL_IPC_MAX_ADDRESS_BYTES + 1)
+                "a.".repeat(DESKTOP_URL_IPC_MAX_ADDRESS_BYTES)
             ))
             .is_err()
         );

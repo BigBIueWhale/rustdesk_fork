@@ -4,17 +4,18 @@
     scripts/fast [-C WORKTREE] PACKAGE TARGETS FEATURES [FILTER...]
         unit tests, for example: fast hbb_common lib - fs::   or: fast rustdesk lib linux-pkg-config terminal_service::
         TARGETS is a comma list of lib, test:NAME, bin:NAME, example:NAME; FEATURES is a comma list or -
-    scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [android] [dart]    check the types; default all
+    scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [macos] [android] [dart]    check the types; default all
     scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
-    scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test
+    scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test; without a file also the
+        part of the window plugin that is in C++
 
 It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
 network and no privileges, sees only the worktree and the pinned inputs, both read-only, and writes only to the build
 directory of that worktree on the SSD. That directory is kept, so a second run compiles only what changed.
 
 Ubuntu lets a program create a user namespace only if it has an AppArmor profile for that. rootlesskit has one, so it
-opens the namespace, and bubblewrap builds the sandbox in it. Only one account exists there: tests that need files of
-a second one (root's files, or an ACL for somebody else) fail here and belong in the VM, with --named-tests.
+opens the namespace, and bubblewrap builds the sandbox in it. Tests that need what it lacks - a second account, an X
+server, a sound server, logind - are marked #[ignore] and run in the VM: smoke-verifier-vm-authority.sh --native-tests.
 """
 
 import fcntl
@@ -73,6 +74,10 @@ done
 rm -f root/etc/machine-id; echo 727573746465736b2d76696577657231 >root/etc/machine-id
 printf 'root:x:0:0:root:/root:/bin/sh\nfast:x:1000:1000:fast:/tmp/home:/bin/sh\n' >root/etc/passwd
 """
+# The layer of the image for Apple that has the toolchain. Its name is its digest.
+UNPACK_APPLE = """tar -xzOf /apple.tar.gz blobs/sha256/a96493da46fc20be7e3e503bed7e263476ce18e26e726c908b376a1239a311f0 |
+    tar -xz -C /out --no-same-owner --strip-components=5 --wildcards 'usr/local/rustup/toolchains/1.81.0-x86_64-unknown-linux-gnu/*'
+"""
 FLUTTER = """mkdir /tmp/shim; cp /source/scripts/flutter-offline-shim.sh /tmp/shim/flutter; chmod 755 /tmp/shim/flutter
 export PATH=/tmp/shim:/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin:$PATH
 """
@@ -91,15 +96,12 @@ done
 """
 CHECK = "check --offline --locked --color never --lib --features"
 CHECKS = {
-    "linux": f"cargo {CHECK} linux-pkg-config",
+    # The examples are the programs of the native tests, which otherwise only the VM compiles.
+    "linux": f"cargo {CHECK} linux-pkg-config && cargo check --offline --locked --color never"
+             " --package enigo --package libxdo-sys --examples",
     "flutter": f"cargo {CHECK} flutter,linux-pkg-config",
-    # The headers and stand-ins for Microsoft's tools are those of the complete check in the VM.
-    "windows": f"""rm -rf /cargo-target/windows-tools /cargo-target/windows-native
-exec python3 -I -c 'import importlib.util, os
-spec = importlib.util.spec_from_file_location("check", "/source/scripts/run-windows-rust-check.py")
-check = importlib.util.module_from_spec(spec); spec.loader.exec_module(check); check.prepare()
-os.environ.update(CARGO_BUILD_JOBS="8", CARGO_INCREMENTAL="1")
-os.execvp("cargo", "cargo {CHECK} flutter --target x86_64-pc-windows-msvc".split())'""",
+    "windows": "exec python3 -I -S scripts/windows-check.py",
+    "macos": "exec scripts/macos-check.sh",
     # Nothing is linked, so this machine's libsodium does for its build script.
     "android": f"""export VCPKG_ROOT=/online/vcpkg PKG_CONFIG_ALLOW_CROSS=1 PATH=/online/cargo-ndk-tool/bin:$PATH
 sysroot=/online/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot
@@ -294,9 +296,50 @@ def inside(image, pub):
             "--ro-bind", ONLINE / "inputs/vcpkg/installed/x64-linux/include", "/inputs/native-headers"]
 
 
-def prepare_image(tree):
+# Messages between two windows of the program: every answer and every refusal, and that nothing of them stays in memory.
+WINDOW_CHANNEL = r"""plugin=flutter/third_party/desktop_multi_window/linux
+engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
+g++ -std=c++14 -Wall -Wextra -fsanitize=address -fno-omit-frame-pointer -I$engine -I$plugin \
+    scripts/test-linux-window-channel.cc $plugin/window_channel.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk \
+    -Wl,--wrap=fl_method_channel_invoke_method_finish -Wl,--wrap=fl_method_channel_invoke_method \
+    $(pkg-config --cflags --libs gtk+-3.0) -o /tmp/window-channel
+# Without its own allocator, glib shows the sanitizer every block.
+export G_SLICE=always-malloc ASAN_OPTIONS=detect_leaks=0:quarantine_size_mb=64:thread_local_quarantine_size_kb=64
+# This sanitizer cannot always start with the randomized addresses of a new kernel.
+timeout 60 setarch --addr-no-randomize /tmp/window-channel
+"""
+
+HOST = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+        "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+
+
+def compare(archives):
+    for archive, digest in archives.items():
+        with open(archive, "rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                sys.exit(f"fast: {archive} differs from its pin")
+
+
+def prepare_apple(pins):
+    """Unpack the toolchain with Apple's standard library once. Only the check for macOS needs it."""
+    archive = ONLINE / "inputs/verifier-images/apple-check.docker.tar.gz"
+    digest = pins["SHA256_APPLE_CHECK_IMAGE_ARCHIVE"]
+    tools = STORE / f"apple-{digest[:12]}"
+    held = lock(STORE / "images")
+    if not tools.exists():
+        compare({archive: digest})
+        new = STORE / "apple-new"
+        remove(new)
+        new.mkdir()
+        if sandbox("", [*HOST, "--ro-bind", archive, "/apple.tar.gz", "--bind", new, "/out"], UNPACK_APPLE):
+            sys.exit("fast: the toolchain for macOS could not be unpacked")
+        new.rename(tools)
+    os.close(held)
+    return ["--ro-bind", tools, "/mnt"]
+
+
+def prepare_image(pins, tree):
     """Unpack the pinned tools once; every worktree with the same pins uses them read-only."""
-    pins = dict(re.findall(r'^(\w+)="([^"]*)"', (tree / "scripts/pins.env").read_text(), re.MULTILINE))
     version = pins["FLUTTER_VERSION"]
     flutter, pub, _ = flutter_inputs(pins)
     archives = {
@@ -314,17 +357,12 @@ def prepare_image(tree):
     held = lock(STORE / "images")
     if not image.exists():
         print("fast: unpacking the tools, once for all worktrees", flush=True)
-        for archive, digest in archives.items():
-            with open(archive, "rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                    sys.exit(f"fast: {archive} differs from its pin")
+        compare(archives)
         new = STORE / "image-new"
         remove(new)
         new.mkdir()
-        host = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
-                "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
         tools = ["--bind", new / "root/opt/flutter", "/opt/flutter", "--ro-bind", tree, "/source"]
-        if sandbox("", [*host, "--ro-bind", ONLINE / "inputs", "/online", "--ro-bind", flutter, "/flutter.tar.xz",
+        if sandbox("", [*HOST, "--ro-bind", ONLINE / "inputs", "/online", "--ro-bind", flutter, "/flutter.tar.xz",
                         "--bind", new, "/out"], UNPACK, TOOLCHAIN) \
                 or sandbox("", [*inside(new / "root", pub), *tools], FINISH_FLUTTER, version,
                            pins["SHA256_FLUTTER_TOOLS_LOCK"]):
@@ -347,7 +385,8 @@ def main():
     os.umask(0o022)
     queue.storage_device()  # Refuses when the SSD is not mounted.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    image, pub = prepare_image(tree)
+    pins = dict(re.findall(r'^(\w+)="([^"]*)"', (tree / "scripts/pins.env").read_text(), re.MULTILINE))
+    image, pub = prepare_image(pins, tree)
     for other in STORE.glob("*/worktree"):
         if not Path(other.read_text()).exists():
             remove(other.parent)
@@ -400,12 +439,15 @@ def main():
     failed = []
     for name in checks:
         print(f"fast: check {name}", flush=True)
-        if sandbox(setup, mounts, "cd /source; " + CHECKS[name], show=show, need=3 * GIB):
+        more = prepare_apple(pins) if name == "macos" else []
+        if sandbox(setup, [*mounts, *more], "cd /source; " + CHECKS[name], show=show, need=3 * GIB):
             failed.append(name)
     if failed:
         sys.exit(f"fast: failed: {', '.join(failed)}")
     if kind == "flutter":
         run(PROJECT + 'flutter test --no-pub "$@"', *rest)
+        if not any(word.endswith(".dart") for word in rest):
+            run(WINDOW_CHANNEL)
     if testing:
         targets, features, *filters = rest
         words = ["--lib" if target == "lib" else "--{}={}".format(*target.split(":")) for target in targets.split(",")]

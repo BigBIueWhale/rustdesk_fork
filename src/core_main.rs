@@ -641,12 +641,14 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             }
             "--play" => {
                 authority = Some("play".to_owned());
+                // Windows passes the path of the file in the list of recent documents.
                 id = args.next().map(|value| {
                     let extension = format!(".{}", crate::get_app_name().to_lowercase());
-                    match value.strip_suffix(&extension) {
-                        Some(address) => address.to_owned(),
-                        None => value,
-                    }
+                    let address = value.strip_suffix(&extension).and_then(|path| {
+                        let name = path.rsplit(['/', '\\']).next()?;
+                        hbb_common::direct_address::from_link(name)
+                    });
+                    address.unwrap_or(value)
                 });
             }
             "--password" => {
@@ -676,6 +678,7 @@ fn core_main_invoke_new_connection(mut args: std::env::Args) -> Option<Vec<Strin
             // password/key/relay query params (they are consumed-and-dropped / rejected
             // above), so a link or CLI arg can never convey a credential or trust anchor
             // into URL handoff, nor into the connect it triggers.
+            let id = hbb_common::direct_address::to_link(&id);
             uni_links = format!("{}{}/{}", crate::get_uri_prefix(), authority, id);
         }
     }

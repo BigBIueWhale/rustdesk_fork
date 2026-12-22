@@ -450,19 +450,16 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "current_thread")]
-    #[ignore = "requires isolated whiteboard launch identity and IPC paths"]
+    #[ignore = "needs a parent that has launched it: runs in the VM with --native-tests x11"]
     async fn r_s11hn_whiteboard_listener_cancellation_joins_worker_and_refuses_reconnect() {
         use hbb_common::tokio::io::AsyncReadExt;
-        use std::io::{ErrorKind, Write};
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::path::Path;
+        use std::{io::ErrorKind, path::Path};
 
         let postfix = ipc::whiteboard_endpoint_postfix_from_env().unwrap();
         let address = ipc::linux_whiteboard_endpoint_address(&postfix).unwrap();
         let path = hbb_common::config::Config::ipc_path(&postfix);
         let pid_path = format!("{path}.pid");
-        let receipt_path = Path::new("/tmp/whiteboard-listener-cancel.receipt");
-        for path in [Path::new(&path), Path::new(&pid_path), receipt_path] {
+        for path in [Path::new(&path), Path::new(&pid_path)] {
             assert_eq!(
                 std::fs::symlink_metadata(path).unwrap_err().kind(),
                 ErrorKind::NotFound
@@ -566,17 +563,6 @@ mod tests {
             }
             assert_eq!(fd_count(), baseline_fds);
         }
-        let mut receipt = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(receipt_path)
-            .unwrap();
-        writeln!(
-            receipt,
-            "WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0"
-        )
-        .unwrap();
     }
 
     fn token(value: u8) -> String {

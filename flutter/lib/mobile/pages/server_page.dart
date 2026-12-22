@@ -568,9 +568,10 @@ class ConnectionManager extends StatelessWidget {
         child: disconnectButton,
       );
     } else {
-      return Row(
+      return Wrap(
         children: buttons,
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 8,
       );
     }
   }
@@ -589,6 +590,11 @@ class ConnectionManager extends StatelessWidget {
             onPressed: () {
               serverModel.handleVoiceCall(voiceOwner, false);
             }).marginOnly(right: 15),
+        TextButton(
+            child: Text(translate("Accept")),
+            onPressed: () {
+              serverModel.handleVoiceCall(voiceOwner, true);
+            }),
       ])
     ];
   }

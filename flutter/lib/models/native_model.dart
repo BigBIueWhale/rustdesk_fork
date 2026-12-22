@@ -33,6 +33,10 @@ class PlatformFFI {
   final _toAndroidChannel = const MethodChannel('mChannel');
 
   RustdeskImpl get ffiBind => _ffiBind;
+  @visibleForTesting
+  set ffiBind(RustdeskImpl binding) => _ffiBind = binding;
+  @visibleForTesting
+  GlobalEventDispatcher get eventDispatcher => _eventDispatcher;
 
   static get localeName => Platform.localeName;
 

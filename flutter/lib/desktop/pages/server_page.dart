@@ -297,7 +297,7 @@ Widget buildConnectionCard(Client client) {
       crossAxisAlignment: CrossAxisAlignment.start,
       key: ValueKey(client.id),
       children: [
-        _CmHeader(client: client),
+        CmHeader(client: client),
         client.type_() == ClientType.file ||
                 client.type_() == ClientType.portForward ||
                 client.type_() == ClientType.terminal ||
@@ -307,7 +307,7 @@ Widget buildConnectionCard(Client client) {
         Expanded(
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: _CmControlPanel(client: client),
+            child: CmControlPanel(client: client),
           ),
         )
       ],
@@ -346,10 +346,10 @@ class _CloseButton extends StatelessWidget {
   }
 }
 
-class _CmHeader extends StatelessWidget {
+class CmHeader extends StatelessWidget {
   final Client client;
 
-  const _CmHeader({Key? key, required this.client}) : super(key: key);
+  const CmHeader({Key? key, required this.client}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {
@@ -717,7 +717,7 @@ class _CmAudioInputButtonState extends State<_CmAudioInputButton> {
         opacity: pending ? 0.6 : 1,
         child: AbsorbPointer(
           absorbing: pending,
-          child: _CmControlPanel.buildButton(context,
+          child: CmControlPanel.buildButton(context,
               color: MyTheme.accent,
               onClick: () => _selectDevice(client, voiceOwner),
               icon: Icon(Icons.call_rounded, color: Colors.white, size: 14),
@@ -729,10 +729,10 @@ class _CmAudioInputButtonState extends State<_CmAudioInputButton> {
   }
 }
 
-class _CmControlPanel extends StatelessWidget {
+class CmControlPanel extends StatelessWidget {
   final Client client;
 
-  const _CmControlPanel({Key? key, required this.client}) : super(key: key);
+  const CmControlPanel({Key? key, required this.client}) : super(key: key);
 
   @override
   Widget build(BuildContext context) {

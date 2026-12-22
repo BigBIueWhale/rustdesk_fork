@@ -3,6 +3,12 @@ use crate::ipc::{self, WhiteboardIpcCommand};
 use hbb_common::{anyhow::{bail, ensure}, tokio, ResultType};
 use std::{io::{Read, Write}, process::{Child, Command, Stdio}, time::Duration};
 
+mod hex {
+    pub fn encode(bytes: impl AsRef<[u8]>) -> String {
+        bytes.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
 lazy_static::lazy_static! {
     static ref IPC_WORKER_PANIC: tokio::sync::Notify = tokio::sync::Notify::new();
 }
@@ -90,11 +96,16 @@ async fn reap(mut child: Child, result: ResultType<()>) -> ResultType<()> {
     Ok(())
 }
 
+/// The helper closes its listener when it has accepted its parent, which is a moment after the parent has connected.
 async fn require_listener_refused(address: &str) -> ResultType<()> {
-    match tokio::time::timeout(Duration::from_secs(1), tokio::net::UnixStream::connect(address)).await? {
-        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => Ok(()),
-        _ => bail!("admitted helper retained its listener"),
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while tokio::time::Instant::now() < deadline {
+        match tokio::net::UnixStream::connect(address).await {
+            Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => return Ok(()),
+            _ => tokio::time::sleep(Duration::from_millis(5)).await,
+        }
     }
+    bail!("admitted helper retained its listener")
 }
 
 async fn wrong_parent() -> ResultType<()> {

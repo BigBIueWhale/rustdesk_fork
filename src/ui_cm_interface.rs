@@ -3734,6 +3734,9 @@ pub fn quit_cm() {
     crate::platform::quit_gui();
 }
 
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod owner_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

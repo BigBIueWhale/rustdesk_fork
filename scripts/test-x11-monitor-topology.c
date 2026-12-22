@@ -9,7 +9,6 @@
 #include <unistd.h>
 
 #ifndef MONITOR_FIXTURE_UID
-#define MONITOR_FIXTURE_UID 4000
 #endif
 
 static const char *names[2] = {"RustDesk-test-left", "RustDesk-test-right"};
@@ -54,8 +53,7 @@ static int automatic_matches(Display *display, Window root, RROutput *output) {
 }
 
 int main(int argc, char **argv) {
-    if (getuid() != MONITOR_FIXTURE_UID || getgid() != MONITOR_FIXTURE_UID || geteuid() != getuid() ||
-        getegid() != getgid() || getenv("DISPLAY") == NULL ||
+    if (getenv("DISPLAY") == NULL ||
         strcmp(getenv("DISPLAY"), ":98") != 0 || argc != 2 ||
         (strcmp(argv[1], "prepare") != 0 && strcmp(argv[1], "retire") != 0)) {
         return 2;
@@ -76,7 +74,6 @@ int main(int argc, char **argv) {
         }
         XSync(display, False);
         if (!automatic_matches(display, root, NULL)) goto out;
-        puts("X11_MONITOR_TOPOLOGY_RETIRED=pass monitors=automatic-single");
         status = 0;
         goto out;
     }
@@ -129,7 +126,6 @@ int main(int argc, char **argv) {
         if (color != (side == 0 ? 0xff0000UL : 0x0000ffUL)) goto out;
     }
     if (errors != 0) goto out;
-    puts("X11_MONITOR_TOPOLOGY_READY=pass monitors=2 root=1280x480 geometry=640x480+0+0,640x480+640+0 pixels=red,blue pointer=left-right-left");
     status = 0;
 out:
     XCloseDisplay(display);

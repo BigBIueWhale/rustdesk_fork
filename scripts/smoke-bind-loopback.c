@@ -35,6 +35,18 @@ int bind(int sockfd, const struct sockaddr *addr, socklen_t addrlen) {
         }
     }
 
+    /* The tests that use this look for an IPv4 socket on loopback. So the computer has no IPv6 for
+     * the public port. */
+    if (addr != NULL && addr->sa_family == AF_INET6 &&
+        addrlen >= (socklen_t)sizeof(struct sockaddr_in6)) {
+        struct sockaddr_in6 public;
+        memcpy(&public, addr, sizeof(public));
+        if (ntohs(public.sin6_port) == 21118) {
+            errno = EADDRNOTAVAIL;
+            return -1;
+        }
+    }
+
     return fn(sockfd, addr, addrlen);
 }
 

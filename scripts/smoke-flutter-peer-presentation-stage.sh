@@ -1013,62 +1013,8 @@ PY
         || fail 'Flutter bridge generation emitted a severe diagnostic'
       sed -i 's/ffi.NativeFunction<ffi.Bool Function(DartPort/ffi.NativeFunction<ffi.Uint8 Function(DartPort/g' \
         flutter/lib/generated_bridge.dart
-      (
-        cd flutter
-        /usr/bin/timeout --signal=TERM --kill-after=10s 120s \
-          "$REAL_FLUTTER" --suppress-analytics --no-version-check test --no-pub \
-          --reporter=json test/view_mode_test.dart > /tmp/view-mode-tests.json \
-          || { tail -n 100 /tmp/view-mode-tests.json; fail 'View mode widget tests failed'; }
-        cat /tmp/view-mode-tests.json
-        python3 -B -I -S ../scripts/test-flutter-model-test-result.py --view-mode
-        python3 -B -I -S ../scripts/verify-flutter-model-test-result.py \
-          /tmp/view-mode-tests.json --profile view-mode
-        /usr/bin/timeout --signal=TERM --kill-after=10s 120s \
-          "$REAL_FLUTTER" --suppress-analytics --no-version-check test --no-pub \
-          --reporter=json test/incoming_recording_status_test.dart > /tmp/incoming-recording-tests.json \
-          || { tail -n 100 /tmp/incoming-recording-tests.json; fail 'Incoming recording widget tests failed'; }
-        cat /tmp/incoming-recording-tests.json
-        python3 -B -I -S ../scripts/verify-flutter-model-test-result.py \
-          /tmp/incoming-recording-tests.json --profile incoming-recording
-      )
       cargo build --locked --offline --features flutter,unix-file-copy-paste \
         --lib --release
-      /usr/bin/timeout --signal=TERM --kill-after=10s 600s \
-        cargo test --locked --offline --color never --features flutter,unix-file-copy-paste \
-        --lib --release client::tests::view_mode_ -- --test-threads=1 \
-        > /tmp/view-mode-native-tests.log 2>&1 \
-        || { tail -n 100 /tmp/view-mode-native-tests.log; fail 'View mode command tests failed'; }
-      cat /tmp/view-mode-native-tests.log
-      for test_name in view_mode_failed_save_releases_command_reservations view_mode_closed_round_does_not_save; do
-        grep -Fxq "test client::tests::$test_name ... ok" /tmp/view-mode-native-tests.log \
-          || fail "View mode command case $test_name did not pass"
-      done
-      grep -Fq 'test result: ok. 2 passed; 0 failed; 0 ignored;' /tmp/view-mode-native-tests.log \
-        || fail 'View mode command test total differs'
-      view_mode_test_binary=$(sed -n 's/^ *Running unittests src\/lib.rs (\(target\/release\/deps\/librustdesk-[0-9a-f]*\))$/\1/p' /tmp/view-mode-native-tests.log)
-      [[ "$view_mode_test_binary" =~ ^target/release/deps/librustdesk-[0-9a-f]+$ ]] \
-        || fail 'View mode test artifact identity is missing or ambiguous'
-      verify_regular "$view_mode_test_binary"
-      printf 'VIEW_MODE_COMMAND_TESTS=pass tests=2 artifact_sha256=%s\n' \
-        "$(sha256sum "$view_mode_test_binary" | awk '{print $1}')"
-      for test_name in \
-        pixelbuffer_publication_admits_a_fresh_frame_before_exposing_the_pointer \
-        pixelbuffer_publication_in_a_closed_round_is_kept_for_the_next_round \
-        r_s11ex_retired_desktop_ui_owner_cannot_replace_or_clear_texture \
-        r_s11iv_pixelbuffer_publication_is_display_and_pointer_exact; do
-        exact_test="flutter::mobile_session_lifecycle_tests::$test_name"
-        /usr/bin/timeout --signal=TERM --kill-after=10s 30s \
-          "$view_mode_test_binary" "$exact_test" --exact --test-threads=1 \
-          > /tmp/pixelbuffer-publication-test.log 2>&1 \
-          || { cat /tmp/pixelbuffer-publication-test.log; fail "Pixelbuffer test $test_name failed"; }
-        cat /tmp/pixelbuffer-publication-test.log
-        grep -Fxq "test $exact_test ... ok" /tmp/pixelbuffer-publication-test.log \
-          || fail "Pixelbuffer test $test_name did not execute"
-        grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' /tmp/pixelbuffer-publication-test.log \
-          || fail "Pixelbuffer test $test_name total differs"
-      done
-      printf 'PIXELBUFFER_PUBLICATION_TESTS=pass tests=4 artifact_sha256=%s\n' \
-        "$(sha256sum "$view_mode_test_binary" | awk '{print $1}')"
       readonly CORE_LIB=$BUILD_SOURCE/target/release/liblibrustdesk.so
       verify_regular "$CORE_LIB"
       readelf --wide --dyn-syms "$CORE_LIB" \

@@ -9,8 +9,8 @@
 //! It goes when somebody stops the service, so that nothing stays behind when it is removed. It
 //! stays when the computer shuts down.
 
-use crate::direct_service::{door, public_address};
-use hbb_common::{log, tcp::bind_listener};
+use crate::direct_service::{bind_public_port, door, get_direct_port};
+use hbb_common::log;
 use std::{io, net::TcpListener, os::windows::io::AsRawSocket, time::Instant};
 use windows::Win32::{
     NetworkManagement::IpHelper::{
@@ -21,7 +21,7 @@ use windows::Win32::{
 };
 
 fn port_in_network_order() -> u16 {
-    public_address().port().to_be()
+    get_direct_port().to_be()
 }
 
 fn reserve() -> io::Result<u64> {
@@ -49,9 +49,8 @@ pub(super) fn release() {
 }
 
 fn open_reserved(token: u64) -> io::Result<TcpListener> {
-    let wanted = public_address();
     // Windows gives the socket a port of the reservation, which has only this one.
-    let bound = bind_listener((wanted.ip(), 0).into(), |socket| {
+    let bound = bind_public_port(0, |socket| {
         let mut returned = 0;
         let associated = unsafe {
             WSAIoctl(
@@ -73,7 +72,7 @@ fn open_reserved(token: u64) -> io::Result<TcpListener> {
         }
     })?;
     let port = bound.local_addr()?.port();
-    if port != wanted.port() {
+    if port != get_direct_port() {
         return Err(io::Error::new(
             io::ErrorKind::Other,
             format!("Windows gave port {port} instead of the reserved one"),

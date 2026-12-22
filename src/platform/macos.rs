@@ -937,6 +937,12 @@ fn passwd_name_home(passwd: &hbb_common::libc::passwd) -> Option<(String, PathBu
     Some((name, PathBuf::from(OsString::from_vec(home_bytes))))
 }
 
+pub fn get_active_username() -> String {
+    active_console_passwd_entry()
+        .map(|(username, _)| username)
+        .unwrap_or_default()
+}
+
 pub fn get_active_userid() -> String {
     console_owner_uid()
         .map(|uid| uid.to_string())
@@ -1332,27 +1338,5 @@ pub fn verify_service_owned_unattended_password_authorization(authorization: &[u
             authorization.as_ptr(),
             authorization.len(),
         ) == YES
-    }
-}
-
-pub struct WakeLock(Option<keepawake::AwakeHandle>);
-
-impl WakeLock {
-    pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
-        WakeLock(
-            keepawake::Builder::new()
-                .display(display)
-                .idle(idle)
-                .sleep(sleep)
-                .create()
-                .ok(),
-        )
-    }
-
-    pub fn set_display(&mut self, display: bool) -> ResultType<()> {
-        self.0
-            .as_mut()
-            .map(|h| h.set_display(display))
-            .ok_or(anyhow!("no AwakeHandle"))?
     }
 }

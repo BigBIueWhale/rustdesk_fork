@@ -48,7 +48,8 @@ def main():
     config = ["--config", str(Path(sys.argv[2]).resolve(strict=True))]
     inputs = {name: (repo / name).read_bytes() for name in INPUTS}
     root_lock = tomllib.loads(inputs["Cargo.lock"].decode("utf-8"))
-    records = {(p["name"], p["version"]): p for p in root_lock["package"] if "source" in p}
+    # A package that the root manifest patches to a path in this repository has no source.
+    records = {(p["name"], p["version"], p.get("source", "")): p for p in root_lock["package"]}
     with socket.socket() as canary:
         try:
             canary.connect(("192.0.2.1", 9))
@@ -102,6 +103,7 @@ def main():
             'cpal = { git = "https://github.com/rustdesk-org/cpal", branch = "osx-screencapturekit" }\n'
             'magnum-opus = { git = "https://github.com/rustdesk-org/magnum-opus", features = ["linux-pkg-config"] }\n'
             '[build-dependencies]\nprotobuf-codegen = "=3.7.2"\n'
+            f'[patch.crates-io]\nprotobuf = {{ path = "{repo}/libs/protobuf" }}\n'
             '[[test]]\nname = "audio_mailbox"\n'
             f'path = "{repo}/scripts/test-audio-mailbox.rs"\n')
         # The root lock pins the vendored CPAL Git revision before offline resolution.
@@ -113,8 +115,8 @@ def main():
         for item in tomllib.loads(lock_bytes.decode("utf-8"))["package"]:
             if item["name"] == PACKAGE and "source" not in item:
                 continue
-            expected = records.get((item["name"], item["version"]))
-            if expected is None or any(item.get(k) != expected.get(k) for k in ("source", "checksum")):
+            expected = records.get((item["name"], item["version"], item.get("source", "")))
+            if expected is None or item.get("checksum") != expected.get("checksum"):
                 raise ValueError(f"mailbox fixture dependency differs from the root lock: {item['name']} {item['version']}")
             dependencies.append({k: item[k] for k in ("name", "version", "source", "checksum") if k in item})
         print(f"AUDIO_MAILBOX_DEPENDENCIES=pass lock_sha256={digest(lock_bytes)} "

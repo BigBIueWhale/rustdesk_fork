@@ -69,14 +69,15 @@ def main() -> None:
         b"#[cfg(all(test, not(any(target_os = \"android\", target_os = \"ios\"))))]",
     )
     root_lock = tomllib.loads(inputs["Cargo.lock"].decode("utf-8"))
+    # A package that the root manifest patches to a path in this repository has no source.
     records = {
-        (item["name"], item["version"]): item for item in root_lock["package"]
-        if "source" in item
+        (item["name"], item["version"], item.get("source", "")): item for item in root_lock["package"]
     }
+    locked = {(name, version) for name, version, _ in records}
     direct = {"anyhow": "1.0.103", "bytes": "1.11.1", "log": "0.4.22", "cocoa": "0.24.1",
               "objc": "0.2.7", "protobuf": "3.7.2", "protobuf-codegen": "3.7.2"}
     for name, version in direct.items():
-        if (name, version) not in records:
+        if (name, version) not in locked:
             raise ValueError(f"component dependency is not root-locked: {name} {version}")
 
     with tempfile.TemporaryDirectory(prefix="macos-cursor-", dir="/tmp") as temporary:
@@ -95,6 +96,7 @@ def main() -> None:
             extra = ', features = ["with-bytes"]' if name == "protobuf" else ""
             manifest += f'{name} = {{ version = "={version}"{extra} }}\n'
         manifest += '[build-dependencies]\nprotobuf-codegen = "=3.7.2"\n'
+        manifest += f'[patch.crates-io]\nprotobuf = {{ path = "{REPO}/libs/protobuf" }}\n'
         (fixture / "Cargo.toml").write_text(manifest, encoding="utf-8")
         scaffold = b"""#![allow(dead_code, unexpected_cfgs)]
 mod protos;
@@ -120,12 +122,12 @@ mod cursor_snapshot {
         for item in selected:
             if item["name"] == PACKAGE and "source" not in item:
                 continue
-            key = (item["name"], item["version"])
+            key = (item["name"], item["version"], item.get("source", ""))
             expected = records.get(key)
-            if expected is None or any(item.get(field) != expected.get(field)
-                                       for field in ("source", "checksum")):
+            if expected is None or item.get("checksum") != expected.get("checksum"):
                 raise ValueError(f"generated component lock escaped root lock: {key}")
-            dependencies.append({field: item[field] for field in ("name", "version", "source", "checksum")})
+            dependencies.append({field: item[field] for field in ("name", "version", "source", "checksum")
+                                 if field in item})
         dependency_sha = digest(json.dumps(dependencies, sort_keys=True, separators=(",", ":")).encode())
         for target in TARGETS:
             print(f"MACOS_CURSOR_COMPILE_STAGE target={target} dependencies={len(dependencies)}", flush=True)

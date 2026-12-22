@@ -1,4 +1,5 @@
 //! Replaces a release up to hardened.6, which Windows Installer cannot do in one step (see Package.wxs).
+//! It can be deleted, with what only it uses, when no computer has hardened.1 to .6 any more and nobody offers them.
 //!
 //! Between the removal of the former program and the start of the new one nobody can reach the computer, and nobody
 //! sits in front of it. So all that is needed lies in a protected folder first, together with a copy of the former
@@ -11,7 +12,7 @@
 //! former release is installed again then, without its files. So before anything is deleted that could still help, all
 //! that was done before has to be on the disk.
 
-use super::win::*;
+use super::{greeting::GREETING, win::*};
 use crate::{InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
 use std::{
     fs::{self, File},
@@ -164,7 +165,7 @@ fn prepare(folder: &Path, former: &mut Former, package: InstallerPackage<'_>) ->
         copy_file(&kept, &folder.join(FORMER_PACKAGE))?;
     }
     // It may just be starting.
-    former.was_open = port_opens_within(Duration::from_secs(10));
+    former.was_open = answers_within(Duration::from_secs(10));
     former.write(&folder.join(STATE))
 }
 
@@ -258,10 +259,19 @@ fn open_former_settings(name: &str) -> Result<Option<File>, String> {
     Ok(Some(file))
 }
 
-fn port_opens_within(patience: Duration) -> bool {
+/// Somebody answers a viewer at the port. A connection alone says nothing: the service of the new release holds the port,
+/// and Windows accepts connections for it even while the server process crashes at every start.
+fn answers_within(patience: Duration) -> bool {
+    let greet = || {
+        let mut viewer = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(2))?;
+        // Strangers may keep it busy.
+        viewer.set_read_timeout(Some(Duration::from_secs(15)))?;
+        viewer.write_all(&GREETING)?;
+        viewer.read_exact(&mut [0])
+    };
     let deadline = Instant::now() + patience;
     loop {
-        if TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, PORT).into(), Duration::from_secs(2)).is_ok() {
+        if greet().is_ok() {
             return true;
         }
         if Instant::now() > deadline {
@@ -563,8 +573,8 @@ impl Update {
 
     /// The new package knows nothing of these.
     fn remove_what_is_left(&self, former: &Former) {
-        // If the password has not arrived, the port is closed, and only the former settings still have it.
-        if former.number < 6 && write_everything(&former.folder).is_ok() && port_opens_within(Duration::from_secs(15)) {
+        // If the password has not arrived, nobody answers, and only the former settings still have it.
+        if former.number < 6 && write_everything(&former.folder).is_ok() && answers_within(Duration::from_secs(15)) {
             for name in SETTINGS_FILES {
                 self.attempt(remove_former_settings(name));
             }
@@ -616,13 +626,13 @@ fn write_everything(folder: &Path) -> Result<(), String> {
         .map_err(|err| format!("the drive {drive} cannot be written: {err}"))
 }
 
-/// If the port was open before, it has to be open again. Otherwise it is enough that the service runs. No former
-/// program holds the port any more, see end_program.
+/// If a viewer got an answer before, it has to get one again. Otherwise it is enough that the service runs. No former
+/// program answers any more, see end_program.
 fn wait_until_reachable(former: &Former, patience: Duration) -> Result<(), String> {
     let deadline = Instant::now() + patience;
     loop {
         let runs = service_state(RUSTDESK_SERVICE) == Some(SERVICE_RUNNING);
-        if runs && (!former.was_open || port_opens_within(Duration::ZERO)) {
+        if runs && (!former.was_open || answers_within(Duration::ZERO)) {
             return Ok(());
         }
         if Instant::now() > deadline {

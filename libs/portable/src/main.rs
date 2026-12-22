@@ -49,6 +49,8 @@ fn former_release_number(library: &[u8]) -> Option<u32> {
 }
 
 #[cfg(windows)]
+mod greeting;
+#[cfg(windows)]
 mod replace_former;
 
 #[cfg(windows)]

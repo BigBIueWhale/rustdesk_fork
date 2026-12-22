@@ -517,6 +517,18 @@ impl FramedStream {
         )
     }
 
+    /// The stream of a session whose handshake ran on the bare socket (`cpace`, responder).
+    pub fn keyed(
+        stream: impl TcpStreamTrait + Send + Sync + 'static,
+        addr: SocketAddr,
+        keys: DirectionalKeys,
+    ) -> Self {
+        let mut stream = Self::from(stream, addr);
+        stream.set_max_packet_length(crate::cpace::MAX_SESSION_PACKET);
+        stream.set_session_keys(keys);
+        stream
+    }
+
     /// Cap the inbound frame length before the first byte is read. Used to bound the
     /// attacker-reachable pre-key parser to the small CPace handshake frames (R-S7 / R-P14b): an
     /// oversize frame then aborts fail-closed at the codec. Pre-key only — the cap is fixed at keying.
@@ -901,6 +913,14 @@ impl Drop for FramedStream {
 }
 
 const DEFAULT_BACKLOG: u32 = 128;
+/// How many accepted connections the kernel keeps for the public listener. Once they are too many it
+/// drops new ones, the owner's too, whoever caused them. The system limits this to its own maximum,
+/// on Linux `net.core.somaxconn`.
+#[cfg(not(windows))]
+const PUBLIC_BACKLOG: u32 = 4096;
+/// The same through `SOMAXCONN_HINT`, the documented way to ask Windows for a long queue.
+#[cfg(windows)]
+const PUBLIC_BACKLOG: u32 = (-4096i32) as u32;
 
 pub async fn new_exclusive_listener<T: ToSocketAddrs>(addr: T) -> ResultType<TcpListener> {
     let addr = lookup_host(&addr)
@@ -920,7 +940,7 @@ pub async fn listen_any_v4(port: u16) -> ResultType<TcpListener> {
     // R-T11: the public listener uses the REUSEPORT-free, hijack-resistant constructor.
     Ok(
         new_listener_socket(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))?
-            .listen(DEFAULT_BACKLOG)?,
+            .listen(PUBLIC_BACKLOG)?,
     )
 }
 

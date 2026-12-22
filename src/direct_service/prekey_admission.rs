@@ -1,297 +1,639 @@
-//! Admission of connections that have not proved the password yet (R-T1(b)).
+//! Room for connections that have not proved the password yet (R-T1(b)).
 //!
-//! The accept loop claims one slot per connection before it spawns anything, and the connection
-//! returns it when CPace completes or fails. Until then nothing distinguishes the owner from any
-//! other peer, so the table bounds what all of them together can hold and keeps one source from
-//! holding everything:
+//! Nothing distinguishes the owner from a stranger before the password is proved, so nobody is
+//! refused for lack of room. When a stage is full, one connection gives way. A connection passes
+//! three stages, each with room of its own, so that what costs a stranger little cannot push out
+//! what costs more:
 //!
-//! - at most `PREKEY_SLOTS` connections are in the handshake at once;
-//! - while more than `RESERVED_SLOTS` are free, any source may claim one. This alone limits a
-//!   single source to half of the table;
-//! - when `RESERVED_SLOTS` or fewer are free, a source that already holds `SCARCE_SOURCE_SHARE`
-//!   slots is refused. A source that holds none is admitted as long as any slot is free;
-//! - the newest connection is the one refused. A held slot is never taken back.
+//! 1. Silent: it has not sent its first message. It costs a socket and a small task.
+//! 2. In line: it has greeted. The answer costs a scalar multiplication, so the turns come at a
+//!    limited rate. First comes whoever's source had its last turn the longest ago. The last in line
+//!    gives way.
+//! 3. Answered: it has to prove the password now. Checking the proof costs the same again, and
+//!    cannot happen more often than there were turns.
 //!
-//! Every slot returns within the CPace responder's whole-handshake deadline, so a source's share
-//! recovers by itself and nothing about a source outlives its connections. A failed handshake keeps
-//! its slot until `MIN_SLOT_HOLD` after admission. That limits how often handshakes start to
-//! `PREKEY_SLOTS / MIN_SLOT_HOLD`, which bounds the scalar multiplications unauthenticated peers
-//! can demand.
+//! In the first and the last stage the oldest connection of the source that has the most gives way.
+//! A source with only one keeps it as long as the sources are no more than the places.
 //!
-//! Refusing a connection still costs an accept and a close. `RefusalBudget` is the source-agnostic
-//! token bucket that bounds that work. Only refused connections charge it: if admitted ones did,
-//! one source could drain it for everybody without being refused once.
+//! In line, an address of a flood goes to the end after its turn, and the owner was not there before,
+//! or longer ago. So each address is ahead of him at most once. A thousand of them take a second.
 
-use hbb_common::{
-    tokio::{self, time::Instant},
-    tokio_util::sync::CancellationToken,
+use hbb_common::tokio::{
+    self,
+    sync::{oneshot, Notify},
+    time::{Duration, Instant},
 };
 use std::{
-    net::IpAddr,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::{Arc, Mutex},
 };
 
-const PREKEY_SLOTS: usize = 256;
-const RESERVED_SLOTS: usize = PREKEY_SLOTS / 2;
-const SCARCE_SOURCE_SHARE: usize = 8;
-const MIN_SLOT_HOLD: Duration = Duration::from_secs(1);
+/// A viewer has at least this long for its proof, however many greet: the turns are no more than
+/// what the last stage can hold for so long. A round trip of 600 ms that loses a packet takes 2.4.
+const PROOF_SECONDS: usize = 4;
+/// So many turns may come at once. The timer of the runtime is not finer than a millisecond.
+const TURN_BURST: Duration = Duration::from_millis(16);
+/// A source is remembered for so many turns, which is half a minute at the full rate.
+const REMEMBERED_TURNS: u64 = 1 << 15;
 
-/// 4,000 refusals per second. An accept and a close take tens of microseconds, so that is a small
-/// part of one core. A lower rate would let fewer connections delay everybody.
-const REFUSAL_COST: Duration = Duration::from_micros(250);
-/// 128 refusals, the listener's backlog, may come at once.
-const REFUSAL_BURST: Duration = Duration::from_millis(32);
-/// Short enough that the backlog holds what arrives meanwhile at the sustained rate.
-const REFUSAL_PAUSE: Duration = Duration::from_millis(8);
-
-const FREE: u64 = 0;
-
-pub static PREKEY_HANDSHAKE_SLOTS: PrekeySlots = PrekeySlots::new();
-
-/// The value a slot holds while `source` owns it. An IPv4-mapped address is its IPv4 host. Every
-/// loopback address is this one host, because any local process may bind any of them. The listener
-/// is IPv4-only (R-D5); an address of any other family shares one identity too.
-fn slot_owner(source: IpAddr) -> u64 {
-    match source.to_canonical() {
-        IpAddr::V4(address) if !address.is_loopback() => (1 << 32) | u64::from(u32::from(address)),
-        _ => 1 << 33,
-    }
+/// How many connections each stage holds.
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    silent: usize,
+    in_line: usize,
+    answered: usize,
 }
 
-/// The slot table. It is both the counting semaphore and the per-source accounting, so the two
-/// cannot disagree, and it neither locks nor allocates.
-pub struct PrekeySlots {
-    owners: [AtomicU64; PREKEY_SLOTS],
-}
-
-impl PrekeySlots {
-    const fn new() -> Self {
-        #[allow(clippy::declare_interior_mutable_const)]
-        const VACANT: AtomicU64 = AtomicU64::new(FREE);
+impl Room {
+    /// Every place needs a file descriptor. A quarter of them stays for the sessions.
+    pub fn within(descriptors: usize) -> Self {
+        let places = (descriptors / 4 * 3).min(8192);
         Self {
-            owners: [VACANT; PREKEY_SLOTS],
+            silent: places / 4,
+            in_line: places / 4,
+            answered: places / 2,
         }
     }
 
-    /// Claim a slot for `source` without waiting. Only the accept loop claims; slots returned while
-    /// it counts can only make the count of free slots too low.
-    pub fn try_acquire_owned(&'static self, source: IpAddr) -> Option<PrekeyPermit> {
-        let owner = slot_owner(source);
-        let mut free = 0;
-        let mut held = 0;
-        let mut vacant = None;
-        for slot in &self.owners {
-            match slot.load(Ordering::Acquire) {
-                FREE => {
-                    free += 1;
-                    vacant = vacant.or(Some(slot));
-                }
-                current if current == owner => held += 1,
-                _ => {}
-            }
-        }
-        if free <= RESERVED_SLOTS && held >= SCARCE_SOURCE_SHARE {
+    /// Two scalar multiplications for each turn take about a quarter of a millisecond of one core,
+    /// so the full rate of 1024 in a second takes a quarter of a core.
+    fn time_for_a_turn(&self) -> Duration {
+        Duration::from_secs(PROOF_SECONDS as u64) / self.answered.max(1) as u32
+    }
+}
+
+/// Who a connection counts for. An IPv4-mapped address is its IPv4 host, and one host can use every
+/// address of its IPv6 network. Any local process may use any loopback address, so all of them are
+/// one source.
+fn source_of(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        host if host.is_loopback() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(host) => Ipv6Addr::from(u128::from(host) >> 64 << 64).into(),
+        host => host,
+    }
+}
+
+/// Tells a connection in line that it is its turn. If this is dropped, the connection gives way.
+type Notice = oneshot::Sender<()>;
+
+/// The connections of the first or the last stage. Each is known by its source and its age.
+#[derive(Default)]
+struct Crowd {
+    sources: HashMap<IpAddr, BTreeMap<u64, Notice>>,
+    /// The sources by the number of their connections, and then by the age of the oldest one.
+    order: BTreeSet<(usize, Reverse<u64>, IpAddr)>,
+    len: usize,
+}
+
+impl Crowd {
+    /// Returns the source of the connection that had to give way.
+    fn enter(&mut self, source: IpAddr, age: u64, notice: Notice, room: usize) -> Option<IpAddr> {
+        self.change(source, |ages| ages.insert(age, notice));
+        self.len += 1;
+        if self.len <= room {
             return None;
         }
-        let slot = vacant?;
-        slot.compare_exchange(FREE, owner, Ordering::AcqRel, Ordering::Acquire)
-            .ok()?;
-        Some(PrekeyPermit {
-            slot,
-            admitted: Instant::now(),
-        })
+        // While the sources are fewer than the connections, this source has more than one.
+        let (_, Reverse(oldest), heaviest) = *self.order.last()?;
+        self.leave(heaviest, oldest);
+        Some(heaviest)
+    }
+
+    fn leave(&mut self, source: IpAddr, age: u64) {
+        if self.change(source, |ages| ages.remove(&age)).is_some() {
+            self.len -= 1;
+        }
+    }
+
+    fn change<T>(
+        &mut self,
+        source: IpAddr,
+        change: impl FnOnce(&mut BTreeMap<u64, Notice>) -> T,
+    ) -> T {
+        let position = |ages: &BTreeMap<u64, Notice>| {
+            let (oldest, _) = ages.first_key_value()?;
+            Some((ages.len(), Reverse(*oldest), source))
+        };
+        let ages = self.sources.entry(source).or_default();
+        if let Some(before) = position(ages) {
+            self.order.remove(&before);
+        }
+        let changed = change(ages);
+        match position(ages) {
+            Some(after) => {
+                self.order.insert(after);
+            }
+            None => {
+                self.sources.remove(&source);
+            }
+        }
+        changed
     }
 }
 
-/// One claimed slot. Dropping it returns the slot at once, which is right after keying succeeds.
-pub struct PrekeyPermit {
-    slot: &'static AtomicU64,
-    admitted: Instant,
+/// The place of a connection in line: the last turn of its source when it came, and its age.
+type Rank = (u64, u64);
+
+#[derive(Default)]
+struct Visitor {
+    /// 0 if the source had none, or none that is remembered.
+    last_turn: u64,
+    waiting: usize,
 }
 
-impl PrekeyPermit {
-    /// Return the slot of a failed handshake, no earlier than `MIN_SLOT_HOLD` after admission. The
-    /// caller has already closed the connection.
-    pub async fn retire(self, cancellation: &CancellationToken) {
+#[derive(Default)]
+struct Line {
+    waiting: BTreeMap<Rank, (IpAddr, Notice)>,
+    /// The sources that wait or had one of the last turns.
+    visitors: HashMap<IpAddr, Visitor>,
+    /// The number of turns that were given.
+    turn: u64,
+}
+
+impl Line {
+    /// Returns the rank of the new connection, and the source of the one that had to give way.
+    fn enter(
+        &mut self,
+        source: IpAddr,
+        age: u64,
+        notice: Notice,
+        room: usize,
+    ) -> (Rank, Option<IpAddr>) {
+        let visitor = self.visitors.entry(source).or_default();
+        // While one of a source waits, its others stand behind every source that had a turn by now.
+        let after = if visitor.waiting == 0 {
+            visitor.last_turn
+        } else {
+            self.turn + 1
+        };
+        visitor.waiting += 1;
+        let rank = (after, age);
+        self.waiting.insert(rank, (source, notice));
+        let mut displaced = None;
+        if self.waiting.len() > room {
+            if let Some((last, (source, _))) = self.waiting.last_key_value() {
+                let last = *last;
+                displaced = Some(*source);
+                self.leave(last);
+            }
+        }
+        (rank, displaced)
+    }
+
+    /// Whoever leaves without a turn owes nothing. Somebody behind the same router could otherwise
+    /// send the owner's address to the end by coming and going.
+    fn leave(&mut self, rank: Rank) -> Option<(IpAddr, Notice)> {
+        let (source, notice) = self.waiting.remove(&rank)?;
+        if let Some(visitor) = self.visitors.get_mut(&source) {
+            visitor.waiting -= 1;
+            if visitor.waiting == 0 && visitor.last_turn == 0 {
+                self.visitors.remove(&source);
+            }
+        }
+        Some((source, notice))
+    }
+
+    /// Gives the next connection its turn. Returns false if none waits.
+    fn serve(&mut self) -> bool {
+        while let Some((&next, _)) = self.waiting.first_key_value() {
+            let Some((source, notice)) = self.leave(next) else {
+                return false;
+            };
+            if notice.send(()).is_err() {
+                continue;
+            }
+            self.turn += 1;
+            self.visitors.entry(source).or_default().last_turn = self.turn;
+            if self.visitors.len() > 2 * REMEMBERED_TURNS as usize {
+                // Whoever is forgotten comes first, as he would for being the longest ago.
+                let turn = self.turn;
+                self.visitors.retain(|_, visitor| {
+                    visitor.waiting > 0 || visitor.last_turn + REMEMBERED_TURNS > turn
+                });
+            }
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Default)]
+struct State {
+    newest: u64,
+    silent: Crowd,
+    line: Line,
+    answered: Crowd,
+}
+
+/// Where a connection stands, and what is needed to find it there.
+#[derive(Clone, Copy)]
+enum Place {
+    Silent(u64),
+    InLine(Rank),
+    Answered(u64),
+}
+
+/// All connections that have not proved the password.
+pub struct Strangers {
+    room: Room,
+    state: Mutex<State>,
+    greeted: Notify,
+    /// Tests have no other addresses than those of the loopback network.
+    #[cfg(test)]
+    loopback_addresses_differ: bool,
+}
+
+impl Strangers {
+    pub fn new(room: Room) -> Arc<Self> {
+        Arc::new(Self {
+            room,
+            state: Default::default(),
+            greeted: Notify::new(),
+            #[cfg(test)]
+            loopback_addresses_differ: false,
+        })
+    }
+
+    /// Admits a connection that was just accepted. This never fails, but another one may have to go.
+    pub fn admit(self: &Arc<Self>, address: IpAddr) -> Stranger {
+        let source = source_of(address);
+        #[cfg(test)]
+        let source = if self.loopback_addresses_differ {
+            address
+        } else {
+            source
+        };
+        let mut stranger = Stranger {
+            all: Arc::clone(self),
+            source,
+            held: None,
+        };
+        stranger.enter(|state, age, notice, room| {
+            let displaced = state.silent.enter(source, age, notice, room.silent);
+            (Place::Silent(age), displaced)
+        });
+        stranger
+    }
+
+    /// Hands out the turns until it is dropped.
+    pub async fn grant_turns(&self) {
+        let cost = self.room.time_for_a_turn();
+        let mut spent_until = Instant::now();
+        loop {
+            let greeted = self.greeted.notified();
+            if !self.state.lock().unwrap().line.serve() {
+                greeted.await;
+                continue;
+            }
+            let now = Instant::now();
+            spent_until = spent_until.max(now) + cost;
+            if spent_until - now > TURN_BURST {
+                tokio::time::sleep_until(spent_until - TURN_BURST / 2).await;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        let state = self.state.lock().unwrap();
+        state.silent.len + state.line.waiting.len() + state.answered.len
+    }
+}
+
+struct Held {
+    place: Place,
+    notice: oneshot::Receiver<()>,
+}
+
+/// One connection that has not proved the password. Its place ends when this is dropped.
+pub struct Stranger {
+    all: Arc<Strangers>,
+    source: IpAddr,
+    held: Option<Held>,
+}
+
+impl Stranger {
+    /// Does `work` while the connection may stay. Returns `None` if it had to give way before that
+    /// was done.
+    pub async fn unless_displaced<T>(
+        &mut self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        let held = self.held.as_mut()?;
         tokio::select! {
-            _ = cancellation.cancelled() => {}
-            _ = tokio::time::sleep_until(self.admitted + MIN_SLOT_HOLD) => {}
+            biased;
+            done = work => Some(done),
+            _ = &mut held.notice => None,
+        }
+    }
+
+    /// Waits in line until the connection may be answered. Returns false if it had to give way.
+    pub async fn turn(&mut self) -> bool {
+        let source = self.source;
+        self.enter(|state, age, notice, room| {
+            let (rank, displaced) = state.line.enter(source, age, notice, room.in_line);
+            (Place::InLine(rank), displaced)
+        });
+        self.all.greeted.notify_one();
+        let granted = match self.held.as_mut() {
+            Some(held) => (&mut held.notice).await.is_ok(),
+            None => false,
+        };
+        self.leave();
+        granted
+    }
+
+    /// The connection gets its answer now and has to prove the password.
+    pub fn answered(&mut self) {
+        let source = self.source;
+        self.enter(|state, age, notice, room| {
+            let displaced = state.answered.enter(source, age, notice, room.answered);
+            (Place::Answered(age), displaced)
+        });
+    }
+
+    /// The proof is here. The connection no longer has to give way.
+    pub fn stay(&mut self) {
+        self.leave();
+    }
+
+    fn enter(
+        &mut self,
+        stage: impl FnOnce(&mut State, u64, Notice, &Room) -> (Place, Option<IpAddr>),
+    ) {
+        self.leave();
+        let (sender, notice) = oneshot::channel();
+        let mut state = self.all.state.lock().unwrap();
+        state.newest += 1;
+        let age = state.newest;
+        let (place, displaced) = stage(&mut state, age, sender, &self.all.room);
+        drop(state);
+        self.held = Some(Held { place, notice });
+        if let Some(source) = displaced {
+            crate::server::note_security_event(crate::server::SecurityEvent::Shed, source);
+        }
+    }
+
+    /// This also finds a place that is already gone, because the connection gave way or had its turn.
+    fn leave(&mut self) {
+        let Some(Held { place, .. }) = self.held.take() else {
+            return;
+        };
+        let mut state = self.all.state.lock().unwrap();
+        match place {
+            Place::Silent(age) => state.silent.leave(self.source, age),
+            Place::InLine(rank) => {
+                state.line.leave(rank);
+            }
+            Place::Answered(age) => state.answered.leave(self.source, age),
         }
     }
 }
 
-impl Drop for PrekeyPermit {
+impl Drop for Stranger {
     fn drop(&mut self) {
-        self.slot.store(FREE, Ordering::Release);
+        self.leave();
     }
 }
 
-/// What the accept loop has spent on connections it did not admit.
-pub struct RefusalBudget {
-    /// The refusals so far are paid for once this moment has passed.
-    spent_until: Instant,
-}
-
-impl RefusalBudget {
-    pub fn new(now: Instant) -> Self {
-        Self { spent_until: now }
-    }
-
-    /// Charge one refusal. If the budget is used up, returns how long to pause before accepting
-    /// again.
-    pub fn charge(&mut self, now: Instant) -> Option<Duration> {
-        self.spent_until = self.spent_until.max(now) + REFUSAL_COST;
-        (self.spent_until - now > REFUSAL_BURST).then_some(REFUSAL_PAUSE)
-    }
-}
-
-#[cfg(test)]
-impl PrekeySlots {
-    pub(crate) fn leaked() -> &'static Self {
-        Box::leak(Box::new(Self::new()))
-    }
-
-    pub(crate) fn held(&self) -> usize {
-        self.owners
-            .iter()
-            .filter(|slot| slot.load(Ordering::Acquire) != FREE)
-            .count()
-    }
-}
+#[cfg(all(test, target_os = "linux"))]
+#[path = "flood_tests.rs"]
+mod flood_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::Ipv4Addr;
+    use hbb_common::futures::FutureExt;
 
-    fn slots() -> &'static PrekeySlots {
-        PrekeySlots::leaked()
-    }
+    const ROOM: Room = Room {
+        silent: 8,
+        in_line: 8,
+        answered: 8,
+    };
 
     fn source(index: u32) -> IpAddr {
-        IpAddr::V4(Ipv4Addr::from(0xc633_6400 + index))
+        Ipv4Addr::from(0xc633_6400 + index).into()
     }
 
-    fn fill(slots: &'static PrekeySlots, source: IpAddr) -> Vec<PrekeyPermit> {
-        std::iter::from_fn(|| slots.try_acquire_owned(source)).collect()
-    }
-
-    #[test]
-    fn one_source_leaves_half_of_the_table_to_everyone_else() {
-        let slots = slots();
-        let flood = fill(slots, source(1));
-        assert_eq!(flood.len(), PREKEY_SLOTS - RESERVED_SLOTS);
-
-        // Sources that hold nothing are admitted down to the last free slot.
-        let others: Vec<_> = (0..RESERVED_SLOTS as u32)
-            .map(|index| slots.try_acquire_owned(source(100 + index)).unwrap())
-            .collect();
-        assert!(slots.try_acquire_owned(source(99)).is_none());
-
-        // Capacity is refused, never evicted, and returns with the connections that held it.
-        drop(others);
-        assert!(slots.try_acquire_owned(source(1)).is_none());
-        assert!(slots.try_acquire_owned(source(99)).is_some());
-        drop(flood);
-        assert_eq!(fill(slots, source(1)).len(), PREKEY_SLOTS - RESERVED_SLOTS);
+    fn gave_way(stranger: &mut Stranger) -> bool {
+        let nothing = std::future::pending::<()>();
+        stranger.unless_displaced(nothing).now_or_never().is_some()
     }
 
     #[test]
-    fn a_share_applies_only_while_slots_are_scarce() {
-        let slots = slots();
-        let busy = fill(slots, source(1));
-        let shared = fill(slots, source(2));
-        assert_eq!(shared.len(), SCARCE_SOURCE_SHARE);
-
-        // The same source may exceed its share as soon as the table is not scarce.
-        drop(busy);
-        let more = fill(slots, source(2));
-        assert_eq!(shared.len() + more.len(), PREKEY_SLOTS - RESERVED_SLOTS);
-    }
-
-    #[test]
-    fn denying_a_new_source_takes_seventeen_sources() {
-        let slots = slots();
-        let mut held = Vec::new();
-        let mut sources = 0;
-        while slots.held() < PREKEY_SLOTS {
-            sources += 1;
-            held.extend(fill(slots, source(sources)));
+    fn a_new_source_gets_in_and_stays_while_others_are_fewer_than_the_places() {
+        for answered in [false, true] {
+            let all = Strangers::new(ROOM);
+            let enter = |index| {
+                let mut stranger = all.admit(source(index));
+                if answered {
+                    stranger.answered();
+                }
+                stranger
+            };
+            let mut flood: Vec<_> = (0..100).map(|n| enter(n % 7)).collect();
+            assert_eq!(all.count(), 8);
+            let mut owner = enter(50);
+            for n in 0..1000 {
+                flood.push(enter(n % 7));
+                if n % 3 == 0 {
+                    flood.swap_remove(n as usize % 50);
+                }
+            }
+            assert!(!gave_way(&mut owner));
+            assert!(all.count() <= 8);
+            drop((flood, owner));
+            assert_eq!(all.count(), 0);
         }
-        assert_eq!(held.len(), PREKEY_SLOTS);
-        assert_eq!(sources as usize, 1 + RESERVED_SLOTS / SCARCE_SOURCE_SHARE);
     }
 
     #[test]
-    fn aliases_of_one_host_share_one_identity() {
-        let host = Ipv4Addr::new(198, 51, 100, 7);
+    fn with_more_sources_than_places_the_oldest_gives_way() {
+        let all = Strangers::new(ROOM);
+        let mut strangers: Vec<_> = (0..20).map(|n| all.admit(source(n))).collect();
+        let stays: Vec<_> = strangers.iter_mut().map(|s| !gave_way(s)).collect();
+        assert!(stays[..12].iter().all(|stays| !stays) && stays[12..].iter().all(|stays| *stays));
+        // Of a source that has two, the older one goes, although others have an older one.
+        let mut second = all.admit(source(19));
+        assert!(gave_way(&mut strangers[19]));
+        assert!(!gave_way(&mut second) && !gave_way(&mut strangers[12]));
+    }
+
+    /// The owner may share his address with a stranger, for example behind one router.
+    #[test]
+    fn a_new_connection_of_a_flooding_source_stays_until_as_many_newer_ones_have_come() {
+        let all = Strangers::new(ROOM);
+        let mut flood: Vec<_> = (0..50).map(|_| all.admit(source(1))).collect();
+        let mut owner = all.admit(source(1));
+        flood.extend((0..7).map(|_| all.admit(source(1))));
+        assert!(!gave_way(&mut owner));
+        flood.push(all.admit(source(1)));
+        assert!(gave_way(&mut owner));
+        drop((flood, owner));
+        let state = all.state.lock().unwrap();
+        assert!(state.silent.sources.is_empty() && state.silent.order.is_empty());
+    }
+
+    #[test]
+    fn what_has_arrived_counts_although_the_connection_had_to_give_way() {
+        let all = Strangers::new(ROOM);
+        let mut early = all.admit(source(1));
+        let _flood: Vec<_> = (2..20).map(|n| all.admit(source(n))).collect();
+        assert!(gave_way(&mut early));
+        let arrived = early.unless_displaced(std::future::ready(7));
+        assert_eq!(arrived.now_or_never(), Some(Some(7)));
+    }
+
+    /// Stands in line without waiting for the turn.
+    fn greet(all: &Arc<Strangers>, index: u32) -> (u32, Stranger) {
+        let mut stranger = all.admit(source(index));
+        let turn = stranger.turn().now_or_never();
+        assert!(matches!(turn, None | Some(false)));
+        (index, stranger)
+    }
+
+    fn still_waits(stranger: &mut Stranger) -> bool {
+        let held = stranger.held.as_mut();
+        held.map_or(false, |held| {
+            held.notice.try_recv() == Err(oneshot::error::TryRecvError::Empty)
+        })
+    }
+
+    fn serve(all: &Arc<Strangers>) -> bool {
+        all.state.lock().unwrap().line.serve()
+    }
+
+    /// Whose connections get a turn, in this order, until none waits.
+    fn turns(all: &Arc<Strangers>, waiting: &mut Vec<(u32, Stranger)>) -> Vec<u32> {
+        let mut order = Vec::new();
+        while serve(all) {
+            let served = waiting
+                .iter_mut()
+                .position(|(_, stranger)| {
+                    let held = stranger.held.as_mut();
+                    held.map_or(false, |held| held.notice.try_recv().is_ok())
+                })
+                .unwrap();
+            order.push(waiting.remove(served).0);
+        }
+        order
+    }
+
+    #[test]
+    fn whoever_had_no_turn_for_the_longest_time_comes_first() {
+        let all = Strangers::new(ROOM);
+        let mut waiting: Vec<_> = [1, 1, 1, 2, 2, 3].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [1, 2, 3, 1, 1, 2]);
+        let mut waiting: Vec<_> = [2, 1, 3, 9, 9].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [9, 3, 1, 2, 9]);
+    }
+
+    #[test]
+    fn the_owner_is_ahead_of_more_addresses_than_there_are_places() {
+        const ADDRESSES: u32 = 100;
+        let all = Strangers::new(ROOM);
+        let mut flood = Vec::new();
+        let mut greet_all = |flood: &mut Vec<_>| {
+            for n in 0..ADDRESSES {
+                flood.push(greet(&all, n));
+                flood.push(greet(&all, n));
+            }
+            flood.retain_mut(|(_, stranger)| still_waits(stranger));
+        };
+        for _ in 0..2 * ADDRESSES {
+            greet_all(&mut flood);
+            assert!(serve(&all));
+        }
+        // He has never been here, or not for as many turns as there are addresses.
+        for _ in 0..2 {
+            let (_, mut owner) = greet(&all, 1000);
+            greet_all(&mut flood);
+            assert!(serve(&all));
+            assert!(owner.held.as_mut().unwrap().notice.try_recv().is_ok());
+            for _ in 0..ADDRESSES {
+                greet_all(&mut flood);
+                assert!(serve(&all));
+            }
+        }
+        assert_eq!(all.state.lock().unwrap().line.waiting.len(), 7);
+    }
+
+    #[test]
+    fn coming_and_going_sends_nobody_at_the_same_address_to_the_end() {
+        let all = Strangers::new(ROOM);
+        for n in 1..=5 {
+            let _stranger = greet(&all, n);
+            assert!(serve(&all));
+        }
+        for _ in 0..1000 {
+            drop(greet(&all, 1));
+            drop(greet(&all, 7));
+        }
+        let mut waiting: Vec<_> = [2, 3, 1].map(|n| greet(&all, n)).into();
+        assert_eq!(turns(&all, &mut waiting), [1, 2, 3]);
+        let state = all.state.lock().unwrap();
         assert_eq!(
-            slot_owner(IpAddr::V4(host)),
-            slot_owner(IpAddr::V6(host.to_ipv6_mapped()))
+            state.line.visitors.len(),
+            5,
+            "only who had a turn is remembered"
         );
-        assert_ne!(slot_owner(IpAddr::V4(host)), slot_owner(source(8)));
-        assert_eq!(
-            slot_owner(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))),
-            slot_owner(IpAddr::V4(Ipv4Addr::new(127, 200, 3, 4)))
-        );
-        assert_ne!(slot_owner(IpAddr::V4(Ipv4Addr::UNSPECIFIED)), FREE);
+    }
+
+    #[test]
+    fn only_the_last_visitors_are_remembered() {
+        let all = Strangers::new(ROOM);
+        for n in 0..5 * REMEMBERED_TURNS as u32 {
+            let _stranger = greet(&all, n);
+            assert!(serve(&all));
+            let state = all.state.lock().unwrap();
+            assert!(state.line.visitors.len() <= 2 * REMEMBERED_TURNS as usize);
+        }
     }
 
     #[tokio::test]
-    async fn a_failed_handshake_keeps_its_slot_for_the_minimum_hold() {
-        let slots = slots();
-        let is_free = || slots.held() == 0;
-        let cancellation = CancellationToken::new();
-
-        let mut permit = slots.try_acquire_owned(source(1)).unwrap();
-        let retirement = permit.admitted + MIN_SLOT_HOLD;
-        permit.retire(&cancellation).await;
-        assert!(Instant::now() >= retirement && is_free());
-
-        // A handshake that lasted longer than the hold returns its slot at once.
-        permit = slots.try_acquire_owned(source(1)).unwrap();
-        permit.admitted -= MIN_SLOT_HOLD;
-        let finished = Instant::now();
-        permit.retire(&cancellation).await;
-        assert!(finished.elapsed() < MIN_SLOT_HOLD / 2 && is_free());
-
-        // Listener shutdown does not wait for the hold.
-        permit = slots.try_acquire_owned(source(1)).unwrap();
-        cancellation.cancel();
-        let finished = Instant::now();
-        permit.retire(&cancellation).await;
-        assert!(finished.elapsed() < MIN_SLOT_HOLD / 2 && is_free());
+    async fn the_turns_come_at_a_bounded_rate() {
+        let all = Strangers::new(Room {
+            silent: 8,
+            in_line: 100_000,
+            answered: 4096,
+        });
+        let server = tokio::spawn({
+            let all = Arc::clone(&all);
+            async move { all.grant_turns().await }
+        });
+        let started = Instant::now();
+        let mut waiting: Vec<_> = (0..3 * 1024).map(|n| all.admit(source(n))).collect();
+        hbb_common::futures::future::join_all(waiting.iter_mut().map(Stranger::turn)).await;
+        let took = started.elapsed();
+        assert!((2.9..4.0).contains(&took.as_secs_f32()), "{took:?}");
+        // Without a crowd nobody waits.
+        let started = Instant::now();
+        assert!(all.admit(source(1)).turn().await);
+        assert!(started.elapsed() < Duration::from_millis(20));
+        server.abort();
     }
 
     #[test]
-    fn refusals_are_paced_and_a_quiet_moment_restores_the_burst() {
-        let start = Instant::now();
-        let mut budget = RefusalBudget::new(start);
-        let refuse_for = |budget: &mut RefusalBudget, start: Instant, duration: Duration| {
-            let (mut now, mut refused) = (start, 0);
-            while now < start + duration {
-                refused += 1;
-                now += budget.charge(now).unwrap_or_default();
-            }
-            refused
-        };
+    fn aliases_of_one_host_are_one_source() {
+        let host = Ipv4Addr::new(198, 51, 100, 7);
+        assert_eq!(source_of(host.to_ipv6_mapped().into()), IpAddr::from(host));
+        let parse = |address: &str| source_of(address.parse().unwrap());
+        assert_eq!(parse("127.0.0.1"), parse("127.200.3.4"));
+        assert_eq!(parse("127.0.0.1"), parse("::1"));
+        assert_eq!(parse("2001:db8:1:2::1"), parse("2001:db8:1:2:ffff::9"));
+        assert_ne!(parse("2001:db8:1:2::1"), parse("2001:db8:1:3::1"));
+    }
 
-        let burst = REFUSAL_BURST.as_micros() / REFUSAL_COST.as_micros();
-        for _ in 0..burst {
-            assert!(budget.charge(start).is_none());
-        }
-        assert_eq!(budget.charge(start), Some(REFUSAL_PAUSE));
-
-        // Instant refusals without end are held to the sustained rate.
-        let second = Duration::from_secs(1);
-        let sustained = second.as_micros() / REFUSAL_COST.as_micros();
-        let refused = refuse_for(&mut budget, start + REFUSAL_PAUSE, second);
-        assert!((sustained - 64..=sustained + 64).contains(&refused));
-
-        let later = start + second * 3;
-        for _ in 0..burst {
-            assert!(budget.charge(later).is_none());
+    #[test]
+    fn few_descriptors_leave_room_for_the_sessions_and_time_for_the_proof() {
+        for descriptors in [256, 1024, 16_384, usize::MAX] {
+            let room = Room::within(descriptors);
+            let places = room.silent + room.in_line + room.answered;
+            assert!(places <= descriptors / 4 * 3 && places <= 8192);
+            assert!(room.silent >= 48 && room.in_line >= 48);
+            assert!(room.time_for_a_turn() * room.answered as u32 >= Duration::from_millis(3999));
         }
     }
 }

@@ -50,6 +50,12 @@ use crate::MessageDyn;
 // Default recursion level limit. 100 is the default value of C++'s implementation.
 const DEFAULT_RECURSION_LIMIT: u32 = 100;
 
+// What all nested messages of one parse may take in memory, without the contents of their strings and bytes, which
+// the sender had to send. An empty message has two bytes on the wire and up to a hundred or more in memory.
+// The longest honest list is that of a directory: 64 bytes for a file, and at least 16 on the wire, so every
+// one that fits into a frame of 32 MiB passes.
+const NESTED_MESSAGES_MEMORY_LIMIT: usize = 128 * 1024 * 1024;
+
 // Max allocated vec when reading length-delimited from unknown input stream
 pub(crate) const READ_RAW_BYTES_MAX_ALLOC: usize = 10_000_000;
 
@@ -59,6 +65,7 @@ pub struct CodedInputStream<'a> {
     source: BufReadIter<'a>,
     recursion_level: u32,
     recursion_limit: u32,
+    nested_messages_memory: usize,
 }
 
 impl<'a> CodedInputStream<'a> {
@@ -99,6 +106,7 @@ impl<'a> CodedInputStream<'a> {
             source,
             recursion_level: 0,
             recursion_limit: DEFAULT_RECURSION_LIMIT,
+            nested_messages_memory: 0,
         }
     }
 
@@ -119,6 +127,16 @@ impl<'a> CodedInputStream<'a> {
     #[inline]
     pub(crate) fn decr_recursion(&mut self) {
         self.recursion_level -= 1;
+    }
+
+    /// Count a nested message that takes `size` bytes in memory.
+    #[inline]
+    fn count_nested_message(&mut self, size: usize) -> crate::Result<()> {
+        self.nested_messages_memory = self.nested_messages_memory.saturating_add(size);
+        if self.nested_messages_memory > NESTED_MESSAGES_MEMORY_LIMIT {
+            return Err(WireError::OverMemoryLimit.into());
+        }
+        Ok(())
     }
 
     /// How many bytes processed
@@ -637,6 +655,7 @@ impl<'a> CodedInputStream<'a> {
 
     /// Read message, do not check if message is initialized
     pub fn merge_message<M: Message>(&mut self, message: &mut M) -> crate::Result<()> {
+        self.count_nested_message(mem::size_of::<M>())?;
         self.incr_recursion()?;
         let ret = self.merge_message_no_depth_check(message);
         self.decr_recursion();
@@ -653,6 +672,7 @@ impl<'a> CodedInputStream<'a> {
 
     /// Like `merge_message`, but for dynamic messages.
     pub fn merge_message_dyn(&mut self, message: &mut dyn MessageDyn) -> crate::Result<()> {
+        self.count_nested_message(mem::size_of_val(message))?;
         let len = self.read_raw_varint64()?;
         let old_limit = self.push_limit(len)?;
         message.merge_from_dyn(self)?;

@@ -56,14 +56,13 @@ async fn keyed_pair() -> (Stream, Stream) {
     let address = listener.local_addr().unwrap();
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut viewer = Stream::from(client.unwrap(), address);
-    let mut host = Stream::from(accepted.unwrap().0, address);
+    let (mut host, _) = accepted.unwrap();
     let (initiator, responder) = tokio::join!(
         run_initiator(viewer.as_framed_tcp_mut().unwrap(), "hostile-host-test"),
-        run_responder(host.as_framed_tcp_mut().unwrap(), "hostile-host-test")
+        run_responder(&mut host, "hostile-host-test")
     );
     viewer.set_session_keys(initiator.unwrap());
-    host.set_session_keys(responder.unwrap());
-    (viewer, host)
+    (viewer, Stream::keyed(host, address, responder.unwrap()))
 }
 
 /// Delivers `message` from the host and returns everything the viewer sent back.
@@ -307,6 +306,80 @@ fn switch_file_clipboard(remote: &TestRemote, enabled: bool) {
     let mut message = Message::new();
     message.set_misc(option);
     remote.apply_clipboard_options(&message);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+
+    let (mut viewer, _host) = keyed_pair().await;
+    let mut handler = Session::<ViewerPipelineUi>::default();
+    handler.ui_handler = ViewerPipelineUi::with_display_count(16);
+    {
+        let mut lc = handler.lc.write().unwrap();
+        lc.id = "127.0.0.1".to_owned();
+        lc.conn_type = ConnType::DEFAULT_CONN;
+    }
+    let (sender, receiver) = client::viewer_command_channel();
+    let (_, refresh) = viewer_video_refresh_channel();
+    let mut remote = Remote::new(handler, receiver, sender, refresh);
+
+    let login = |current_display| {
+        let display = DisplayInfo {
+            width: 640,
+            height: 480,
+            ..Default::default()
+        };
+        let mut response = LoginResponse::new();
+        response.set_peer_info(PeerInfo {
+            version: "1.4.7".to_owned(),
+            displays: vec![display; 16],
+            current_display,
+            video_frame_receipt_version: VIDEO_FRAME_RECEIPT_VERSION,
+            ..Default::default()
+        });
+        let mut message = Message::new();
+        message.set_login_response(response);
+        message
+    };
+    let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    let mut generation = 0;
+    let mut pictures = || -> Vec<Message> {
+        generation += 1;
+        let of = |display| {
+            let mut frame = picture.clone();
+            frame.display = display;
+            frame.generation = generation;
+            let mut message = Message::new();
+            message.set_video_frame(frame);
+            message
+        };
+        (0..16).map(of).collect()
+    };
+
+    let mut arrive = vec![login(1)];
+    arrive.extend(pictures());
+    // The host may not add displays by logging the viewer in once more.
+    arrive.push(login(2));
+    arrive.extend(pictures());
+    let select = client::DisplaySelectionCommand::capture_set(vec![0, 3]).unwrap();
+    for (messages, selection, expected) in [
+        (arrive, Some(select), vec![1]),
+        (pictures(), None, vec![0, 1, 3]),
+    ] {
+        for message in messages {
+            let bytes = message.write_to_bytes().unwrap();
+            let now = std::time::Instant::now();
+            assert!(remote.handle_msg_from_peer(&bytes, now, &mut viewer, None).await);
+        }
+        let mut decoders: Vec<_> = remote.video_threads.keys().copied().collect();
+        decoders.sort_unstable();
+        assert_eq!(decoders, expected);
+        if let Some(selection) = selection {
+            let selection = Data::DisplaySelection(selection);
+            assert!(remote.handle_msg_from_ui(selection, &mut viewer).await);
+        }
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

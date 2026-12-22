@@ -52,7 +52,7 @@ fn install_android_deps() {
 // SUCCESS means the container is NOT isolated — a build.rs/cargo/vcpkg/gradle fetch could have
 // leaked in and broken byte-reproducibility (R-B2) — so the build MUST fail. The expected
 // offline result (connect failure / network-unreachable) is a no-op. The env var is ABSENT in
-// dev builds and in the verify.sh cargo-check (which legitimately have network), so this can
+// dev builds (which legitimately have network), so this can
 // NEVER break a networked build; it only fires when a build that CLAIMS to be offline can in
 // fact reach the network. Belt-and-suspenders to the `--network=none` namespace itself.
 fn r_b10_offline_canary() {

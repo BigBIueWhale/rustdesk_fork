@@ -12887,6 +12887,42 @@ sandbox implementation and checker-repair history remain in Git.
   2026-12-22 the login was refused instead; that took a function away and stopped nobody.
   Open in an emulator: both messages, sending into Download without the access, and the full view after the grant.
 
+- **Linux viewer: who gets the keyboard (R-F5, R-S11es) — corrected; open points below.**
+  A window only records that the pointer entered or left its picture. One thread (`src/keyboard/grab.rs`) holds the X11
+  grab, reads the keys and sends each to the session that has the keyboard at that moment, or to nobody. Before, the
+  Dart thread slept 50 to 150 ms for each change, what was typed locally after a short visit went to the remote
+  computer, and a refused grab left the keyboard dead.
+  - *Touch.* Flutter reports no enter for a finger, so a touched picture had no keyboard. Each pointer event in the picture
+    now gives it to that session. The visit ends with the next press or touch anywhere that the picture does not report
+    within 200 ms.
+  - *Viewer in a virtual machine.* GTK takes an absolute pointer with an unknown name for a touch screen, such as QEMU's
+    virtio tablet. `flutter/linux/my_application.cc` corrects that, so it moves and clicks as the mouse that it is.
+  - *Two `rustdesk --connect`* are two processes with a grab each. The second asks again after 5 ms, then less often.
+
+  A modifier that is held while the pointer changes sessions is released on the old one and has to be pressed again.
+  The first remote window of a process still opens one X11 connection on the Dart thread (`rdev::Keyboard::new`).
+
+  **OPEN on Windows and macOS:** if the new window reports first, the keys that are down on the old session are released on
+  the new one; and choosing input source 1 enters the session even if the pointer is not in its picture.
+  Also there, with input source 1 a view-only session takes the keyboard and sends the keys. The peer drops them, but
+  what is typed over such a picture leaves this computer. Linux and input source 2 do not send them.
+  **OPEN, Linux:** upstream reports a loop of pointer leave and enter on MATE that the grab itself causes
+  (rustdesk/rustdesk#14836). No path for it was found, and a brake limits it to ten rounds per second; it has not been tried on MATE.
+
+  **Other synchronous calls that block the Dart thread, in the order in which they should go:**
+  1. `session_take_latest_rgba`: copies every software frame, 8 MB at 1920x1080, and waits for the decoder's lock. It runs for each
+     picture, so it is the only constant load.
+  2. `session_set_connect_password`: joins the former network thread without a limit. Rare, but the only one without a bound.
+  3. `main_set_peer_flutter_option_sync`: reads and writes a settings file with `fsync`, once per tab after each move or
+     resize of a remote window (`_saveSessionWindowPosition` in `common.dart`).
+  4. `session_add_sync`: the same kind of write, once per connection.
+  5. `main_get_displays`, `main_get_main_display`: ask for all monitors when a window or a menu opens; an installed Windows
+     without a monitor may plug in a virtual one.
+  6. `main_get_peer_option_sync`: reads a settings file for the label of a tab.
+  7. `main_is_installed_daemon`: compares two files on macOS whenever the home page is built.
+  8. `main_set_cursor_position`: one X11 request per movement in relative mouse mode.
+  9. `main_get_common_sync`: up to one second, but no desktop page calls it.
+
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
   workspace, its GNOME and Plasma paths were lossy too, dark-picture errors were dropped and

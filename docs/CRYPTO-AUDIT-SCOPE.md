@@ -192,7 +192,7 @@ retain or reuse a key or nonce after an error.
   `src/direct_service/guesses.rs`.
 - `libs/config_it/tests/prs_derivation.rs` and the PRS/storage tests in
   `libs/config_it/tests/lockdown.rs`.
-- `scripts/verify.sh`, `scripts/audit.sh`, `deny.toml`, and the relevant pinned
+- `scripts/audit.sh`, `deny.toml`, and the relevant pinned
   inputs in `scripts/pins.env`.
 - The [archived AI review and finding dispositions](https://github.com/BigBIueWhale/rustdesk_fork/blob/57bcb529e0fa7477bb8a5ed542e013dfbb7bb56f/docs/CRYPTO-AUDIT-2026-07-02.md)
   are historical material about a partially superseded design and must not be
@@ -204,9 +204,7 @@ Use the [verification guide](../scripts/README.md) to select the workload throug
 the host entrypoint, `scripts/smoke-verifier-vm-authority.sh`. Build, test and
 scanner payloads run only inside its authenticated no-NIC verifier VM; the
 launcher admits bounded RAM storage and retains ownership through cleanup.
-Its default mode exercises authority fixtures, not the complete assurance suite.
-`scripts/verify.sh`, `scripts/audit.sh` and `scripts/dart-audit.sh` are guest-side
-payloads, not host entrypoints. The Rust and Dart advisory workloads use the
+`scripts/audit.sh` and `scripts/dart-audit.sh` are guest-side payloads, not host entrypoints. The Rust and Dart advisory workloads use the
 launcher's explicit `--rust-audit` and `--dart-audit` modes.
 
 Record the selected workload and its exact source, artifact and execution evidence;

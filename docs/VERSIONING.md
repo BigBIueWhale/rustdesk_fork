@@ -15,8 +15,7 @@ The hardened fork carries **two** version identities, deliberately kept separate
    └ equals Cargo.toml's version, e.g. 1.4.7
 ```
 
-- The **base** (`1.4.7`) MUST equal `Cargo.toml`'s `version`. A `verify.sh` gate enforces this — the
-  two can never silently drift.
+- The **base** (`1.4.7`) MUST equal `Cargo.toml`'s `version`. `scripts/build` refuses otherwise.
 - `N` increments by 1 for every release and never resets while the base is unchanged.
 - When the fork rebases onto a newer upstream (say `1.4.8`), bump `Cargo.toml` to `1.4.8`, set
   `FORK_VERSION` to `1.4.8-hardened.1`, and record the rebase in the changelog.
@@ -127,23 +126,10 @@ The host only orchestrates the owned VM launchers.
 4. **Bump `FORK_VERSION` last.** Once source, requirements, inventory and advisory
    dispositions are settled, increment the counter and update the matching top
    `CHANGELOG.md` heading and date.
-5. **Verify the complete tree.** Run `bash scripts/verify-release.sh` in the verifier
-   VM and resolve every failure without weakening a gate. Its source and portable
-   checks have the scope described by that script; target artifacts, installed
-   privilege boundaries and native acceptance require their own evidence. A source
-   or requirements change returns the sequence to step 1.
-6. **Commit and push the release source.** Include the settled implementation,
-   documentation, reviewed inventory expectations, advisory dispositions, version
-   and changelog in signed-off commits. Require a clean worktree and push the exact
-   `HEAD` with `git push origin HEAD:master`. The build requires live `origin/master`
-   to equal that commit before and after verification and target builds.
-7. **Build and verify one complete release set.** Invoke `scripts/build-release.sh`
-   only through the completed no-NIC VM orchestration. It coordinates independent
-   Debian, Android and Windows builds, requires byte-identical artifacts across both
-   snapshots, and installs the immutable four-artifact `dist/` set with its
-   commit/version-bound `SHA256SUMS`. R-B2 and R-B10 define the build and input rules;
-   partial release sets and unresolved publication state fail closed. The ledger
-   tracks the still-open release orchestration and artifact acceptance.
+5. **Check it.** Run `scripts/fast check` and the tests of what changed, and try the program in the test VMs.
+6. **Commit and push the release source.** The build takes the source from the commit, not from the worktree.
+7. **Build.** `scripts/build deb` builds the Debian package twice without a network and stops if the two differ
+   (R-B2, R-B10). The Android and Windows packages follow the same way.
 
 Android's signing certificate must match the pin in
 [`scripts/pins.env`](../scripts/pins.env). Supply the keystore and its password as

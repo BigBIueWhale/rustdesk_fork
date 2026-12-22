@@ -1,8 +1,12 @@
 # https://github.com/rustdesk-org/arboard at 85be1218668ff218a7b170c9d424fde73e069914, without its examples and
-# tools. The one change is src/dib.rs: a CF_DIBV5 image is decoded in safe Rust, as the original arboard does
-# since https://github.com/1Password/arboard/commit/e6008ea. The fork handed it to GDI, which reads outside the
-# clipboard data when the header does not match it. Later commits of the fork check the header first, but also
-# decode a peer's PNG on Windows, which this crate does not do.
+# tools. All changes are to reading on Windows, where any program can set the clipboard:
+# - src/dib.rs decodes a CF_DIBV5 image in safe Rust, as the original arboard does since
+#   https://github.com/1Password/arboard/commit/e6008ea. The fork handed it to GDI, which reads outside the
+#   clipboard data when the header does not match it. Later commits of the fork check the header first, but may
+#   also decode a peer's PNG, which this crate does not do.
+# - src/item.rs checks an item's size before it is copied, and the offsets of an HTML fragment, which
+#   clipboard-win 5.4.0 does not.
+# - image_dibv5 renders CF_DIB before CF_DIBV5: commits c4e55f0, e993c4d and cb51d0e of the fork.
 [package]
 name = "arboard"
 version = "3.4.0"

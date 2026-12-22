@@ -12,7 +12,7 @@ use crate::{
 	common::{into_unknown, private, Error, ImageData, ImageRgba},
 	ClipboardData, ClipboardFormat,
 };
-use clipboard_win::{formats::Html, options, Getter};
+use clipboard_win::options;
 use std::{borrow::Cow, marker::PhantomData, thread, time::Duration};
 use windows_sys::Win32::Foundation::{
 	ERROR_CLIPBOARD_NOT_OPEN, ERROR_IO_INCOMPLETE, ERROR_NOT_FOUND, ERROR_SUCCESS,
@@ -396,7 +396,7 @@ impl<'clipboard> Get<'clipboard> {
 
 		// Allocate the specific number of WTF-16 characters we need to receive.
 		// This division is always accurate because Windows uses 16-bit characters.
-		let mut out: Vec<u16> = vec![0u16; text_size.get() / 2];
+		let mut out: Vec<u16> = crate::item::buffer(text_size.get() / 2)?;
 
 		let bytes_read = {
 			// SAFETY: The source slice has a greater alignment than the resulting one.
@@ -431,17 +431,25 @@ impl<'clipboard> Get<'clipboard> {
 
 	#[inline]
 	fn rtf_() -> Result<String, Error> {
-		let format = register_format_(CFSTR_MIME_RICHTEXT)?;
+		let data = Self::item(register_format_(CFSTR_MIME_RICHTEXT)?)?;
+		Ok(String::from_utf8_lossy(&data).into_owned())
+	}
 
+	/// Copies an item of the clipboard once its size is known to be within the limit.
+	fn item(format: u32) -> Result<Vec<u8>, Error> {
 		// XXX: ToC/ToU race conditions are not possible because we are the sole owners of the clipboard currently.
 		if !clipboard_win::is_format_avail(format) {
 			return Err(Error::ContentNotAvailable);
 		}
 
-		let mut data = Vec::new();
-		clipboard_win::raw::get_vec(format, &mut data)
-			.map_err(|e| map_error_code("failed to read clipboard image data", e))?;
-		Ok(String::from_utf8_lossy(&data).into_owned())
+		let Some(size) = clipboard_win::raw::size(format) else {
+			return Err(last_error("failed to read the size of a clipboard item"));
+		};
+		let mut data: Vec<u8> = crate::item::buffer(size.get())?;
+		let bytes_read = clipboard_win::raw::get(format, &mut data)
+			.map_err(|e| map_error_code("failed to read a clipboard item", e))?;
+		data.truncate(bytes_read);
+		Ok(data)
 	}
 
 	pub(crate) fn html(self) -> Result<String, Error> {
@@ -450,20 +458,7 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	fn html_() -> Result<String, Error> {
-		match Html::new() {
-			Some(h) => {
-				let mut out = Vec::new();
-				match h.read_clipboard(&mut out) {
-					Ok(_s) => {}
-					Err(e) => {
-						return Err(map_error_code("failed to read clipboard html", e));
-					}
-				}
-				String::from_utf8(out)
-					.map_err(|e| into_unknown("failed to write html from utf8", e))
-			}
-			None => Err(Error::ContentNotAvailable),
-		}
+		crate::item::html_fragment(Self::item(register_format_("HTML Format")?)?)
 	}
 
 	pub(crate) fn image(self) -> Result<ImageData<'static>, Error> {
@@ -488,35 +483,35 @@ impl<'clipboard> Get<'clipboard> {
 			return Err(Error::ContentNotAvailable);
 		}
 
-		let mut data = Vec::new();
+		// If the clipboard holds only CF_BITMAP (e.g. after PrtSc), rendering CF_DIBV5 first makes
+		// Windows build CF_DIB from that CF_DIBV5. Its repeated BI_BITFIELDS masks then become the
+		// first three pixels of CF_DIB, so CF_DIB readers such as browsers paste a shifted image.
+		// Render CF_DIB first; if that fails, the read below goes on as before.
+		if Self::bitmap_is_original() {
+			let _ = clipboard_win::raw::get_clipboard_data(clipboard_win::formats::CF_DIB);
+		}
 
-		clipboard_win::raw::get_vec(FORMAT, &mut data)
-			.map_err(|e| map_error_code("failed to read clipboard image data", e))?;
+		crate::dib::read_cf_dibv5(Self::item(FORMAT)?)
+	}
 
-		crate::dib::read_cf_dibv5(data)
+	/// Whether CF_BITMAP comes before CF_DIB and CF_DIBV5 in the clipboard's format list. Windows
+	/// lists the format an app placed before the formats it converts it to, so this is true
+	/// whenever the DIB formats are built from an app's bitmap. It is also true when an app lists
+	/// CF_BITMAP before DIB formats it placed itself, and when the list cannot be read.
+	fn bitmap_is_original() -> bool {
+		use clipboard_win::formats::{CF_BITMAP, CF_DIB, CF_DIBV5};
+		clipboard_win::EnumFormats::new()
+			.find(|f| matches!(*f, CF_BITMAP | CF_DIB | CF_DIBV5))
+			.map_or(true, |f| f == CF_BITMAP)
 	}
 
 	fn image_png() -> Result<ImageData<'static>, Error> {
-		let format = register_format_(CFSTR_MIME_PNG)?;
-		if !clipboard_win::is_format_avail(format) {
-			return Err(Error::ContentNotAvailable);
-		}
-
-		let mut data = Vec::new();
-		clipboard_win::raw::get_vec(format, &mut data)
-			.map_err(|e| map_error_code("failed to read clipboard image data", e))?;
+		let data = Self::item(register_format_(CFSTR_MIME_PNG)?)?;
 		Ok(ImageData::png(data.into()))
 	}
 
 	fn image_svg() -> Result<ImageData<'static>, Error> {
-		let format = register_format_(CFSTR_MIME_SVG_XML)?;
-		if !clipboard_win::is_format_avail(format) {
-			return Err(Error::ContentNotAvailable);
-		}
-
-		let mut data = Vec::new();
-		clipboard_win::raw::get_vec(format, &mut data)
-			.map_err(|e| map_error_code("failed to read clipboard image data", e))?;
+		let data = Self::item(register_format_(CFSTR_MIME_SVG_XML)?)?;
 		Ok(ImageData::Svg(String::from_utf8_lossy(&data).into_owned()))
 	}
 
@@ -526,15 +521,7 @@ impl<'clipboard> Get<'clipboard> {
 	}
 
 	fn special_(format_name: &str) -> Result<Vec<u8>, Error> {
-		let format = register_format_(format_name)?;
-		if !clipboard_win::is_format_avail(format) {
-			return Err(Error::ContentNotAvailable);
-		}
-
-		let mut data = Vec::new();
-		clipboard_win::raw::get_vec(format, &mut data)
-			.map_err(|e| map_error_code("failed to read clipboard data", e))?;
-		Ok(data)
+		Self::item(register_format_(format_name)?)
 	}
 
 	pub(crate) fn formats(self, formats: &[ClipboardFormat]) -> Result<Vec<ClipboardData>, Error> {

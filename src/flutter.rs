@@ -2110,17 +2110,17 @@ impl FlutterHandler {
             .retain(|(owner, _), _| owner != session_id);
     }
 
+    /// Several displays are shown through textures (`presents_textures`). The images of the one that was shown before would
+    /// only take their memory beside them.
     fn retire_rgba_displays_except(&self, session_id: &SessionID, displays: &[i32]) {
+        let kept = match displays {
+            [display] => usize::try_from(*display).ok(),
+            _ => None,
+        };
         self.display_rgbas
             .write()
             .unwrap()
-            .retain(|(owner, display), _| {
-                owner != session_id
-                    || displays
-                        .iter()
-                        .filter_map(|kept| usize::try_from(*kept).ok())
-                        .any(|kept| kept == *display)
-            });
+            .retain(|(owner, display), _| owner != session_id || Some(*display) == kept);
     }
 }
 
@@ -6542,6 +6542,12 @@ mod mobile_session_lifecycle_tests {
         assert!(!mailboxes.contains_key(&(current, 0)));
         assert!(mailboxes.contains_key(&(current, 1)));
         assert!(mailboxes.contains_key(&(other, 0)));
+        drop(mailboxes);
+
+        // Textures show both displays, so the image of this one is of no use any more.
+        handler.retire_rgba_displays_except(&current, &[0, 1]);
+        let mailboxes = handler.display_rgbas.read().unwrap();
+        assert!(mailboxes.keys().eq([&(other, 0)]));
     }
 
     #[test]

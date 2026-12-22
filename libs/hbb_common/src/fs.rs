@@ -35,7 +35,7 @@ mod windows_links;
 mod words;
 pub use words::{explain, explain_io, Task};
 use folder::Folder;
-use receive::{Incoming, Target};
+use receive::{Group, Incoming, Target};
 use walk::{Found, Limits, Walk};
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
 
@@ -365,6 +365,8 @@ pub struct FileDigest {
 struct NotTransferred {
     text: String,
     more: usize,
+    // Files that got another name than their own.
+    renamed: String,
 }
 
 impl NotTransferred {
@@ -380,6 +382,13 @@ impl NotTransferred {
         self.text.push_str(&short(reason));
     }
 
+    fn rename(&mut self, name: &str, other: &str) {
+        if self.renamed.len() > 1024 { return; }
+        if !self.renamed.is_empty() { self.renamed.push_str("; "); }
+        let short = |text: &str| -> String { text.chars().take(150).collect() };
+        self.renamed.push_str(&format!("{} as \"{}\"", short(name), short(other)));
+    }
+
     fn append(&mut self, others: Self) {
         if others.text.is_empty() { return; }
         if self.text.len() > 2048 { self.more += 1; }
@@ -391,9 +400,16 @@ impl NotTransferred {
     }
 
     fn message(&self) -> Option<String> {
-        if self.text.is_empty() { return None; }
-        let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
-        Some(format!("not transferred: {}{more}", self.text))
+        let mut parts = Vec::new();
+        if !self.text.is_empty() {
+            let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
+            parts.push(format!("not transferred: {}{more}", self.text));
+        }
+        if !self.renamed.is_empty() {
+            parts.push(format!("saved under another name, because another file has got the name meanwhile: {}",
+                self.renamed));
+        }
+        (!parts.is_empty()).then(|| parts.join(". "))
     }
 }
 
@@ -417,7 +433,7 @@ impl ListedPiece {
     }
 }
 
-/// Whether the next file would fail for the same reason: the disk is full or read-only.
+/// Whether the next file would fail for the same reason: the disk is full, read-only or gone.
 fn concerns_all_files(error: &crate::anyhow::Error) -> bool {
     #[cfg(unix)]
     let codes = [crate::libc::ENOSPC, crate::libc::EDQUOT, crate::libc::EROFS];
@@ -426,8 +442,9 @@ fn concerns_all_files(error: &crate::anyhow::Error) -> bool {
         winapi::shared::winerror::ERROR_HANDLE_DISK_FULL as i32,
         winapi::shared::winerror::ERROR_DISK_QUOTA_EXCEEDED as i32,
         winapi::shared::winerror::ERROR_WRITE_PROTECT as i32];
-    error.downcast_ref::<std::io::Error>().and_then(std::io::Error::raw_os_error)
-        .map_or(false, |code| codes.contains(&code))
+    let Some(error) = error.downcast_ref::<std::io::Error>() else { return false };
+    error.get_ref().map_or(false, |cause| cause.is::<folder::Gone>())
+        || error.raw_os_error().map_or(false, |code| codes.contains(&code))
 }
 
 #[derive(Default, Serialize, Debug)]
@@ -480,6 +497,12 @@ pub struct TransferJob {
     data_stream: Option<File>,
     #[serde(skip_serializing)]
     incoming: Option<Incoming>,
+    // Complete files that wait for their names.
+    #[serde(skip_serializing)]
+    unsaved: Group,
+    // The drive with the folder for the received files.
+    #[serde(skip_serializing)]
+    drive: Option<u64>,
     // The directory of the last received file. Its leftovers are gone.
     #[serde(skip_serializing)]
     received_folder: Option<PathBuf>,
@@ -701,6 +724,19 @@ const APPLE_O_SEARCH: i32 = 0x4000_0000;
 /// `below` comes from the other computer. No link is followed in it.
 #[cfg(unix)]
 fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> std::io::Result<std::fs::File> {
+    walk_folder(None, selected, below, create_missing)
+}
+
+/// Opens `below` in an open directory, without following links.
+#[cfg(unix)]
+fn open_folder_in(folder: std::fs::File, below: &Path, create_missing: bool) -> std::io::Result<std::fs::File> {
+    if below.as_os_str().is_empty() { return Ok(folder); }
+    walk_folder(Some(folder), Path::new(""), below, create_missing)
+}
+
+#[cfg(unix)]
+fn walk_folder(start: Option<std::fs::File>, selected: &Path, below: &Path, create_missing: bool)
+    -> std::io::Result<std::fs::File> {
     use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawFd, FromRawFd}};
     use std::path::Component;
 
@@ -742,7 +778,10 @@ fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> std::io::
     let (root, current) = (c_name("/")?, c_name(".")?);
     let mut pending = steps(below, false)?;
     pending.extend(steps(selected, true)?);
-    let mut folder = open(crate::libc::AT_FDCWD, &current, SEARCH)?;
+    let mut folder = match start {
+        Some(folder) => folder,
+        None => open(crate::libc::AT_FDCWD, &current, SEARCH)?,
+    };
     let mut links = 0;
     // The other user whose link has been followed.
     let mut led_by: Option<u32> = None;
@@ -869,6 +908,14 @@ impl Drop for UnixDirectoryStream {
 fn unix_directory_entry_names(
     directory: &std::fs::File,
 ) -> std::io::Result<Vec<std::ffi::CString>> {
+    let mut names = Vec::new();
+    unix_each_entry(directory, &mut |name| { names.push(name.to_owned()); true })?;
+    Ok(names)
+}
+
+/// Calls `each` for the names in a directory until it returns false.
+#[cfg(unix)]
+fn unix_each_entry(directory: &std::fs::File, each: &mut dyn FnMut(&std::ffi::CStr) -> bool) -> std::io::Result<()> {
     use std::os::unix::io::IntoRawFd;
 
     let duplicated_fd = directory.try_clone()?.into_raw_fd();
@@ -881,7 +928,6 @@ fn unix_directory_entry_names(
         return Err(open_error);
     }
     let stream = UnixDirectoryStream(raw_stream);
-    let mut names = Vec::new();
     loop {
         errno::set_errno(errno::Errno(0));
         let entry = unsafe { crate::libc::readdir(stream.0) };
@@ -898,10 +944,9 @@ fn unix_directory_entry_names(
         if name.to_bytes() == b"." || name.to_bytes() == b".." {
             continue;
         }
-        names.push(name.to_owned());
+        if !each(name) { break; }
     }
-    stream.close()?;
-    Ok(names)
+    stream.close()
 }
 
 #[cfg(unix)]
@@ -1870,12 +1915,17 @@ mod nt_nofollow {
     /// A process without administrator rights opens `selected` as the system does. Another account
     /// that leads it through a link gains only what this account may do by itself.
     pub(super) fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
-        let mut folder = if is_elevated()? {
+        let folder = if is_elevated()? {
             open_selected(selected, create_missing)?
         } else {
             if create_missing { std::fs::create_dir_all(selected)?; }
             open_directory(selected)?
         };
+        open_folder_in(folder, below, create_missing)
+    }
+
+    /// Opens `below` in an open directory, without following links.
+    pub(super) fn open_folder_in(mut folder: OwnedHandle, below: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
         for component in below.components() {
             let name = match component {
                 Component::Normal(name) => component_wide(name)?,
@@ -1888,6 +1938,15 @@ mod nt_nofollow {
             };
         }
         Ok(folder)
+    }
+
+    pub(super) fn drive_of(folder: &OwnedHandle) -> io::Result<u64> {
+        nt_file_identity(folder.as_raw_handle() as HANDLE).map(|(volume, _, _)| volume.into())
+    }
+
+    pub(super) fn identity(folder: &OwnedHandle) -> io::Result<(u64, u64)> {
+        nt_file_identity(folder.as_raw_handle() as HANDLE)
+            .map(|(volume, high, low)| (volume.into(), u64::from(high) << 32 | u64::from(low)))
     }
 
     fn walk_to_parent(parent_path: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
@@ -1946,6 +2005,12 @@ mod nt_nofollow {
         directory: HANDLE,
     ) -> io::Result<Vec<DirectoryEntry>> {
         let mut entries = Vec::new();
+        each_directory_entry(directory, &mut |entry| { entries.push(entry); true })?;
+        Ok(entries)
+    }
+
+    /// Calls `each` for the entries of a directory until it returns false.
+    fn each_directory_entry(directory: HANDLE, each: &mut dyn FnMut(DirectoryEntry) -> bool) -> io::Result<()> {
         let mut restart_scan = true;
         loop {
             // Vec<u64> supplies the alignment required by FILE_DIRECTORY_INFORMATION.
@@ -2013,12 +2078,9 @@ mod nt_nofollow {
             if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
                 continue;
             }
-            entries.push(DirectoryEntry {
-                name,
-                attributes: unsafe { (*info).FileAttributes },
-            });
+            if !each(DirectoryEntry { name, attributes: unsafe { (*info).FileAttributes } }) { break; }
         }
-        Ok(entries)
+        Ok(())
     }
 
     fn open_deletable_directory_at(parent: HANDLE, name: &[u16]) -> io::Result<OwnedHandle> {
@@ -2291,21 +2353,35 @@ mod nt_nofollow {
         };
         let metadata = found.metadata()?;
         if metadata.is_dir() { return Err(super::folder::name_is_a_directory()); }
-        Ok(Some(super::receive::Existing { size: metadata.len(), modified: super::seconds_since_epoch(&metadata) }))
+        Ok(Some(super::receive::Existing {
+            size: metadata.len(), modified: super::seconds_since_epoch(&metadata), mode: None }))
     }
 
-    pub(super) fn rename_part(file: &std::fs::File, name: &OsStr) -> io::Result<()> {
-        unsafe { nt_rename_open(file.as_raw_handle() as HANDLE, &component_wide(name)?, true) }
+    /// Fails for a file that cannot be replaced: a program uses it, or it is write-protected.
+    pub(super) fn can_replace(folder: &OwnedHandle, name: &OsStr) -> io::Result<()> {
+        const FILE_ATTRIBUTE_READONLY: u32 = 1;
+        let file = unsafe {
+            nt_open_at_raw(folder.as_raw_handle() as HANDLE, &component_wide(name)?, DELETE | FILE_READ_ATTRIBUTES,
+                FILE_OPEN, 0, SHARE_ALL, false)?
+        };
+        if unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_READONLY != 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the file that is there is write-protected"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn rename_part(file: &std::fs::File, name: &OsStr, replace: bool) -> io::Result<()> {
+        unsafe { nt_rename_open(file.as_raw_handle() as HANDLE, &component_wide(name)?, replace) }
     }
 
     pub(super) fn remove_part(file: &std::fs::File) -> io::Result<()> {
         unsafe { nt_set_dispose_delete(file.as_raw_handle() as HANDLE) }
     }
 
-    pub(super) fn names(folder: &OwnedHandle) -> io::Result<Vec<std::ffi::OsString>> {
+    pub(super) fn each_name(folder: &OwnedHandle, each: &mut dyn FnMut(std::ffi::OsString) -> bool) -> io::Result<()> {
         use std::os::windows::ffi::OsStringExt;
-        let entries = query_directory_entries(folder.as_raw_handle() as HANDLE)?;
-        Ok(entries.iter().map(|entry| std::ffi::OsString::from_wide(&entry.name)).collect())
+        each_directory_entry(folder.as_raw_handle() as HANDLE,
+            &mut |entry| each(std::ffi::OsString::from_wide(&entry.name)))
     }
 }
 
@@ -2717,13 +2793,18 @@ impl TransferJob {
             }
             wanted.push(name);
         }
-        let base = self.path.clone();
-        let failed = tokio::task::spawn_blocking(move || {
-            wanted.into_iter().filter_map(|name| match Folder::open(&base, Path::new(&name), true) {
-                Ok(_) => None,
-                Err(error) => Some((name, crate::anyhow::Error::from(error))),
-            }).collect::<Vec<_>>()
+        let (base, mut drive) = (self.path.clone(), self.drive);
+        let (failed, drive) = tokio::task::spawn_blocking(move || {
+            let mut failed = Vec::new();
+            for name in wanted {
+                match Folder::open(&base, Path::new(&name), true, drive) {
+                    Ok(folder) => drive = Some(folder.drive()),
+                    Err(error) => failed.push((name, crate::anyhow::Error::from(error))),
+                }
+            }
+            (failed, drive)
         }).await?;
+        self.drive = drive;
         for (name, error) in failed {
             if concerns_all_files(&error) { return Err(error); }
             self.not_transferred.add(&name, &explain(&error, Task::Write));
@@ -2789,7 +2870,11 @@ impl TransferJob {
             Err(error) => Err(error),
         };
         match inspected {
-            Ok(inspected) => Ok((inspected, path)),
+            Ok(inspected) => {
+                // The answer of the user can take a while.
+                if matches!(inspected, DigestCheckResult::NeedConfirm(_)) { self.save_files().await?; }
+                Ok((inspected, path))
+            }
             Err(error) => {
                 self.give_up_received_file(error)?;
                 self.leave_received_file();
@@ -2828,7 +2913,7 @@ impl TransferJob {
         let entry = self.file(self.file_num).ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
         if let Some(reason) = self.refused_names.get(&(self.file_num as usize - self.first_file)) { bail!("{reason}"); }
         validate_file_name_no_traversal(&entry.name)?;
-        Ok(Target { base: self.path.clone(), name: entry.name.clone() })
+        Ok(Target { base: self.path.clone(), name: entry.name.clone(), drive: self.drive })
     }
 
     /// Whether the next file goes to another directory than the last one.
@@ -2847,8 +2932,28 @@ impl TransferJob {
             Ok::<_, std::io::Error>((incoming.stream(0)?, incoming))
         }).await??;
         self.data_stream = Some(File::from_std(stream));
+        self.drive = Some(incoming.drive());
         self.incoming = Some(incoming);
         Ok(())
+    }
+
+    /// Gives the files that are complete their names.
+    async fn save_files(&mut self) -> ResultType<()> {
+        if self.unsaved.is_empty() { return Ok(()); }
+        let group = std::mem::take(&mut self.unsaved);
+        let mut failure = None;
+        for (name, result) in tokio::task::spawn_blocking(move || group.save()).await? {
+            match result {
+                Ok(None) => {}
+                Ok(Some(other)) => self.not_transferred.rename(&name, &other.to_string_lossy()),
+                Err(error) => {
+                    let error = crate::anyhow::Error::from(error);
+                    if self.has_one_file() || concerns_all_files(&error) { failure.get_or_insert(error); }
+                    else { self.not_transferred.add(&name, &explain(&error, Task::Write)); }
+                }
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Goes on without the current file, unless it is the only one or the others would fail, too.
@@ -2923,18 +3028,19 @@ impl TransferJob {
         }
         let modified_time = file_time(entry.modified_time);
         let expected_size = entry.size;
+        let listed = entry.name.clone();
         let mut file = self
             .data_stream
             .take()
             .ok_or_else(|| anyhow!("write file {} has no admitted data stream", self.file_num))?;
-        let mut incoming = self
+        let incoming = self
             .incoming
             .take()
             .ok_or_else(|| anyhow!("write file {} has not been opened", self.file_num))?;
         let flushed = file.flush().await;
         drop(file);
         let (incoming, result) = tokio::task::spawn_blocking(move || {
-            let result = flushed.and_then(|()| incoming.finish(expected_size, modified_time));
+            let result = flushed.and_then(|()| incoming.complete(expected_size, modified_time));
             (incoming, result)
         })
         .await?;
@@ -2943,8 +3049,12 @@ impl TransferJob {
             self.incoming = Some(incoming);
             self.give_up_received_file(error.into())?;
             self.receive_failed = false;
+            self.receive_file_offset = 0;
+            return Ok(());
         }
         self.receive_file_offset = 0;
+        self.unsaved.add(listed, incoming, expected_size);
+        if self.unsaved.is_due() { self.save_files().await?; }
         Ok(())
     }
 
@@ -2984,6 +3094,7 @@ impl TransferJob {
             }
             self.finish_current_write_file().await?;
             self.file_num = done_file_num;
+            self.save_files().await?;
             return self.whole_job_received();
         }
 
@@ -2999,6 +3110,7 @@ impl TransferJob {
                 done_file_num
             );
         }
+        self.save_files().await?;
         self.whole_job_received()
     }
 
@@ -3076,6 +3188,8 @@ impl TransferJob {
                 );
             }
         }
+        // While a large file arrives, the small ones before it do not wait.
+        if self.unsaved.is_due() { self.save_files().await?; }
         let bytes = file_block::decode(&block.data, block.compressed)?;
         let receive_file_offset = if block.file_num != self.file_num {
             0
@@ -3601,6 +3715,7 @@ impl TransferJob {
             }
         };
         // The job owns the part across errors and dropped hash futures.
+        if let Some(incoming) = &incoming { self.drive = Some(incoming.drive()); }
         self.incoming = incoming;
         self.resume_preparing = true;
         let (prefix, content) = prepare_resume_content(
@@ -3759,7 +3874,8 @@ impl TransferJob {
     /// the next one. What arrived nevertheless is recognized then.
     fn file_to_resume(&self) -> i32 {
         let is_known = self.role == TransferRole::Receive || self.file_confirmed || !self.enable_overwrite_detection;
-        if is_known { self.file_num } else { (self.file_num - 1).max(0) }
+        // The last ones that have arrived may still have waited for their names.
+        if is_known { self.file_num } else { (self.file_num - 1 - Group::FILES as i32).max(0) }
     }
 
     #[inline]
@@ -6548,25 +6664,41 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn receive_says_that_an_empty_folder_is_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TestTempDir::new("rustdesk_pieces_refused");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        std::fs::set_permissions(&tmp.path, PermissionsExt::from_mode(0o500)).unwrap();
+        let mut job = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, false, false, true);
+        let piece = FileListPiece { empty_dirs: vec![String::new()], ..Default::default() };
+        job.take_list(Vec::new(), Some(piece)).await.unwrap();
+        let result = job.finalize_write(0).await;
+        std::fs::set_permissions(&tmp.path, PermissionsExt::from_mode(0o700)).unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "not transferred: no permission to write here");
+        assert!(!tmp.join("to").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn receive_goes_on_in_the_piece_in_which_it_stopped() {
         let tmp = TestTempDir::new("rustdesk_pieces_resume");
         let (from, to) = (tmp.join("from"), tmp.join("to"));
         std::fs::create_dir_all(&from).unwrap();
-        for index in 0..20 { std::fs::write(from.join(format!("{index:02}")), vec![b'x'; index]).unwrap(); }
-        for stop_at in [0, 3, 7, 14, 15, 20] {
+        for index in 0..60 { std::fs::write(from.join(format!("{index:02}")), vec![b'x'; index]).unwrap(); }
+        for stop_at in [0, 3, 34, 42, 43, 60] {
             let (mut sender, mut receiver) = start_in_pieces(&from, &to, 0, 7).await;
             transfer_in_pieces(&mut sender, &mut receiver, 7, stop_at, || {}).await.unwrap();
-            // The last file has been sent, but nobody knows whether it has arrived.
+            // The last files have been sent, but nobody knows whether they have arrived and are saved.
             let start = sender.gen_meta().file_num;
-            assert_eq!(start, (stop_at - 1).max(0));
+            assert_eq!(start, (stop_at - 33).max(0));
             drop((sender, receiver));
             let (mut sender, mut receiver) = start_in_pieces(&from, &to, start, 7).await;
             let before = (0..start as u64).sum::<u64>();
             assert_eq!((receiver.file_num(), receiver.finished_size()), (start, before));
             transfer_in_pieces(&mut sender, &mut receiver, 7, -1, || {}).await.unwrap();
-            receiver.finalize_write(20).await.unwrap();
-            assert_eq!((receiver.finished_size(), receiver.total_size()), (190, 190));
-            for index in 0..20 { assert_eq!(std::fs::read(to.join(format!("{index:02}"))).unwrap().len(), index); }
+            receiver.finalize_write(60).await.unwrap();
+            assert_eq!((receiver.finished_size(), receiver.total_size()), (1770, 1770));
+            for index in 0..60 { assert_eq!(std::fs::read(to.join(format!("{index:02}"))).unwrap().len(), index); }
             std::fs::remove_dir_all(&to).unwrap();
         }
     }
@@ -6748,9 +6880,10 @@ mod tests {
         assert!(job.confirm_with_offset(0, 3).await.is_err());
         job.write(receive_block(0, b"def")).await.unwrap();
         assert!(!tmp.join("first").exists());
-        // The digest of the next file completes this one.
+        // The digest of the next file completes this one. It may wait for others until it has its name.
         let inspected = job.inspect_receive_digest(&receive_digest(1, 2), true).await.unwrap().0;
         assert!(matches!(inspected, DigestCheckResult::NoSuchFile));
+        job.save_files().await.unwrap();
         assert_eq!(std::fs::read(tmp.join("first")).unwrap(), b"abcdef");
         job.confirm_with_offset(1, 0).await.unwrap();
         job.write(receive_block(1, b"gh")).await.unwrap();
@@ -7352,6 +7485,7 @@ mod tests {
             assert!(job.incoming.is_some() && job.data_stream.is_some());
         }
         job.finish_current_write_file().await.unwrap();
+        job.save_files().await.unwrap();
         assert_eq!(std::fs::read(tmp.join("incoming.bin")).unwrap(), b"data");
         assert!(!job.resume());
         let mut fresh = TransferJob::new_write(

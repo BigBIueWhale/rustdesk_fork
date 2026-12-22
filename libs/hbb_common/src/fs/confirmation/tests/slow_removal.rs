@@ -392,8 +392,11 @@ fn admission_refusal_preserves_the_original_receive_owner() {
                 let mut job = jobs.remove(0);
                 job.write(FileTransferBlock { id: 730, file_num: 0,
                     data: b"def".to_vec().into(), ..Default::default() }).await.unwrap();
-                job.finalize_write(1).await.unwrap();
-                assert_eq!(std::fs::read(&target).unwrap(), b"abcdef");
+                // Both files stay.
+                let result = job.finalize_write(1).await.unwrap_err().to_string();
+                assert!(result.contains("received.zip as \"received (1).zip\""), "{result}");
+                assert_eq!(std::fs::read(&target).unwrap(), b"original");
+                assert_eq!(std::fs::read(fixture.0.join("received (1).zip")).unwrap(), b"abcdef");
                 assert!(!part.exists());
             }
             drop((jobs, owner, other, outgoing, incoming, listener, fixture));

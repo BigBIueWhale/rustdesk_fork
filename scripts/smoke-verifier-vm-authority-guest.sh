@@ -4028,6 +4028,11 @@ run_focused_rust_tests() {
                 fs::receive::tests::a_link_is_replaced_and_a_directory_is_not
                 fs::receive::tests::a_long_part_continues_where_the_protocol_can_say_it
                 fs::receive::tests::an_exchanged_part_is_reported_and_an_opened_directory_is_kept
+                fs::receive::tests::a_job_ends_when_its_drive_is_gone
+                fs::receive::tests::a_replaced_file_keeps_its_permissions
+                fs::receive::tests::a_search_for_old_parts_ends_soon
+                fs::receive::tests::another_name_keeps_the_ending
+                fs::receive::tests::files_get_their_names_together_and_with_their_content
                 fs::receive::tests::an_interrupted_file_continues_only_as_the_same_file
                 fs::receive::tests::directories_of_earlier_versions_disappear_unless_they_hold_something_else
                 fs::receive::tests::links_are_followed_where_the_user_chose_the_path_and_nowhere_else
@@ -4035,6 +4040,7 @@ run_focused_rust_tests() {
                 fs::receive::tests::old_parts_disappear_and_other_files_stay
                 fs::receive::tests::whatever_the_directory_allows_is_enough
                 fs::tests::receive_a_folder_in_pieces
+                fs::tests::receive_says_that_an_empty_folder_is_missing
                 fs::tests::receive_goes_on_in_the_piece_in_which_it_stopped
                 fs::tests::receive_list_refuses_what_leaves_the_folder
                 fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output

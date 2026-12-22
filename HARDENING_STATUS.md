@@ -19984,20 +19984,33 @@ guard only against another local account that changes names while a privileged r
    arrives. A file that the filesystem cannot hold (4 GiB on FAT) is refused then, too.
 3. *Publication* is a synchronization, a rename in the same directory, and the check that the final
    name is the received file. If not, the transfer reports failure. Whoever can exchange the part's
-   name can, by the same permission, exchange the finished file.
+   name can, by the same permission, exchange the finished file. Up to 32 files, 64 MiB or one second
+   are synchronized together before they get their names. So after a power failure a file that has its
+   name has its content, and the names of the last group are missing; an interrupted upload starts 33
+   files earlier for that reason. 2,000 files of 256 bytes took 0.5 instead of 3.1 to 4.4 seconds on
+   an SSD. A file whose name another one has taken meanwhile becomes `name (1)`, and the job says so.
+   A file that replaces one of this user gets its permissions, without set-user-ID.
 4. *Resume* takes the part with the same key if nobody else has it open, it has one name, and it
    belongs to this account or to the one owner that all files there have. The sender compares a hash
    of the content. Everything else starts over.
 5. *Leftovers.* Failure, cancellation and the deliberate end of a session remove the part. A lost
-   connection, a crash and a pulled stick leave it, so that the transfer can continue. The next
-   transfer into that directory removes parts of an earlier version of the same file, parts older
-   than one day, and the `.rustdesk-receive-…` directories of earlier versions if they hold nothing
-   else and nobody uses them.
+   connection, a crash and a pulled stick leave it, so that the transfer can continue. When the first
+   file of the next transfer into that directory is saved, parts of an earlier version of the same
+   file, parts older than 14 days, and the `.rustdesk-receive-…` directories of earlier versions are
+   removed: these only if their mark has their name, they hold nothing else and nobody uses them. The
+   search ends after one second.
 6. *Consent.* Only a confirmation lets a file replace another one. Data that comes without it, also
    while the question to the user is still open, may create a new file, as from senders before 1.1.10,
    which announce nothing. If the name is taken, the file is left out and named. The version that a
    sender claims does not matter. The connection manager now confirms a new file itself; until then an
    upload of a new file could not be resumed.
+7. *A lost network.* The viewer connects again as after any other lost connection, and the saved jobs go
+   on in both directions. The writer's timeout ended them with an error before. Only a file session
+   saves the list of jobs; a desktop session to the same computer replaced it with its empty one. The
+   same file sent as a new job goes on from its part. If the user closes the window while nothing has
+   come for five seconds, the part stays, too.
+8. *A drive that is gone.* The job ends when the selected folder is gone or another drive has its path.
+   It is not created again on the system drive.
 
 Missing permissions, owners, locks, directory synchronization and times are no reason to refuse. The
 file gets the permissions of any new file of this user, as with `cp` and as in the original; the

@@ -6,7 +6,7 @@
 #![allow(deref_nullptr)]
 
 use crate::{
-    admit_peer_message, copied_files,
+    admit_peer_message, copied_files, dropped_files,
     exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
     paste_names::adapt_descriptor_names,
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
@@ -403,7 +403,8 @@ pub type pcAddCopiedFile = unsafe extern "C" fn(
 pub type pcListCopiedFiles = ::std::option::Option<
     unsafe extern "C" fn(
         connID: UINT32,
-        paths: *const u16,
+        dropFiles: *const ::std::os::raw::c_void,
+        size: usize,
         list: *mut ::std::os::raw::c_void,
         add: pcAddCopiedFile,
     ) -> BOOL,
@@ -664,18 +665,23 @@ fn tell_left_out(conn_id: i32, is_list_request: bool) {
 /// See cliprdr.h.
 unsafe extern "C" fn list_copied_files(
     conn_id: UINT32,
-    paths: *const u16,
+    drop_files: *const ::std::os::raw::c_void,
+    size: usize,
     list: *mut ::std::os::raw::c_void,
     add: pcAddCopiedFile,
 ) -> BOOL {
     let conn_id = conn_id as i32;
     LEFT_OUT.lock().unwrap().remove(&conn_id);
-    let (mut copied, mut next) = (Vec::new(), paths);
-    while *next != 0 {
-        let length = (0..).take_while(|at| *next.add(*at) != 0).count();
-        copied.push(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(next, length))));
-        next = next.add(length + 1);
-    }
+    let block = std::slice::from_raw_parts(drop_files.cast::<u8>(), size);
+    let paths = match dropped_files::paths(block) {
+        Some(dropped_files::Paths::Utf16(paths)) => paths,
+        Some(dropped_files::Paths::Ansi(paths)) => paths.iter().map(|path| from_ansi(path)).collect(),
+        None => {
+            log::warn!("A program put a damaged list of files on the clipboard");
+            return FALSE;
+        }
+    };
+    let copied: Vec<_> = paths.iter().map(|path| PathBuf::from(OsString::from_wide(path))).collect();
     let mut has_file = false;
     let listed = copied_files::list(&copied, &mut |path, around, metadata| {
         let name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
@@ -699,6 +705,21 @@ unsafe extern "C" fn list_copied_files(
             FALSE
         }
     }
+}
+
+fn from_ansi(path: &[u8]) -> Vec<u16> {
+    extern "system" {
+        fn MultiByteToWideChar(page: u32, flags: u32, from: *const u8, bytes: i32, to: *mut u16, units: i32) -> i32;
+    }
+    const SYSTEM_CODE_PAGE: u32 = 0;
+    // No code page makes more UTF-16 units than it has bytes.
+    let mut units = vec![0; path.len()];
+    let Ok(length) = i32::try_from(path.len()) else { return Vec::new() };
+    let written = unsafe {
+        MultiByteToWideChar(SYSTEM_CODE_PAGE, 0, path.as_ptr(), length, units.as_mut_ptr(), length)
+    };
+    units.truncate(usize::try_from(written).unwrap_or(0));
+    units
 }
 
 /// `path` for the functions of Windows, which take more than 259 characters only in another form.

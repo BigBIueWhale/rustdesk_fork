@@ -441,7 +441,10 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
-  The sockets of the service belong to the user of the desktop, so no other account can connect to them. While sixteen of his
+  The local sockets lie where only root can create something, and not in `/tmp`, where another account could take the name first
+  and keep the server from starting. (used: with a program of another account that takes these names all the time, also at the
+  start of the computer) Those of the service belong to the user of the desktop, so no other account can connect to
+  them. While sixteen of his
   own processes send connections that take an hour to close, root still changes the password within a second or two. (used on
   Linux 6.1)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
@@ -455,6 +458,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   resolution, files and folders by copy and paste in both directions. (used in the same way)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
+- Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
+- Whoever has taken over the server process can restart the computer in this way, as the owner can.
 - `sudo /usr/share/rustdesk/rustdesk-screen test` tells an owner in a few seconds whether a Wayland desktop can be shown and controlled with
   his graphics card. (used in a virtual machine)
 - The package can be removed and installed again, and the service runs as before. (used)
@@ -468,13 +473,15 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: GNOME 46 and 50, KDE and others. Changing the resolution is built for GNOME only.
-- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out when they are typed. Copy and paste brings them over.
 - Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
   minute after the viewer has left.
 - At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
+- Without the service, the sockets lie in `/tmp/RustDesk-UID`. Another account that creates this folder first keeps the windows of
+  a viewer from working together. (read)
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
@@ -653,13 +660,13 @@ This is where a mistake is most likely. In order of who can reach them:
 | Who | Library | In front of it | State |
 | --- | --- | --- | --- |
 | A stranger | our copy of protobuf, libsodium | 4 KiB per message, only the CPace messages, 10 seconds in all | No hole found. |
-| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested |
-| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). See below. |
+| A hostile host | protobuf | 32 MiB per message, 128 MiB for what it becomes in memory, unknown fields skipped | tested with random messages |
+| A hostile host | libvpx (VP8, VP9) | 42 million pixels per frame, only displays that were asked for, one limit for the memory of all pictures, no picture predicted from one of another size | Built from source with later upstream fixes and our limits. 180,000 damaged sessions led to no memory error (tested). The C code of VP8 has been read without finding one, except for threads and the assembler code. See below. |
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
 | Windows programs | our `libs/clipboard/src/dropped_files.rs` (copied files) | the size of the clipboard's block | tested on Linux; its caller in C is only read |
-| Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
+| Programs, any side, and a peer | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux, the pictures also with damaged data; macOS read |
 | A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
 | A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
 
@@ -667,17 +674,14 @@ No byte of a peer reaches the picture decoders of Flutter.
 
 **Open.**
 
-- Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - `scripts/known-holes` finds no known hole in a Rust or Dart package that is not accepted with a reason in `deny.toml`. Nobody runs
   it regularly. For Git packages and our own copies it only says how far their origin has moved on; somebody has to read
-  what changed there. It does not look at the Java libraries of the Android app. The former scanners (`audit.sh`, `dart-audit.sh`, their images and modes) can be deleted.
-- `protobuf-javalite` 3.20.1 in the Android app has four known faults that let broken input exhaust it. No byte of a peer reaches it as
-  it came: it only reads key events that our Rust code has read and written anew, without unknown fields. Take 3.25.5 or
-  later with the next download for Gradle.
+  what changed there. It does not look at the Java libraries of the Android app.
 - Rust 1.75 is three years old. The newest version of 81 of the 288 linked packages from crates.io needs a newer one, among
   them `curve25519-dalek`, `rpassword`, `fuser`, `image` and the GTK bindings, so a hole that is found there could not be closed
-  quickly. Rust 1.92 would open nearly all of them.
+  quickly. The next step is Rust 1.99.1, which opens all of them; `scripts/online-fetch.sh --next-rust` stores it. Packages are
+  renewed only after it, one by one.
 
 **Accepted.** The decoders for video, sound and compression run inside of the viewer's process. A hole in one of them would give a
 hostile host the rights of the viewer. A process of its own for them existed and was removed because of its cost and complexity.

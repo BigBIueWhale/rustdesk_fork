@@ -290,7 +290,13 @@ pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> i
         opened => opened?,
     };
     let part = part_name(&name, &part_key(&name, digest));
+    let existing = folder.existing(&name)?;
     let saved = match open_saved(&folder, &part) {
+        // The whole file is here, so nobody needs a part of it.
+        Some(file) if existing.as_ref().map_or(false, |existing| existing.is_like(digest)) => {
+            if let Err(error) = folder.remove(&part, &file) { log::warn!("cannot remove {part:?}: {error}"); }
+            0
+        }
         Some(part) => part.metadata()?.len(),
         None if Lease::find(&folder, &part).map_or(false, |lease| lease.ask(target.connection, may_wait)) =>
             return Err(io::ErrorKind::WouldBlock.into()),
@@ -298,7 +304,7 @@ pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> i
     };
     // The protocol cannot express a later position.
     let saved = if saved > digest.size { 0 } else { saved.min(u32::MAX.into()) };
-    Ok((saved, folder.existing(&name)?))
+    Ok((saved, existing))
 }
 
 /// A file while it arrives.
@@ -824,6 +830,24 @@ mod tests {
                 assert_eq!(std::fs::read(dir.0.join("file (1)")).unwrap(), b"ABCDEF");
             }
         }
+    }
+
+    #[test]
+    fn a_part_beside_the_whole_file_goes() {
+        let dir = Dir::new();
+        drop({
+            let incoming = Incoming::create(&dir.file("file"), &DIGEST, true, false).unwrap();
+            incoming.stream(0).unwrap().write_all(b"abc").unwrap();
+            incoming
+        });
+        // Another file with this name is no reason.
+        std::fs::write(dir.0.join("file"), b"mine").unwrap();
+        assert_eq!(inspect(&dir.file("file"), &DIGEST, false).unwrap().0, 3);
+        std::fs::write(dir.0.join("file"), b"abcdef").unwrap();
+        filetime::set_file_mtime(dir.0.join("file"), super::super::file_time(DIGEST.modified).unwrap()).unwrap();
+        let (saved, existing) = inspect(&dir.file("file"), &DIGEST, false).unwrap();
+        assert!(saved == 0 && existing.unwrap().is_like(&DIGEST));
+        assert_eq!(dir.names(), ["file"]);
     }
 
     #[test]

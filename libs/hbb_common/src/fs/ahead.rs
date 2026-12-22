@@ -4,7 +4,7 @@
 //! receiver may have the file already, or a part of it. If the sender asks only when it is the turn of the file, every
 //! small file takes one way there and back. So it asks for some files ahead.
 //!
-//! The receiver only looks, changes nothing, and answers for each file: send it, leave it out, or ask at its turn. The
+//! The receiver only looks, changes no file, and answers for each file: send it, leave it out, or ask at its turn. The
 //! last answer stands for everything that is not plain: a question to the user, a part that can be continued, a fault. Then
 //! it goes as if nobody had asked before.
 //!

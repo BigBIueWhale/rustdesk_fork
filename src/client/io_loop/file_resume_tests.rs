@@ -10,7 +10,7 @@ use std::{
     os::unix::fs::MetadataExt,
 };
 
-type TestRemote = Remote<crate::flutter::FlutterHandler>;
+type TestRemote = Remote<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>;
 
 struct Fixture(PathBuf);
 
@@ -42,7 +42,7 @@ impl Drop for Fixture {
 }
 
 fn remote() -> TestRemote {
-    let handler = Session::<crate::flutter::FlutterHandler>::default();
+    let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
     {
         let mut config = handler.lc.write().unwrap();
         config.conn_type = ConnType::FILE_TRANSFER;
@@ -211,6 +211,7 @@ async fn decision_about_an_existing_file_reaches_the_host() {
 }
 
 #[tokio::test]
+#[cfg_attr(not(feature = "flutter"), ignore = "reads 4 GiB; the viewer-resume profile runs it")]
 async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
     // The test UI observes completion for this exact smoke job.
     const ID: i32 = 18001;
@@ -339,10 +340,6 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
 struct DirectoryOpenWatch(std::fs::File);
 
 impl DirectoryOpenWatch {
-    fn new(path: &std::path::Path) -> Self {
-        Self::with_mask(path, libc::IN_OPEN)
-    }
-
     fn with_mask(path: &std::path::Path, mask: u32) -> Self {
         use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -470,6 +467,7 @@ async fn start_live_resume(
 }
 
 #[tokio::test]
+#[cfg_attr(not(feature = "flutter"), ignore = "needs an inotify watch, which an account has few of; the viewer-resume profile runs it")]
 async fn live_resume_round_keeps_control_and_joins_pending_hashes() {
     for upload in [true, false] {
         let fixture = Fixture::new();
@@ -559,212 +557,175 @@ async fn actions_before_barrier(viewer: &mut Stream, peer: &mut Stream) -> Vec<F
             panic!("unexpected message before viewer admission barrier");
         };
         actions.push(action);
-        assert!(actions.len() <= 4, "unbounded admission fixture output");
+        assert!(actions.len() <= 40, "more requests than the host takes");
     }
+}
+
+fn action_id(action: &FileAction) -> i32 {
+    match &action.union {
+        Some(file_action::Union::Receive(value)) => value.id,
+        Some(file_action::Union::Send(value)) => value.id,
+        Some(file_action::Union::Cancel(value)) => -value.id,
+        _ => panic!("unexpected file action"),
+    }
+}
+
+/// Runs the user's pending commands and starts every transfer that may start. Returns the ids the
+/// host is told, negative ones for cancellations.
+async fn run_commands(remote: &mut TestRemote, viewer: &mut Stream, peer: &mut Stream) -> Vec<i32> {
+    while let Some(command) = remote.receiver.recv().now_or_never() {
+        assert!(remote.handle_msg_from_ui(command.unwrap().unwrap(), viewer).await);
+        // A task that never yields is told that its channels are empty.
+        tokio::task::yield_now().await;
+    }
+    while remote.transfers.has_next(remote.retiring_transfers()) {
+        assert!(remote.start_next_transfer(viewer).await);
+    }
+    actions_before_barrier(viewer, peer).await.iter().map(action_id).collect()
+}
+
+async fn from_host(remote: &mut TestRemote, viewer: &mut Stream, peer: &mut Stream,
+                   response: FileResponse) {
+    let mut message = Message::new();
+    message.set_file_response(response);
+    peer.send(&message).await.unwrap();
+    peer.flush_writer().await.unwrap();
+    let bytes = viewer.next_timeout(2000).await.unwrap().unwrap();
+    assert!(remote.handle_msg_from_peer(&bytes, std::time::Instant::now(), viewer, None).await);
+}
+
+fn ended(id: i32, file_num: i32, error: Option<&str>) -> FileResponse {
+    let mut response = FileResponse::new();
+    match error {
+        None => response.set_done(FileTransferDone { id, file_num, ..Default::default() }),
+        Some(error) => response.set_error(FileTransferError {
+            id, file_num, error: error.to_owned(), ..Default::default() }),
+    }
+    response
+}
+
+fn saved_transfers(remote: &TestRemote, is_download: bool) -> Vec<String> {
+    let saved = remote.transfer_checkpoint().unwrap().unwrap();
+    if is_download { saved.write_jobs } else { saved.read_jobs }
 }
 
 #[tokio::test]
 async fn viewer_job_limit_precedes_scan_dispatch_and_recovers() {
-    let mut refused = Vec::new();
-    for is_remote in [false, true] {
-        for paused in [false, true] {
-            for restore in [false, true] {
-                let fixture = Fixture::new();
-                std::fs::write(fixture.0.join("source"), b"retained payload").unwrap();
-                let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
-                {
-                    let mut config = handler.lc.write().unwrap();
-                    config.conn_type = ConnType::FILE_TRANSFER;
-                    config.version = hbb_common::get_version_number("1.4.7");
-                }
-                let (sender, receiver) = client::viewer_command_channel();
-                let (_, refresh) = viewer_video_refresh_channel();
-                let mut remote = Remote::new(handler, receiver, sender, refresh);
-                let limit = if is_remote {
-                    fs::MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN
-                } else {
-                    fs::MAX_ACTIVE_FILE_TRANSFER_READ_JOBS_PER_CONN
-                };
-                assert_eq!(limit, 32);
-                for id in 1..=31 {
-                    let mut job = if is_remote {
-                        fs::TransferJob::new_write(id, fs::JobType::Generic,
-                            "peer-source".to_owned(), fixture.0.clone(), 0, false, true, true)
-                    } else {
-                        fs::TransferJob::new_read(id, fs::JobType::Generic,
-                            "peer-destination".to_owned(), fixture.0.clone(),
-                            0, false, false, true).unwrap()
-                    };
-                    job.is_last_job = paused;
-                    if is_remote { remote.write_jobs.push(job); }
-                    else { remote.read_jobs.push(job); }
-                }
-                let request = |id, incoming, waiting| {
-                    let args = (id, fs::JobType::Generic,
-                        fixture.0.to_str().unwrap().to_owned(),
-                        fixture.0.join("destination").to_str().unwrap().to_owned(),
-                        0, false, incoming);
-                    if waiting { Data::AddJob(args) } else { Data::SendFiles(args) }
-                };
-                let watch = DirectoryOpenWatch::new(&fixture.0);
-                let (mut viewer, mut peer) = keyed_pair().await;
-                assert!(remote.handle_msg_from_ui(request(32, is_remote, restore), &mut viewer).await);
-                let accepted = actions_before_barrier(&mut viewer, &mut peer).await;
-                assert_eq!(accepted.len(), usize::from(!restore));
-                assert_eq!(watch.take_opened(), !is_remote);
-                assert!(remote.handler.take_errors().is_empty());
-                let snapshot = |remote: &Remote<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>| {
-                    remote.read_jobs.iter().chain(remote.write_jobs.iter())
-                        .map(|job| (job.id(), job.is_last_job, job.files().len(),
-                            job.total_size(), job.transferred(), job.finished_size()))
-                        .collect::<Vec<_>>()
-                };
-                let before = snapshot(&remote);
-                assert_eq!(before.len(), limit);
-                assert!(remote.handle_msg_from_ui(request(33, is_remote, restore), &mut viewer).await);
-                let denied_actions = actions_before_barrier(&mut viewer, &mut peer).await;
-                let scanned = watch.take_opened();
-                let errors = remote.handler.take_errors();
-                let direction = if is_remote { "write" } else { "read" };
-                let expected = format!(
-                    "unexpected file job error 33/-1: too many retained {direction} jobs (limit 32)");
-                let bounded = snapshot(&remote) == before;
-                let reported = errors == vec![expected];
-                let no_peer_action = denied_actions.is_empty();
-                println!("VIEWER_JOB_ADMISSION_CASE=observed remote={is_remote} paused={paused} restore={restore} bounded={bounded} reported={reported} scanned={scanned} peer_actions={}", denied_actions.len());
-                if !(bounded && reported && !scanned && no_peer_action) {
-                    refused.push((is_remote, paused, restore));
-                    remote.audio_thread.close_and_join().await;
-                    continue;
-                }
-                // Saturating one direction must not close admission in the other direction.
-                assert!(remote.handle_msg_from_ui(request(40, !is_remote, true), &mut viewer).await);
-                assert!(actions_before_barrier(&mut viewer, &mut peer).await.is_empty());
-                assert_eq!((remote.read_jobs.len(), remote.write_jobs.len()),
-                    if is_remote { (1, 32) } else { (32, 1) });
-                assert_eq!(watch.take_opened(), is_remote);
-                assert!(remote.handler.take_errors().is_empty());
-                assert!(remote.handle_msg_from_ui(Data::CancelJob(1), &mut viewer).await);
-                let cancelled = actions_before_barrier(&mut viewer, &mut peer).await;
-                assert_eq!(cancelled.len(), 1);
-                assert!(matches!(&cancelled[0].union,
-                    Some(file_action::Union::Cancel(value)) if value.id == 1));
-                assert!(remote.handle_msg_from_ui(request(33, is_remote, restore), &mut viewer).await);
-                let retried = actions_before_barrier(&mut viewer, &mut peer).await;
-                assert_eq!(retried.len(), usize::from(!restore));
-                assert_eq!(watch.take_opened(), !is_remote);
-                let jobs = if is_remote { &remote.write_jobs } else { &remote.read_jobs };
-                assert_eq!(jobs.len(), 32);
-                assert_eq!(jobs.last().unwrap().id(), 33);
-                assert_eq!(jobs.last().unwrap().is_last_job, restore);
-                assert!(remote.handler.take_errors().is_empty());
-                assert!(remote.file_flow_failure.is_none());
-                assert_eq!(std::fs::read(fixture.0.join("source")).unwrap(), b"retained payload");
-                remote.audio_thread.close_and_join().await;
-            }
+    for is_download in [false, true] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("source"), b"uploaded").unwrap();
+        let mut remote = remote();
+        let (mut viewer, mut peer) = keyed_pair().await;
+        let source = fixture.0.join("source").to_str().unwrap().to_owned();
+        let transfer = |id: i32| if is_download {
+            (id, fs::JobType::Generic, format!("remote-{id}"),
+                fixture.0.join(id.to_string()).to_str().unwrap().to_owned(), 0, false, true)
+        } else {
+            (id, fs::JobType::Generic, source.clone(), format!("remote-{id}"), 0, false, false)
+        };
+
+        // More than the command queue holds, and one that the user cancels at once.
+        for id in 1..=400 {
+            remote.sender.send(Data::SendFiles(transfer(id))).unwrap();
         }
+        remote.sender.send(Data::CancelJob(33)).unwrap();
+        let requests = run_commands(&mut remote, &mut viewer, &mut peer).await;
+        assert_eq!(requests, std::iter::once(-33).chain(1..=32).collect::<Vec<_>>());
+        assert!(remote.handler.take_errors().is_empty());
+        let saved = saved_transfers(&remote, is_download);
+        assert_eq!(saved.len(), 399, "the waiting ones survive a reconnect");
+
+        // The next one starts when the host is done with one.
+        if is_download {
+            from_host(&mut remote, &mut viewer, &mut peer, ended(1, 0, Some("gone"))).await;
+            assert_eq!(remote.handler.take_errors(), ["unexpected file job error 1/0: gone"]);
+            from_host(&mut remote, &mut viewer, &mut peer, ended(1, 0, None)).await;
+            assert!(remote.handler.take_errors().is_empty(), "it failed, so it cannot finish");
+        } else {
+            remote.read_jobs.retain(|job| job.id() != 1);
+            assert!(run_commands(&mut remote, &mut viewer, &mut peer).await.is_empty(),
+                "the host still writes it");
+            from_host(&mut remote, &mut viewer, &mut peer, ended(1, 1, None)).await;
+            assert_eq!(remote.handler.take_errors(), ["unexpected file job completion 1/1"]);
+        }
+        assert_eq!(run_commands(&mut remote, &mut viewer, &mut peer).await, [34]);
+        if !is_download {
+            // Only this computer knows when it has sent everything.
+            from_host(&mut remote, &mut viewer, &mut peer, ended(2, 0, None)).await;
+            assert!(remote.handler.take_errors().is_empty());
+            assert!(remote.read_jobs.iter().any(|job| job.id() == 2));
+            assert!(run_commands(&mut remote, &mut viewer, &mut peer).await.is_empty());
+        }
+        assert_eq!(saved_transfers(&remote, is_download), saved[1..]);
+
+        // Deleting, renaming and creating on the host end in the same way as an upload.
+        from_host(&mut remote, &mut viewer, &mut peer, ended(9000, 0, None)).await;
+        assert_eq!(remote.handler.take_errors(), ["unexpected file job completion 9000/0"]);
+
+        // The host does not say when it has removed a cancelled upload.
+        let next = 35;
+        remote.sender.send(Data::CancelJob(3)).unwrap();
+        let requests = run_commands(&mut remote, &mut viewer, &mut peer).await;
+        if is_download {
+            assert_eq!(requests, [-3, next]);
+        } else {
+            assert_eq!(requests, [-3]);
+            time::sleep(Duration::from_millis(2100)).await;
+            assert_eq!(run_commands(&mut remote, &mut viewer, &mut peer).await, [next]);
+        }
+
+        // Paused transfers of an earlier connection take no room until they are resumed.
+        let saved = saved_transfers(&remote, is_download).len();
+        for id in 1001..=1040 {
+            remote.sender.send(Data::AddJob(transfer(id))).unwrap();
+        }
+        remote.sender.send(Data::ResumeJob((1001, is_download))).unwrap();
+        assert!(run_commands(&mut remote, &mut viewer, &mut peer).await.is_empty());
+        assert_eq!(saved_transfers(&remote, is_download).len(), saved + 40);
+        assert!(remote.handler.take_errors().is_empty());
+
+        remote.sender.send(Data::SendFiles(transfer(1001))).unwrap();
+        assert!(run_commands(&mut remote, &mut viewer, &mut peer).await.is_empty());
+        assert_eq!(remote.handler.take_errors().len(), 1, "an id belongs to one transfer");
+        assert!(remote.file_flow_failure.is_none());
+        remote.audio_thread.close_and_join().await;
     }
-    assert!(refused.is_empty(), "unbounded or incorrectly refused admission: {refused:?}");
-    pending_confirmations_retain_job_capacity().await;
+    cancelled_confirmations_keep_their_room().await;
 }
 
-async fn pending_confirmations_retain_job_capacity() {
-    for receiving in [false, true] {
-        for restore in [false, true] {
-            for cancel_pending in [false, true] {
-                let fixture = Fixture::new();
-                std::fs::write(fixture.0.join("source"), b"retained payload").unwrap();
-                let scan_source = fixture.0.join("scan-source");
-                std::fs::create_dir(&scan_source).unwrap();
-                std::fs::write(scan_source.join("file"), b"admitted scan").unwrap();
-                let handler = Session::<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>::default();
-                {
-                    let mut config = handler.lc.write().unwrap();
-                    config.conn_type = ConnType::FILE_TRANSFER;
-                    config.version = hbb_common::get_version_number("1.4.7");
-                }
-                let (command_sender, receiver_channel) = client::viewer_command_channel();
-                let (_, refresh) = viewer_video_refresh_channel();
-                let mut remote = Remote::new(handler, receiver_channel, command_sender, refresh);
-                let mut pending = if receiving { receiver(&fixture, 16) } else { sender(&fixture) };
-                if receiving {
-                    pending.inspect_receive_digest(&FileTransferDigest {
-                        id: 371, file_num: 0, file_size: 16, last_modified: 19,
-                        ..Default::default()
-                    }, false).await.unwrap();
-                }
-                let jobs = if receiving { &mut remote.write_jobs } else { &mut remote.read_jobs };
-                for id in 1..=31 {
-                    jobs.push(if receiving {
-                        fs::TransferJob::new_write(id, fs::JobType::Generic,
-                            "peer-source".to_owned(), fixture.0.clone(), 0, false, true, true)
-                    } else {
-                        fs::TransferJob::new_read(id, fs::JobType::Generic,
-                            "peer-destination".to_owned(), fixture.0.clone(), 0, false, false, true).unwrap()
-                    });
-                }
-                jobs.push(pending);
-                assert!(remote.prepare_file_confirmation(371, receiving, 0, 0));
-                let (mut viewer, mut peer) = keyed_pair().await;
-                if cancel_pending {
-                    assert!(remote.handle_msg_from_ui(Data::CancelJob(371), &mut viewer).await);
-                    let actions = actions_before_barrier(&mut viewer, &mut peer).await;
-                    assert_eq!(actions.len(), 1);
-                    assert!(matches!(&actions[0].union,
-                        Some(file_action::Union::Cancel(value)) if value.id == 371));
-                }
-                let request = || {
-                    let args = (400, fs::JobType::Generic,
-                        scan_source.to_str().unwrap().to_owned(),
-                        fixture.0.join("destination").to_str().unwrap().to_owned(),
-                        0, false, receiving);
-                    if restore { Data::AddJob(args) } else { Data::SendFiles(args) }
-                };
-                let snapshot = |remote: &Remote<crate::viewer_pipeline_smoke_tests::ViewerPipelineUi>| {
-                    let jobs = if receiving { &remote.write_jobs } else { &remote.read_jobs };
-                    jobs.iter().map(|job| serde_json::to_string(&job.gen_meta()).unwrap())
-                        .collect::<Vec<_>>()
-                };
-                let before = snapshot(&remote);
-                assert_eq!(before.len(), 31);
-                let owner = if receiving { &remote.write_confirmations } else { &remote.read_confirmations };
-                assert_eq!(owner.len(), 1);
-                assert_eq!(owner.metas().count(), usize::from(!cancel_pending));
-                let watch = DirectoryOpenWatch::new(&scan_source);
-                assert!(remote.handle_msg_from_ui(request(), &mut viewer).await);
-                assert!(actions_before_barrier(&mut viewer, &mut peer).await.is_empty());
-                assert!(!watch.take_opened());
-                assert_eq!(snapshot(&remote), before);
-                let direction = if receiving { "write" } else { "read" };
-                assert_eq!(remote.handler.take_errors(), vec![format!(
-                    "unexpected file job error 400/-1: too many retained {direction} jobs (limit 32)")]);
-                let owner = if receiving { &mut remote.write_confirmations } else { &mut remote.read_confirmations };
-                let completion = time::timeout(Duration::from_secs(3), owner.next()).await.unwrap();
-                assert_eq!(owner.len(), 0);
-                assert_eq!(completion.job.as_ref().unwrap().is_none(), cancel_pending);
-                assert!(remote.complete_file_confirmation(completion, receiving, &mut viewer).await);
-                let actions = actions_before_barrier(&mut viewer, &mut peer).await;
-                assert_eq!(actions.len(), usize::from(!cancel_pending));
-                if !cancel_pending {
-                    assert_eq!(snapshot(&remote).len(), 32);
-                    assert!(remote.handle_msg_from_ui(request(), &mut viewer).await);
-                    assert!(actions_before_barrier(&mut viewer, &mut peer).await.is_empty());
-                    assert_eq!(remote.handler.take_errors().len(), 1);
-                    assert!(remote.handle_msg_from_ui(Data::CancelJob(371), &mut viewer).await);
-                    assert_eq!(actions_before_barrier(&mut viewer, &mut peer).await.len(), 1);
-                }
-                assert_eq!(snapshot(&remote).len(), 31);
-                watch.take_opened();
-                assert!(remote.handle_msg_from_ui(request(), &mut viewer).await);
-                assert_eq!(actions_before_barrier(&mut viewer, &mut peer).await.len(), usize::from(!restore));
-                assert_eq!(watch.take_opened(), !receiving);
-                assert_eq!(snapshot(&remote).len(), 32);
-                assert!(remote.handler.take_errors().is_empty());
-                assert!(remote.file_flow_failure.is_none());
-                assert_eq!(std::fs::read(fixture.0.join("source")).unwrap(), b"retained payload");
-                remote.audio_thread.close_and_join().await;
-                println!("VIEWER_JOB_CONFIRMATION_CAPACITY=pass receiving={receiving} restore={restore} cancelled={cancel_pending} retained=32 excess=refused retry=admitted");
-            }
+/// The worker of a cancelled transfer still reads the file, and only so many may run.
+async fn cancelled_confirmations_keep_their_room() {
+    for is_download in [false, true] {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.0.join("source"), b"uploaded").unwrap();
+        let mut remote = remote();
+        let (mut viewer, mut peer) = keyed_pair().await;
+        let mut job = if is_download { receiver(&fixture, 16) } else { sender(&fixture) };
+        if is_download {
+            job.inspect_receive_digest(&FileTransferDigest {
+                id: 371, file_num: 0, file_size: 16, last_modified: 19, ..Default::default()
+            }, false).await.unwrap();
         }
+        remote.add_transfer_job(job, is_download);
+        for id in std::iter::once(371).chain(1..=31) {
+            remote.transfers.push(QueuedTransfer::Resume { id, is_download });
+            assert_eq!(remote.transfers.next((0, 0)).unwrap().id(), id);
+        }
+        assert!(remote.prepare_file_confirmation(371, is_download, 0, 0));
+        remote.sender.send(Data::CancelJob(371)).unwrap();
+        let waiting = fixture.0.join("source").to_str().unwrap().to_owned();
+        remote.sender.send(Data::SendFiles((400, fs::JobType::Generic, waiting.clone(), waiting,
+            0, false, is_download))).unwrap();
+        assert_eq!(run_commands(&mut remote, &mut viewer, &mut peer).await, [-371]);
+
+        let owner = if is_download { &mut remote.write_confirmations }
+            else { &mut remote.read_confirmations };
+        let completion = time::timeout(Duration::from_secs(3), owner.next()).await.unwrap();
+        assert!(remote.complete_file_confirmation(completion, is_download, &mut viewer).await);
+        if !is_download { time::sleep(Duration::from_millis(2100)).await; }
+        assert_eq!(run_commands(&mut remote, &mut viewer, &mut peer).await, [400]);
+        assert!(remote.handler.take_errors().is_empty());
+        assert!(remote.file_flow_failure.is_none());
+        remote.audio_thread.close_and_join().await;
     }
 }

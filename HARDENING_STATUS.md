@@ -295,6 +295,9 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
   longer to notice that the network is back.
 - The viewer decodes only the displays that its windows show.
+- A viewer whose decoder is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and the host
+  lets no more wait there than it takes in a round trip. (simulated and tested, not yet used) A viewer up to hardened.6 does not tell
+  this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there, as between two old programs.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
   about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
   and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but

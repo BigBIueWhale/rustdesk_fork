@@ -448,6 +448,71 @@ async fn the_pictures_of_an_old_host_are_shown_and_confirmed_as_it_knows_it() {
     }
 }
 
+/// The host lets no more pictures wait for a slow decoder than it takes in a round trip, so it has to know what waits.
+#[tokio::test(flavor = "current_thread")]
+async fn the_host_learns_which_pictures_wait_for_the_decoder() {
+    use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;
+
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut handler = Session::<ViewerPipelineUi>::default();
+    handler.ui_handler = ViewerPipelineUi::with_display_count(16);
+    handler.lc.write().unwrap().conn_type = ConnType::DEFAULT_CONN;
+    let (sender, receiver) = client::viewer_command_channel();
+    let (_, refresh) = viewer_video_refresh_channel();
+    let mut remote = Remote::new(handler, receiver, sender, refresh);
+    let now = std::time::Instant::now();
+    let login = login(1).write_to_bytes().unwrap();
+    assert!(remote.handle_msg_from_peer(&login, now, &mut viewer, None).await);
+    // This decoder takes a picture whenever the test says so.
+    assert!(remote.new_video_thread(1, &mut viewer).await);
+    let (video_sender, pictures) = client::video_mailbox();
+    video_sender.tell_progress_to(remote.decoder_progress.clone());
+    let (take, may_take) = std::sync::mpsc::channel::<()>();
+    let decoder = std::thread::spawn(move || {
+        while may_take.recv().is_ok() && pictures.recv().is_some() {}
+    });
+    remote.video_threads.get_mut(&1).unwrap().media_thread = OwnedVideoThread::new("test", video_sender, decoder);
+
+    let (picture, _) = client::video_handler_tests::visible_and_hidden_frames();
+    let frame = |display, generation| {
+        let mut message = Message::new();
+        message.set_video_frame(VideoFrame { display, generation, ..picture.clone() });
+        message.write_to_bytes().unwrap()
+    };
+    async fn told(host: &mut Stream) -> Vec<(i32, u64, u64)> {
+        let mut told = Vec::new();
+        while let Ok(Some(Ok(bytes))) = time::timeout(Duration::from_millis(200), host.next()).await {
+            let message = Message::parse_from_bytes(&bytes).unwrap();
+            if message.has_video_frame_receipt() {
+                let receipt = message.video_frame_receipt();
+                told.push((receipt.display, receipt.generation, receipt.taken));
+            }
+        }
+        told
+    }
+    // Each is a key frame, so the next one replaces it, and the decoder has done with it.
+    for (generation, expected) in [(3, vec![(1, 3, 2)]), (4, vec![(1, 4, 2), (1, 0, 3)])] {
+        assert!(remote.handle_msg_from_peer(&frame(1, generation), now, &mut viewer, None).await);
+        assert_eq!(told(&mut host).await, expected);
+    }
+    // The decoder takes the last one, and waits for the next.
+    take.send(()).unwrap();
+    take.send(()).unwrap();
+    let mut news = Vec::new();
+    while news.is_empty() {
+        remote.decoder_progress.notified().await;
+        assert!(remote.tell_what_decoders_took(&mut viewer).await);
+        news = told(&mut host).await;
+    }
+    assert_eq!(news, [(1, 0, 4)]);
+    assert!(remote.handle_msg_from_peer(&frame(1, 5), now, &mut viewer, None).await);
+    assert_eq!(told(&mut host).await, [(1, 5, 5)], "one message is enough");
+    // Nobody looks at this display.
+    assert!(remote.handle_msg_from_peer(&frame(2, 9), now, &mut viewer, None).await);
+    assert_eq!(told(&mut host).await, [(2, 9, 9)]);
+    drop(take);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn only_the_displays_that_the_viewer_wants_get_a_decoder() {
     use crate::viewer_pipeline_smoke_tests::ViewerPipelineUi;

@@ -2832,6 +2832,10 @@ struct VideoMailboxState {
     awaiting_keyframe: bool,
     refresh_requested: bool,
     closed: bool,
+    /// The decoder has nothing to do, so it takes the next frame at once.
+    decoder_is_idle: bool,
+    /// Whoever tells the host how far the decoder is.
+    progress: Option<Arc<hbb_common::tokio::sync::Notify>>,
 }
 
 impl Default for VideoMailboxState {
@@ -2843,6 +2847,8 @@ impl Default for VideoMailboxState {
             awaiting_keyframe: true,
             refresh_requested: false,
             closed: false,
+            decoder_is_idle: false,
+            progress: None,
         }
     }
 }
@@ -2871,6 +2877,13 @@ impl VideoMailboxState {
         self.work
             .retain(|work| matches!(work, VideoWork::Control(_)));
         self.frame_count = 0;
+        self.tell_progress();
+    }
+
+    fn tell_progress(&self) {
+        if let Some(progress) = &self.progress {
+            progress.notify_one();
+        }
     }
 
     fn advance_generation(&mut self) -> bool {
@@ -3083,6 +3096,29 @@ impl VideoMailboxSender {
         (!state.closed).then_some(state.frame_count)
     }
 
+    /// Notifies `progress` whenever a frame does not wait here any longer.
+    pub(crate) fn tell_progress_to(&self, progress: Arc<hbb_common::tokio::sync::Notify>) {
+        self.shared.state.lock().unwrap().progress = Some(progress);
+    }
+
+    /// Whether the decoder would take a frame that arrives now at once.
+    fn takes_at_once(&self) -> bool {
+        let state = self.shared.state.lock().unwrap();
+        state.decoder_is_idle && state.work.is_empty()
+    }
+
+    /// The host's number of the oldest frame that the decoder has not taken yet.
+    fn oldest_waiting(&self) -> Option<u64> {
+        let state = self.shared.state.lock().unwrap();
+        if state.decoder_is_idle && state.frame_count == 1 {
+            return None;
+        }
+        state.work.iter().find_map(|work| match work {
+            VideoWork::Frame(queued) => Some(queued.frame.generation),
+            VideoWork::Control(_) => None,
+        })
+    }
+
     pub(crate) fn close(&self) {
         self.shared.close();
     }
@@ -3099,8 +3135,10 @@ impl VideoMailboxReceiver {
         loop {
             let mut state = self.shared.state.lock().unwrap();
             while state.work.is_empty() && !state.closed {
+                state.decoder_is_idle = true;
                 state = self.shared.ready.wait(state).unwrap();
             }
+            let was_idle = std::mem::take(&mut state.decoder_is_idle);
             if state.closed {
                 return None;
             }
@@ -3117,6 +3155,9 @@ impl VideoMailboxReceiver {
                         return None;
                     };
                     state.frame_count = frame_count;
+                    if !was_idle {
+                        state.tell_progress();
+                    }
                     if state.awaiting_keyframe || frame.generation != state.generation {
                         continue;
                     }
@@ -3431,6 +3472,14 @@ impl OwnedVideoThread {
         self.mailbox
             .as_ref()
             .and_then(VideoMailboxSender::pending_frames)
+    }
+
+    pub(crate) fn takes_at_once(&self) -> bool {
+        self.mailbox.as_ref().map_or(false, VideoMailboxSender::takes_at_once)
+    }
+
+    pub(crate) fn oldest_waiting(&self) -> Option<u64> {
+        self.mailbox.as_ref().and_then(VideoMailboxSender::oldest_waiting)
     }
 
     pub(crate) fn close(&mut self) -> Option<(&'static str, std::thread::JoinHandle<()>)> {

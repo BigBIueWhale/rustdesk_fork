@@ -109,11 +109,23 @@ use transfer_queue::{NewTransfer, QueuedTransfer, TransferQueue};
 #[derive(Default)]
 struct VideoFrameReceiptTracker {
     last_generation: HashMap<usize, u64>,
+    /// Up to which frame the host knows that the decoder has taken them.
+    told: HashMap<usize, u64>,
 }
 
 impl VideoFrameReceiptTracker {
     fn reset(&mut self) {
         self.last_generation.clear();
+        self.told.clear();
+    }
+
+    /// The last frame of this display that waits for no decoder any more, if `oldest_waiting` still does.
+    fn taken(&mut self, display: usize, oldest_waiting: Option<u64>) -> u64 {
+        let last = self.last_generation.get(&display).copied().unwrap_or(0);
+        let taken = oldest_waiting.map_or(last, |oldest| oldest.saturating_sub(1));
+        let told = self.told.entry(display).or_default();
+        *told = taken.max(*told);
+        *told
     }
 
     fn admit(
@@ -832,6 +844,7 @@ pub struct Remote<T: InvokeUiSession> {
     wanted_displays: HashSet<usize>,
     video_receipts: Option<VideoReceipts>,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
+    decoder_progress: Arc<tokio::sync::Notify>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1407,6 +1420,7 @@ impl<T: InvokeUiSession> Remote<T> {
             wanted_displays: Default::default(),
             video_receipts: None,
             video_frame_receipt_tracker: Default::default(),
+            decoder_progress: Default::default(),
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -1745,6 +1759,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut last_recv_time = Instant::now();
                 let mut signals = peer.signals();
                 let mut connected_at = None;
+                let decoder_progress = self.decoder_progress.clone();
                 let mut silence_timer = crate::rustdesk_interval(time::interval(silence::PERIOD));
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
@@ -1952,6 +1967,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         _ = self.recording_changed.notified() => {
                             if !self.update_record_state(&mut peer).await {
+                                break;
+                            }
+                        }
+                        _ = decoder_progress.notified() => {
+                            if !self.tell_what_decoders_took(&mut peer).await {
                                 break;
                             }
                         }
@@ -3981,9 +4001,20 @@ impl<T: InvokeUiSession> Remote<T> {
                     let mut receipt_message = Message::new();
                     match receipts {
                         VideoReceipts::Exact => {
+                            let thread = self.video_threads.get(&display).map(|video| &video.media_thread);
+                            let (waits, oldest) = match thread {
+                                _ if !self.wanted_displays.contains(&display) => (false, None),
+                                Some(thread) => (!thread.takes_at_once(), thread.oldest_waiting()),
+                                // It gets a decoder, unless the host has removed the display meanwhile.
+                                None => (self.peer_info.video_display_allowed(display), None),
+                            };
+                            let oldest = waits.then(|| oldest.unwrap_or(vf.generation));
                             let tracker = &mut self.video_frame_receipt_tracker;
                             match tracker.admit(display, vf.generation) {
-                                Ok(receipt) => receipt_message.set_video_frame_receipt(receipt),
+                                Ok(mut receipt) => {
+                                    receipt.taken = tracker.taken(display, oldest);
+                                    receipt_message.set_video_frame_receipt(receipt);
+                                }
                                 Err(err) => {
                                     log::warn!("rejecting remote video identity: {err}");
                                     self.handler
@@ -4068,6 +4099,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.on_error("Video decoder stopped unexpectedly");
                             return false;
                         }
+                    }
+                    // It may have been dropped, or the decoder is faster than this.
+                    if !self.tell_what_decoders_took(peer).await {
+                        return false;
                     }
                 }
                 // R-T15c: the server no longer sends `Hash` (CPace is the sole authenticator); the
@@ -5501,8 +5536,35 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// The host lets no more frames wait here than the decoders take in a round trip. For that it has to know how far they
+    /// are. If a decoder takes each frame at once, the receipts have said so already, and this sends nothing.
+    async fn tell_what_decoders_took(&mut self, peer: &mut Stream) -> bool {
+        if self.video_receipts != Some(VideoReceipts::Exact) {
+            return true;
+        }
+        let tracker = &mut self.video_frame_receipt_tracker;
+        let displays: Vec<_> = tracker.last_generation.keys().copied().collect();
+        for display in displays {
+            let oldest = self.video_threads.get(&display).and_then(|video| video.media_thread.oldest_waiting());
+            let told = tracker.told.get(&display).copied().unwrap_or(0);
+            let taken = tracker.taken(display, oldest);
+            if taken == told {
+                continue;
+            }
+            let mut message = Message::new();
+            message.set_video_frame_receipt(VideoFrameReceipt { display: display as _, taken, ..Default::default() });
+            if let Err(err) = peer.send(&message).await {
+                log::warn!("The host does not learn what the decoder has taken: {err}");
+                self.handler.on_error("Failed to acknowledge remote video frame");
+                return false;
+            }
+        }
+        true
+    }
+
     async fn new_video_thread(&mut self, display: usize, peer: &mut Stream) -> bool {
         let (video_sender, video_receiver) = client::video_mailbox();
+        video_sender.tell_progress_to(self.decoder_progress.clone());
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();

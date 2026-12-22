@@ -116,14 +116,19 @@ impl VideoDelivery {
         Ok(())
     }
 
-    /// Returns whether this was the receipt that had to come next. Any other one changes nothing.
+    /// Returns whether this was the receipt that had to come next. Any other one says at most what the decoder has taken.
     pub(super) fn receipt(&mut self, source: Option<VideoSource>, receipt: &VideoFrameReceipt) -> bool {
         let Ok(display) = usize::try_from(receipt.display) else {
             return false;
         };
-        let expected = source.is_some()
-            && source == self.source
-            && self.pacer.receipt(display, receipt.generation, Instant::now());
+        if source.is_none() || source != self.source {
+            return false;
+        }
+        let now = Instant::now();
+        let expected = receipt.generation != 0 && self.pacer.receipt(display, receipt.generation, now);
+        if receipt.taken != 0 {
+            self.pacer.taken(display, receipt.taken, now);
+        }
         if expected {
             self.trace("complete", display, receipt.generation);
         }

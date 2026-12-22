@@ -11,9 +11,14 @@
 //!   way, because we cannot empty it. When it goes, our own frames could take its place unseen. So the pacer rests for a
 //!   moment now and then: if frames were waiting for each other, the next ones are faster.
 //! - *How long the line is busy with a frame.* That is what a receipt took beyond the way, or beyond the receipt before it.
+//!
+//! A receipt says that a frame has arrived, and not that it is shown. The decoder of an old phone or a small computer can be
+//! slower than the line, and then the frames would wait there. So the viewer also tells which ones its decoder has taken, and
+//! only as many as it takes in a round trip are on their way or wait. A viewer up to 1.4.7-hardened.6 does not tell this. It
+//! asks for fewer frames when its decoder falls behind.
 
 use hbb_common::tokio::time::{Duration, Instant};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Of one display. After a stall all of them arrive at once, and a viewer lets this many wait for its decoder.
 const MOST_FRAMES: usize = 8;
@@ -46,6 +51,18 @@ pub(super) enum Opening {
     At(Instant),
     /// When a receipt has come, or the system has taken a frame.
     Later,
+}
+
+/// The decoder of a display, as far as the viewer tells.
+#[derive(Default)]
+struct Decoder {
+    /// What it has not taken yet, on the way or there.
+    waiting: VecDeque<u64>,
+    /// How many it has taken so far.
+    taken: usize,
+    last_taken: Option<Instant>,
+    /// How long it is busy with a frame.
+    busy: Duration,
 }
 
 struct UnderWay {
@@ -87,6 +104,9 @@ enum OtherData {
 /// The pictures that are on their way to one viewer.
 pub(super) struct FramePacer {
     under_way: VecDeque<UnderWay>,
+    decoders: BTreeMap<usize, Decoder>,
+    /// Whether the viewer tells what its decoders take.
+    tells_taken: bool,
     way: Way,
     round_trip: Duration,
     /// What the fastest frame has taken since the way was measured.
@@ -119,6 +139,8 @@ impl Default for FramePacer {
     fn default() -> Self {
         Self {
             under_way: VecDeque::new(),
+            decoders: BTreeMap::new(),
+            tells_taken: false,
             way: Way::Unknown,
             round_trip: Duration::ZERO,
             fastest: Duration::MAX,
@@ -151,6 +173,9 @@ impl FramePacer {
 
     /// When the next frame of this display may go. `interval` is the time between two of its frames.
     pub(super) fn opening(&self, display: usize, interval: Duration, now: Instant) -> Opening {
+        if self.waits_for_decoder(display, interval) {
+            return Opening::Later;
+        }
         if self.under_way.is_empty() {
             return Opening::Now;
         }
@@ -197,6 +222,12 @@ impl FramePacer {
             }
         }
         self.under_way.push_back(UnderWay { display, generation, bytes, sent: now, written: false, received: None });
+        let waiting = &mut self.decoders.entry(display).or_default().waiting;
+        waiting.push_back(generation);
+        if waiting.len() > MOST_FRAMES * 2 {
+            // The viewer tells nothing.
+            waiting.pop_front();
+        }
         ask.then_some(self.last_question)
     }
 
@@ -217,6 +248,43 @@ impl FramePacer {
         frame.received = Some(now);
         self.settle();
         true
+    }
+
+    /// The decoder of this display has taken the frame `generation` and all before it.
+    pub(super) fn taken(&mut self, display: usize, generation: u64, now: Instant) {
+        self.tells_taken = true;
+        let Some(decoder) = self.decoders.get_mut(&display) else { return };
+        let before = decoder.waiting.len();
+        decoder.waiting.retain(|waiting| *waiting > generation);
+        let taken = before - decoder.waiting.len();
+        if taken == 0 {
+            return;
+        }
+        decoder.taken += taken;
+        if let Some(last) = decoder.last_taken.replace(now) {
+            let took = now.saturating_duration_since(last) / taken as u32;
+            // If others wait there, it takes one as soon as it is done with the last. Otherwise it may have been idle.
+            let arrived = decoder.waiting.front().map_or(false, |next| {
+                !self.under_way.iter().any(|frame| {
+                    (frame.display, frame.generation) == (display, *next) && frame.received.is_none()
+                })
+            });
+            decoder.busy = match arrived {
+                true if decoder.busy.is_zero() => took,
+                true => (decoder.busy * 3 + took) / 4,
+                false => decoder.busy.min(took),
+            };
+        }
+    }
+
+    /// Whether as many frames as the decoder takes in a round trip are on their way to it or wait there. At the beginning nobody
+    /// knows how fast it is, so each frame that it takes lets one more follow.
+    fn waits_for_decoder(&self, display: usize, interval: Duration) -> bool {
+        let decoder = self.decoders.get(&display).filter(|_| self.tells_taken);
+        decoder.map_or(false, |decoder| {
+            let most = self.held_by_the_way(interval.max(decoder.busy)).min(decoder.taken + 1);
+            decoder.waiting.len() >= most
+        })
     }
 
     fn settle(&mut self) {

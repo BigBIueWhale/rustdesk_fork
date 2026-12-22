@@ -12,10 +12,13 @@
 //! - *A line that carries only half of what the encoder makes*: at least 80 % of it is used, and the picture is not older than
 //!   the round trip, 150 ms and three times what the line needs for a large frame.
 //!
+//! - *A decoder that is slower than the frames come*: the picture is not older than the round trip, 150 ms and three times what
+//!   the decoder needs for a frame, and the decoder is busy for at least 85 % of the time.
+//!
 //! No more than eight frames of a display are under way. Where that is less than the limits ask for, it is the limit.
 //!
 //! The simulation has the capture and encoder of each display, the mailbox with one waiting frame per display, a line that
-//! carries one byte after the other in order, and a viewer that answers at once. It does not have the rate control
+//! carries one byte after the other in order, and a viewer that answers at once and has a decoder. It does not have the rate control
 //! (`VideoQoS`). That sees no delay when the pacer lets none arise, so it has to learn from the pacer how busy the line is.
 
 use super::*;
@@ -62,6 +65,10 @@ struct Scene<'a> {
     /// From when to when another device keeps so many seconds of its own data in the buffer before the line.
     foreign: Option<(f64, f64, f64)>,
     frames_per_second: u32,
+    /// So long the decoder of each display is busy with a frame.
+    decoder_ms: f64,
+    /// Whether the viewer tells what its decoders have taken.
+    tells_taken: bool,
     seed: u64,
     seconds: f64,
 }
@@ -79,6 +86,8 @@ impl Default for Scene<'_> {
             even: false,
             foreign: None,
             frames_per_second: 30,
+            decoder_ms: 0.0,
+            tells_taken: true,
             seed: 0x2545_f491_4f6c_dd1d,
             seconds: 20.0,
         }
@@ -101,7 +110,10 @@ enum Event {
     Impatient(usize, u64),
     Look(u64),
     Arrives(Frame),
-    Receipt(Frame),
+    /// The second says whether the decoder has taken the frame as well.
+    Receipt(Frame, bool),
+    Takes(Frame),
+    Taken(Frame),
     Answer(i64),
 }
 
@@ -153,6 +165,7 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
     let mut under_way = 0;
     let (mut forth, mut arrival, mut back) = (0.0f64, 0.0f64, 0.0f64);
     let mut shown = Vec::new();
+    let mut decoded = vec![0.0f64; scene.displays];
     // One alarm, as in the program. It is set anew after each event.
     let mut alarm = 0u64;
     for display in 0..scene.displays {
@@ -196,13 +209,30 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
             Event::Look(set) if set != alarm => continue,
             Event::Impatient(..) | Event::Look(_) => {}
             Event::Arrives(frame) => {
-                shown.push((now, frame.display, frame.captured));
+                let takes = decoded[frame.display].max(now);
+                decoded[frame.display] = takes + scene.decoder_ms / 1000.0;
+                shown.push((decoded[frame.display], frame.display, frame.captured));
                 back = back.max(up(now) + line(now).round_trip_ms / 2000.0);
-                push(&mut events, back, Event::Receipt(frame));
+                push(&mut events, back, Event::Receipt(frame, takes == now));
+                if takes > now {
+                    push(&mut events, takes, Event::Takes(frame));
+                }
             }
-            Event::Receipt(frame) => {
+            Event::Takes(frame) => {
+                back = back.max(up(now) + line(now).round_trip_ms / 2000.0);
+                push(&mut events, back, Event::Taken(frame));
+            }
+            Event::Receipt(frame, is_taken) => {
                 under_way -= 1;
                 assert!(pacer.receipt(frame.display, frame.generation, at(now)));
+                if is_taken && scene.tells_taken {
+                    pacer.taken(frame.display, frame.generation, at(now));
+                }
+            }
+            Event::Taken(frame) => {
+                if scene.tells_taken {
+                    pacer.taken(frame.display, frame.generation, at(now));
+                }
             }
             Event::Answer(number) => assert!(pacer.answer(number, at(now))),
         }
@@ -396,6 +426,29 @@ fn an_overloaded_line_builds_no_queue() {
             }
         }
     }
+}
+
+#[test]
+fn a_slow_decoder_gets_no_queue_and_no_rest() {
+    let mut verdict = Verdict(Vec::new());
+    for round_trip_ms in [1.0, 20.0, 80.0, 250.0] {
+        for decoder_ms in [10.0, 25.0, 40.0, 60.0, 100.0, 250.0] {
+            for displays in [1, 3] {
+                let lines = [Line { from: 0.0, round_trip_ms, mbits: 100.0 }];
+                let scene = Scene { lines: &lines, encoder_mbits: 1.0, displays, decoder_ms, ..Default::default() };
+                let measured = worst_of_all(&scene, RECOVERY);
+                let least = 27.0f64.min(0.85 * 1000.0 / decoder_ms);
+                let name = format!("{round_trip_ms} ms, decoder {decoder_ms} ms, {displays} displays");
+                verdict.check(&name, measured, round_trip_ms + 150.0 + 3.0 * decoder_ms, least);
+            }
+        }
+    }
+    // A viewer that does not tell would fall behind without end, if it did not ask for fewer frames.
+    let lines = [Line { from: 0.0, round_trip_ms: 20.0, mbits: 100.0 }];
+    let scene = Scene { lines: &lines, encoder_mbits: 1.0, decoder_ms: 60.0, tells_taken: false, ..Default::default() };
+    assert!(worst_of_all(&scene, RECOVERY).0 > 5_000.0);
+    let (age, rate) = worst_of_all(&Scene { frames_per_second: 15, ..scene }, RECOVERY);
+    assert!(age < 200.0 && rate > 14.0, "{age} {rate}");
 }
 
 #[test]
@@ -665,6 +718,18 @@ fn a_viewer_that_lies_gains_nothing() {
         let later = now + Duration::from_secs(seconds);
         assert_eq!(pacer.opening(0, A_FRAME, later), Opening::Later);
     }
+    // Its decoder takes what was never sent, and then nothing more. Only its own picture stops, and nothing piles up here.
+    let mut pacer = FramePacer::default();
+    pacer.taken(0, u64::MAX, now);
+    for generation in 1..=100 {
+        pacer.send(0, generation, 1000, now);
+        pacer.written();
+        pacer.receipt(0, generation, now);
+    }
+    pacer.taken(1, 50, now);
+    assert_eq!(pacer.opening(0, A_FRAME, now + PATIENCE * 100), Opening::Later);
+    assert!(pacer.decoders[&0].waiting.len() <= MOST_FRAMES * 2 && pacer.decoders.len() == 1);
+    assert_eq!(pacer.opening(1, A_FRAME, now), Opening::Now, "displays do not wait for each other");
     // Large frames for many displays: so many bytes, and then no more.
     let mut pacer = FramePacer::default();
     let question = pacer.send(0, 1, 10, now).unwrap();

@@ -40,7 +40,11 @@ message VideoFrame {
 
 message VideoFrameReceipt {
   int32 display = 1;
+  // The picture that has arrived. Zero: only `taken` is new.
   uint64 generation = 2;
+  // The decoder of the display has taken this picture and all before it, or they were dropped. Zero: the viewer does
+  // not tell.
+  uint64 taken = 3;
 }
 
 message DisplayInfo {

@@ -63,6 +63,29 @@ async fn only_the_next_receipt_of_this_session_counts() {
     assert!(!pictures.answer(&TestDelay { time: 1, ..Default::default() }), "a latency probe");
 }
 
+/// The next picture waits until the decoder has taken this one, also when it has arrived long ago.
+#[tokio::test]
+async fn a_picture_does_not_follow_one_that_waits_for_the_decoder() {
+    let (mut conn, _mailboxes, mut peer) = connection(5_500_005).await;
+    let mut pictures = VideoDelivery::new(5_500_005);
+    let monitor = Some(VideoSource::Monitor);
+    pictures.send(&frame(VideoSource::Monitor, 0, 7, 100), &mut conn.stream, 0).await.unwrap();
+    let question = next_message(&mut peer).await.unwrap();
+    pictures.written().await.unwrap();
+    assert!(pictures.answer(question.test_delay()));
+    let opens = |pictures: &VideoDelivery| pictures.pacer.opening(0, interval(), Instant::now()) == Opening::Now;
+    let told = |generation, taken| VideoFrameReceipt { generation, taken, ..Default::default() };
+    assert!(pictures.receipt(monitor, &told(7, 6)));
+    assert!(!opens(&pictures));
+    // Of another session, of another display, and of a former picture.
+    pictures.receipt(Some(VideoSource::Camera(0)), &told(0, 7));
+    pictures.receipt(monitor, &VideoFrameReceipt { display: 1, ..told(0, 7) });
+    pictures.receipt(monitor, &told(0, 6));
+    assert!(!opens(&pictures));
+    assert!(!pictures.receipt(monitor, &told(0, 7)), "this is not the receipt of a picture");
+    assert!(opens(&pictures));
+}
+
 #[tokio::test]
 async fn a_clip_beside_the_pictures_is_noticed_and_not_measured() {
     let (mut peer, stream) = keyed_pair(hbb_common::cpace::MAX_SESSION_PACKET).await;

@@ -162,9 +162,35 @@ case "$#:${1:-}" in
         LIFECYCLE_PACKAGE=${2:-}
         ;;
     *)
-        echo 'usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS]; scripts/README.md explains the modes:' >&2
-        /usr/bin/grep -E '^    [^ ]+:--[^ ]+\)$' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" | /usr/bin/grep -oE -- '--[a-z0-9-]+' \
-            | /usr/bin/sort -u >&2
+        /usr/bin/cat >&2 <<'END'
+usage: smoke-verifier-vm-authority.sh MODE [ARGUMENTS], on the commit that is checked out
+
+--native-tests [GROUP...]                 the tests that need a display, a sound server, logind or a second account (scripts/README.md)
+--debian-systemd-lifecycle [PACKAGE.deb]  installs, restarts, kills and removes the package of scripts/build deb on Debian
+--debian-maintainer-tests                 the scripts in the package with the real dpkg: updates, refusals, a disabled service
+--linux-service-build                     builds the service and a viewer, sends files, and prints what the tests below want to know
+--linux-service-artifact-build            only builds and prints
+--linux-service-NAME-tests --peer-commit COMMIT --peer-manifest-sha256 SHA256
+                                          that service, a second account and a connected viewer. NAME is
+END
+        /usr/bin/grep -oE '5:--linux-service-[a-z-]+-tests' "$SCRIPT_DIR/smoke-verifier-vm-authority.sh" \
+            | /usr/bin/sed 's/^5:--linux-service-//; s/-tests$//' | /usr/bin/sort -u | /usr/bin/paste -sd' ' \
+            | /usr/bin/fold -s -w 78 | /usr/bin/sed 's/^/                                          /' >&2
+        /usr/bin/cat >&2 <<'END'
+--linux-ipc-parent-tests                  who may talk to the service over its local sockets
+--cm-file-replay [--directory-download]   files between two real programs, through the window of the host
+--media-kernel-tests [--nokhwa]           a camera that the kernel plays; with the word, through our camera library
+--pake-timing-tests                       whether the time of the password proof tells something about the password; also
+--pake-allocation-tests                   whether its memory does, and
+--pake-backend-default-tests, --pake-backend-serial-tests
+                                          the same for the two ways in which the library can calculate
+--libyuv-port-tests                       our changes to libyuv against the original
+--linux-flutter-engine-prepare [--compositor]
+                                          the tests of our patch of the Flutter engine for Linux
+--linux-flutter-engine-build              that engine itself, for hours
+--harness-tests                           these VMs: the queue, the watch over memory and disk, the block of the network
+--queue                                   who runs, who waits and why
+END
         exit 2
         ;;
 esac
@@ -380,7 +406,7 @@ reserve_verifier_run() {
         # A run removes its entries before it gives up its ticket, so look again after that.
         if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $INPUT_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     acquisition_root="/proc/$$/fd/$shared_descriptor/online-fetch-runs"
     if [ -e "$acquisition_root" ] || [ -L "$acquisition_root" ]; then
@@ -390,14 +416,14 @@ reserve_verifier_run() {
             || fail 'acquisition-VM run-root authority differs'
         for entry in "$acquisition_root"/run.*; do
             [ -e "$entry" ] || [ -L "$entry" ] || continue
-            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+            fail "earlier verifier run remains: $INPUT_ROOT/online-fetch-runs/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
         done
     fi
     for entry in "/proc/$$/fd/$descriptor"/run.*; do
         # A run removes its entries before it gives up its ticket, so look again after that.
         if vm_run_is_live "${entry##*/}"; then continue; fi
         [ -e "$entry" ] || [ -L "$entry" ] || continue
-        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/README.md describes"
+        fail "earlier verifier run remains: $RUN_ROOT/${entry##*/}; recover it as \"Interrupted runs\" in scripts/VMS.md describes"
     done
     allocated="/proc/$$/fd/$shared_descriptor/$VM_RUN_NAME"
     /usr/bin/mkdir -m 0700 -- "$allocated" \
@@ -1017,7 +1043,7 @@ cleanup() {
             vm_keep_failed_run || cleanup_failed=1
         fi
         [ "$cleanup_failed" -eq 0 ] \
-            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/README.md, "Interrupted runs")\n' \
+            || printf 'verifier-VM authority smoke: cleanup is uncertain; %s and its marker %s block new runs until they are reconciled (scripts/VMS.md, "Interrupted runs")\n' \
                 "$RUN" "$RUN_MARKER" >&2
     elif [ -n "$RUN" ]; then
         cleanup_failed=1

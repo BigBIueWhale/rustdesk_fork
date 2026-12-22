@@ -876,7 +876,7 @@ def reserve(args):
         retained = sorted(set(os.listdir(WORKSPACE_ROOT)) - live)
         require(not retained,
                 f'VM refused: an earlier workspace remains in {WORKSPACE_ROOT}: {retained[:4]}. '
-                'Its run did not finish its cleanup; see "Interrupted runs" in scripts/README.md')
+                'Its run did not finish its cleanup; see "Interrupted runs" in scripts/VMS.md')
         workspace = WORKSPACE_ROOT / ('run.' + name.partition('.')[2])
         workspace.mkdir(mode=0o700)
     metadata = workspace.stat()

@@ -1786,7 +1786,6 @@ image() {
     case "$1" in
         deb-builder) printf '%s\n' build-images/deb-builder "$SHA256_DEB_BUILDER_IMAGE_ARCHIVE" "$DEB_BUILDER_IMAGE_ID" ;;
         android-builder) printf '%s\n' build-images/android-builder "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" "$ANDROID_BUILDER_IMAGE_ID" ;;
-        win-helper) printf '%s\n' build-images/win-helper "$SHA256_WIN_HELPER_IMAGE_ARCHIVE" "$WIN_HELPER_IMAGE_ID" ;;
         devcheck) printf '%s\n' verifier-images/devcheck "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_ID" ;;
         apple-check) printf '%s\n' verifier-images/apple-check "$SHA256_APPLE_CHECK_IMAGE_ARCHIVE" "$APPLE_CHECK_IMAGE_ID" ;;
         *) die "there is no image $1" ;;
@@ -1811,7 +1810,7 @@ load_image() {
 }
 
 # Make an image from its Dockerfile, with the network, and store it as a candidate. It is used when its archive lies where image()
-# says and its values are in pins.env. The first three take the packages that Ubuntu has today, the others those of a fixed day.
+# says and its values are in pins.env. The first two take the packages that Ubuntu has today, the others those of a fixed day.
 build_image() {
     local role="$1" directory="$ONLINE_CANDIDATE_ROOT/images" archive config arguments=()
     archive="$directory/$role.docker.tar.gz"
@@ -1819,7 +1818,7 @@ build_image() {
     case "$role" in
         deb-builder)
             arguments=(--build-arg "BASE_DIGEST=$SHA256_BASEIMAGE_UBUNTU_1804" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_PIN") ;;
-        android-builder | win-helper)
+        android-builder)
             arguments=(--build-arg "BASE_DIGEST=$SHA256_BASEIMAGE_UBUNTU_2404" --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH_PIN") ;;
         devcheck)
             arguments=(--build-arg "BASE_IMAGE_REF=rust:1.75-slim@$DEV_CHECK_BASE_IMAGE_ID"
@@ -1869,9 +1868,6 @@ print("config   " + read(digest)["config"]["digest"], "manifest " + digest, sep=
     printf '%s\n' "$archive" "the values for pins.env:" "archive  $(/usr/bin/sha256sum "$archive" | /usr/bin/cut -d' ' -f1)" \
         "bytes    $(/usr/bin/stat -c %s "$archive")" "image    $(online_docker image inspect --format '{{.Id}}' "rustdesk-$role")" \
         "$config"
-    # The Windows helper boots with the kernel in its own image.
-    [ "$role" != win-helper ] || online_docker run --rm --network=none --read-only --cap-drop=ALL "rustdesk-$role" \
-        /bin/sh -c 'cd /boot; sha256sum vmlinuz-*' | /usr/bin/sed 's/^/kernel   /'
 }
 
 # Put one file into ./online/inputs under its name: acquire_file NAME CHECKSUM MAKE [SIZE [ARGUMENT...]]. MAKE is a function; its last
@@ -2044,7 +2040,6 @@ online_fetch_builder_runtime_ref() {
     case "$1" in
         "$DEB_BUILDER_CONFIG_ID") printf '%s\n' "$DEB_BUILDER_IMAGE_ID" ;;
         "$ANDROID_BUILDER_CONFIG_ID") printf '%s\n' "$ANDROID_BUILDER_IMAGE_ID" ;;
-        "$WIN_HELPER_CONFIG_ID") printf '%s\n' "$WIN_HELPER_IMAGE_ID" ;;
         *) die "online builder config ID is outside the closed certified set" ;;
     esac
 }
@@ -2676,31 +2671,10 @@ main() {
             load_image apple-check
             return 0
             ;;
-        --maintenance-print-online-closure)
-            [ "$#" -eq 1 ] || die "--maintenance-print-online-closure takes no arguments"
-            python3 "$LIB_DIR/online-input-provenance.py" maintenance-print-root --tree "$ONLINE_DIR"
-            return 0
-            ;;
         --maintenance-print-cargo-vendor-candidate)
             [ "$#" -eq 1 ] \
                 || die "--maintenance-print-cargo-vendor-candidate takes no arguments"
             maintenance_print_cargo_vendor_candidate
-            return 0
-            ;;
-        --maintenance-write-online-closure)
-            [ "$#" -eq 1 ] || die "--maintenance-write-online-closure takes no arguments"
-            python3 "$LIB_DIR/online-input-provenance.py" maintenance-write-record --tree "$ONLINE_DIR"
-            return 0
-            ;;
-        --verify-offline-inputs)
-            [ "$#" -eq 1 ] || die "--verify-offline-inputs takes no arguments"
-            verify_online_pinned_archives
-            load_image deb-builder
-            load_image android-builder
-            load_image win-helper
-            load_image devcheck
-            load_image apple-check
-            require_online_complete
             return 0
             ;;
         --debian-systemd-smoke-image)
@@ -2719,7 +2693,7 @@ main() {
             stage_rust_android_x86_input_candidate
             log "everything for scripts/fast and scripts/build is there, but for what scripts/fetch-android-inputs stores"
             ;;
-        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]" ;;
+        *) die "usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--vcpkg-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--next-rust|--windows-evaluation-media|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-rust-android-x86-input|--build-ROLE-image|--devcheck-image|--apple-check-image|--maintenance-print-cargo-vendor-candidate|--debian-systemd-smoke-image]" ;;
     esac
 }
 

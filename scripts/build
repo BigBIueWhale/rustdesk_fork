@@ -316,7 +316,12 @@ def check_library(library):
             sys.exit("build: the package does not contain the patched libvpx")
 
 
-def check_deb(package, version):
+def check_deb(package, version, source):
+    authority = load("verify-debian-package-authority.py")
+    try:
+        authority.check(package, source)
+    except authority.ValidationError as error:
+        sys.exit(f"build: the package is refused: {error}")
     def output(*words):
         return subprocess.run(words, check=True, stdout=subprocess.PIPE).stdout
     if output("dpkg-deb", "-f", package, "Version").decode().strip() != version:
@@ -407,7 +412,7 @@ def main():
     for name in ("first", "second")[:1 if "--once" in sys.argv else 2]:
         package = build_once(kind, commit, image, inputs, work / name, *([] if packages else ["test"]))
         if kind == "deb":
-            check_deb(package, version)
+            check_deb(package, version, work / name / "src")
         packages.append(package)
         digests.append(hashlib.sha256(package.read_bytes()).hexdigest())
         print(f"build: {name} package {digests[-1]}, {package.stat().st_size} bytes", flush=True)

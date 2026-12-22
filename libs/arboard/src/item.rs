@@ -10,7 +10,7 @@ use std::{
 
 /// The most that one read keeps, over all formats. The receiver of a RustDesk clipboard refuses the
 /// whole update if it is larger (`MAX_NATIVE_CLIPBOARD_TOTAL_BYTES`), so more would lose everything.
-const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
+const MAX_READ_BYTES: usize = 256 * 1024 * 1024;
 
 /// How long one read waits for the program that owns the clipboard, over all formats.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
@@ -349,10 +349,10 @@ mod tests {
 
 	#[test]
 	fn formats_share_one_budget() {
-		const MIB: usize = 1024 * 1024;
+		const PART: usize = MAX_READ_BYTES / 8;
 		// The second item is refused, and everything else is kept.
-		let kept = read_sizes(&[40 * MIB, 40 * MIB, 20 * MIB, 5]);
-		assert_eq!(kept, [Some(40 * MIB), None, Some(20 * MIB), Some(5)]);
+		let kept = read_sizes(&[5 * PART, 5 * PART, 2 * PART, 5]);
+		assert_eq!(kept, [Some(5 * PART), None, Some(2 * PART), Some(5)]);
 		let kept = read_sizes(&[usize::MAX, MAX_READ_BYTES - 1, 2, 1, 1, 0]);
 		assert_eq!(kept, [None, Some(MAX_READ_BYTES - 1), None, Some(1), None, Some(0)]);
 	}

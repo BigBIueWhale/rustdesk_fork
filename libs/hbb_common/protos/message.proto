@@ -98,6 +98,8 @@ message LoginRequest {
   // Version 1 acknowledges an exact {display, generation} after keyed parse and before decode.
   // The retired displayless acknowledgement tag 9 remains reserved above.
   uint32 video_frame_receipt_version = 18;
+  // Not zero if the sender takes ClipboardPart, and makes what its programs need from a PNG.
+  uint32 clipboard_parts_version = 19;
 }
 
 message Terminal {
@@ -144,6 +146,8 @@ message PeerInfo {
   WindowsSessions windows_sessions = 13;
   // The controlled side echoes the exact receipt contract selected for this video session.
   uint32 video_frame_receipt_version = 14;
+  // As in LoginRequest.
+  uint32 clipboard_parts_version = 15;
 }
 
 message WindowsSession {  
@@ -358,6 +362,14 @@ message Clipboard {
 }
 
 message MultiClipboards { repeated Clipboard clipboards = 1; }
+
+// A piece of an encoded MultiClipboards that is too large for one message. The pieces of a clip follow each other
+// in order, with other messages between them. Sent only to a peer that announced clipboard_parts_version.
+message ClipboardPart {
+  uint32 clip = 1; // Another value starts another clip, and the unfinished one is dropped.
+  uint64 size = 2; // Of the whole clip.
+  bytes data = 3;
+}
 
 enum FileType {
   Dir = 0;
@@ -999,5 +1011,6 @@ message Message {
     TerminalAction terminal_action = 31;
     TerminalResponse terminal_response = 32;
     VideoFrameReceipt video_frame_receipt = 33;
+    ClipboardPart clipboard_part = 34;
   }
 }

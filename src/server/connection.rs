@@ -5,6 +5,7 @@ use crate::clipboard::try_empty_clipboard_files;
 use crate::clipboard::{ClipboardSide, ClipboardWriteOwner};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
+use crate::clipboard::wire;
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
 use crate::platform::linux_desktop_manager;
@@ -1938,6 +1939,8 @@ const AUDIO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_MAX_DISPLAYS: usize = 32;
 const CONTROL_EGRESS_WAKE_CAPACITY: usize = 1;
+/// The picture must not wait for a clip, and nothing of the host depends on the order of the two.
+const WHOLE_CLIP_BYTES: usize = 256 * 1024;
 const CONTROL_EGRESS_MAX_MESSAGES: usize = 256;
 const CONTROL_EGRESS_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
@@ -2037,6 +2040,9 @@ struct ControlEgressState {
     queued_bytes: usize,
     terminal: Option<ControlEgressFailure>,
     receiver_open: bool,
+    /// The newest clip that has not been taken yet. It can be large, so it is outside the limits of
+    /// the queue, whose overflow ends the session.
+    clip: Option<Arc<Message>>,
 }
 
 impl Default for ControlEgressState {
@@ -2046,6 +2052,7 @@ impl Default for ControlEgressState {
             queued_bytes: 0,
             terminal: None,
             receiver_open: true,
+            clip: None,
         }
     }
 }
@@ -2161,6 +2168,19 @@ impl Sender {
         if !is_control_egress_message(&message) {
             return self.fail(ControlEgressFailure::WrongMessageClass);
         }
+        if wire::clip_of(&message).is_some() {
+            {
+                let mut state = lock_control_egress_state(&self.state);
+                if !state.receiver_open {
+                    return Err(ControlEgressAdmissionError::ReceiverGone);
+                }
+                if let Some(failure) = state.terminal {
+                    return Err(ControlEgressAdmissionError::Failed(failure));
+                }
+                state.clip = Some(message);
+            }
+            return self.wake_receiver();
+        }
         let payload_bytes = match usize::try_from(message.compute_size()) {
             Ok(payload_bytes) => payload_bytes,
             Err(_) => return self.fail(ControlEgressFailure::AccountingOverflow),
@@ -2260,7 +2280,7 @@ impl ControlEgressReceiver {
             return Err(());
         }
         let Some(queued) = state.queue.pop_front() else {
-            return Ok(None);
+            return Ok(state.clip.take().map(ControlEgressItem::Message));
         };
         let Some(queued_bytes) = state.queued_bytes.checked_sub(queued.retained_bytes) else {
             state.receiver_open = false;
@@ -2318,6 +2338,7 @@ impl Drop for ControlEgressReceiver {
         state.queue.clear();
         state.queued_bytes = 0;
         state.terminal = None;
+        state.clip = None;
     }
 }
 
@@ -5345,6 +5366,7 @@ pub struct Connection {
     clipboard: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writes: ClipboardWriteOwner,
+    incoming_clip: wire::Incoming,
     audio: bool,
     file: bool,
     restart: bool,
@@ -6885,6 +6907,7 @@ impl Connection {
             clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writes: ClipboardWriteOwner::controlled(),
+            incoming_clip: Default::default(),
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
             file: Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &control_permissions),
@@ -7095,6 +7118,7 @@ impl Connection {
 
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
         let mut pending_video_delivery: Option<PendingVideoDelivery> = None;
+        let mut clips = wire::Outbox::default();
         let mut reported_independent_video_displays = HashSet::new();
 
         #[cfg(all(
@@ -7155,6 +7179,14 @@ impl Connection {
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
+                message = clips.next(), if !clips.is_empty() => {
+                    if let Some(message) = message {
+                        if let Err(err) = clips.send(&message, &mut conn.stream).await {
+                            conn.on_close(&err.to_string(), false).await;
+                            break;
+                        }
+                    }
+                }
                 completion = conn.file_confirmations.next() => {
                     match completion.job {
                         Ok(Some(job)) => {
@@ -7540,15 +7572,12 @@ impl Connection {
                                 msg = Arc::new(new_msg);
                             }
                         }
-                        Some(message::Union::MultiClipboards(_multi_clipboards)) => {
-                            #[cfg(not(target_os = "ios"))]
-                            if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
-                                if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
-                                    break;
-                                }
-                                continue;
+                        Some(message::Union::MultiClipboards(clip)) => {
+                            if let Err(err) = conn.send_clip(clip, &mut clips).await {
+                                conn.on_close(&err.to_string(), false).await;
+                                break;
                             }
+                            continue;
                         }
                         _ => {}
                     }
@@ -8294,6 +8323,7 @@ impl Connection {
             } else {
                 0
             },
+            clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
 
@@ -8792,6 +8822,58 @@ impl Connection {
 
     fn peer_keyboard_enabled(&self) -> bool {
         self.keyboard && !self.disable_keyboard
+    }
+
+    /// R-S19: only a Remote session exchanges the clipboard.
+    fn may_set_clipboard(&self) -> bool {
+        self.clipboard && self.is_authed_remote_conn()
+    }
+
+    async fn send_clip(
+        &mut self,
+        clip: &MultiClipboards,
+        outbox: &mut wire::Outbox,
+    ) -> ResultType<()> {
+        let takes_parts = self.lr.clipboard_parts_version >= wire::CLIPBOARD_PARTS_VERSION;
+        let mut outgoing = wire::for_peer(clip, takes_parts, WHOLE_CLIP_BYTES);
+        #[cfg(not(target_os = "ios"))]
+        if let Some(text) = crate::clipboard::get_msg_if_not_support_multi_clip(
+            &self.lr.version,
+            &self.lr.my_platform,
+            clip,
+        ) {
+            let fits = wire::fits(&text);
+            outgoing = wire::Outgoing {
+                clip: fits.then_some(wire::Wire::Whole(text)),
+                incomplete: !fits,
+            };
+        }
+        if outgoing.incomplete {
+            let mut message = Message::new();
+            message.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Clipboard".to_owned(),
+                text: wire::INCOMPLETE.to_owned(),
+                ..Default::default()
+            });
+            self.stream.send(&message).await?;
+        }
+        if let Some(message) = outbox.put(outgoing.clip) {
+            outbox.send(&message, &mut self.stream).await?;
+        }
+        Ok(())
+    }
+
+    fn set_clipboard(&self, _clips: MultiClipboards) {
+        if !self.may_set_clipboard() {
+            return;
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        self.clipboard_writes
+            .writer()
+            .update_controlled(_clips.clipboards);
+        #[cfg(target_os = "android")]
+        crate::clipboard::handle_msg_multi_clipboards(_clips);
     }
 
     fn clipboard_enabled(&self) -> bool {
@@ -9949,6 +10031,7 @@ impl Connection {
                 Some(message::Union::Clipboard(cb)) => {
                     // R-S19: the host clipboard is Remote-only. Only a Remote session keeps
                     // self.clipboard, and this sink also checks the type itself.
+                    self.incoming_clip = Default::default();
                     if self.clipboard && self.is_authed_remote_conn() {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         self.clipboard_writes
@@ -9965,24 +10048,15 @@ impl Connection {
                         }
                     }
                 }
-                Some(message::Union::MultiClipboards(_mcb)) => {
-                    // R-S19: host clipboard-TEXT write is Remote-only (see the Clipboard arm above).
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    if self.clipboard && self.is_authed_remote_conn() {
-                        self.clipboard_writes
-                            .writer()
-                            .update_controlled(_mcb.clipboards);
-                    }
-                    #[cfg(target_os = "android")]
-                    if self.clipboard && self.is_authed_remote_conn() {
-                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
-                    }
-                    #[cfg(target_os = "ios")]
-                    {
-                        let _ = _mcb;
-                        log::warn!(
-                            "refusing in-process mobile peer multi-clipboard SET until a platform worker/service boundary exists"
-                        );
+                Some(message::Union::MultiClipboards(clips)) => {
+                    self.incoming_clip = Default::default();
+                    self.set_clipboard(clips);
+                }
+                Some(message::Union::ClipboardPart(part)) => {
+                    if !self.may_set_clipboard() {
+                        self.incoming_clip = Default::default();
+                    } else if let Some(clips) = self.incoming_clip.add(part) {
+                        self.set_clipboard(clips);
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

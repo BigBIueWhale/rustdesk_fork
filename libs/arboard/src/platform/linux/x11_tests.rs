@@ -346,7 +346,7 @@ fn a_hostile_owner_spoils_only_its_own_items() {
 			Answer::Parts(1, parts)
 		}
 		// Too large.
-		"text/rtf" => Answer::Whole(vec![b'x'; 65 * MIB]),
+		"text/rtf" => Answer::Whole(vec![b'x'; 257 * MIB]),
 		// The owner stops half way.
 		"image/svg+xml" => Answer::Parts(4000, vec![vec![b'x'; 1000]]),
 		"image/png" => Answer::Whole(png()),

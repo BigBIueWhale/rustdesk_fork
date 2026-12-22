@@ -177,7 +177,8 @@ impl Handler {
         };
         let mut stream = self.stream.take();
         let result: ResultType<Vec<Clipboard>> = rt.block_on(async {
-            hbb_common::timeout(2000, async {
+            // A large picture takes its time to be read, converted and handed over.
+            hbb_common::timeout(15_000, async {
                 if stream.is_none() {
                     stream = Some(crate::server::connect_authenticated_cm(100, "--cm").await?);
                 }

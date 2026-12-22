@@ -6,7 +6,6 @@ use log::{trace, warn};
 use crate::{
 	common::{into_unknown, private},
 	item::{Mark, Room},
-	pixels,
 	ClipboardData, ClipboardFormat, Error, ImageData, ImageRgba,
 };
 
@@ -65,20 +64,6 @@ impl Png {
 			_ => Err(Error::ContentNotAvailable),
 		}
 	}
-}
-
-/// What the PNG decoder may allocate for itself: a colour profile, which it inflates although nobody
-/// asks for it, and one row. The pixels are not part of this.
-const PNG_DECODER_BYTES: u64 = 4 * 1024 * 1024;
-
-/// The data can come from any program, so nothing but a PNG of a limited size is decoded.
-pub(crate) fn decode_from_png(bytes: &[u8], room: Room) -> Result<ImageRgba<'static>, Error> {
-	let mut limits = image::io::Limits::default();
-	limits.max_alloc = Some(PNG_DECODER_BYTES);
-	let decoder =
-		image::codecs::png::PngDecoder::with_limits(std::io::Cursor::new(bytes), limits)
-			.map_err(|_| Error::ConversionFailure)?;
-	pixels::rgba(decoder, room)
 }
 
 /// Clipboard selection
@@ -440,6 +425,7 @@ impl ClearExtLinux for crate::Clear<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::pixels;
 
 	#[test]
 	fn test_png_rgba_convertion() {
@@ -447,75 +433,9 @@ mod tests {
 			[255u8, 100, 100, 255, 100, 255, 100, 100, 100, 100, 255, 100, 0, 0, 0, 255];
 		let img_rgba = ImageRgba { bytes: rgba_bytes.to_vec().into(), width: 2, height: 2 };
 		let png_bytes = encode_as_png(&img_rgba).unwrap();
-		let img_rgba2 = decode_from_png(&png_bytes, Room::new()).unwrap();
+		let img_rgba2 = pixels::from_png(&png_bytes, Room::new()).unwrap();
 
 		assert_eq!(rgba_bytes.to_vec(), img_rgba2.bytes.to_vec());
 		assert_eq!((img_rgba2.width, img_rgba2.height), (2, 2));
-	}
-
-	#[test]
-	fn a_small_png_of_a_large_image_is_refused() {
-		// An empty image compresses about a thousand times.
-		let png = |width: usize, height: usize| {
-			let mut png = Vec::new();
-			let encoder = image::codecs::png::PngEncoder::new(&mut png);
-			image::ImageEncoder::write_image(
-				encoder,
-				&vec![0; width * height],
-				width as u32,
-				height as u32,
-				image::ExtendedColorType::L8,
-			)
-			.unwrap();
-			png
-		};
-		let room = Room { bytes: 4 * 1024 * 1024, ..Room::new() };
-		let fits = png(1024, 1024);
-		assert_eq!(decode_from_png(&fits, room).unwrap().bytes.len(), room.bytes);
-		let large = png(1024, 1025);
-		assert!(large.len() < 100_000);
-		assert!(decode_from_png(&large, room).is_err());
-		for len in [0, 8, 33, fits.len() / 2] {
-			assert!(decode_from_png(&fits[..len], room).is_err());
-		}
-		assert!(decode_from_png(b"GIF89a", room).is_err());
-	}
-
-	/// A PNG with a colour profile of 1 + 258 * `runs` zero bytes, which take 13 bits for each run.
-	fn png_with_profile(runs: u32) -> Vec<u8> {
-		// The only block, with fixed codes: a zero, runs of 258 at distance 1, and the end.
-		let runs_of_zeros = "1100010100000".repeat(runs as usize);
-		let bits = ["110", "00110000", &runs_of_zeros, "0000000"].concat();
-		let mut zlib = vec![0x78, 0x01];
-		zlib.extend(bits.as_bytes().chunks(8).map(|byte| {
-			byte.iter().enumerate().fold(0, |byte, (at, bit)| byte | (bit - b'0') << at)
-		}));
-		let checksum = ((1 + 258 * runs) % 65_521) << 16 | 1;
-		zlib.extend(checksum.to_be_bytes());
-
-		let mut chunk = b"iCCPname\0\0".to_vec();
-		chunk.extend(&zlib);
-		let crc = !chunk.iter().fold(u32::MAX, |crc, byte| {
-			(0..8).fold(crc ^ u32::from(*byte), |crc, _| (crc >> 1) ^ (0xedb8_8320 * (crc & 1)))
-		});
-		let image = ImageRgba { bytes: vec![9; 16].into(), width: 2, height: 2 };
-		let mut png = encode_as_png(&image).unwrap();
-		// After the signature and the first chunk.
-		let tail = png.split_off(8 + 25);
-		png.extend((chunk.len() as u32 - 4).to_be_bytes());
-		png.extend(chunk);
-		png.extend(crc.to_be_bytes());
-		png.extend(tail);
-		png
-	}
-
-	#[test]
-	fn a_png_cannot_spend_memory_on_its_profile() {
-		let fits = decode_from_png(&png_with_profile(4_000), Room::new()).unwrap();
-		assert_eq!(*fits.bytes, [9; 16]);
-		// 5 MiB of profile in 33 KiB.
-		let large = png_with_profile(20_400);
-		assert!(large.len() < 40_000);
-		assert!(decode_from_png(&large, Room::new()).is_err());
 	}
 }

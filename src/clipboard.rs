@@ -14,6 +14,7 @@ pub(crate) mod clipboard_session;
 pub(crate) mod limits;
 #[cfg(any(target_os = "android", test))]
 mod viewer_clip;
+pub(crate) mod wire;
 #[cfg(not(target_os = "android"))]
 mod write_owner;
 #[cfg(not(target_os = "android"))]
@@ -202,6 +203,30 @@ fn sending_order(item: &ClipboardData) -> usize {
 mod reading_order_tests {
     use super::*;
     use arboard::ImageData;
+
+    #[test]
+    fn pixels_are_made_from_a_png_that_came_alone() {
+        let image = |data| arboard::ImageRgba { width: 2, height: 1, bytes: data };
+        let pixels = vec![1, 2, 3, 4, 5, 6, 7, 8];
+        let mut png = Vec::new();
+        repng::encode(&mut png, 2, 1, &pixels).unwrap();
+        let text = ClipboardData::Text("text".to_owned());
+        let png = ClipboardData::Image(ImageData::png(png.into()));
+
+        let mut data = vec![text.clone(), png.clone()];
+        add_pixels_of_png(&mut data);
+        assert_eq!(data.len(), 3);
+        assert!(matches!(&data[1], ClipboardData::Image(ImageData::Rgba(made))
+            if made.bytes[..] == pixels[..] && (made.width, made.height) == (2, 1)));
+        // Nothing is added to pixels that came along, or for a file that is no PNG.
+        for mut data in [
+            vec![ClipboardData::Image(ImageData::Rgba(image(pixels.clone().into()))), png],
+            vec![text, ClipboardData::Image(ImageData::png(vec![0; 9].into()))],
+        ] {
+            add_pixels_of_png(&mut data);
+            assert_eq!(data.len(), 2);
+        }
+    }
 
     #[test]
     fn only_our_own_mark_makes_a_clipboard_ours() {
@@ -708,7 +733,29 @@ fn set_native_clipboard_data_(
 pub(crate) fn native_clipboard_data_from_multi_clipboards(
     multi_clipboards: Vec<Clipboard>,
 ) -> Vec<ClipboardData> {
-    proto::from_multi_clipboards(multi_clipboards)
+    let mut data = proto::from_multi_clipboards(multi_clipboards);
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        add_pixels_of_png(&mut data);
+    }
+    data
+}
+
+/// A sender leaves out the pixels of a picture that it also has as a PNG. Many programs on Windows
+/// and macOS take only pixels.
+#[cfg(not(target_os = "android"))]
+fn add_pixels_of_png(data: &mut Vec<ClipboardData>) {
+    use arboard::ImageData::{Png, Rgba};
+    if data.iter().any(|item| matches!(item, ClipboardData::Image(Rgba(_)))) {
+        return;
+    }
+    let png = data.iter().position(|item| matches!(item, ClipboardData::Image(Png(_))));
+    let Some((index, ClipboardData::Image(Png(png)))) = png.map(|index| (index, &data[index])) else {
+        return;
+    };
+    match arboard::decode_png(png) {
+        Ok(image) => data.insert(index, ClipboardData::Image(Rgba(image))),
+        Err(error) => log::warn!("only programs that take a PNG can paste this picture: {error}"),
+    }
 }
 
 #[cfg(not(target_os = "android"))]

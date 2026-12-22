@@ -13,8 +13,9 @@ use crate::{
         AudioFormatAdmission, AudioFrameAdmission, Client, ConnectionErrorPresentation, Data, Interface,
         LoginConfigHandler, OwnedMediaThread, OwnedVideoThread, QualityStatus, VideoControl,
         VideoControlAdmission, VideoFrameAdmission, ViewerCommandReceiver, ViewerCommandSender,
-        MAX_PEER_VIDEO_DISPLAYS, MILLI1, SEC30,
+        MAX_PEER_VIDEO_DISPLAYS, MILLI1, SEC30, WHOLE_CLIP_BYTES,
     },
+    clipboard::wire,
     common::get_default_sound_input,
     ui_session_interface::{InvokeUiSession, Session},
 };
@@ -701,6 +702,9 @@ pub struct Remote<T: InvokeUiSession> {
     input_os_password_task: OwnedInputOsPasswordTask,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writer: Option<ClipboardWriter>,
+    peer_takes_clip_parts: bool,
+    clips: wire::Outbox,
+    incoming_clip: wire::Incoming,
     // Stop sending local audio to remote client.
     voice_call_audio: Option<VoiceCallAudio>,
     voice_call_request_timestamp: Option<NonZeroI64>,
@@ -1116,6 +1120,9 @@ impl<T: InvokeUiSession> Remote<T> {
             input_os_password_task: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writer: None,
+            peer_takes_clip_parts: false,
+            clips: Default::default(),
+            incoming_clip: Default::default(),
             read_jobs: Vec::new(),
             write_jobs: Vec::new(),
             read_confirmations: Default::default(),
@@ -1452,6 +1459,14 @@ impl<T: InvokeUiSession> Remote<T> {
                     let file_clipboard_egress = std::future::pending::<Option<()>>();
 
                     tokio::select! {
+                        message = self.clips.next(), if !self.clips.is_empty() => {
+                            if let Some(message) = message {
+                                if let Err(err) = self.clips.send(&message, &mut peer).await {
+                                    log::error!("Failed to send a clip to the peer: {err}");
+                                    break;
+                                }
+                            }
+                        }
                         completion = self.read_confirmations.next() => {
                             if !self.complete_file_confirmation(completion, false, &mut peer).await {
                                 break;
@@ -2039,6 +2054,45 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// Returns `false` if the connection has failed.
+    async fn send_clip(&mut self, clip: &MultiClipboards, peer: &mut Stream) -> bool {
+        let outgoing = wire::for_peer(clip, self.peer_takes_clip_parts, WHOLE_CLIP_BYTES);
+        if outgoing.incomplete {
+            self.handler
+                .msgbox("nook-nocancel-hasclose", "Clipboard", wire::INCOMPLETE, "");
+        }
+        if let Some(message) = self.clips.put(outgoing.clip) {
+            if let Err(err) = self.clips.send(&message, peer).await {
+                log::error!("Failed to send a clip to the peer: {err}");
+                return false;
+            }
+        }
+        true
+    }
+
+    fn set_clipboard(&mut self, clips: MultiClipboards) {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(writer) = self.clipboard_writer.as_ref() {
+            self.handler
+                .lc
+                .read()
+                .unwrap()
+                .queue_peer_clipboard(writer, clips.clipboards);
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.handler.lc.read().unwrap().text_clipboard_allowed() {
+            #[cfg(target_os = "android")]
+            crate::clipboard::handle_msg_multi_clipboards(clips);
+            #[cfg(target_os = "ios")]
+            {
+                let _ = clips;
+                log::warn!(
+                    "refusing in-process mobile peer multi-clipboard SET until a platform worker/service boundary exists"
+                );
+            }
+        }
+    }
+
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
@@ -2062,6 +2116,11 @@ impl<T: InvokeUiSession> Remote<T> {
             Data::ToggleClipboardFile => {
                 self.check_clipboard_file_context();
             }
+            Data::LargeClip => {
+                if let Some(clips) = self.receiver.take_large_clip() {
+                    return self.send_clip(&clips, peer).await;
+                }
+            }
             Data::Message(msg) => {
                 if is_video_refresh_message(&msg) {
                     log::error!("refusing viewer video refresh on the generic command queue");
@@ -2078,6 +2137,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         context,
                         "file action bypassed the tracked file command path",
                     );
+                }
+                if let Some(clip) = wire::clip_of(&msg) {
+                    return self.send_clip(clip, peer).await;
                 }
                 match peer.send(&msg).await {
                     Ok(()) => {
@@ -3224,6 +3286,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(login_response::Union::PeerInfo(pi)) => {
                         let initial_display = pi.current_display;
                         let pi = bound_peer_info(pi);
+                        self.peer_takes_clip_parts =
+                            pi.clipboard_parts_version >= wire::CLIPBOARD_PARTS_VERSION;
                         if (self.handler.is_default() || self.handler.is_view_camera())
                             && pi.video_frame_receipt_version != VIDEO_FRAME_RECEIPT_VERSION
                         {
@@ -3358,26 +3422,13 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
-                Some(message::Union::MultiClipboards(_mcb)) => {
-                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                    if let Some(writer) = self.clipboard_writer.as_ref() {
-                        self.handler
-                            .lc
-                            .read()
-                            .unwrap()
-                            .queue_peer_clipboard(writer, _mcb.clipboards);
-                    }
-                    #[cfg(any(target_os = "android", target_os = "ios"))]
-                    if self.handler.lc.read().unwrap().text_clipboard_allowed() {
-                        #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
-                        #[cfg(target_os = "ios")]
-                        {
-                            let _ = _mcb;
-                            log::warn!(
-                                "refusing in-process mobile peer multi-clipboard SET until a platform worker/service boundary exists"
-                            );
-                        }
+                Some(message::Union::MultiClipboards(clips)) => {
+                    self.incoming_clip = Default::default();
+                    self.set_clipboard(clips);
+                }
+                Some(message::Union::ClipboardPart(part)) => {
+                    if let Some(clips) = self.incoming_clip.add(part) {
+                        self.set_clipboard(clips);
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

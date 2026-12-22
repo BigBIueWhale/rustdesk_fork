@@ -30,6 +30,11 @@ pub use platform::{ClearExtLinux, GetExtLinux, LinuxClipboardKind, SetExtLinux};
 #[cfg(windows)]
 pub use platform::SetExtWindows;
 
+/// Decodes a PNG from an untrusted source, within the limits that apply to reading the clipboard.
+pub fn decode_png(png: &[u8]) -> Result<ImageRgba<'static>, Error> {
+	pixels::from_png(png, item::Room::new())
+}
+
 /// The OS independent struct for accessing the clipboard.
 ///
 /// Any number of `Clipboard` instances are allowed to exist at a single point in time. Note however

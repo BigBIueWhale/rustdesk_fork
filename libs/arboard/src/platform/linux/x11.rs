@@ -1058,7 +1058,7 @@ impl Clipboard {
 			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
 			ClipboardFormat::ImageRgba => {
 				let bytes = png.read(room, |room| self.get_png(selection, room))?;
-				let image = super::decode_from_png(bytes, room)?;
+				let image = crate::pixels::from_png(bytes, room)?;
 				Ok(ClipboardData::Image(ImageData::Rgba(image)))
 			}
 			ClipboardFormat::ImagePng => {

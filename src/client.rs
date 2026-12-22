@@ -1,5 +1,6 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::clipboard::clipboard_listener;
+use crate::clipboard::wire;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::ui_session_interface::{RdpLaunchCommand, SavedPortForwardRequest};
 use async_trait::async_trait;
@@ -2416,6 +2417,7 @@ impl LoginConfigHandler {
             } else {
                 0
             },
+            clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
         match self.conn_type {
@@ -4083,6 +4085,8 @@ pub enum Data {
     ResetDecoder(Option<usize>),
     DisplaySelection(DisplaySelectionCommand),
     KeyboardInput(KeyboardInputCommand),
+    /// The clip in `ViewerCommandControl` is ready.
+    LargeClip,
     RenameFile((i32, String, String, bool)),
     TakeScreenshot((i32, String)),
 }
@@ -4127,6 +4131,9 @@ impl KeyboardInputCommand {
 // continuing could strand remote input state or corrupt a multi-step operation. Clean close uses
 // the same out-of-band terminal plane, so it cannot wait behind a full command queue.
 const VIEWER_COMMAND_QUEUE_CAPACITY: usize = 256;
+/// Up to this size a clip keeps its place before the input that follows it, so that a paste right
+/// after the copy brings the new clip. The input does not wait for a larger one.
+pub(crate) const WHOLE_CLIP_BYTES: usize = 8 * 1024 * 1024;
 const VIEWER_COMMAND_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
 const VIEWER_COMMAND_QUEUE_MAX_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2
@@ -4225,6 +4232,8 @@ enum ViewerCommandTerminal {
 }
 
 struct ViewerCommandControl {
+    /// The newest clip that is too large for the queue, whose overflow ends the session.
+    large_clip: Mutex<Option<MultiClipboards>>,
     keyboard_round: uuid::Uuid,
     restart_requested: AtomicBool,
     terminal: Mutex<ViewerCommandTerminal>,
@@ -4257,6 +4266,7 @@ fn viewer_command_channel_with_limits(
     let (changed, changed_receiver) =
         hbb_common::tokio::sync::watch::channel(ViewerCommandTerminal::Open);
     let control = Arc::new(ViewerCommandControl {
+        large_clip: Mutex::new(None),
         keyboard_round: uuid::Uuid::new_v4(),
         restart_requested: AtomicBool::new(false),
         terminal: Mutex::new(ViewerCommandTerminal::Open),
@@ -4298,6 +4308,7 @@ impl Data {
             | Self::RecordScreen(_)
             | Self::NewVoiceCall
             | Self::CloseVoiceCall
+            | Self::LargeClip
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),
@@ -4349,6 +4360,21 @@ impl ViewerCommandSender {
     }
 
     pub(crate) fn send(&self, data: Data) -> Result<(), ViewerCommandAdmissionError> {
+        if let Data::Message(message) = &data {
+            if matches!(message.union, Some(message::Union::Clipboard(_))) && !wire::fits(message) {
+                log::warn!("not sending a text that is too large for this peer");
+                return Ok(());
+            }
+            if let Some(clip) = wire::clip_of(message) {
+                if wire::size(clip) > WHOLE_CLIP_BYTES {
+                    let clip = clip.clone();
+                    return self.send_with_commit(Data::LargeClip, || {
+                        *self.control.large_clip.lock().unwrap() = Some(clip);
+                        true
+                    });
+                }
+            }
+        }
         self.send_with_commit(data, || true)
     }
 
@@ -4513,6 +4539,10 @@ impl ViewerCommandSender {
 }
 
 impl ViewerCommandReceiver {
+    pub(crate) fn take_large_clip(&self) -> Option<MultiClipboards> {
+        self.control.large_clip.lock().unwrap().take()
+    }
+
     fn mark_producers_gone(&self) {
         let mut terminal = self.control.terminal.lock().unwrap();
         if *terminal == ViewerCommandTerminal::Open {

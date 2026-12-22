@@ -455,6 +455,7 @@ fn make_directory_private(path: &std::path::Path) -> std::io::Result<()> {
     not(any(target_os = "android", target_os = "ios")),
     any(test, not(debug_assertions))
 ))]
+#[cfg_attr(debug_assertions, allow(dead_code))] // only a release build logs to files
 fn close_directories_to_others(logs: &std::path::Path) {
     let mut directories = vec![logs.to_owned()];
     if cfg!(target_os = "linux") {

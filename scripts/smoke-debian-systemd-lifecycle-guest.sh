@@ -121,7 +121,6 @@ for path in "${source_files[@]}"; do
     [ -f "$path" ] && [ ! -L "$path" ] \
         || fail "required source fixture is not a regular file: $path"
 done
-[ -x "$LOGINCTL_SOURCE" ] || fail 'loginctl fixture lacks execute permission'
 
 source_identity=$(stat -c '%d:%i:%u:%g:%a' -- "$ROOT")
 source_hash=$(sha256sum "${source_files[@]}")

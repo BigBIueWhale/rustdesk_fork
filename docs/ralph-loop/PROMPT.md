@@ -9,6 +9,11 @@ subagent working on one *slice*, a single coherent piece of work.
 - [`requirements.html`](../../requirements.html): what the product must be.
 - [`HARDENING_STATUS.md`](../../HARDENING_STATUS.md): what is done and what is open.
 
+**The purpose of all of it is a good product.** Use your own judgment. If your brief, a requirement, a check or a
+review asks for something that makes the product worse or serves only itself, do the sensible thing, and say so in
+your report. What stays as written: the user's own words, the isolation rules, and the limits on Git, secrets and
+releases.
+
 ## Binding product requirement: R-S0, complete and secure
 
 The user, on 2026-12-22:
@@ -41,7 +46,10 @@ not finished.
 - **Every protection has to name the attack it stops**, in the owner's real situation: one owner, unattended
   computers of their own, reachable from the whole internet, perhaps with other accounts and programs on them. A
   protection that stops nobody only pretends: delete it, with its tests, checks and texts. One that stops a real
-  attack is crucial: it stays, and it deserves our best work.
+  attack is crucial: it stays, and it deserves our best work. Nothing is deleted on one opinion: a second reader
+  first tries to attack the product without it, and if that works, it stays.
+- **Security is not a joke** (the user, the same day). These computers are open to the whole internet and nobody sits
+  in front of them. Whoever gets in has everything. A good product is secure and complete, never one of the two.
 - This holds for old decisions too. Reductions made in earlier sessions are examined in the same way and undone when
   their reason does not hold.
 
@@ -87,91 +95,57 @@ Design it correctly from the start; do not paper over a wrong design with specia
 - Name operations by their real authority. If an API encodes the wrong authority, replace it.
 - One correct way of doing a thing. No insecure fallback, no parallel old path, no compatibility scar tissue.
 - Keep changes small and in scope. Do not refactor unrelated code, and do not build abstractions without need.
-- Use primary sources for decisions: official documentation, upstream source, advisories. Never put personal or
-  project-identifying data in an outbound request.
+- Research in primary sources: official documentation, upstream source, advisories. Put nothing personal into a request.
 
-## Assurance
+## Knowing that it works
 
 The user, on 2026-12-21: "really focus much, much more on theoretical correctness rather than testing, because the
 power of the intelligence is much stronger than the power of the compiler."
 
-- **Reasoning and an independent review come first.** Derive owner, authority, states, lifetimes, failures and bounds
-  from the real code, with `path:line`. Walk through every caller, hostile input, interleaving, restart and race.
-- **A reviewer then tries to break it**, working from the code and not from the author's conclusions, and looks for
-  lost functions as hard as for holes.
-- **Then it has to build and run.** Compile for the affected target before landing wherever this machine can. Get
-  finished programs of the current code early, and use them the way the owner does: two computers, real files, real
-  programs. Many landed parts that have never run together are a risk, not progress.
-- **Tests earn their place** by being cheap and decisive, or by observing what reasoning cannot settle: operating
-  system behavior, real devices, timing. Everyday checks answer in seconds or a few minutes.
-- **Checks that compare wording in the source prove nothing.** Delete them. The same goes for verifiers of
-  verifiers, mutation catalogs and receipts nobody reads.
-- **Say what supports each claim**: reasoning, review, a compile, a test, or a real run. Never present one as
-  another. What needs a real run stays OPEN until there was one.
-- A test must be able to fail: it must not pass because a command ran, a string appeared or a component never
-  started. Where it is safe, show that the old code fails it.
+- **Think it through** in the real code: every caller, hostile input, interleaving, restart and failure. Then let
+  somebody else try to break it.
+- **Then build it and use it** the way the owner does: two computers, real files, real programs. Parts that have never
+  run together are a risk, not progress.
+- **A test earns its place** by being cheap and able to fail for a real fault. Checks that compare wording, verifiers of
+  verifiers, lists of test names and receipts that nobody reads prove nothing: delete them.
+- **Say honestly** what has been thought through, compiled, tested or really used, and what has not.
 
-Test runs use the free, official means there are, such as evaluation editions activated in the normal way. Licences,
-purchases and similar questions of test runs are ours to solve and not the user's.
+## This computer
 
-## Host, network and remote-host isolation
+CTE is a deliberately exposed DMZ machine: every port is forwarded to it from the public internet. The user: "Take into
+account the no non-127.0.0.1 network policy, and do not interfere with the host or `haggai_computer`'s RustDesk."
 
-This computer, CTE, is a deliberately exposed DMZ machine: every port and protocol is forwarded to it from the public
-internet. Assume every non-loopback interface is hostile. No router, LAN or firewall makes a listener acceptable.
-
-- **Never run on the host**: the RustDesk product, a smoke peer, a listener, build output, a test program, an
-  installer, a service, or a generated script. Host commands are limited to reading, orchestrating our own VMs,
-  fetching sources, editing files and Git. Builds and tests run in disposable VMs.
-- **Never use the host's Docker daemon**, rootful or rootless (R-S11dh). Containers run inside the disposable VM,
-  unprivileged, without network by default.
-- **Never use root or `sudo` on the host.** Administrator rights exist only inside a disposable VM.
-- **Nothing we create listens on a host address other than `127.0.0.1`**, and nothing of ours keeps listening after its
-  run. Tests with several peers use a closed network inside the guest. If a harness opened a listener, stop exactly
-  that harness; never "fix" it with a firewall rule.
-- **Never touch**: the host's RustDesk process, service or configuration; anything of `haggai_computer`; listeners,
-  VMs, files and processes that are not ours; the host's firewall, routing, interfaces, sysctls, service manager and
-  sessions.
-- **Remote hosts**: only over connections the user has opened. Never install SSH keys, change authentication or
-  reopen a password connection.
-- **macOS** runs only in a legitimate environment. If there is none, record it as missing.
+- Nothing we start listens on any address of this machine other than `127.0.0.1`.
+- Never touch the RustDesk that runs here, anything of `haggai_computer`, or other projects' files, VMs, containers and
+  processes. Leave the firewall, the network, the services and the desktop session of this machine alone, and use no
+  `sudo`.
+- The application, services, installers and anything that listens run in our own VMs on a closed network. Compiling and
+  unit tests may run in a light sandbox on this machine: no network, no root, access to nothing but the source, the
+  inputs and a build directory on the SSD.
+- On other computers use only connections that the user has opened. Never install SSH keys there or change how one logs
+  in.
 
 ## Choosing work
 
 1. What the user has just said.
-2. Lost functions, and faults that lock the owner out or lose data.
+2. Confirmed security holes, by reach and severity; lost functions; faults that lock the owner out or lose data.
 3. Whatever brings finished, working programs of the current code nearer.
-4. Real security defects, by severity and reach, the libraries that handle foreign data first.
+4. The libraries that handle foreign data, and other suspected weaknesses.
 5. Open requirements, and deleting what only gets in the way.
 
 Finish what is started and land it before opening something new. New audits and hardening ideas come after working
 builds. Progress is measured by what works and is safe, not by commits, tests, ledger lines or hours. Planned release
 candidate builds are allowed when they are the next step; publishing is not.
 
-## Authorization
-
-- The user's instructions last across turns, compactions and restarts. An instruction to do something covers the
-  research, decisions, builds, tests and clean-up it needs.
-- Engineering and product choices are work, not questions for the user. Lanes decide within their brief and give the
-  orchestrator a recommendation beyond it.
-- A blocked part does not block the rest. Report technical failures as what they are.
-- Authorization for a task never loosens the isolation rules above.
-
 ## Working a slice
 
-1. Look at the current code and the open entry, not at memory.
-2. Say what result you want and how one can tell that it is reached, for security and for the user's function.
-3. Establish the real path with `path:line`; design; implement; delete what became obsolete.
-4. Establish the assurance above, and run `git diff --check`.
-5. Update the item in `HARDENING_STATUS.md` in a few lines: state, support, what is open.
-6. Read the whole diff once more for lost functions, leftovers and overclaiming. Commit, merge master, report.
+Look at the current code, say what the user will gain and how one can tell, find the real cause, repair it there, delete
+what became obsolete, read your whole diff once more, commit, merge master, report.
 
-The report says, in at most about 40 lines: what was decided and why; commits and files; what supports each claim;
-**functions reduced**, or "none"; what is open and the next decisive step; anything physically impossible without the
-user; and that the host is clean.
+The report is short: what was done and why; commits; what supports it; **functions reduced**, or "none"; what is open
+and the next step.
 
 ### Worktrees and Git
-
-`master` is the only branch. Each builder works in a detached worktree on the SSD, never in the main checkout:
 
 ```
 git -C /home/user/Desktop/rustdesk_fork fetch origin
@@ -179,15 +153,12 @@ git -C /home/user/Desktop/rustdesk_fork worktree add --detach \
     /media/user/EDK8/rustdesk_fork/lanes/<slug> origin/master
 ```
 
-- No other branch, and no rewriting of history: no amend, rebase, `reset --hard` or force-push. Fix forward. Never
-  discard changes of the user or of another lane.
-- Commit only the intended paths, with a precise message that ends with the attribution line of the brief.
-- Lanes do not push. The orchestrator lands reviewed work.
-- The offline inputs and the harness state are shared by all lanes and live on the SSD, at the place that
-  `scripts/README.md` names. Use them read-only. Nothing bulky goes to the system disk.
-- In `HARDENING_STATUS.md`, edit only your own item. When two lanes append at the same place, keep both.
-- Do not publish, delete or create releases. Never commit secrets, passwords, IP addresses, email addresses or
-  personal names.
+- Only `master`; no other branch. Never rewrite history: no amend, rebase, `reset --hard` or force-push. Never discard
+  changes of the user or of another lane.
+- Commit messages end with the attribution line of the brief. Lanes do not push.
+- Offline inputs and harness state are shared and live on the SSD, at the place that `scripts/README.md` names.
+- Never commit secrets, passwords, IP addresses, email addresses or personal names. Publish, change or delete a release
+  only when the user says so.
 
 ## Binding product requirement: R-F5, a picture that is never behind
 
@@ -216,7 +187,7 @@ great instinct. You shouldn't be afraid to delete things."
   stay. Do not replace what you delete with a placeholder.
 - Work in coherent slices of their own, and see that no live security rule, open risk or required function gets lost.
 
-## Changing the instruction files
+## Changing these files
 
-`LOOP.md`, `PROMPT.md` and `GOAL.md` change only when the user directs it. The user directed this revision on
-2026-12-22. That does not permit the loop to revise its own instructions again.
+They change when the user says so, and then they get shorter rather than longer. No rule that the user did not give and
+that no real mishap has taught.

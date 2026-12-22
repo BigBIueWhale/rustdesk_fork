@@ -52,16 +52,9 @@ acquire_verifier_vm_inputs() {
         [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$tool")" = "0:0:755:1" ] \
             || die "verifier-VM acquisition tool metadata changed: $tool"
     done
-    state_root="$REPO_ROOT/.harness-state"
+    state_root="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)/.harness-state" \
+        || die "the SSD with the harness state is unavailable"
     vm_root="$state_root/verifier-vm"
-    if [ -e "$state_root" ] || [ -L "$state_root" ]; then
-        [ -d "$state_root" ] && [ ! -L "$state_root" ] \
-            || die "harness-state root is not one real directory"
-        [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$state_root")" = "$uid:$gid:700" ] \
-            || die "harness-state root is not current-user/current-group mode 0700"
-    else
-        /usr/bin/install -d -m 0700 -- "$state_root"
-    fi
     if [ -e "$vm_root" ] || [ -L "$vm_root" ]; then
         [ -d "$vm_root" ] && [ ! -L "$vm_root" ] \
             || die "verifier-VM input root is not one real directory"

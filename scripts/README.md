@@ -110,8 +110,11 @@ not authorize adopting or deleting leftovers.
 ### Running a commit before it lands
 
 The main checkout runs only pushed master. A detached lane worktree runs its own
-clean commit, landed or not, through the same command. The launcher reads the
-ignored inputs (`online/`, `.harness-state/`) from the main checkout, and
+clean commit, landed or not, through the same command. The inputs (`online/`,
+`.harness-state/`) are on the SSD, in `/media/user/EDK8/rustdesk_fork/`, for every
+checkout; `python3 -I -S scripts/vm-transient-storage.py inputs` prints that place.
+Launchers and acquisitions refuse when the SSD is not mounted, and before they write
+bulk data to any other disk.
 `VERIFIER_VM_SOURCE=admitted` in its output records the exact commit, the tree and
 whether the commit has landed. Builds publish to `vm/artifacts/<kind>/<commit>/`
 on the SSD; replay workloads read that cache and accept only artifacts of landed
@@ -217,12 +220,12 @@ A download that is interrupted starts again from the beginning. What it had writ
 `.rustdesk-*.XXXXXXXXXX` in `online/inputs`, or in the directory of its candidate below `online/candidates`, and the next
 run of the same request removes it.
 That run refuses instead if the pins or `online-fixed-archive-output.py` have changed in the meantime, because it
-cannot judge a directory that another version left. Then remove the directory by hand, from the main checkout and
-with no run active or queued:
+cannot judge a directory that another version left. Then remove the directory by hand, with no run active or
+queued:
 
 ```
-directory=online/inputs/.rustdesk-NAME.XXXXXXXXXX
-python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$PWD/$directory" \
+directory=/media/user/EDK8/rustdesk_fork/online/inputs/.rustdesk-NAME.XXXXXXXXXX
+python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$directory" \
     --expected-identity "$(stat -c '%d:%i' "$directory")"
 ```
 

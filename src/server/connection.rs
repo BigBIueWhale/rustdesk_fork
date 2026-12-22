@@ -7675,13 +7675,6 @@ impl Connection {
             self.ask_to_retry(session_place::NO_PLACE).await;
             return false;
         }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if crate::is_server() && Config::get_option("allow-only-conn-window-open") == "Y" {
-            if !crate::check_process("", !crate::platform::is_root()) {
-                self.send_login_error("The main window is not open").await;
-                return false;
-            }
-        }
         self.ip = addr.ip().to_string();
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
         // login proactively (Client::start) the moment the stream is keyed.

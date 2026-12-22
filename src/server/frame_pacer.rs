@@ -62,6 +62,9 @@ const NOT_SLOW: Duration = Duration::from_millis(10);
 const IN_USE: Duration = Duration::from_secs(1);
 /// Windows draw with their screen, so a frame can take so long on a fast computer as well.
 const A_SCREEN: Duration = Duration::from_millis(20);
+/// If each frame takes longer than this, one that waits makes the picture noticeably older. So the rate stays a little below what
+/// the decoder could do.
+const WORTH_A_RESERVE: Duration = Duration::from_millis(40);
 
 /// The decoder of a display, as far as the viewer tells.
 #[derive(Default)]
@@ -306,7 +309,8 @@ impl FramePacer {
     pub(super) fn decoder_rate(&self, now: Instant) -> Option<f32> {
         let in_use = self.decoders.values().filter(|decoder| decoder.is_in_use(now));
         let busy = in_use.map(|decoder| decoder.busy(now)).max().filter(|busy| *busy > A_SCREEN)?;
-        self.tells_taken.then(|| 0.9 / busy.as_secs_f32())
+        let reserve = busy.saturating_sub(WORTH_A_RESERVE) / 9;
+        self.tells_taken.then(|| 1.0 / (busy + reserve).as_secs_f32())
     }
 
     /// Whether as many frames as the decoder takes in a round trip are on their way to it or wait there. At the beginning nobody

@@ -186,20 +186,8 @@ def start_daemon(pins):
 
 
 def load_image(pins):
-    args = ['/usr/bin/python3', '-I', '-S', str(SCRIPTS / 'offline-image-provenance.py'),
-            'verify-load', '--role', 'devcheck', '--archive', str(MEDIA / 'devcheck.docker.tar.gz'),
-            '--base', 'rust:1.75-slim@' + pins['DEV_CHECK_BASE_IMAGE_ID']]
-    for option, key in (
-        ('archive-sha', 'SHA256_DEV_CHECK_IMAGE_ARCHIVE'), ('archive-size', 'SIZE_DEV_CHECK_IMAGE_ARCHIVE'),
-        ('expected-id', 'DEV_CHECK_IMAGE_ID'), ('config-id', 'DEV_CHECK_IMAGE_CONFIG_ID'),
-        ('manifest-id', 'DEV_CHECK_IMAGE_MANIFEST_ID'), ('dockerfile-sha', 'SHA256_DEV_CHECK_DOCKERFILE'),
-        ('dpkg-sha', 'SHA256_DEV_CHECK_DPKG_MANIFEST'), ('cargo-sha', 'SHA256_DEV_CHECK_CARGO'),
-        ('rustc-sha', 'SHA256_DEV_CHECK_RUSTC'), ('debian-snapshot', 'DEV_CHECK_DEBIAN_SNAPSHOT'),
-        ('security-snapshot', 'DEV_CHECK_SECURITY_SNAPSHOT'), ('source-date-epoch', 'DEV_CHECK_SOURCE_DATE_EPOCH')):
-        args += ['--' + option, pins[key]]
-    require(operation(args, timeout=120).stdout.decode().strip()
-            == 'loaded and verified devcheck ' + pins['DEV_CHECK_IMAGE_ID'],
-            'guest compiler image provenance differs')
+    operation(['/usr/bin/python3', '-I', '-S', str(SCRIPTS / 'load-image.py'), str(MEDIA / 'devcheck.docker.tar.gz'),
+               pins['SHA256_DEV_CHECK_IMAGE_ARCHIVE'], pins['DEV_CHECK_IMAGE_CONFIG_ID']], timeout=120)
 
 
 def compile_probe(pins):

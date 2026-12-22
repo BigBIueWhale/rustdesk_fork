@@ -25,8 +25,6 @@ For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
 - The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
 - Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
   ours. `scripts/build deb` runs `frame_size_limit.rs`, `size_change.rs` and `picture_memory.rs` with our libvpx before it makes the package.
-- Two test paths, the Flutter peer build and the host side of the Android emulator, still read older ready-made libraries. They should use the
-  script too.
 
 ## libsodium
 

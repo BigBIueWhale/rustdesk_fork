@@ -1015,6 +1015,13 @@ pub fn start_os_service() -> ResultType<()> {
     }
     install_macos_service_shutdown_handler()?;
     log::info!("Username: {}", crate::username());
+    // The files may only not have been readable for a moment when this service started.
+    std::thread::Builder::new()
+        .name("rustdesk-password".to_owned())
+        .spawn(|| loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            hbb_common::config::Config::find_missing_password();
+        })?;
     crate::ipc::start(crate::POSTFIX_SERVICE)
 }
 
@@ -1325,27 +1332,5 @@ pub fn verify_service_owned_unattended_password_authorization(authorization: &[u
             authorization.as_ptr(),
             authorization.len(),
         ) == YES
-    }
-}
-
-pub struct WakeLock(Option<keepawake::AwakeHandle>);
-
-impl WakeLock {
-    pub fn new(display: bool, idle: bool, sleep: bool) -> Self {
-        WakeLock(
-            keepawake::Builder::new()
-                .display(display)
-                .idle(idle)
-                .sleep(sleep)
-                .create()
-                .ok(),
-        )
-    }
-
-    pub fn set_display(&mut self, display: bool) -> ResultType<()> {
-        self.0
-            .as_mut()
-            .map(|h| h.set_display(display))
-            .ok_or(anyhow!("no AwakeHandle"))?
     }
 }

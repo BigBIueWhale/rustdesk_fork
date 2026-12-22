@@ -37,11 +37,9 @@ pub mod terminal_helper;
 pub mod terminal_service;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipboard_service;
-// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clipboard").
 #[cfg(target_os = "android")]
-mod clipboard_service {
-    pub use crate::clipboard::CLIPBOARD_NAME as NAME;
-}
+#[path = "server/phone_clipboard_service.rs"]
+mod clipboard_service;
 cfg_if::cfg_if! {
 if #[cfg(not(target_os = "ios"))] {
 // R-X6: the D-Bus deep-link module (org.rustdesk.rustdesk NewConnection) is excised.
@@ -735,7 +733,6 @@ fn new_with_audio(
             #[cfg(target_os = "android")]
             android_generation.get(),
         )));
-        #[cfg(not(target_os = "android"))]
         server.add_service(Box::new(clipboard_service::new(
             clipboard_service::NAME.to_owned(),
         )));
@@ -830,7 +827,8 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let greeting = greeting.map_err(refused_handshake)?;
-        let guesser = match guesses::guesser(stranger.source(), greeting.ticket.as_ref()) {
+        let (source, home) = (stranger.source(), stranger.home());
+        let guesser = match guesses::guesser(source, home, greeting.ticket.as_ref()) {
             Ok(guesser) => guesser,
             Err(pause) => {
                 note_security_event(SecurityEvent::RateLimited, addr.ip());
@@ -889,8 +887,8 @@ pub(crate) async fn authenticate_tcp_stream(
         stranger.stay();
         // A viewer that has a ticket keeps it. It stores the new one, and connects often.
         let ticket = match guesser {
-            guesses::Guesser::Address(_) => guesses::new_ticket(),
             guesses::Guesser::Viewer(_) => None,
+            _ => guesses::new_ticket(),
         };
         let (keys, _) = confirmation
             .send(&mut stream, ticket)

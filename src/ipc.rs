@@ -2061,7 +2061,7 @@ fn validate_desktop_url_ipc_open_url(url: &str) -> ResultType<()> {
     if address.is_empty() || address.len() > DESKTOP_URL_IPC_MAX_ADDRESS_BYTES {
         bail!("desktop URL IPC address is empty or oversized");
     }
-    if !hbb_common::is_direct_address(address) {
+    if hbb_common::direct_address::from_link(address).is_none() {
         bail!("desktop URL IPC address is not a direct address");
     }
     Ok(())
@@ -4536,12 +4536,16 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
     ensure_secure_ipc_parent_dir(&path, postfix)?;
     #[cfg(target_os = "macos")]
     let should_scrub_parent_entries = ensure_secure_ipc_parent_dir(&path, postfix)?;
+    // The server of the service takes the place of another one of the same user, which the user may
+    // have started by hand or which is stuck. The computer could not be reached otherwise.
     #[cfg(target_os = "linux")]
-    if probe_existing_listener(postfix).await? {
+    let takes_over = crate::common::is_service_owned_server_process();
+    #[cfg(target_os = "linux")]
+    if !takes_over && probe_existing_listener(postfix).await? {
         return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "ipc listener is active").into());
     }
     #[cfg(target_os = "linux")]
-    let bind = prepare_ipc_listener_bind(&path, postfix)?;
+    let bind = prepare_ipc_listener_bind(&path, postfix, takes_over)?;
     #[cfg(target_os = "macos")]
     let existing_listener_alive = check_existing_listener(postfix).await?;
     #[cfg(target_os = "macos")]
@@ -5461,26 +5465,8 @@ fn macos_service_owned_server_launch_agent_plist_value_is_expected(
     {
         return false;
     }
-    if dict.get("RunAtLoad").and_then(|value| value.as_boolean()) != Some(true) {
-        return false;
-    }
-    let Some(keep_alive) = dict
-        .get("KeepAlive")
-        .and_then(|value| value.as_dictionary())
-    else {
-        return false;
-    };
-    if keep_alive.len() != 2 {
-        return false;
-    }
-    keep_alive
-        .get("SuccessfulExit")
-        .and_then(|value| value.as_boolean())
-        == Some(false)
-        && keep_alive
-            .get("AfterInitialDemand")
-            .and_then(|value| value.as_boolean())
-            == Some(false)
+    let is_true = |key| dict.get(key).and_then(|value| value.as_boolean()) == Some(true);
+    is_true("RunAtLoad") && is_true("KeepAlive")
 }
 
 #[cfg(target_os = "macos")]
@@ -8905,12 +8891,7 @@ mod test {
         <key>Label</key>
         <string>{label}</string>
         <key>KeepAlive</key>
-        <dict>
-            <key>SuccessfulExit</key>
-            <false />
-            <key>AfterInitialDemand</key>
-            <false />
-        </dict>
+        <true />
         <key>RunAtLoad</key>
         <true />
         <key>ProgramArguments</key>
@@ -9194,34 +9175,6 @@ mod test {
     }
 
     #[test]
-    fn macos_service_owned_launch_agent_plist_validation_rejects_extra_keep_alive_key() {
-        let label = "com.carriez.RustDesk_server";
-        let executable = "/Applications/RustDesk.app/Contents/MacOS/RustDesk";
-        let mut value = macos_service_owned_launch_agent_test_plist(
-            label,
-            &[
-                executable,
-                "--server",
-                crate::common::SERVICE_OWNED_SERVER_ARG,
-            ],
-        );
-        value
-            .as_dictionary_mut()
-            .unwrap()
-            .get_mut("KeepAlive")
-            .unwrap()
-            .as_dictionary_mut()
-            .unwrap()
-            .insert("OtherCondition".to_owned(), plist::Value::Boolean(true));
-
-        assert!(
-            !macos_service_owned_server_launch_agent_plist_value_is_expected(
-                &value, label, executable
-            )
-        );
-    }
-
-    #[test]
     fn macos_service_owned_server_live_argv_accepts_exact_service_owned_server() {
         let cmd = vec![
             "/Applications/RustDesk.app/Contents/MacOS/RustDesk".to_owned(),
@@ -9309,9 +9262,11 @@ mod test {
             ))
             .is_err()
         );
-        assert!(
-            DesktopUrlIpcRequest::from_url(format!("{prefix}connect/example.com")).is_err()
-        );
+        for address in ["example.com", "[2001:db8::1]:21118", "%5Bfe80::1%25eth0%5D"] {
+            let url = format!("{prefix}connect/{address}");
+            let open = DesktopUrlIpcRequest::from_url(url.clone()).unwrap();
+            assert_eq!(open, DesktopUrlIpcRequest::OpenUrl { url });
+        }
         assert!(
             DesktopUrlIpcRequest::from_url(format!(
                 "{prefix}connect/127.0.0.1:21118?password=secret"
@@ -9327,7 +9282,7 @@ mod test {
         assert!(
             DesktopUrlIpcRequest::from_url(format!(
                 "{prefix}connect/{}",
-                "a".repeat(DESKTOP_URL_IPC_MAX_ADDRESS_BYTES + 1)
+                "a.".repeat(DESKTOP_URL_IPC_MAX_ADDRESS_BYTES)
             ))
             .is_err()
         );

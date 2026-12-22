@@ -3,10 +3,10 @@ use hbb_common::anyhow::anyhow;
 use hbb_common::{
     config::{self, Config, PermanentPasswordPrsRead},
     futures::FutureExt,
-    log, sleep, tokio, ResultType,
+    log, public_port, sleep, tokio, ResultType,
 };
 pub mod guesses;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 pub(crate) mod door;
 mod prekey_admission;
 pub use prekey_admission::{Room, Stranger, Strangers};
@@ -30,7 +30,7 @@ use crate::server::{new as new_server, ServerPtr};
 // not merely unreachable.
 //
 // What remains here is the direct-only service path — `start_direct_only` ->
-// `direct_server`, the single v4, PAKE-gated TCP listener (R-F4/R-D5) — plus the R-A4
+// `direct_server`, the single, PAKE-gated TCP listener (R-F4) — plus the R-A4
 // startup self-check. The inherited no-op SHELLS are all REMOVED:
 // `RendezvousMediator::restart()` + its callers, `CheckIfResendPk`, and the deploy shell
 // (NEEDS_DEPLOY + reset_needs_deploy_notification + the `Data::Deployed` IPC arm/sender, R-SV6(c)).
@@ -38,13 +38,13 @@ use crate::server::{new as new_server, ServerPtr};
 // it is honestly the direct-only service module, so the old mediator module name is grep-absent
 // (R-SV10). Nothing of the mediator survives in name or symbol — only the direct listener remains.
 
-fn get_direct_port() -> i32 {
+pub(crate) fn get_direct_port() -> u16 {
     // R-F4: the direct port is the single PINNED compile-time constant 21118 — never
     // a runtime port option read from config (an override R-S12 forbids) and never
     // the inherited rendezvous-port-plus-two derivation (which would silently shift
     // the port and desync the §10.4 CPace `CI` KAT be16(21118)=527e). One mode, one
     // constant; a different port is a build-time change to config::DIRECT_PORT.
-    config::DIRECT_PORT
+    config::DIRECT_PORT as u16
 }
 
 #[cfg(target_os = "android")]
@@ -67,7 +67,7 @@ static ANDROID_LISTENER_OWNER: Mutex<AndroidListenerOwner> = Mutex::new(AndroidL
 });
 
 /// R-D7a / R-S9 / R-G1 (verify-ground-truth): the REAL, live state of the direct listener —
-/// `true` iff `direct_server` currently holds a bound `TcpListener` on the pinned v4 port. It is
+/// `true` iff `direct_server` currently holds a bound `TcpListener` on the public port. It is
 /// the single source of truth the UI reads for "reachable on :21118" (via the FFI
 /// `main_get_common("direct-listener-bound")`, on Android "direct-listener-state"), NOT a Dart-side
 /// optimistic flag: on Android
@@ -118,7 +118,7 @@ pub fn android_listener_ui_state() -> String {
 }
 
 /// R-G1 (verify-ground-truth, R2-1 fix): RAII guard that ties `DIRECT_LISTENER_BOUND` to the bound
-/// listener's LIFETIME. `new()` (called only after a successful `listen_any_v4`) publishes `true`;
+/// listener's LIFETIME. `new()` (called only after the port was opened) publishes `true`;
 /// its `Drop` publishes `false`. It is held INSIDE the `Option<(TcpListener, ListenerBoundGuard)>`
 /// in `direct_server`, so the flag is cleared on EVERY teardown — the graceful common tail (R-T9
 /// shutdown, R-D7a Android service-stop), the `listener = None` replacements (R-T13 rebuild, the
@@ -476,8 +476,8 @@ pub(crate) fn assert_startup_invariants() -> Result<(), String> {
 /// The fork ships NO rendezvous mediator: no registration loop / `register_pk` /
 /// heartbeat, no STUN/NAT probe, no LAN discovery, no remote sysinfo POST
 /// (R-SV6(b)), no `test_rendezvous_server` probe. The box is reachable ONLY by a
-/// deliberate, PAKE-gated direct connection on the one v4 TCP port (R-F4 21118 / R-D5
-/// v4-only), so this entry just stands up the genuinely-shared startup and the listener:
+/// deliberate, PAKE-gated direct connection on the one TCP port (R-F4), so this entry just stands up
+/// the genuinely-shared startup and the listener:
 ///   - `assert_startup_invariants()` — the R-A4 policy/pin self-check (refuse to listen);
 ///   - the zombie reaper + the `Server`;
 ///   - `spawn(direct_server)` — binds the listener;
@@ -607,6 +607,7 @@ async fn finish_owned_controlled_server_lifecycle(
     ipc_outcome: Option<Result<(), String>>,
     mut whiteboard: Option<crate::whiteboard::WhiteboardClientController>,
 ) -> ! {
+    end_after_a_while();
     if let Some(owner) = whiteboard.as_mut() { owner.begin_shutdown(); }
     let listener_drain = async {
         match direct_listener_outcome {
@@ -644,6 +645,23 @@ async fn finish_owned_controlled_server_lifecycle(
     }
 
     crate::server::finish_graceful_shutdown().await
+}
+
+/// The port is closed from now on. What has to finish first can hang, and nobody else may be there to
+/// end this process, so that the next one can start.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn end_after_a_while() {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+    let started = std::thread::Builder::new()
+        .name("rustdesk-end".to_owned())
+        .spawn(|| {
+            std::thread::sleep(LIMIT);
+            log::error!("The server does not come to its end within {LIMIT:?}, so it stops here");
+            std::process::abort();
+        });
+    if let Err(err) = started {
+        log::error!("Nothing limits the time that the server takes to end: {err}");
+    }
 }
 
 /// Own the complete desktop controlled-side lifetime. Readiness is observed before the public
@@ -1048,7 +1066,7 @@ pub fn set_up_session_socket(stream: &tokio::net::TcpStream, source: std::net::I
 /// something is freed. Every other error used up one pending connection that its peer had already
 /// ended. Peers cause those at will, so waiting for them would let strangers keep the owner out. Only
 /// a thousand of them without a connection in between show a listener that fails for good.
-fn pause_after_accept_error(
+pub(crate) fn pause_after_accept_error(
     err: &std::io::Error,
     streak: &mut u32,
 ) -> Option<std::time::Duration> {
@@ -1064,42 +1082,89 @@ fn pause_after_accept_error(
     Some(std::time::Duration::from_millis(50 << doublings))
 }
 
-/// Where the public port is open. The native Windows full-peer presentation transaction runs the REAL
-/// Flutter viewer/server stack in a disposable zero-interface VM. Its non-default probe build is
-/// additionally compile-confined to loopback, so the runtime evidence can never create a wildcard bind.
-/// Release-artifact compilation never enables this feature.
-pub(crate) fn public_address() -> std::net::SocketAddr {
-    let only_loopback = cfg!(all(windows, feature = "windows-full-peer-presentation-probe"));
-    let address = if only_loopback { [127, 0, 0, 1] } else { [0; 4] };
-    (address, get_direct_port() as u16).into()
+/// The native Windows full-peer presentation transaction runs the REAL Flutter viewer/server stack in
+/// a disposable zero-interface VM. Its non-default probe build is compile-confined to loopback, so
+/// the runtime evidence can never create a wildcard bind. Release-artifact compilation never enables
+/// this feature.
+#[cfg(all(windows, feature = "windows-full-peer-presentation-probe"))]
+pub(crate) fn bind_public_port(
+    port: u16,
+    prepare: impl Fn(&tokio::net::TcpSocket) -> std::io::Result<()>,
+) -> std::io::Result<std::net::TcpListener> {
+    hbb_common::tcp::bind_listener((std::net::Ipv4Addr::LOCALHOST, port).into(), prepare)
+}
+#[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
+pub(crate) use public_port::bind as bind_public_port;
+
+pub(crate) fn open_public_port() -> std::io::Result<std::net::TcpListener> {
+    public_port::listen(bind_public_port(get_direct_port(), |_| Ok(()))?)
 }
 
-/// Opens the public port, or takes the one that the service holds.
-async fn open_port() -> ResultType<tokio::net::TcpListener> {
-    #[cfg(windows)]
-    if crate::common::is_service_owned_server_process() {
-        return Ok(crate::platform::windows::take_public_port().await?);
+/// Where the connections of the public port come from.
+enum PublicPort {
+    Listener(tokio::net::TcpListener),
+    /// The service accepts them.
+    #[cfg(target_os = "linux")]
+    Service(crate::platform::linux::Passed),
+}
+
+impl PublicPort {
+    /// Opens the public port, or takes the one that the service holds.
+    async fn open() -> ResultType<Self> {
+        #[cfg(target_os = "linux")]
+        if crate::common::is_service_owned_server_process() {
+            return Ok(Self::Service(crate::platform::linux::Passed::open().await?));
+        }
+        #[cfg(windows)]
+        if crate::common::is_service_owned_server_process() {
+            let listener = crate::platform::windows::take_public_port().await?;
+            return Ok(Self::Listener(listener));
+        }
+        let listener = open_public_port()?;
+        Ok(Self::Listener(tokio::net::TcpListener::from_std(listener)?))
     }
-    #[cfg(all(windows, feature = "windows-full-peer-presentation-probe"))]
-    return hbb_common::tcp::new_exclusive_listener(public_address()).await;
-    #[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
-    hbb_common::tcp::listen_any_v4(public_address().port()).await
+
+    /// Whether this process has to open its port anew. A service looks after its port itself.
+    fn is_outdated(&self) -> bool {
+        match self {
+            Self::Listener(listener) if !crate::common::is_service_owned_server_process() => listener
+                .local_addr()
+                .is_ok_and(|address| !public_port::is_right(address, get_direct_port())),
+            _ => false,
+        }
+    }
+
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+        match self {
+            Self::Listener(listener) => listener.accept().await,
+            #[cfg(target_os = "linux")]
+            Self::Service(passed) => passed.accept().await,
+        }
+    }
 }
 
 /// Serves `accepted` and what else waits in the kernel's queue. When that queue is full, the kernel
 /// drops new connections, the owner's too, so it is emptied before the loop looks at anything else.
 fn take_connections(
-    listener: &tokio::net::TcpListener,
+    listener: &PublicPort,
     accepted: (tokio::net::TcpStream, std::net::SocketAddr),
     strangers: &std::sync::Arc<Strangers>,
     mut serve: impl FnMut(tokio::net::TcpStream, std::net::SocketAddr, Stranger),
 ) {
     let waiting = std::iter::from_fn(|| listener.accept().now_or_never()?.ok());
     for (stream, addr) in std::iter::once(accepted).chain(waiting.take(64)) {
+        let addr = public_port::origin(addr);
         let stranger = admit_connection(strangers, &stream, addr.ip());
         serve(stream, addr, stranger);
     }
 }
+
+/// How often a server without a password reads the files again. They may only not have been
+/// readable for a moment when it started.
+const PASSWORD_SEARCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How often a server without a service looks whether its port is still the right one.
+const PORT_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 async fn direct_server(
@@ -1107,7 +1172,7 @@ async fn direct_server(
     android_generation: Option<u64>,
     connection_cancellation: hbb_common::tokio_util::sync::CancellationToken,
 ) {
-    let mut listener = None;
+    let mut listener: Option<(PublicPort, ListenerBoundGuard)> = None;
     let mut port = 0;
     note_listener_closed("opening");
     // R-D7a (Android, N1/F1 fix): the service-owned-listener generation this accept task runs
@@ -1148,13 +1213,15 @@ async fn direct_server(
     });
     // The consecutive bind()-error streak, driving the escalating bounded back-off in the bind arm
     // below before RE-attempting the bind. The port is a pinned compile-time constant (R-F4
-    // get_direct_port), so the listener always rebinds the same v4 address; a transient bind failure
+    // get_direct_port), so the listener always binds the same port again; a transient bind failure
     // backs off and retries the identical bind, and the streak resets on a successful bind.
     let mut bind_err_streak: u32 = 0;
     // R-S9 fail-closed park: true while the listener is parked because no permanent password is
     // set, so the loud "PARKED" diagnostic below is logged once per entry into that state rather
     // than on every 1s poll. Reset the moment a usable password is present.
     let mut parked_no_password = false;
+    let mut next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
+    let mut next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
     let mut connection_tasks = tokio::task::JoinSet::<DirectConnectionTaskResult>::new();
     'admission: loop {
         #[cfg(windows)]
@@ -1198,7 +1265,7 @@ async fn direct_server(
                 }
             }
         }
-        // R-S9 fail-closed: the "listen on 0.0.0.0 IFF a permanent password is set"
+        // R-S9 fail-closed: the "listen IFF a permanent password is set"
         // invariant is enforced at RUNTIME here — this park is now the PRIMARY guard for
         // the empty-password case (the startup exit that used to also cover it was removed
         // from assert_startup_invariants — finding D — because it crashed the shared-process
@@ -1206,7 +1273,7 @@ async fn direct_server(
         //   - fresh start with no password provisioned: `listener` is already None, so
         //     NOTHING is ever bound; log the parked state once and keep polling;
         //   - password CLEARED at runtime (set_permanent_password("") from the UI) while
-        //     listening: drop the listener so no bound-but-dead 0.0.0.0 socket lingers.
+        //     listening: drop the listener so no bound-but-dead socket lingers.
         // Either way the bind block below stays skipped until a password is set, when it
         // re-binds. The per-connection gate (server.rs,
         // R-S9) already refuses every connection in this window, so no listener is ever an
@@ -1240,6 +1307,13 @@ async fn direct_server(
                 }
             }
             parked_no_password = true;
+            // The child of a service gets its password from there and never uses one of its own.
+            if tokio::time::Instant::now() >= next_password_search
+                && !crate::common::is_service_owned_server_process()
+            {
+                tokio::task::spawn_blocking(Config::find_missing_password).await.ok();
+                next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
+            }
             note_listener_closed(match prs_status {
                 PermanentPasswordPrsRead::UndecryptableStorage => "password-unreadable",
                 _ => "no-password",
@@ -1263,9 +1337,16 @@ async fn direct_server(
         // and the stop-service runtime toggle that could suppress it is now excised too (R-X9):
         // the listener reads no option to decide whether to start — it always starts. R-F4 pins
         // the port as the compile-time constant get_direct_port() → 21118, never a runtime option.
+        if tokio::time::Instant::now() >= next_look_at_port {
+            next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
+            if listener.as_ref().is_some_and(|(port, _)| port.is_outdated()) {
+                log::info!("The public port is opened anew, for IPv4 and IPv6");
+                listener = None;
+            }
+        }
         if listener.is_none() {
             port = get_direct_port();
-            let bind_result = open_port().await;
+            let bind_result = PublicPort::open().await;
             match bind_result {
                 Ok(l) => {
                     bind_err_streak = 0; // a successful bind resets the retry back-off
@@ -1275,16 +1356,13 @@ async fn direct_server(
                     // guard now lives inside `listener`, so it is dropped (publishing false) on every
                     // teardown path, including an unexpected task cancellation (R2-1 fix).
                     listener = Some((l, ListenerBoundGuard::new()));
-                    log::info!(
-                        "Direct server listening on: {:?}",
-                        listener.as_ref().map(|(l, _)| l.local_addr())
-                    );
+                    log::info!("Direct server listening on: port {port}");
                 }
                 Err(err) => {
                     // A bind failure (e.g. a transient EADDRINUSE while a
                     // just-exited --server's socket lingers in TIME_WAIT on a fast restart) is
                     // retried — it is not terminal. The port is a pinned constant (R-F4), so the listener
-                    // always rebinds the same v4 address: back off a bounded, escalating
+                    // always binds the same port again: back off a bounded, escalating
                     // amount (100ms·2^streak, capped at 5s), then fall back to the top of the accept loop —
                     // `listener` is still None, so the next iteration re-enters this bind path, while the
                     // loop top honors shutdown (R-T9), the Android rebuild epoch (R-T13), and the runtime

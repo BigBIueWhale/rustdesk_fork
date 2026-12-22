@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
 
-import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:draggable_float_widget/draggable_float_widget.dart';
 import 'package:flutter/material.dart';
@@ -38,6 +37,21 @@ class MessageKey {
 
   @override
   int get hashCode => peerId.hashCode ^ isOut.hashCode;
+}
+
+class ChatUser {
+  final String id;
+  String? firstName;
+
+  ChatUser({required this.id, this.firstName});
+}
+
+class ChatMessage {
+  final ChatUser user;
+  final DateTime createdAt;
+  String text;
+
+  ChatMessage({required this.user, required this.createdAt, this.text = ''});
 }
 
 class MessageBody {

@@ -863,6 +863,14 @@ pub fn session_pointer_in_picture(_session_id: SessionID, _time_us: i64, _is_dra
     SyncReturn(())
 }
 
+/// The user leaves the picture of a session, or its window. On Linux the keyboard grab also tells it.
+pub fn session_ask_for_phone_clip(session_id: SessionID) -> SyncReturn<()> {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.ask_for_phone_clip();
+    }
+    SyncReturn(())
+}
+
 pub fn session_input_key(
     session_id: SessionID,
     client_owner_id: SessionID,
@@ -1813,6 +1821,11 @@ pub fn main_set_permanent_password_with_result(password: String) -> PasswordMuta
 pub fn main_password_weakness(password: String) -> SyncReturn<String> {
     use crate::password_rules::{names, weakness};
     SyncReturn(weakness(&password, &names()).unwrap_or_default().to_owned())
+}
+
+/// The id of the computer at an address that somebody has typed or that comes from a link.
+pub fn main_peer_id_of(address: String) -> SyncReturn<String> {
+    SyncReturn(PeerConfig::id_of(&address))
 }
 
 pub fn main_suggest_password() -> SyncReturn<String> {

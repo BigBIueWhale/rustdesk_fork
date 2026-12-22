@@ -934,6 +934,17 @@ impl<T: InvokeUiSession> Session<T> {
             .is_some_and(|sender| sender.restart_requested())
     }
 
+    /// The user leaves the picture, perhaps to paste somewhere else what was copied in it. A computer has
+    /// sent that already, but a phone hears of no copy and looks only when it is asked.
+    #[cfg(feature = "flutter")]
+    pub fn ask_for_phone_clip(&self) {
+        let is_phone = self.peer_platform() == whoami::Platform::Android.to_string();
+        if is_phone && self.lc.read().unwrap().text_clipboard_allowed() {
+            let wanted = crate::clipboard::wire::news(clipboard_news::Kind::Wanted);
+            self.send(Data::Message(wanted));
+        }
+    }
+
     #[inline]
     pub fn peer_platform(&self) -> String {
         self.lc.read().unwrap().info.platform.clone()
@@ -1694,6 +1705,7 @@ impl<T: InvokeUiSession> Session<T> {
             let mut lc = self.lc.write().unwrap();
             lc.connect_password = password;
             lc.refused_prs.clear();
+            lc.lost_proofs = Default::default();
             lc.remember = remember;
         }
         if thread_lock.is_some() {
@@ -2382,9 +2394,9 @@ impl<T: InvokeUiSession> Interface for Session<T> {
         self.on_connected(self.lc.read().unwrap().conn_type);
         #[cfg(windows)]
         {
-            let mut path = std::env::temp_dir();
-            path.push(self.get_id());
-            let path = path.with_extension(crate::get_app_name().to_lowercase());
+            let name = hbb_common::direct_address::to_file_name(&self.get_id());
+            let extension = crate::get_app_name().to_lowercase();
+            let path = std::env::temp_dir().join(format!("{name}.{extension}"));
             let marker_ready = match std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)

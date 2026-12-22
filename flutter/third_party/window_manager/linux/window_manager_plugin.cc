@@ -3,6 +3,9 @@
 
 #include <flutter_linux/flutter_linux.h>
 #include <gtk/gtk.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 
 #define WINDOW_MANAGER_PLUGIN(obj)                                     \
   (G_TYPE_CHECK_INSTANCE_CAST((obj), window_manager_plugin_get_type(), \
@@ -166,6 +169,12 @@ static FlMethodResponse* show_minimized(WindowManagerPlugin* self) {
   // In this order GTK asks for the minimized state when it maps the window.
   gtk_window_iconify(get_window(self));
   gtk_widget_show(GTK_WIDGET(get_window(self)));
+#ifdef GDK_WINDOWING_WAYLAND
+  // On Wayland a hidden window does not exist, and what was asked before is lost.
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(get_window(self))))) {
+    gtk_window_iconify(get_window(self));
+  }
+#endif
   g_autoptr(FlValue) result = fl_value_new_bool(true);
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }

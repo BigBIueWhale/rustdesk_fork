@@ -751,27 +751,35 @@ pub(crate) fn configure_command_kill_on_parent_death(command: &mut Command) -> s
     Ok(())
 }
 
-fn configure_service_child_pre_exec(
-    command: &mut Command,
-    expected_parent: hbb_common::libc::pid_t,
-) -> ResultType<()> {
+/// Whoever has started this program of root in a terminal must not share it with the programs of
+/// another account: they could type into it. The command gets a session of its own, and nothing that is
+/// open here except its standard streams.
+pub(crate) fn separate_from_terminal(command: &mut Command) -> ResultType<()> {
     let descriptor_upper_bound = linux_service_descriptor_upper_bound()?;
     // The closure performs only raw Linux syscalls and reads already-owned memory.
     unsafe {
         command.pre_exec(move || {
-            // Whoever started this service in a terminal must not share it with the programs of
-            // the desktop: they could type into it.
             syscall_succeeded(hbb_common::libc::syscall(hbb_common::libc::SYS_setsid))?;
             constrain_service_owned_descriptors(
                 hbb_common::libc::STDERR_FILENO + 1,
                 c_int::MAX,
                 descriptor_upper_bound,
                 ServiceDescriptorDisposition::CloseOnExec,
-            )?;
-            // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
-            // children of this process, and it would break `sudo` and `fusermount3` for good.
-            arm_linux_child_parent_death(expected_parent)
+            )
         });
+    }
+    Ok(())
+}
+
+fn configure_service_child_pre_exec(
+    command: &mut Command,
+    expected_parent: hbb_common::libc::pid_t,
+) -> ResultType<()> {
+    separate_from_terminal(command)?;
+    // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are children of this
+    // process, and it would break `sudo` and `fusermount3` for good.
+    unsafe {
+        command.pre_exec(move || arm_linux_child_parent_death(expected_parent));
     }
     Ok(())
 }

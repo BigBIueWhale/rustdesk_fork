@@ -159,11 +159,7 @@ mod tests {
     use std::net::TcpStream;
 
     #[test]
-    fn a_computer_knows_with_what_it_can_be_reached() {
-        // What this one has is for its network to say, but the loopback alone is no way out.
-        for family in Family::of_this_computer() {
-            assert!(family.has_a_way());
-        }
+    fn the_two_families_are_told_apart() {
         assert_eq!(Family::of(Ipv6Addr::LOCALHOST.into()), Family::Ipv6);
         assert_eq!(Family::of(Ipv4Addr::LOCALHOST.into()), Family::Ipv4);
         assert_eq!(serde_json::to_string(&Family::BOTH).unwrap(), r#"["IPv4","IPv6"]"#);

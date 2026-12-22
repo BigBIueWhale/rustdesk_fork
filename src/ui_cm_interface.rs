@@ -823,6 +823,19 @@ struct CmTransferJob {
     job: fs::TransferJob,
     /// The question about a file whose part another job has. It is answered after a tick.
     waiting_request: Option<u64>,
+    /// How many messages of a read job the line has not taken yet.
+    on_the_way: usize,
+}
+
+/// How many messages the read jobs of a connection make ahead of the line. A line can be slower than any drive, and
+/// what is made ahead takes memory and delays every other answer. A few hide the way through two processes.
+#[cfg(not(any(target_os = "ios")))]
+const MAX_READS_ON_THE_WAY: usize = 4;
+
+#[cfg(not(any(target_os = "ios")))]
+fn can_read_on(jobs: &[CmTransferJob]) -> bool {
+    jobs.iter().map(|transfer| transfer.on_the_way).sum::<usize>() < MAX_READS_ON_THE_WAY
+        && jobs.iter().any(|transfer| transfer.job.is_read_step_ready())
 }
 
 #[cfg(not(any(target_os = "ios")))]
@@ -1467,14 +1480,11 @@ where
         VFut: std::future::Future<Output = ResultType<ipc::CmConnectionAuthority>>,
         C: FnMut() -> bool,
     {
-        use hbb_common::tokio::time::{self, Duration, Instant};
+        use hbb_common::tokio::time::{Duration, Instant};
 
-        const MILLI5: Duration = Duration::from_millis(5);
-        const SEC30: Duration = Duration::from_secs(30);
-
-        // File timer for processing read_jobs
-        let mut file_timer =
-            crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
+        /// How often the window hears of a file that is being read.
+        const LOG_INTERVAL: Duration = Duration::from_millis(200);
+        let mut logged_at: Option<Instant> = None;
 
         #[cfg(target_os = "windows")]
         let (mut _idle_clip_sender, mut rx_clip) = {
@@ -1484,6 +1494,7 @@ where
         #[cfg(not(target_os = "windows"))]
         let (_tx_clip, mut rx_clip) = clipboard::clipboard_file_egress_channel();
         loop {
+            let can_read = self.client_owner.as_ref().map_or(false, |owner| can_read_on(&owner.read_jobs));
             tokio::select! {
                 res = self.stream.next() => {
                     match res {
@@ -1694,6 +1705,8 @@ where
                                             break;
                                         }
                                     };
+                                    // It comes for every block and changes nothing that the window shows.
+                                    let is_report = matches!(fs, ipc::FS::ReadTaken { .. });
                                     let operation_tx = self.tx.clone();
                                     let operation_token = self.cm_auth_token.clone();
                                     let operation_id = self.conn_id;
@@ -1738,7 +1751,6 @@ where
                                             break;
                                         }
                                     };
-                                    let has_read_jobs = !owner.read_jobs.is_empty();
                                     let log = serialize_cm_transfer_jobs(&owner.write_jobs);
                                     self.client_owner = Some(owner);
                                     let job_log = match result {
@@ -1753,13 +1765,7 @@ where
                                             break;
                                         }
                                     }
-                                    // Activate fast timer immediately when read jobs exist.
-                                    // This ensures new jobs start processing without waiting for the slow 30s timer.
-                                    // Deactivation (back to 30s) happens in tick handler when jobs are exhausted.
-                                    if has_read_jobs {
-                                        file_timer = crate::rustdesk_interval(time::interval(MILLI5));
-                                    }
-                                    if !self.cm.file_transfer_log(owner_key, "transfer", &log) {
+                                    if !is_report && !self.cm.file_transfer_log(owner_key, "transfer", &log) {
                                         break;
                                     }
                                 }
@@ -1987,88 +1993,89 @@ where
                         break;
                     }
                 },
-                _ = file_timer.tick() => {
-                    if self.client_owner.as_ref().map(|owner| !owner.read_jobs.is_empty()).unwrap_or(false) {
-                        let Some(owner) = self.client_owner.as_ref().map(CmClientTaskOwner::owner) else {
-                            log::warn!(
-                                "Rejected CM read-job tick before client-registry admission"
-                            );
+                // Only a message can change this, so nothing has to look again meanwhile.
+                _ = std::future::ready(()), if can_read => {
+                    let Some(owner) = self.client_owner.as_ref().map(CmClientTaskOwner::owner) else {
+                        log::warn!(
+                            "Rejected CM read-job tick before client-registry admission"
+                        );
+                        break;
+                    };
+                    if !self.cm.is_current_client_owner(owner) {
+                        log::warn!(
+                            "Rejected CM read-job tick from a stale client owner"
+                        );
+                        break;
+                    }
+                    let Some(mut owner) = self.client_owner.take() else {
+                        log::warn!("Rejected CM read-job tick without its registry owner");
+                        break;
+                    };
+                    let owner_key = owner.owner();
+                    let permit = match owner.begin_selected_file_operation() {
+                        Ok(permit) => permit,
+                        Err(error) => {
+                            self.client_owner = Some(owner);
+                            log::warn!("Rejected CM read-job tick: {error}");
                             break;
-                        };
-                        if !self.cm.is_current_client_owner(owner) {
-                            log::warn!(
-                                "Rejected CM read-job tick from a stale client owner"
+                        }
+                    };
+                    let tx = self.tx.clone();
+                    let token = self.cm_auth_token.clone();
+                    let conn_id = self.conn_id;
+                    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+                    let task = tokio::spawn(async move {
+                        let result = handle_read_jobs_tick(
+                            &mut owner.read_jobs,
+                            CmFileResponder {
+                                tx: &tx,
+                                conn_id,
+                                cm_auth_token: &token,
+                            },
+                        )
+                        .await;
+                        owner.finish_selected_file_operation();
+                        let _ = result_tx.send((owner, result));
+                    });
+                    let mut operation = CmFileOperationTask {
+                        join: Some(CmFileOperationJoin {
+                            task,
+                            _permit: permit,
+                            completion: None,
+                        }),
+                    };
+                    let outcome = result_rx.await;
+                    let joined = operation.join().await;
+                    let (owner, result) = match (outcome, joined) {
+                        (Ok(outcome), Ok(())) => outcome,
+                        (outcome, joined) => {
+                            log::error!(
+                                "CM read-job tick lost its exact outcome: result={}, join={joined:?}",
+                                outcome.is_ok()
                             );
                             break;
                         }
-                        let Some(mut owner) = self.client_owner.take() else {
-                            log::warn!("Rejected CM read-job tick without its registry owner");
+                    };
+                    let log = logged_at.map_or(true, |at| at.elapsed() >= LOG_INTERVAL)
+                        .then(|| serialize_cm_transfer_jobs(&owner.read_jobs));
+                    self.client_owner = Some(owner);
+                    let job_log = match result {
+                        Ok(job_log) => job_log,
+                        Err(error) => {
+                            log::error!("failed to publish CM read-job response: {error}");
                             break;
-                        };
-                        let owner_key = owner.owner();
-                        let permit = match owner.begin_selected_file_operation() {
-                            Ok(permit) => permit,
-                            Err(error) => {
-                                self.client_owner = Some(owner);
-                                log::warn!("Rejected CM read-job tick: {error}");
-                                break;
-                            }
-                        };
-                        let tx = self.tx.clone();
-                        let token = self.cm_auth_token.clone();
-                        let conn_id = self.conn_id;
-                        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
-                        let task = tokio::spawn(async move {
-                            let result = handle_read_jobs_tick(
-                                &mut owner.read_jobs,
-                                CmFileResponder {
-                                    tx: &tx,
-                                    conn_id,
-                                    cm_auth_token: &token,
-                                },
-                            )
-                            .await;
-                            owner.finish_selected_file_operation();
-                            let _ = result_tx.send((owner, result));
-                        });
-                        let mut operation = CmFileOperationTask {
-                            join: Some(CmFileOperationJoin {
-                                task,
-                                _permit: permit,
-                                completion: None,
-                            }),
-                        };
-                        let outcome = result_rx.await;
-                        let joined = operation.join().await;
-                        let (owner, result) = match (outcome, joined) {
-                            (Ok(outcome), Ok(())) => outcome,
-                            (outcome, joined) => {
-                                log::error!(
-                                    "CM read-job tick lost its exact outcome: result={}, join={joined:?}",
-                                    outcome.is_ok()
-                                );
-                                break;
-                            }
-                        };
-                        let log = serialize_cm_transfer_jobs(&owner.read_jobs);
-                        self.client_owner = Some(owner);
-                        let job_log = match result {
-                            Ok(job_log) => job_log,
-                            Err(error) => {
-                                log::error!("failed to publish CM read-job response: {error}");
-                                break;
-                            }
-                        };
-                        if let Some(job_log) = job_log {
-                            if !self.cm.file_transfer_log(owner_key, "transfer", &job_log) {
-                                break;
-                            }
                         }
+                    };
+                    if let Some(job_log) = job_log {
+                        if !self.cm.file_transfer_log(owner_key, "transfer", &job_log) {
+                            break;
+                        }
+                    }
+                    if let Some(log) = log {
+                        logged_at = Some(Instant::now());
                         if !self.cm.file_transfer_log(owner_key, "transfer", &log) {
                             break;
                         }
-                    } else {
-                        file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
                 }
             }
@@ -2796,7 +2803,7 @@ async fn handle_fs(
             }
             job.conn_id = conn_id;
             job.set_age(age);
-            write_jobs.push(CmTransferJob { generation, job, waiting_request: None });
+            write_jobs.push(CmTransferJob { generation, job, waiting_request: None, on_the_way: 0 });
         }
         ipc::FS::CancelWrite {
             id,
@@ -3144,6 +3151,11 @@ async fn handle_fs(
                 })?;
             }
         }
+        ipc::FS::ReadTaken { id, conn_id, generation } => {
+            if let Some(transfer) = get_transfer_job_for_connection(read_jobs, id, conn_id, generation) {
+                transfer.on_the_way = transfer.on_the_way.saturating_sub(1);
+            }
+        }
         // Recursively list all files in a directory.
         // This is a one-shot operation that cannot be cancelled via CancelRead.
         // The operation typically completes quickly as it only reads directory metadata,
@@ -3254,7 +3266,7 @@ async fn start_read_job(
 
             // Attach connection id so CM can route read blocks back correctly
             job.conn_id = conn_id;
-            read_jobs.push(CmTransferJob { generation, job, waiting_request: None });
+            read_jobs.push(CmTransferJob { generation, job, waiting_request: None, on_the_way: 0 });
         }
         Ok(Err(e)) => {
             respond(Err(fs::explain(&e, fs::Task::Read)))?;
@@ -3277,11 +3289,16 @@ async fn handle_read_jobs_tick(
     jobs: &mut Vec<CmTransferJob>,
     responder: CmFileResponder<'_>,
 ) -> Result<Option<String>, CmEgressAdmissionError> {
-    let Some(index) = jobs.iter().position(|transfer| !transfer.job.is_last_job) else {
+    let Some(index) = jobs.iter().position(|transfer| transfer.job.is_read_step_ready()) else {
         return Ok(None);
     };
+    // One step is one turn, as in `fs::handle_read_jobs`. A job that ends or fails is taken out of the last place.
+    jobs[index..].rotate_left(1);
+    let index = jobs.len() - 1;
     let transfer = &mut jobs[index];
     let generation = transfer.generation;
+    // Every step makes one message.
+    transfer.on_the_way += 1;
     let job = &mut transfer.job;
     if let Some(error) = job.take_not_sent() {
         responder.send(ipc::CmFileResponseKind::ReadError {
@@ -3338,24 +3355,24 @@ async fn handle_read_jobs_tick(
             let error = skipped.unwrap_or_else(|| fs::explain(&err, fs::Task::Read));
             let log = serialize_transfer_job(job, false, false, &error);
             (
-                Some(ipc::CmFileResponseKind::ReadError {
+                ipc::CmFileResponseKind::ReadError {
                     id: job.id,
                     generation,
                     file_num,
                     error,
                     continues,
-                }),
+                },
                 if continues { None } else { Some(log) },
             )
         }
         Ok(Some(block)) => (
-            Some(ipc::CmFileResponseKind::ReadBlock {
+            ipc::CmFileResponseKind::ReadBlock {
                 id: block.id,
                 generation,
                 file_num: block.file_num,
                 data: block.data,
                 compressed: block.compressed,
-            }),
+            },
             None,
         ),
         Ok(None) if job.job_completed() => {
@@ -3380,13 +3397,17 @@ async fn handle_read_jobs_tick(
                     file_num: job.file_num(),
                 },
             };
-            (Some(response), Some(log))
+            (response, Some(log))
         }
-        Ok(None) => (None, None),
+        Ok(None) => {
+            // It says that it can go on, but does not.
+            let error = fs::NOT_READ_ON.to_owned();
+            let log = serialize_transfer_job(job, false, false, &error);
+            let (id, file_num) = (job.id, job.file_num());
+            (ipc::CmFileResponseKind::ReadError { id, generation, file_num, error, continues: false }, Some(log))
+        }
     };
-    if let Some(response) = response {
-        responder.send(response)?;
-    }
+    responder.send(response)?;
     if job_log.is_some() {
         drop(jobs.remove(index));
     }
@@ -4195,6 +4216,58 @@ mod tests {
         assert!(missing.is_empty(), "native terminal outcomes missing from CM UI: {missing:?}");
     }
 
+    /// The next message of the connection manager about the file with number 17, with its content.
+    #[cfg(target_os = "linux")]
+    async fn next_read_response(peer: &mut ipc::ConnectionTmpl<tokio::net::UnixStream>, patience: std::time::Duration)
+        -> Option<(ipc::CmFileResponseKind, usize)> {
+        let response = tokio::time::timeout(patience, peer.next()).await.ok()?.unwrap().unwrap();
+        let Data::CmFileResponse(envelope) = response else { panic!("expected typed file reply") };
+        let length = match *envelope.response {
+            ipc::CmFileResponseKind::ReadBlock { .. } => peer.next_raw().await.unwrap().len(),
+            _ => 0,
+        };
+        Some((*envelope.response, length))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_manager_reads_a_file_only_as_fast_as_the_line_takes_it() {
+        const BLOCKS: usize = 40;
+        let temp = CmFileTestDir::new("read_brake");
+        let source = temp.join("large.zip");
+        fs::write(&source, vec![7; BLOCKS * 128 * 1024]).unwrap();
+        let id = 2_000_230_201;
+        let (task, mut peer, _observer, _ui) = admitted_cm_native_output_test(id).await;
+        peer.send(&Data::AuthorizedFS {
+            cm_auth_token: "test-token".to_owned(),
+            fs: ipc::FS::ReadFile {
+                path: source.to_string_lossy().into_owned(), id: 17, file_num: 0, include_hidden: true, conn_id: id,
+                pieces: None, overwrite_detection: false, generation: 4,
+            },
+        }).await.unwrap();
+        let patience = std::time::Duration::from_millis(300);
+        let mut blocks = 0;
+        while let Some((response, _)) = next_read_response(&mut peer, patience).await {
+            blocks += usize::from(matches!(response, ipc::CmFileResponseKind::ReadBlock { .. }));
+        }
+        assert!(blocks <= 4, "{blocks} blocks came although the line has taken none");
+        // Each report brings the next one, and there is no clock.
+        let taken = Data::AuthorizedFS {
+            cm_auth_token: "test-token".to_owned(),
+            fs: ipc::FS::ReadTaken { id: 17, conn_id: id, generation: 4 },
+        };
+        let is_done = loop {
+            peer.send(&taken).await.unwrap();
+            match next_read_response(&mut peer, patience * 10).await {
+                Some((ipc::CmFileResponseKind::ReadBlock { .. }, _)) => blocks += 1,
+                response => break matches!(response, Some((ipc::CmFileResponseKind::ReadDone { .. }, _))),
+            }
+        };
+        // The last one is empty.
+        assert_eq!((is_done, blocks), (true, BLOCKS + 1));
+        task.abort();
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "current_thread")]
     async fn cm_file_operation_reports_native_outcomes() {
@@ -4325,7 +4398,7 @@ mod tests {
                 0, false, true, true,
             ).unwrap();
             job.conn_id = 42;
-            CmTransferJob { generation, job, waiting_request: None }
+            CmTransferJob { generation, job, waiting_request: None, on_the_way: 0 }
         };
         let mut jobs = Vec::new();
         if paused {

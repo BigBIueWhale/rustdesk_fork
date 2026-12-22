@@ -158,6 +158,8 @@ desktop runs the server itself. The examples are for Docker, with `desktop` as t
 - *Password.* Set it in the running container, as this account or as root: `docker exec -it desktop rustdesk --password`. In a script,
   `printf '%s\n' "$PASSWORD" | docker exec -i desktop rustdesk --password-stdin`. The password as an argument, as `hardened.1` and `.5` took
   it, is refused, and so is one that is easy to guess. Look at the exit status: until a password is set, nothing listens.
+  If other accounts use the container as well, say which one you mean: `runuser -u me -- rustdesk --password`. Root alone means whoever
+  runs a server at that moment, and that is somebody else while yours is down.
 - *Port.* Leave it alone inside, and choose the one outside: `-p 4443:21118`. Viewers then need `:4443` in the address.
 - *Home folder.* Keep it outside of the image. The password and the settings are in `.config/rustdesk`.
 - *Update.* Build the image with the new package and start it with the same home folder. The password goes with it, with one exception: **after

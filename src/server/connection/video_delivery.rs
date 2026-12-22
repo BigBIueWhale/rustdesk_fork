@@ -17,6 +17,8 @@ pub(super) struct VideoDelivery {
     source: Option<VideoSource>,
     /// What the connection had sent at the last look or picture.
     sent_bytes: u64,
+    /// What the rate control was told of the viewer's decoders.
+    decoder_rate: u32,
 }
 
 impl VideoDelivery {
@@ -28,6 +30,7 @@ impl VideoDelivery {
             captures: Vec::new(),
             source: None,
             sent_bytes: 0,
+            decoder_rate: u32::MAX,
         }
     }
 
@@ -127,12 +130,18 @@ impl VideoDelivery {
         let now = Instant::now();
         let expected = receipt.generation != 0 && self.pacer.receipt(display, receipt.generation, now);
         if receipt.taken != 0 {
-            self.pacer.taken(display, receipt.taken, now);
+            self.pacer.taken(display, receipt.taken, receipt.taken == receipt.generation, now);
         }
         if expected {
             self.trace("complete", display, receipt.generation);
         }
         expected
+    }
+
+    /// The rate that the viewer's decoders can follow, if it is another one than before.
+    pub(super) fn new_decoder_rate(&mut self) -> Option<u32> {
+        let rate = self.pacer.decoder_rate().map_or(u32::MAX, |rate| rate.max(1.0) as u32);
+        (std::mem::replace(&mut self.decoder_rate, rate) != rate).then_some(rate)
     }
 
     /// Returns whether this was the answer to a question of the pacer, and not to a latency probe.

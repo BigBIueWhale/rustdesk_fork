@@ -84,7 +84,7 @@ fn recording_continues_while_no_viewer_can_decode() {
         );
         assert_eq!(outcome.unwrap(), ControlFlow::Continue(true));
         assert!(
-            controller.wait_for_progress(Duration::ZERO),
+            controller.wait_for_progress(Duration::ZERO, Duration::ZERO),
             "capture must not wait for a viewer"
         );
     }

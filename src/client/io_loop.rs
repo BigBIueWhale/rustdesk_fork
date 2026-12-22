@@ -845,6 +845,8 @@ pub struct Remote<T: InvokeUiSession> {
     video_receipts: Option<VideoReceipts>,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
     decoder_progress: Arc<tokio::sync::Notify>,
+    /// How many decoders have been left alone because they hung.
+    hung_decoders: usize,
     chroma: Arc<RwLock<Option<Chroma>>>,
     recording: Option<Arc<RecordingAttempt>>,
     recording_changed: Arc<tokio::sync::Notify>,
@@ -1421,6 +1423,7 @@ impl<T: InvokeUiSession> Remote<T> {
             video_receipts: None,
             video_frame_receipt_tracker: Default::default(),
             decoder_progress: Default::default(),
+            hung_decoders: 0,
             chroma: Default::default(),
             recording: None,
             recording_changed: Arc::new(tokio::sync::Notify::new()),
@@ -2134,6 +2137,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                             self.show_what_fits_again();
+                            self.replace_hung_decoders(std::time::Instant::now());
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -3809,16 +3813,11 @@ impl<T: InvokeUiSession> Remote<T> {
         let Some(min_decode_fps) = min_decode_fps else {
             return true;
         };
-        let mut limited_fps = min_decode_fps * 9 / 10; // 30 got 27
-        if limited_fps > custom_fps {
-            limited_fps = custom_fps;
-        }
+        let limited_fps = rate_for_decoder(min_decode_fps, custom_fps);
         let last_auto_fps = self.handler.lc.read().unwrap().last_auto_fps.clone();
-        let mut should_decrease = false;
-        let mut should_increase = false;
+        let mut changes = Vec::new();
         for (display, thread) in self.video_threads.iter_mut() {
-            let ctl = &mut thread.fps_control;
-            let Some(len) = thread.media_thread.pending_frames() else {
+            let Some(waiting) = thread.media_thread.pending_frames() else {
                 log::error!("video decoder mailbox closed while calculating display {display} FPS");
                 self.handler.on_error("Video decoder stopped unexpectedly");
                 return false;
@@ -3826,39 +3825,14 @@ impl<T: InvokeUiSession> Remote<T> {
             let Some(decode_fps) = *thread.decode_fps.read().unwrap() else {
                 continue;
             };
-            let last_auto_fps = last_auto_fps.clone().unwrap_or(custom_fps as _);
-            if ctl.inactive_counter > inactive_threshold {
+            if thread.fps_control.inactive_counter > inactive_threshold {
                 continue;
             }
-            if len > 1 && last_auto_fps > limited_fps || len > std::cmp::max(1, decode_fps / 2) {
-                ctl.idle_counter = 0;
-                should_decrease = true;
-                continue;
-            }
-            if len <= 1 {
-                ctl.idle_counter += 1;
-                if ctl.idle_counter > 3 && last_auto_fps + 3 <= limited_fps {
-                    should_increase = true;
-                }
-            }
-            if len > 1 {
-                ctl.idle_counter = 0;
-            }
+            let shown = real_fps_map.get(display).map_or(0, |shown| (*shown).max(0) as usize);
+            let asked = last_auto_fps.unwrap_or(custom_fps);
+            changes.push(thread.fps_control.judge(decode_fps, shown, waiting, asked, limited_fps));
         }
-        should_increase = !should_decrease && should_increase;
-        if last_auto_fps.is_none() || should_decrease || should_increase {
-            // limited_fps to ensure decoding is faster than encoding
-            let mut auto_fps = limited_fps;
-            if should_decrease && limited_fps < max_queue_len {
-                auto_fps = limited_fps / 2;
-            }
-            if should_decrease {
-                // A decode backlog cannot justify raising the admitted sending limit.
-                auto_fps = auto_fps.min(last_auto_fps.unwrap_or(custom_fps));
-            }
-            if auto_fps < 1 {
-                auto_fps = 1;
-            }
+        if let Some(auto_fps) = next_rate(&changes, last_auto_fps, custom_fps, limited_fps, max_queue_len) {
             if Some(auto_fps) != last_auto_fps {
                 let mut misc = Misc::new();
                 misc.set_option(OptionMessage {
@@ -5563,6 +5537,38 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
+    /// A decoder that hangs would stop its display for good, because the host waits for it. The next frame gets a new one.
+    /// Each that hangs keeps its memory, so this happens only a few times.
+    fn replace_hung_decoders(&mut self, now: std::time::Instant) {
+        const HANGS_AFTER: Duration = Duration::from_secs(10);
+        const MOST: usize = 3;
+        let hangs = |video: &VideoThread| video.media_thread.stuck_for(now) >= HANGS_AFTER;
+        let Some(display) = self.video_threads.iter().find(|(_, video)| hangs(video)).map(|(display, _)| *display) else {
+            return;
+        };
+        if self.hung_decoders == MOST {
+            self.hung_decoders += 1;
+            self.handler.msgbox(
+                "custom-nook-nocancel-hasclose",
+                "No picture",
+                "The video decoder of this computer hangs again and again. Close this program and start it once more.",
+                "",
+            );
+        }
+        if self.hung_decoders > MOST {
+            return;
+        }
+        self.hung_decoders += 1;
+        if let Some(video) = self.video_threads.remove(&display) {
+            video.media_thread.abandon();
+        }
+        // The host learns that nothing waits there any more.
+        self.decoder_progress.notify_one();
+        if let Err(err) = self.handler.refresh_video(display as _) {
+            log::error!("failed to ask for display {display} after its decoder hung: {err}");
+        }
+    }
+
     async fn new_video_thread(&mut self, display: usize, peer: &mut Stream) -> bool {
         let (video_sender, video_receiver) = client::video_mailbox();
         video_sender.tell_progress_to(self.decoder_progress.clone());
@@ -6795,9 +6801,69 @@ impl RemoveJob {
 }
 
 #[derive(Debug, Default)]
-struct FpsControl {
+pub(crate) struct FpsControl {
     idle_counter: usize,
     inactive_counter: usize,
+}
+
+/// Whether one display wants another rate than the host was asked for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RateChange {
+    Less,
+    More,
+    Stays,
+}
+
+impl FpsControl {
+    /// Once in a second. `decode_fps` is how many frames per second the decoder could do, `shown` how many it has done, and
+    /// `waiting` how many wait for it.
+    pub(crate) fn judge(&mut self, decode_fps: usize, shown: usize, waiting: usize, asked: usize, limited: usize) -> RateChange {
+        // The host lets hardly any frame wait for a decoder that is too slow, so the queue alone does not show that. But then the
+        // decoder is hardly ever idle, and frames that the host encodes for others in the meantime are lost for this viewer.
+        let is_busy = shown * 10 >= decode_fps * 8;
+        if asked > limited && (waiting > 1 || is_busy) || waiting > (decode_fps / 2).max(1) {
+            self.idle_counter = 0;
+            return RateChange::Less;
+        }
+        if waiting > 1 {
+            self.idle_counter = 0;
+            return RateChange::Stays;
+        }
+        self.idle_counter += 1;
+        if self.idle_counter > 3 && asked + 3 <= limited {
+            RateChange::More
+        } else {
+            RateChange::Stays
+        }
+    }
+}
+
+/// The rate that a decoder can follow: a little less than it could do, and no more than the user wants.
+pub(crate) fn rate_for_decoder(decode_fps: usize, custom_fps: usize) -> usize {
+    (decode_fps * 9 / 10).min(custom_fps)
+}
+
+/// What to ask the host for now, or `None` if it stays as it is. `last` is what it was asked for before.
+pub(crate) fn next_rate(
+    changes: &[RateChange],
+    last: Option<usize>,
+    custom_fps: usize,
+    limited: usize,
+    longest_queue: usize,
+) -> Option<usize> {
+    let less = changes.contains(&RateChange::Less);
+    if last.is_some() && !less && !changes.contains(&RateChange::More) {
+        return None;
+    }
+    let mut rate = limited;
+    if less {
+        if limited < longest_queue {
+            rate = limited / 2;
+        }
+        // A decode backlog cannot justify raising the admitted sending limit.
+        rate = rate.min(last.unwrap_or(custom_fps));
+    }
+    Some(rate.max(1))
 }
 
 struct VideoThread {

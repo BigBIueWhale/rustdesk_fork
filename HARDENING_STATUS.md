@@ -298,6 +298,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - A viewer whose decoder is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and the host
   lets no more wait there than it takes in a round trip. (simulated and tested, not yet used) A viewer up to hardened.6 does not tell
   this. It asks for fewer pictures when its decoder falls behind, and until then up to eight can wait there, as between two old programs.
+- A second viewer that becomes slow no longer restarts the video of the others. The host knows the pace of its decoder and limits the
+  rate at once, and the capture gives a slower viewer half an interval more. If one misses a picture all the same, the running encoder
+  makes a key frame, at most one in a second for all. (simulated with the real rate control, tested, not yet used)
+- A decoder that hangs for ten seconds is replaced, three times at most; then a message says so. (tested)
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
   about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
   and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but
@@ -328,13 +332,9 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   file has up to 8 MiB (`src/clipboard_file.rs`) and uses the same connection, so every picture waits behind it. The pieces have to
   be small and go through `FramePacer` (`src/server/frame_pacer.rs`) like pictures, each with a question behind it whose answer is
   its receipt, as for an old viewer (`src/server/connection/old_viewer.rs`).
-- **Next: a slow second viewer spoils the picture of the first.**
-  - It misses frames, and each time the host starts the shared encoder anew (`OPTION_REFRESH` in `src/server/video_service.rs`). The
-    running encoder can make a key frame instead (`needs_keyframe` in `libs/scrap/src/common/vpxcodec.rs`). On a still screen the last
-    picture has to be encoded once more for that.
-  - The capture goes on when any viewer can take the next frame. It should wait a moment for the slower one, so that it misses fewer.
-  - The rate control takes the worst viewer for all (`pacing_users` in `src/server/video_qos.rs`), so the first one gets one to three
-    pictures a second. A viewer that lags behind must not decide for the others.
+- **Next: a slow second viewer slows down the first.** All viewers get the same pictures, so the slowest decides the rate for
+  all (`pacing_users` in `src/server/video_qos.rs`): with a decoder that manages 12 pictures a second, both get 10, and with one that
+  manages two, both get one. It was so in hardened.5. Pictures in layers would let it skip some without a key frame.
 - **Next: text that scrolls gets two pictures a second, on any line.** (measured in the installed program, with and without the pacer)
   - Cause: the quality setting is the upper limit of the bitrate, however fast the line is (`MAX_BR_MULTIPLE` in
     `src/server/video_qos.rs`, `base_bitrate` in `libs/scrap/src/common/codec.rs`). For 1280x800 at the usual quality that is

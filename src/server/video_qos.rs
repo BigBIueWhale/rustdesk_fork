@@ -91,6 +91,8 @@ impl UserDelay {
 struct UserData {
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
+    /// What its decoders can follow, as `FramePacer` measures it.
+    decoder_fps: Option<u32>,
     delay: UserDelay,
     record: bool,
     silent: bool,
@@ -105,6 +107,15 @@ impl UserData {
             }
         }
         fps
+    }
+
+    /// What it can follow of that. The rate for its line is learned slowly, so it does not depend on this: a decoder is slow for a
+    /// moment at each beginning.
+    fn followed_fps(&self) -> u32 {
+        match (self.requested_fps(), self.decoder_fps) {
+            (fps, Some(decoder_fps)) if fps == 0 || decoder_fps < fps => decoder_fps,
+            (fps, _) => fps,
+        }
     }
 }
 
@@ -266,6 +277,21 @@ impl VideoQoS {
 
 // User session management
 impl VideoQoS {
+    /// With these viewers, which have been there for a while, at this round trip.
+    #[cfg(test)]
+    pub(super) fn settled(ids: impl Iterator<Item = i32>, round_trip_ms: u32) -> Self {
+        let mut qos = Self::default();
+        let ids: Vec<_> = ids.collect();
+        for id in &ids {
+            qos.on_connection_open(*id);
+        }
+        qos.new_user_instant = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+        for id in ids.iter().cycle().take(ids.len() * 60) {
+            qos.user_network_delay(*id, round_trip_ms);
+        }
+        qos
+    }
+
     // Initialize new user session
     pub fn on_connection_open(&mut self, id: i32) {
         self.users.insert(id, UserData::default());
@@ -353,6 +379,13 @@ impl VideoQoS {
     pub fn user_silent(&mut self, id: i32, silent: bool) {
         if let Some(user) = self.users.get_mut(&id) {
             user.silent = silent;
+            self.adjust_fps();
+        }
+    }
+
+    pub fn user_decoder_rate(&mut self, id: i32, fps: u32) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.decoder_fps = Some(fps.max(MIN_FPS));
             self.adjust_fps();
         }
     }
@@ -606,7 +639,7 @@ impl VideoQoS {
     fn highest_fps(&self) -> u32 {
         let fps = self
             .pacing_users()
-            .map(UserData::requested_fps)
+            .map(UserData::followed_fps)
             .filter(|u| *u >= MIN_FPS)
             .min()
             .unwrap_or(FPS);

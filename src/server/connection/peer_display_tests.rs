@@ -1,7 +1,7 @@
 use super::session_type_tests::connection;
 use super::*;
 use crate::server::{GenericService, ServerPtr, Service};
-use video_service::{OPTION_REFRESH, SHARED_VIDEO_TEST};
+use video_service::{OPTION_KEY_FRAME, OPTION_REFRESH, SHARED_VIDEO_TEST};
 
 /// More displays than any computer that runs this test has. So the last ones have vanished, and in
 /// the verifier VM none can be listed at all.
@@ -82,6 +82,13 @@ async fn a_request_for_a_vanished_display_takes_effect_and_an_unknown_one_ends_t
     assert!(second.is_option_true(OPTION_REFRESH));
     assert!(stays_after(&mut conn, refresh(ANNOUNCED - 2)).await);
     assert!(!first.is_option_true(OPTION_REFRESH), "nobody watches it");
+    // If only this viewer has lost a frame, the capture goes on for the others.
+    second.set_option_bool(OPTION_REFRESH, false);
+    for display in [ANNOUNCED - 1, ANNOUNCED - 2] {
+        assert!(conn.ask_for_key_frame(display as usize));
+    }
+    assert!(second.is_option_true(OPTION_KEY_FRAME) && !second.is_option_true(OPTION_REFRESH));
+    assert!(!first.is_option_true(OPTION_KEY_FRAME));
 
     assert!(stays_after(&mut conn, switch(ANNOUNCED - 2)).await);
     assert!(first.is_subed(id));

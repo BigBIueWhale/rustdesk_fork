@@ -221,7 +221,7 @@ async fn watch(
                             controller.prepare(viewers, generation)
                         })
                         .unwrap();
-                    while !controller.wait_for_progress(Duration::from_millis(100)) && !ends.load(Ordering::SeqCst) {}
+                    while !controller.wait_for_progress(Duration::from_millis(100), Duration::ZERO) && !ends.load(Ordering::SeqCst) {}
                     std::thread::sleep(Duration::from_millis(33).saturating_sub(began.elapsed()));
                 }
             })

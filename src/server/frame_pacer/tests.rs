@@ -226,12 +226,12 @@ fn simulate(scene: &Scene) -> Vec<Shown> {
                 under_way -= 1;
                 assert!(pacer.receipt(frame.display, frame.generation, at(now)));
                 if is_taken && scene.tells_taken {
-                    pacer.taken(frame.display, frame.generation, at(now));
+                    pacer.taken(frame.display, frame.generation, true, at(now));
                 }
             }
             Event::Taken(frame) => {
                 if scene.tells_taken {
-                    pacer.taken(frame.display, frame.generation, at(now));
+                    pacer.taken(frame.display, frame.generation, false, at(now));
                 }
             }
             Event::Answer(number) => assert!(pacer.answer(number, at(now))),
@@ -720,13 +720,13 @@ fn a_viewer_that_lies_gains_nothing() {
     }
     // Its decoder takes what was never sent, and then nothing more. Only its own picture stops, and nothing piles up here.
     let mut pacer = FramePacer::default();
-    pacer.taken(0, u64::MAX, now);
+    pacer.taken(0, u64::MAX, true, now);
     for generation in 1..=100 {
         pacer.send(0, generation, 1000, now);
         pacer.written();
         pacer.receipt(0, generation, now);
     }
-    pacer.taken(1, 50, now);
+    pacer.taken(1, 50, false, now);
     assert_eq!(pacer.opening(0, A_FRAME, now + PATIENCE * 100), Opening::Later);
     assert!(pacer.decoders[&0].waiting.len() <= MOST_FRAMES * 2 && pacer.decoders.len() == 1);
     assert_eq!(pacer.opening(1, A_FRAME, now), Opening::Now, "displays do not wait for each other");
@@ -745,4 +745,257 @@ fn a_viewer_that_lies_gains_nothing() {
         opens
     });
     assert_eq!(sent.count(), MOST_BYTES / (1024 * 1024));
+}
+
+/// Two viewers of one display, with the rate control of the host and the brake of the viewer.
+mod two_viewers {
+    use super::*;
+    use crate::{
+        client::io_loop::{next_rate, rate_for_decoder, FpsControl},
+        server::video_qos::VideoQoS,
+    };
+
+    const ROUND_TRIP: f64 = 0.020;
+    /// Until then the desktop is still and changes twice in a second. Then a video plays.
+    const VIDEO_FROM: f64 = 10.0;
+    const SECONDS: f64 = 40.0;
+    const WANTED: usize = 30;
+
+    #[derive(Clone, Copy)]
+    enum Slot {
+        Frame { captured: f64, generation: u64 },
+        /// The next frame that may go has to be a key frame.
+        Lost,
+    }
+
+    /// Everything that belongs to one viewer, at the host and there.
+    struct Viewer {
+        id: i32,
+        /// How long its decoder needs for a frame of the still desktop, and for one of the video.
+        decoder_ms: (f64, f64),
+        pacer: FramePacer,
+        slot: Option<Slot>,
+        needs_key_frame: bool,
+        /// The capture may go on because of this viewer.
+        lets_capture_go_on: bool,
+        /// When its decoder has done with everything so far.
+        decoded: f64,
+        waiting: usize,
+        brake: FpsControl,
+        asked: Option<usize>,
+        shown: Vec<(f64, f64)>,
+    }
+
+    impl Viewer {
+        fn new(id: i32, decoder_ms: (f64, f64)) -> Self {
+            Self {
+                id,
+                decoder_ms,
+                pacer: FramePacer::default(),
+                slot: None,
+                needs_key_frame: false,
+                lets_capture_go_on: false,
+                decoded: 0.0,
+                waiting: 0,
+                brake: FpsControl::default(),
+                asked: None,
+                shown: Vec::new(),
+            }
+        }
+
+        fn decoder_takes(&self, now: f64) -> f64 {
+            (if now < VIDEO_FROM { self.decoder_ms.0 } else { self.decoder_ms.1 }) / 1000.0
+        }
+
+        /// The greatest age of its picture while the video plays, in milliseconds, and the frames per second.
+        fn measured(&self, from: f64) -> (f64, f64) {
+            let shown: Vec<_> = self.shown.iter().filter(|(time, _)| *time > from && *time < SECONDS).collect();
+            let oldest = shown.windows(2).map(|two| two[1].0 - two[0].1).fold(0.0, f64::max);
+            (oldest * 1000.0, shown.len() as f64 / (SECONDS - from))
+        }
+    }
+
+    enum Event {
+        Capture,
+        Encoded { captured: f64, is_key: bool },
+        Arrives { viewer: usize, captured: f64, generation: u64 },
+        Receipt { viewer: usize, generation: u64, taken: u64 },
+        Answer { viewer: usize, number: i64 },
+        Takes { viewer: usize, generation: u64 },
+        Second,
+        Look,
+    }
+
+    struct Boxed(Event);
+    impl PartialEq for Boxed {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    impl Eq for Boxed {}
+    impl PartialOrd for Boxed {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Boxed {
+        fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+            std::cmp::Ordering::Equal
+        }
+    }
+
+    /// Returns when the host has made a key frame.
+    fn simulate(viewers: &mut [Viewer]) -> Vec<f64> {
+        let epoch = Instant::now();
+        let at = |time: f64| epoch + Duration::from_secs_f64(time);
+        let mut qos = VideoQoS::settled(viewers.iter().map(|viewer| viewer.id), (ROUND_TRIP * 1000.0) as u32);
+        let mut events = BinaryHeap::new();
+        let mut order = 0u64;
+        let mut push = |events: &mut BinaryHeap<_>, time: f64, event: Event| {
+            order += 1;
+            events.push((Reverse((time * 1e6).round() as u64), Reverse(order), Boxed(event)));
+        };
+        let (mut generation, mut last_capture, mut waits) = (0u64, 0.0f64, false);
+        let (mut key_frame_wanted, mut key_frames) = (false, Vec::new());
+        push(&mut events, 0.0, Event::Capture);
+        push(&mut events, 1.0, Event::Second);
+        while let Some((Reverse(micros), _, Boxed(event))) = events.pop() {
+            let now = micros as f64 / 1e6;
+            if now > SECONDS {
+                break;
+            }
+            let interval = Duration::from_secs_f64(1.0 / qos.fps() as f64);
+            match event {
+                Event::Capture => {
+                    last_capture = now;
+                    let is_due = key_frames.last().map_or(true, |last| now >= last + 1.0);
+                    let is_key = generation == 0 || key_frame_wanted && is_due;
+                    push(&mut events, now + ENCODING.as_secs_f64(), Event::Encoded { captured: now, is_key });
+                }
+                Event::Encoded { captured, is_key } => {
+                    generation += 1;
+                    waits = true;
+                    if is_key {
+                        key_frame_wanted = false;
+                        key_frames.push(now);
+                    }
+                    for viewer in viewers.iter_mut() {
+                        viewer.lets_capture_go_on = false;
+                        let overtakes = matches!(viewer.slot, Some(Slot::Frame { .. }));
+                        viewer.needs_key_frame = !is_key && (viewer.needs_key_frame || overtakes);
+                        viewer.slot = Some(if viewer.needs_key_frame { Slot::Lost } else { Slot::Frame { captured, generation } });
+                    }
+                }
+                Event::Arrives { viewer: index, captured, generation } => {
+                    let viewer = &mut viewers[index];
+                    let takes = viewer.decoded.max(now);
+                    viewer.decoded = takes + viewer.decoder_takes(now);
+                    viewer.shown.push((viewer.decoded, captured));
+                    let is_taken = takes == now;
+                    let taken = if is_taken { generation } else { generation - 1 };
+                    push(&mut events, now + ROUND_TRIP / 2.0, Event::Receipt { viewer: index, generation, taken });
+                    if !is_taken {
+                        viewer.waiting += 1;
+                        push(&mut events, takes, Event::Takes { viewer: index, generation });
+                    }
+                }
+                Event::Takes { viewer: index, generation } => {
+                    viewers[index].waiting -= 1;
+                    let told = Event::Receipt { viewer: index, generation: 0, taken: generation };
+                    push(&mut events, now + ROUND_TRIP / 2.0, told);
+                }
+                Event::Receipt { viewer, generation, taken } => {
+                    let pacer = &mut viewers[viewer].pacer;
+                    if generation != 0 {
+                        assert!(pacer.receipt(0, generation, at(now)));
+                    }
+                    pacer.taken(0, taken, taken == generation, at(now));
+                    let rate = pacer.decoder_rate().map_or(u32::MAX, |rate| rate.max(1.0) as u32);
+                    qos.user_decoder_rate(viewers[viewer].id, rate);
+                }
+                Event::Answer { viewer, number } => assert!(viewers[viewer].pacer.answer(number, at(now))),
+                Event::Second => {
+                    for viewer in viewers.iter_mut() {
+                        qos.user_line_load(viewer.id, viewer.pacer.load(interval, at(now)));
+                        qos.user_network_delay(viewer.id, (ROUND_TRIP * 1000.0) as u32);
+                        let could = (1.0 / viewer.decoder_takes(now)) as usize;
+                        let shown = viewer.shown.iter().filter(|(time, _)| *time > now - 1.0 && *time <= now).count();
+                        let limited = rate_for_decoder(could, WANTED);
+                        let asked = viewer.asked.unwrap_or(WANTED);
+                        let change = viewer.brake.judge(could, shown, viewer.waiting, asked, limited);
+                        if let Some(rate) = next_rate(&[change], viewer.asked, WANTED, limited, viewer.waiting) {
+                            viewer.asked = Some(rate);
+                            qos.user_custom_fps(viewer.id, rate as u32);
+                        }
+                    }
+                    push(&mut events, now + 1.0, Event::Second);
+                }
+                Event::Look => {}
+            }
+
+            let interval = Duration::from_secs_f64(1.0 / qos.fps() as f64);
+            let mut look: Option<Instant> = None;
+            for (index, viewer) in viewers.iter_mut().enumerate() {
+                match viewer.pacer.opening(0, interval, at(now)) {
+                    Opening::Now => match viewer.slot.take() {
+                        Some(Slot::Frame { captured, generation }) => {
+                            let question = viewer.pacer.send(0, generation, 20_000, at(now));
+                            viewer.pacer.written();
+                            if let Some(number) = question {
+                                push(&mut events, now + ROUND_TRIP, Event::Answer { viewer: index, number });
+                            }
+                            push(&mut events, now + ROUND_TRIP / 2.0, Event::Arrives { viewer: index, captured, generation });
+                            // Whether the next one may follow at once.
+                            viewer.lets_capture_go_on = viewer.pacer.opening(0, interval, at(now)) == Opening::Now;
+                        }
+                        Some(Slot::Lost) => key_frame_wanted = true,
+                        None => viewer.lets_capture_go_on = true,
+                    },
+                    Opening::At(time) => look = Some(look.map_or(time, |look| look.min(time))),
+                    Opening::Later => {}
+                }
+            }
+            // The capture waits for the slower one, but not for long.
+            let patience = last_capture + interval.as_secs_f64() * 1.5;
+            let goes_on = |viewer: &Viewer| viewer.lets_capture_go_on;
+            if waits && viewers.iter().any(goes_on) && !viewers.iter().all(goes_on) && now < patience {
+                look = Some(look.map_or(at(patience), |look| look.min(at(patience))));
+            } else if waits && (viewers.iter().any(goes_on) || now > last_capture + PATIENCE.as_secs_f64()) {
+                waits = false;
+                let pause = if now < VIDEO_FROM { 0.5 } else { interval.as_secs_f64() };
+                push(&mut events, now.max(last_capture + pause), Event::Capture);
+            }
+            if let Some(time) = look {
+                push(&mut events, time.saturating_duration_since(epoch).as_secs_f64() + 1e-6, Event::Look);
+            }
+        }
+        key_frames
+    }
+
+    /// The slow one has done well on the still desktop, and then a video plays that it cannot follow.
+    #[test]
+    fn a_viewer_that_becomes_slow_neither_falls_behind_nor_restarts_the_video_of_the_other() {
+        let mut lines = Vec::new();
+        for slow_ms in [40.0, 80.0, 150.0, 400.0] {
+            let mut viewers = [Viewer::new(1, (5.0, 5.0)), Viewer::new(2, (30.0, slow_ms))];
+            let key_frames = simulate(&mut viewers);
+            let settled = VIDEO_FROM + 5.0;
+            let late = key_frames.iter().filter(|time| **time > settled).count();
+            let [fast, slow] = [0, 1].map(|index| viewers[index].measured(settled));
+            let could = 1000.0 / slow_ms;
+            let line = format!(
+                "{slow_ms} ms: slow {:.0} ms old, {:.1} of {could:.1}/s, asked {:?}; fast {:.0} ms old, {:.1}/s; {late} key frames",
+                slow.0, slow.1, viewers[1].asked, fast.0, fast.1
+            );
+            // As old as the way, one interval and three times what its decoder needs. All get the rate of the slowest.
+            let interval = 1000.0 / viewers[1].asked.unwrap_or(WANTED) as f64;
+            let least = 0.35 * could.min(27.0);
+            let good = slow.0 < 150.0 + interval + 3.0 * slow_ms && slow.1 > least && late <= 2
+                && fast.0 < 150.0 + interval && fast.1 > least;
+            lines.push((good, line));
+        }
+        let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(lines.iter().all(|(good, _)| *good), "\n{text}");
+        println!("{text}");
+    }
 }

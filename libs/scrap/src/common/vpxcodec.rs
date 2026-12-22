@@ -312,6 +312,11 @@ impl EncoderApi for VpxEncoder {
         }
     }
 
+    fn force_key_frame(&mut self) -> bool {
+        self.needs_keyframe = true;
+        true
+    }
+
     fn yuvfmt(&self) -> crate::EncodeYuvFormat {
         self.yuvfmt
     }

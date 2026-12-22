@@ -2834,6 +2834,8 @@ struct VideoMailboxState {
     closed: bool,
     /// The decoder has nothing to do, so it takes the next frame at once.
     decoder_is_idle: bool,
+    /// When it took the last one.
+    last_taken: Option<std::time::Instant>,
     /// Whoever tells the host how far the decoder is.
     progress: Option<Arc<hbb_common::tokio::sync::Notify>>,
 }
@@ -2848,6 +2850,7 @@ impl Default for VideoMailboxState {
             refresh_requested: false,
             closed: false,
             decoder_is_idle: false,
+            last_taken: None,
             progress: None,
         }
     }
@@ -3107,6 +3110,19 @@ impl VideoMailboxSender {
         state.decoder_is_idle && state.work.is_empty()
     }
 
+    /// How long frames have been waiting here without the decoder taking one.
+    fn stuck_for(&self, now: std::time::Instant) -> Duration {
+        let state = self.shared.state.lock().unwrap();
+        let oldest = state.work.iter().find_map(|work| match work {
+            VideoWork::Frame(queued) => Some(queued.admitted_at),
+            VideoWork::Control(_) => None,
+        });
+        // A viewer that slept has waited as well, but takes the frame at once.
+        oldest.max(state.last_taken).filter(|_| oldest.is_some()).map_or(Duration::ZERO, |since| {
+            now.saturating_duration_since(since)
+        })
+    }
+
     /// The host's number of the oldest frame that the decoder has not taken yet.
     fn oldest_waiting(&self) -> Option<u64> {
         let state = self.shared.state.lock().unwrap();
@@ -3155,6 +3171,7 @@ impl VideoMailboxReceiver {
                         return None;
                     };
                     state.frame_count = frame_count;
+                    state.last_taken = Some(std::time::Instant::now());
                     if !was_idle {
                         state.tell_progress();
                     }
@@ -3480,6 +3497,17 @@ impl OwnedVideoThread {
 
     pub(crate) fn oldest_waiting(&self) -> Option<u64> {
         self.mailbox.as_ref().and_then(VideoMailboxSender::oldest_waiting)
+    }
+
+    pub(crate) fn stuck_for(&self, now: std::time::Instant) -> Duration {
+        self.mailbox.as_ref().map_or(Duration::ZERO, |mailbox| mailbox.stuck_for(now))
+    }
+
+    /// Lets go of a worker that hangs. Whoever waited for its end would hang as well.
+    pub(crate) fn abandon(mut self) {
+        if let Some((role, _)) = self.close() {
+            log::error!("A {role} hangs, and is left alone");
+        }
     }
 
     pub(crate) fn close(&mut self) -> Option<(&'static str, std::thread::JoinHandle<()>)> {

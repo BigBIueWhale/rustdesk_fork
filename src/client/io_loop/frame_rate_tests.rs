@@ -143,3 +143,44 @@ async fn a_rate_that_could_not_be_asked_for_is_not_taken_for_granted() {
     assert_eq!((viewer.asked(), viewer.requests()), (Some(20), vec![]));
     assert_eq!(viewer.remote.handler.ui_handler.take_errors().len(), 1);
 }
+
+/// The host lets hardly any picture wait for a slow decoder, so its queue says nothing. A video starts on a still desktop, and the
+/// decoder manages 12 of the 18 pictures that the host was asked for.
+#[tokio::test]
+async fn a_decoder_that_is_busy_all_the_time_asks_for_less_without_a_queue() {
+    for (shown, expected) in [(12, 10), (10, 10), (5, 18)] {
+        let mut viewer = Viewer::new(Some(18), 1);
+        viewer.show(0, Some(12), 1);
+        assert!(viewer.remote.fps_control([(0, shown)].into_iter().collect()));
+        assert_eq!(viewer.asked(), Some(expected), "{shown} of 12 shown");
+        // It has what it can do, and stays there.
+        viewer.requests();
+        assert!(viewer.remote.fps_control([(0, shown.min(expected as i32))].into_iter().collect()));
+        assert_eq!((viewer.asked(), viewer.requests()), (Some(expected), vec![]));
+    }
+}
+
+#[tokio::test]
+async fn a_decoder_that_hangs_is_replaced_a_few_times() {
+    let mut viewer = Viewer::new(Some(20), 1);
+    let now = std::time::Instant::now();
+    for hung in 1..=3 {
+        viewer.show(0, Some(20), 1);
+        viewer.remote.replace_hung_decoders(now + Duration::from_secs(5));
+        assert!(viewer.remote.video_threads.contains_key(&0), "it is only slow");
+        viewer.remote.replace_hung_decoders(now + Duration::from_secs(15));
+        assert!(!viewer.remote.video_threads.contains_key(&0));
+        assert_eq!((viewer.remote.hung_decoders, viewer.refreshed()), (hung, vec![0]));
+    }
+    // Nothing waits for this one, so it does not hang.
+    viewer.show(0, Some(20), 0);
+    viewer.remote.replace_hung_decoders(now + Duration::from_secs(1000));
+    assert!(viewer.remote.video_threads.contains_key(&0));
+    viewer.show(0, Some(20), 1);
+    for _ in 0..3 {
+        viewer.remote.replace_hung_decoders(now + Duration::from_secs(1000));
+    }
+    assert!(viewer.remote.video_threads.contains_key(&0));
+    assert!(viewer.remote.handler.ui_handler.message_box().unwrap().contains("hangs again and again"));
+    assert_eq!(viewer.remote.handler.ui_handler.message_boxes(), 1);
+}

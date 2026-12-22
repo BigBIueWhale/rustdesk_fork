@@ -113,6 +113,11 @@ pub trait EncoderApi {
     /// A successful encode may produce no packet, for example during rate-control dropping.
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<Option<VideoFrame>>;
 
+    /// The next packet does not depend on the ones before it. False if only a new encoder can do that.
+    fn force_key_frame(&mut self) -> bool {
+        false
+    }
+
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
     #[cfg(feature = "vram")]

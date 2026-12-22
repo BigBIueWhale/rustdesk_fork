@@ -250,8 +250,9 @@ impl FramePacer {
         true
     }
 
-    /// The decoder of this display has taken the frame `generation` and all before it.
-    pub(super) fn taken(&mut self, display: usize, generation: u64, now: Instant) {
+    /// The decoder of this display has taken the frame `generation` and all before it. `at_once` means that it did so when that
+    /// frame arrived, so it had been idle.
+    pub(super) fn taken(&mut self, display: usize, generation: u64, at_once: bool, now: Instant) {
         self.tells_taken = true;
         let Some(decoder) = self.decoders.get_mut(&display) else { return };
         let before = decoder.waiting.len();
@@ -262,19 +263,22 @@ impl FramePacer {
         }
         decoder.taken += taken;
         if let Some(last) = decoder.last_taken.replace(now) {
+            // If the frame had to wait, the decoder was busy with the last one all the time.
             let took = now.saturating_duration_since(last) / taken as u32;
-            // If others wait there, it takes one as soon as it is done with the last. Otherwise it may have been idle.
-            let arrived = decoder.waiting.front().map_or(false, |next| {
-                !self.under_way.iter().any(|frame| {
-                    (frame.display, frame.generation) == (display, *next) && frame.received.is_none()
-                })
-            });
-            decoder.busy = match arrived {
-                true if decoder.busy.is_zero() => took,
-                true => (decoder.busy * 3 + took) / 4,
-                false => decoder.busy.min(took),
+            decoder.busy = match at_once {
+                false if decoder.busy.is_zero() => took,
+                false => (decoder.busy * 3 + took) / 4,
+                // It needs less than that. How much less shows only when frames come faster again.
+                true => (decoder.busy * 97 / 100).min(took),
             };
         }
+    }
+
+    /// How many frames per second the slowest decoder can follow, if that is known. All viewers get the same frames, so more
+    /// of them would only be lost for this one, and each loss costs all a key frame.
+    pub(super) fn decoder_rate(&self) -> Option<f32> {
+        let busy = self.decoders.values().map(|decoder| decoder.busy).max()?;
+        (self.tells_taken && !busy.is_zero()).then(|| 0.9 / busy.as_secs_f32())
     }
 
     /// Whether as many frames as the decoder takes in a round trip are on their way to it or wait there. At the beginning nobody

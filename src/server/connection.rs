@@ -6942,6 +6942,9 @@ impl Connection {
                                         #[cfg(windows)]
                                         conn.session_stays.picture_shown(Instant::now());
                                     }
+                                    if let (Some(rate), Some(video)) = (pictures.new_decoder_rate(), conn.video_peer()) {
+                                        video.update_qos(|qos, id| qos.user_decoder_rate(id, rate));
+                                    }
                                     continue;
                                 }
                                 if let Some(message::Union::TestDelay(answer)) = msg_in.union.as_ref() {
@@ -7120,7 +7123,7 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::RefreshRequired { display } => {
-                            if !conn.refresh_video_display(Some(display)) {
+                            if !conn.ask_for_key_frame(display) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
@@ -11043,7 +11046,7 @@ impl Connection {
     }
 
     /// Restarts the capture of `display`, or of every display, that this session is watching. This and
-    /// the two functions below return false once the server is gone.
+    /// the three functions below return false once the server is gone.
     fn refresh_video_display(&self, display: Option<usize>) -> bool {
         let Some(server) = self.video_server() else {
             return false;
@@ -11052,7 +11055,23 @@ impl Connection {
             &server.read().unwrap(),
             self.video_source(),
             self.inner.id(),
+            video_service::OPTION_REFRESH,
             |watched| display.map_or(true, |display| display == watched),
+        );
+        true
+    }
+
+    /// This viewer was too slow for a frame that the next ones depend on. The others go on as if nothing had happened.
+    fn ask_for_key_frame(&self, display: usize) -> bool {
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        video_service::refresh_watched(
+            &server.read().unwrap(),
+            self.video_source(),
+            self.inner.id(),
+            video_service::OPTION_KEY_FRAME,
+            |watched| display == watched,
         );
         true
     }
@@ -11065,7 +11084,7 @@ impl Connection {
         };
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
-            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {
                 display.map_or(true, |display| display == watched)
                     && video.request_refresh(watched, now)
             });
@@ -11080,7 +11099,7 @@ impl Connection {
         let (source, id, now) = (self.video_source(), self.inner.id(), Instant::now());
         if let Some(video) = self.video_peer_mut() {
             let due = video.take_due(now);
-            video_service::refresh_watched(&server.read().unwrap(), source, id, |watched| {
+            video_service::refresh_watched(&server.read().unwrap(), source, id, video_service::OPTION_REFRESH, |watched| {
                 due.contains(&watched)
             });
         }

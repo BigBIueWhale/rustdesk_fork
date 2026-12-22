@@ -76,6 +76,10 @@ use std::{
 };
 
 pub const OPTION_REFRESH: &'static str = "refresh";
+/// A viewer has lost frames that the next ones depend on. The capture and the encoder go on.
+pub const OPTION_KEY_FRAME: &'static str = "key-frame";
+/// A key frame for one viewer is a large frame for all of them.
+const KEY_FRAME_INTERVAL: Duration = Duration::from_secs(1);
 
 const MAX_VIDEO_FRAME_ACK_CONTROLLERS: usize = 64;
 const MAX_SCREENSHOT_REQUEST_OWNERS: usize = 64;
@@ -503,11 +507,18 @@ struct VideoFrameAckRound {
     // Peer progress is historical for the round: disconnecting the peer that
     // acknowledged must not restore the shared capture barrier.
     progressed: bool,
+    prepared: Option<Instant>,
 }
 
 impl VideoFrameAckRound {
-    fn capture_may_advance(&self) -> bool {
-        self.targets.is_empty() || self.progressed
+    /// When the capture may go on: as soon as every viewer can take the next frame or has lost this one. If only some can, the
+    /// others get a moment, because each frame that is overtaken costs all of them a key frame.
+    fn capture_may_advance(&self, patience: Duration, now: Instant) -> Option<Instant> {
+        let nobody_waits = self.targets.values().all(|state| *state != VideoFrameTargetState::Pending);
+        if self.targets.is_empty() || self.progressed && nobody_waits {
+            return Some(now);
+        }
+        self.progressed.then(|| self.prepared.map_or(now, |prepared| prepared + patience))
     }
 }
 
@@ -541,6 +552,7 @@ impl VideoFrameAckState {
                 .map(|connection_id| (connection_id, VideoFrameTargetState::Pending)),
         );
         round.progressed = false;
+        round.prepared = Some(Instant::now());
         self.changed.notify_all();
         Ok(())
     }
@@ -589,22 +601,28 @@ impl VideoFrameAckState {
         true
     }
 
-    fn wait_for_progress(&self, timeout: Duration) -> bool {
-        let round = self.round.lock().unwrap();
-        if round.capture_may_advance() {
-            return true;
+    /// `patience` is how long after the frame the slower viewers may hold up the others.
+    fn wait_for_progress(&self, timeout: Duration, patience: Duration) -> bool {
+        let give_up = Instant::now() + timeout;
+        let mut round = self.round.lock().unwrap();
+        loop {
+            let now = Instant::now();
+            let advances = round.capture_may_advance(patience, now);
+            if advances.map_or(false, |at| at <= now) {
+                return true;
+            }
+            let until = advances.map_or(give_up, |at| at.min(give_up));
+            if until <= now {
+                return false;
+            }
+            #[cfg(test)]
+            self.test_waiter_blocked
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            round = self.changed.wait_timeout(round, until - now).unwrap().0;
+            #[cfg(test)]
+            self.test_waiter_blocked
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
-        #[cfg(test)]
-        self.test_waiter_blocked
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        let (round, _) = self
-            .changed
-            .wait_timeout_while(round, timeout, |round| !round.capture_may_advance())
-            .unwrap();
-        #[cfg(test)]
-        self.test_waiter_blocked
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        round.capture_may_advance()
     }
 }
 
@@ -668,8 +686,8 @@ impl VideoFrameController {
         self.state.prepare(connection_ids, generation)
     }
 
-    pub(super) fn wait_for_progress(&self, timeout: Duration) -> bool {
-        self.state.wait_for_progress(timeout)
+    pub(super) fn wait_for_progress(&self, timeout: Duration, patience: Duration) -> bool {
+        self.state.wait_for_progress(timeout, patience)
     }
 }
 
@@ -677,8 +695,9 @@ fn frame_wait_can_finish(
     sp: &GenericService,
     frame_controller: &VideoFrameController,
     timeout: Duration,
+    patience: Duration,
 ) -> bool {
-    sp.is_option_true(OPTION_REFRESH) || frame_controller.wait_for_progress(timeout)
+    sp.is_option_true(OPTION_REFRESH) || frame_controller.wait_for_progress(timeout, patience)
 }
 
 impl Drop for VideoFrameController {
@@ -822,11 +841,13 @@ fn service_display(source: VideoSource, name: &str) -> Option<usize> {
     (get_service_name(source, display) == name).then_some(display)
 }
 
-/// Restarts the capture of each display of `source` that `conn_id` is watching and `select` accepts.
+/// Asks for a new capture (`OPTION_REFRESH`) or a key frame (`OPTION_KEY_FRAME`) of each display of `source` that `conn_id` is
+/// watching and `select` accepts.
 pub(super) fn refresh_watched(
     server: &Server,
     source: VideoSource,
     conn_id: i32,
+    option: &str,
     mut select: impl FnMut(usize) -> bool,
 ) {
     for (name, service) in &server.services {
@@ -836,7 +857,7 @@ pub(super) fn refresh_watched(
         if let Some(display) = service_display(source, name).filter(|display| select(*display)) {
             server.set_video_service_opt(
                 Some((source, display)),
-                OPTION_REFRESH,
+                option,
                 super::service::SERVICE_OPTION_VALUE_TRUE,
             );
         }
@@ -1260,6 +1281,9 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     if sp.is_option_true(OPTION_REFRESH) {
         sp.set_option_bool(OPTION_REFRESH, false);
     }
+    // A new encoder begins with a key frame.
+    sp.set_option_bool(OPTION_KEY_FRAME, false);
+    let mut last_key_frame = Instant::now();
 
     let frame_controller = VideoFrameController::new(source, display_idx)?;
     // On Android the capture has an owner of its own, who can stop it, and start another one, without
@@ -1332,6 +1356,15 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
             }
             log::info!("switch to refresh");
             return Ok(());
+        }
+        if sp.is_option_true(OPTION_KEY_FRAME) && last_key_frame.elapsed() >= KEY_FRAME_INTERVAL {
+            sp.set_option_bool(OPTION_KEY_FRAME, false);
+            if !encoder.force_key_frame() {
+                return Ok(());
+            }
+            last_key_frame = Instant::now();
+            // On a still screen the last picture is encoded once more.
+            frame_pending = true;
         }
         if codec_format != Encoder::negotiated_codec() {
             log::info!(
@@ -1623,7 +1656,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                     return Ok(());
                 }
             }
-            if frame_wait_can_finish(&sp, &frame_controller, Duration::from_millis(300)) {
+            if frame_wait_can_finish(&sp, &frame_controller, Duration::from_millis(300), spf * 3 / 2) {
                 break;
             }
         }
@@ -2359,14 +2392,14 @@ mod video_frame_ack_tests {
         let replacement_round = prepare(&replacement, &ids(&[12]), 1);
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_001, monitor_round, 11, None);
-        assert!(monitor.wait_for_progress(Duration::ZERO));
-        assert!(!camera.wait_for_progress(Duration::ZERO));
+        assert!(monitor.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        assert!(!camera.wait_for_progress(Duration::ZERO, Duration::ZERO));
 
         notify_video_frame_fetched(VideoSource::Camera(1), 10_001, camera_round, 12, None);
-        assert!(camera.wait_for_progress(Duration::ZERO));
-        assert!(!replacement.wait_for_progress(Duration::ZERO));
+        assert!(camera.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        assert!(!replacement.wait_for_progress(Duration::ZERO, Duration::ZERO));
         notify_video_frame_fetched(VideoSource::Camera(2), 10_001, replacement_round, 12, None);
-        assert!(replacement.wait_for_progress(Duration::ZERO));
+        assert!(replacement.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2376,12 +2409,12 @@ mod video_frame_ack_tests {
         let round = prepare(&controller, &ids(&[21, 22]), 1);
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_002, round, 99, None);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_002, round, 21, None);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         retire_video_frame_connection(21);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2393,7 +2426,7 @@ mod video_frame_ack_tests {
         let (wait_result_tx, wait_result_rx) = std::sync::mpsc::sync_channel(0);
 
         let waiter = std::thread::spawn(move || {
-            let advanced = controller.wait_for_progress(Duration::from_secs(5));
+            let advanced = controller.wait_for_progress(Duration::from_secs(5), Duration::ZERO);
             wait_result_tx
                 .send(advanced)
                 .expect("test wait-result receiver must remain live");
@@ -2421,6 +2454,37 @@ mod video_frame_ack_tests {
         waiter.join().expect("test capture waiter must not panic");
     }
 
+    /// All viewers get the same frames. One that is a little slower would lose every other one, and each loss costs all of
+    /// them a key frame.
+    #[test]
+    fn the_capture_gives_a_slower_viewer_a_moment_and_no_more() {
+        let _test = ACK_TEST_LOCK.lock().unwrap();
+        let controller = VideoFrameController::new(VideoSource::Monitor, 10_009).unwrap();
+        let (moment, long) = (Duration::from_millis(80), Duration::from_secs(5));
+        let fetched = |round, viewer| notify_video_frame_fetched(VideoSource::Monitor, 10_009, round, viewer, None);
+        let begun = Instant::now();
+        let round = prepare(&controller, &ids(&[41, 42]), 1);
+        fetched(round, 41);
+        assert!(!controller.wait_for_progress(Duration::ZERO, moment));
+        assert!(controller.wait_for_progress(long, moment));
+        assert!(begun.elapsed() >= moment && begun.elapsed() < long / 2);
+        // Both can take the next one, or one of them has lost this one: nobody has to wait.
+        for is_lost in [false, true] {
+            let round = prepare(&controller, &ids(&[41, 42]), 2 + u64::from(is_lost));
+            fetched(round, 41);
+            if is_lost {
+                retire_video_frame_round(VideoSource::Monitor, 10_009, round, 42);
+            } else {
+                fetched(round, 42);
+            }
+            assert!(controller.wait_for_progress(Duration::ZERO, long));
+        }
+        // A frame that all have lost is no progress.
+        let round = prepare(&controller, &ids(&[41]), 9);
+        retire_video_frame_round(VideoSource::Monitor, 10_009, round, 41);
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
+    }
+
     #[test]
     fn r_s11fb_late_completion_cannot_satisfy_a_new_round() {
         let _test = ACK_TEST_LOCK.lock().unwrap();
@@ -2429,9 +2493,9 @@ mod video_frame_ack_tests {
         let current_round = prepare(&controller, &ids(&[31]), 2);
 
         notify_video_frame_fetched(VideoSource::Monitor, 10_003, old_round, 31, None);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         notify_video_frame_fetched(VideoSource::Monitor, 10_003, current_round, 31, None);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2443,8 +2507,8 @@ mod video_frame_ack_tests {
         prepare(&camera, &ids(&[31]), 1);
 
         retire_video_frame_connection(31);
-        assert!(monitor.wait_for_progress(Duration::ZERO));
-        assert!(camera.wait_for_progress(Duration::ZERO));
+        assert!(monitor.wait_for_progress(Duration::ZERO, Duration::ZERO));
+        assert!(camera.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2455,12 +2519,12 @@ mod video_frame_ack_tests {
         let current_round = prepare(&controller, &ids(&[32]), 2);
 
         retire_video_frame_round(VideoSource::Monitor, 10_005, old_round, 32);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         retire_video_frame_round(VideoSource::Monitor, 10_005, current_round, 32);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         notify_video_frame_fetched(VideoSource::Monitor, 10_005, current_round, 32, None);
         assert!(
-            !controller.wait_for_progress(Duration::ZERO),
+            !controller.wait_for_progress(Duration::ZERO, Duration::ZERO),
             "a receipt for a locally retired candidate must remain inert"
         );
 
@@ -2472,7 +2536,7 @@ mod video_frame_ack_tests {
             32,
             None,
         );
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2481,13 +2545,13 @@ mod video_frame_ack_tests {
         let controller = VideoFrameController::new(VideoSource::Monitor, 10_006).unwrap();
 
         prepare(&controller, &HashSet::new(), 1);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
 
         prepare(&controller, &ids(&[33, 34]), 2);
         retire_video_frame_connection(33);
-        assert!(!controller.wait_for_progress(Duration::ZERO));
+        assert!(!controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
         retire_video_frame_connection(34);
-        assert!(controller.wait_for_progress(Duration::ZERO));
+        assert!(controller.wait_for_progress(Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2500,10 +2564,11 @@ mod video_frame_ack_tests {
         assert!(!frame_wait_can_finish(
             &service,
             &controller,
+            Duration::ZERO,
             Duration::ZERO
         ));
         service.set_option_bool(OPTION_REFRESH, true);
-        assert!(frame_wait_can_finish(&service, &controller, Duration::ZERO));
+        assert!(frame_wait_can_finish(&service, &controller, Duration::ZERO, Duration::ZERO));
     }
 
     #[test]
@@ -2844,7 +2909,7 @@ mod refresh_tests {
             services.push(service);
         }
         let refreshed = |source, conn_id, display: Option<usize>| {
-            refresh_watched(&server, source, conn_id, |watched| {
+            refresh_watched(&server, source, conn_id, OPTION_REFRESH, |watched| {
                 display.map_or(true, |display| display == watched)
             });
             let mut names = Vec::new();

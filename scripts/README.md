@@ -41,11 +41,14 @@ A run starts when all of these hold:
   the active runs reserved but have not used yet, while 6 GiB stay free for the
   machine's other workloads.
 - Its disk limits fit on the SSD beside those of the active run and 64 GiB of headroom.
-- No earlier run could start instead. A later run may pass the first one in the queue
-  for 15 minutes; then the queue lets the active runs finish. A run that would not fit
-  even alone does not hold up the others.
-- It is alone, if it changes what the others read: every acquisition, and the run in
-  the main checkout that publishes the boot cache.
+- No earlier run could start instead. Later runs may pass an earlier one for 15 minutes;
+  then no later run starts, and the active ones finish. This protects one run at a time:
+  the first that would fit if nothing else ran, or did so within the last minute. A run
+  that would not fit even alone holds up no other run, nor does one whose launcher is
+  stopped (Ctrl-Z). A stopped run can still keep an exclusive job (see below) waiting.
+- It is alone, if it changes what the others read (every acquisition, and the run in the
+  main checkout that publishes the boot cache) or if the noise of a second guest could
+  hide what it looks for (the PAKE timing comparisons).
 
 If memory or disk falls below the headroom, the younger run stops first. The older one
 gives it ten seconds to return its memory, unless half of the headroom is gone.
@@ -59,9 +62,36 @@ hold that lock around a launcher**: it would wait for its own caller, so it refu
 once with status 2, as for other wrong usage; do not retry that. Do not take the lock
 to wait for a turn either, because that stops new runs until the active ones finish.
 
-Status 75 means that there was no turn in time, or that RAM or disk ran short before or
-during the run. Its results do not count, and a retry may succeed. Any other failure
-is a real one.
+#### Large runs
+
+A run needs its guest's memory and 7 GiB more: 27 GiB for a rebuild of the native
+libraries or `--android-emulator-app`, 23 GiB for the Flutter engine or `--apple-conform`.
+Other projects often use so much of this machine that this is not there, and the queue can
+only wait for them.
+
+- While the memory would not be enough even with no run active, small runs keep passing.
+  `--queue` says "it would not fit alone either". If that lasts for six hours, the run ends
+  with status 75.
+- Once it would fit alone, and earlier runs that also would have had their turn, small runs
+  may pass it for 15 more minutes. Then no run that came later starts, and it starts when
+  the active runs are over. That usually takes minutes, but a long build may still have hours
+  to go. If its memory is gone for a minute, small runs pass again until it is back.
+- If other projects take the memory back before its guest starts, it ends with status 75 and
+  loses its place. If they do so later, the monitor stops it, and its work is lost.
+- While it runs, hardly anything else fits beside it, and nothing starts beside the rebuild
+  of the native libraries, because that is an acquisition. The time limits are twelve hours
+  for that rebuild, six hours for `--android-emulator-app`, 130 minutes for the engine and
+  one hour for `--apple-conform`. Runs that wait behind it for six hours end with status 75.
+
+So look at `--queue` first: `available`, plus what the active runs use, must be above the
+number. If it is not, choose a quiet time or ask the owner of the machine for memory. Start the
+run detached, and do not withdraw it because small runs pass: a new launch goes to the end.
+
+#### Results
+
+Status 75 means that there was no turn in time, that RAM or disk ran short before or during
+the run, or that a stopped process blocked the queue. Its results do not count, and a retry
+may succeed. Any other failure is a real one.
 
 Run anything that may queue detached. The source is checked before the wait and
 again as soon as the run is admitted, and the run refuses if it changed in between.
@@ -89,39 +119,80 @@ launcher refuses to run from group-writable source.
 
 ### Running chosen Rust tests
 
-`--named-tests` builds the test targets of one workspace package from the current commit and
-runs the tests that the filters match:
+`--named-tests` builds the test targets of one or more packages from the current commit and runs the
+tests that the filters match:
 
 ```
-bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER...
+bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER... [+ PACKAGE ...]
 bash scripts/smoke-verifier-vm-authority.sh --named-tests rustdesk lib linux-pkg-config direct_service:: privacy_mode::tests::backend_
-bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all
+bash scripts/smoke-verifier-vm-authority.sh --named-tests cpace_it test:handshake,test:responder_deadline - --all + scrap lib linux-pkg-config android_frame
 ```
 
+- `PACKAGE` is a member of the root workspace, or `rustdesk-privacy-cover`, whose workspace is
+  `libs/privacy_cover`. The runner names such separate workspaces in `OWN_WORKSPACES`.
 - `TARGETS` is a comma-separated list of `lib`, `test:NAME` and `bin:NAME`.
 - `FEATURES` is a comma-separated list, or `-` for none. `rustdesk` and `scrap` need
   `linux-pkg-config`. The `flutter` feature is refused, because this mode generates no Rust bridge;
   `src/flutter*.rs` is therefore not compiled.
-- A `FILTER` is a cargo test filter: it matches every test whose name contains it. One run takes up
-  to 25. `--all` alone runs every test of the targets.
+- A `FILTER` is a cargo test filter: it matches every test whose name contains it. `--all` alone runs
+  every test of the targets.
+- `+` starts another group of the same four parts. All groups run in one VM, in order, even after a
+  failure; the run passes only if every group does. Put related packages into one run, because the
+  queue costs more than the build.
+- One run takes at most 78 words after `--named-tests`, each `+` included.
 
 The run fails if a filter matches no test that can run, if a target contributes none, if a test
 fails, or if the tests that ran are not exactly the tests that matched. The output has one
-`NAMED_TESTS_FILTER` line with the match count per filter and target, and one `NAMED_TEST=ok` or
-`NAMED_TEST=ignored` line per test. An ignored test never counts as a match. A failed build prints
-the compiler errors.
+`NAMED_TESTS_FILTER` line per filter and target, and one `NAMED_TEST=ok` or `NAMED_TEST=ignored` line
+per test. `matched=` counts only tests that can run; ignored ones are counted in `ignored=`.
 
-It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes; within
-that, the build may take 10 minutes and the tests of each target 2 minutes. The tests run one at a
+A failed build or test prints its errors at once, and the first lines of every failed group again at the
+end. The launcher shows only the last 240 lines; its failure message names the file with all of them.
+
+It needs about 13 GiB of available RAM (a 6 GiB guest). The VM is stopped after 15 minutes, all groups
+together. Within that, the build of a group may take 10 minutes and the tests of each target 2 minutes.
+The whole `rustdesk` library takes about 4 minutes to build. The tests run one at a
 time as an ordinary user, with loopback as the only network and without a display, a D-Bus session or
 root. Tests that need more have their own modes.
+
+### Type check of the Windows code
+
+```
+bash scripts/smoke-verifier-vm-authority.sh --windows-rust-check
+```
+
+runs `cargo check` for `x86_64-pc-windows-msvc` on the library with the `flutter` feature and the generated bridge,
+on the setup program and on the privacy cover. If they pass, it also checks the tests and probes that
+`build-windows.ps1` compiles. It sees the code that these features and this target select. It uses the release profile where the Windows
+build does, and one cargo call per package, so that a missing feature shows. It needs the input that
+`online-fetch.sh --windows-check-inputs` acquires, and 13 GiB of available RAM (a 6 GiB guest). The checks may take
+25 minutes and the VM 40; these limits are estimates until a run has been measured.
+
+The run fails if a step fails, or if the compiler did not read the Windows source files that
+[run-windows-rust-check.py](./run-windows-rust-check.py) names for it. On failure it ends with one
+`WINDOWS_CHECK_ERROR` line per compiler error. On success it lists every native source that was not compiled
+(`WINDOWS_CHECK_NOT_COMPILED`) and every Rust file that was not read (`WINDOWS_CHECK_NOT_READ`). Files outside that
+list may stay unread without failing the run, and code behind an inactive `cfg` in a file that was read is not reported.
+
+It is not a Windows build. It cannot see:
+
+- C and C++ code, such as `wf_cliprdr.c`, `windows.cc` and the Flutter runner, and whether the Rust declarations
+  of their functions are right;
+- resources and manifests, the MSI, and everything in `build-windows.ps1`;
+- linking: missing symbols, import libraries, DLL imports and linker flags;
+- how the program behaves.
+
+The bindings to libvpx, libyuv and opus come from the headers of the pinned Linux libraries, parsed for the
+Windows target. They are right as long as both platforms build the same port versions.
 
 ### Interrupted runs
 
 Run diagnostics are under `vm/runs/` on the SSD, or in
 `.harness-state/verifier-vm/online-fetch-runs/` for the acquisition launcher. When a
 run fails but all of its processes and its workspace are gone, its diagnostics are
-kept as `failed.*` and the next run can start; the newest sixteen are kept.
+kept as `failed.*` and the next run can start; the newest sixteen are kept. There,
+`output.log` is everything that the workload printed, also when the VM was stopped at
+its time limit.
 
 When a launcher is killed, the machine reboots, or cleanup is uncertain, the
 workspace (`vm/workspaces/run.*`), the diagnostics (`run.*` in the directory above)
@@ -135,6 +206,24 @@ and, for the verifier launcher, an empty marker of the same name in
 2. Move the diagnostics `run.*` that the refusal names to `evidence/`, and remove the
    marker of the same name with `rmdir`. Leave the entries of an active run alone.
    If the run was a build, also move its unfinished `vm/artifacts/<kind>/<commit>/`.
+
+### Interrupted downloads
+
+A download that is interrupted starts again from the beginning. What it had written stays in a private directory
+`.rustdesk-*.XXXXXXXXXX` in `online/inputs`, or in the directory of its candidate below `online/candidates`, and the next
+run of the same request removes it.
+That run refuses instead if the pins or `online-fixed-archive-output.py` have changed in the meantime, because it
+cannot judge a directory that another version left. Then remove the directory by hand, from the main checkout and
+with no run active or queued:
+
+```
+directory=online/inputs/.rustdesk-NAME.XXXXXXXXXX
+python3 -I -S scripts/verify-private-tree-closure.py --remove-private-root "$PWD/$directory" \
+    --expected-identity "$(stat -c '%d:%i' "$directory")"
+```
+
+Nothing is lost but the download. A finished file leaves that directory in one step, and the next run checks
+every file that is in place against its pin.
 
 ## Inputs and run order
 
@@ -155,6 +244,19 @@ require the complete canonical input closure, and resolve dependencies offline.
 Digest provenance is recorded alongside the pins; missing, pending or mismatched
 inputs fail closed. Independent cold builds must satisfy R-B2's artifact equality
 and source-manifest binding before release acceptance.
+
+Gradle refuses every plugin, library and metadata file that
+[verification-metadata.xml](../flutter/android/gradle/verification-metadata.xml) does not
+list with its SHA-256. Never let Gradle write that file: it would record whatever it
+downloaded. Regenerate it from an acquired Gradle cache with
+[authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py), which checks
+each file against its publisher and a second, independent source and records both. It refuses a
+signing key that [signing-keys.tsv](../flutter/android/gradle/signing-keys.tsv) does not list for
+the group of the file; check a new key before you add it. Review the diff.
+
+`settings.gradle` refuses to build when verification is off or lenient, or when the file trusts
+anything without a SHA-256. Gradle does not verify what it derived from its downloads in an earlier
+run, such as transformed libraries. Warm the cache of a release build from an empty Gradle home.
 
 Recover the existing Android signing identity using
 [ANDROID-SIGNING-RECOVERY.md](../docs/ANDROID-SIGNING-RECOVERY.md).
@@ -180,7 +282,11 @@ the key required by the committed certificate pin. Verify artifacts using
 | [test-android-owner-state.sh](./test-android-owner-state.sh) | Focused production Kotlin state tests used by `--android-owner-tests`; framework and device acceptance remain separate. |
 | [smoke-flutter-peer-presentation.sh](./smoke-flutter-peer-presentation.sh) | Source-bound Linux/X11 production-peer and viewer presentation scenarios inside the verifier VM. |
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
+| [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
+| [run-windows-rust-check.py](./run-windows-rust-check.py) | Guest side of `--windows-rust-check`: runs the cargo checks, stands in for the C compiler and lists what was not compiled. |
+| [windows-vs-layout.py](./windows-vs-layout.py), [windows-vs-layout.tsv](./windows-vs-layout.tsv) | Pinned Visual Studio Build Tools files for the golden Windows image, and the program that lists and acquires them. |
+| [authenticate-windows-vs-layout.py](./authenticate-windows-vs-layout.py), [test-authenticate-windows-vs-layout.py](./test-authenticate-windows-vs-layout.py), [windows-vs-layout-record.tsv](./windows-vs-layout-record.tsv) | Checks the origin and identity of each of those files, a trial with altered files, and the record of the last check. Run both by hand when the list changes; `online-fetch.sh` refuses a list without its record. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

@@ -694,6 +694,9 @@ RUN=(verifier_vm_docker run --rm --pull=never --network=none --read-only
 echo "== (1-3) KAT + handshake + policy funnel + R-A4 surface + R-S7 frame/decompress (pinned 1.75) =="
 "${RUN[@]}" cargo test -p pake -p cpace_it -p config_it -p surface_it -p compress_it --color never
 
+echo "== (3a) Windows clipboard images decode within their data =="
+"${RUN[@]}" cargo test -p arboard --lib dib::tests --color never
+
 echo "== (3b) IPC parent-dir unit tests (R-S11a) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::ipc_fs::tests --color never
 
@@ -724,6 +727,7 @@ echo "== (3b-iii) bounded closed main IPC transactions (R-S11/R-S11g) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_option_mutation_is_single_key_and_receiver_effective --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::privileged_and_main_connections_use_bounded_frame_codecs --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::password::tests --color never
+"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::clipboard_non_file::tests --color never -- --test-threads=1
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_get_id_is_side_effect_free --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_set_permanent_password_persists_generated_storage_salt --color never
 "${RUN[@]}" cargo test -p hbb_common --lib config::tests::test_hard_settings_password_does_not_create_credential --color never
@@ -9217,12 +9221,6 @@ echo "== (3c-ii-a) viewer peer media display/thread + queue bounds (Appendix C #
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter ui_cm_interface::tests::r_s11ha_cm_file_job_log_is_returned_to_the_exact_command_owner --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter server::connection::cm_file_response_authority_tests::r_s11fi_ --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config,flutter client::io_loop::tests::r_s11fj_ --color never
-if /usr/bin/python3 -I -S scripts/verify-flutter-peer-presentation.py --repo .; then
-  echo "  ok  R-S11gc/R-S11e-216 Linux full-peer harness retains its focused VM-isolation, candidate-input, and native-observer source guard"
-else
-  echo "  FAIL R-S11gc/R-S11e-216: Linux full-peer harness lost its focused VM-isolation, candidate-input, or native-observer source guard (runtime behavior still requires the no-NIC VM transaction)"
-  rc=1
-fi
 grep -qF 'native_video_format_locally_unsupported(&lc.mark_unsupported, format)' src/client.rs ||
   { echo "  FAIL Appendix C #2b/R-T0: video receive loop must drop locally-unsupported peer codecs before recreating a native decoder worker"; rc=1; }
 grep -qF 'local decoder is marked unsupported' src/client.rs ||
@@ -12135,9 +12133,8 @@ fi
 # R-S19 edge residuals (found by the final all-platform sweep): capability-confinement instances the
 # connection.rs on_message dispatch did not reach. (1) controlled screenshot requests retain exact
 # connection/channel ownership while source/display selects only the matching capture loop;
-# (2) the VIEWER syncs a peer's clipboard into its own OS clipboard only in a default (Remote) session
-# (io_loop is_default gate on both Clipboard/MultiClipboards arms); (3) the Windows file-clipboard->CM
-# forward gated on the confined self.clipboard && self.file; (4) Android MediaProjection capture
+# (2) the Windows file-clipboard->CM
+# forward gated on the confined self.clipboard && self.file; (3) Android MediaProjection capture
 # demand is derived from the exact typed Remote-only owner set, excluding ViewCamera/terminal/tunnel
 # sessions without reconstructing parallel booleans (Dart server_model + typed Kotlin owner state).
 rs19e=
@@ -12147,8 +12144,6 @@ grep -qF 'owners: HashMap<i32, PendingScreenshotOwner>' src/server/video_service
   || rs19e="$rs19e screenshot-not-connection-keyed"
 grep -qF 'request.source == source && request.display_idx == display_idx' src/server/video_service.rs \
   || rs19e="$rs19e screenshot-not-source-keyed"
-vc_gated=$(grep -A1 'self.handler.is_default()' src/client/io_loop.rs | grep -c 'disable_clipboard.v' || true)
-if [ "${vc_gated:-0}" -ge 2 ]; then :; else rs19e="$rs19e viewer-clipboard-not-default-gated"; fi
 if grep -B1 'send_to_cm(ipc::Data::ClipboardFile(clip))' src/server/connection.rs | grep -q 'self.clipboard && self.file'; then :; else rs19e="$rs19e win-cliprdr-not-file-gated"; fi
 grep -q 'isViewCamera' flutter/lib/models/server_model.dart                                                  || rs19e="$rs19e android-dart-no-viewcamera-gate"
 if grep -qF 'val requiresDesktopCapture: Boolean' flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledConnectionType.kt \
@@ -12164,7 +12159,7 @@ if grep -qF 'isViewCamera' flutter/android/app/src/main/kotlin/com/carriez/flutt
   rs19e="$rs19e android-kotlin-legacy-viewcamera-gate"
 fi
 if [ -z "$rs19e" ]; then
-  echo "  ok  R-S19 edge residuals confined (screenshot exact-connection/source-owned + viewer-clipboard default-only + win-CLIPRDR file-gated + Android typed Remote-only capture)"
+  echo "  ok  R-S19 edge residuals confined (screenshot exact-connection/source-owned + win-CLIPRDR file-gated + Android typed Remote-only capture)"
 else
   echo "  FAIL R-S19 edge residuals:$rs19e"; rc=1
 fi

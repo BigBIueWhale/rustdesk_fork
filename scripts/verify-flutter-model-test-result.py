@@ -1145,6 +1145,15 @@ FILE_NAVIGATION_SUITES = {
         "rename failure stays visible and permits an explicit retry",
     },
     "file_navigation_sort_test.dart": FILE_NAVIGATION_TESTS,
+    "file_hostile_listing_test.dart": {
+        "a listing with a name that is not one component is refused",
+        "separators follow the listing system",
+        "a hostile first listing does not become the remote home",
+        "the chosen directory and the source path go to Rust unjoined",
+        "one refused entry is reported and does not withhold the others",
+        "a failed transfer says which name stopped it",
+        "joinName never leaves its directory",
+    },
     "file_command_session_ownership_test.dart": FILE_COMMAND_TESTS,
     "file_dialog_event_loop_test.dart": {
         "bounded event loop consumes admitted work in FIFO order",

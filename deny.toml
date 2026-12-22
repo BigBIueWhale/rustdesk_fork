@@ -1,112 +1,59 @@
-# R-R3 / R-A7 — dependency-advisory policy for `cargo deny check advisories`.
+# R-R3 / R-A7: the Rust advisory policy. scripts/audit.sh runs cargo-audit and cargo-deny offline against
+# the RustSec snapshot pinned in scripts/pins.env and derives both ignore lists from this file.
 #
-# R-A7 requires `cargo audit`/`cargo deny` GREEN with the build `--locked`, and
-# R-R3 requires the inherited lockfile to pass the audit it currently fails. The
-# split is: FIX by in-range lockfile bump where the pinned 1.75 toolchain (R-B5a)
-# allows it; otherwise consciously ACCEPT with a reason (this file). Each ignore
-# below is a deliberate, reasoned accept — not a blanket suppression.
+# Fix an advisory by updating or removing the crate where Rust 1.75 (R-B5a) allows it. Otherwise accept it
+# here, with a reason that says who uses the crate and why the defect does not reach us. Delete an entry when
+# its advisory is withdrawn or its crate leaves Cargo.lock.
 #
-# ── FIXED this pass by in-range lockfile bumps (NOT ignored — resolved) ──
-#   RUSTSEC-2024-0421  idna 0.5.0  -> url 2.5.4 (idna 1.0.3, unicode-rs backend —
-#                      avoids icu 2.x which needs edition2024/rustc 1.85). Punycode
-#                      mixed-label confusable, the one named code-vuln.
-#   RUSTSEC-2026-0097  rand 0.8.5  -> rand 0.8.6. thread_rng aliased-&mut UB in the
-#                      server-side CSPRNG (password/salt/id gen + the CPace
-#                      ephemeral scalars, R-P12) — security-relevant, non-breaking.
-#   RUSTSEC-2025-0024  crossbeam-channel 0.5.13 -> 0.5.15. Double-free on Drop.
-#   RUSTSEC-2025-0055  tracing-subscriber 0.3.19 -> 0.3.20. ANSI-escape log poison.
-#   RUSTSEC-2026-0007  bytes 1.10.1 -> 1.11.1. BytesMut::reserve integer-overflow
-#                      memory corruption; the patch retains Rust 1.57 MSRV.
-#   RUSTSEC-2026-0204  crossbeam-epoch 0.9.18 -> 0.9.20. Invalid-pointer
-#                      formatting dereference; the patch retains Rust 1.61 MSRV.
-#   RUSTSEC-2026-0049 /
-#   RUSTSEC-2026-0098 /
-#   RUSTSEC-2026-0099 /
-#   RUSTSEC-2026-0104  rustls-webpki 0.103.3 -> 0.103.13, with the minimum
-#                      compatible rustls-pki-types 1.12.0. CRL and name-constraint
-#                      validation plus CRL-parser panic fixes; both retain MSRV <=1.71.
-#   RUSTSEC-2026-0190  anyhow 1.0.98 -> 1.0.103. downcast_mut aliasing
-#                      unsoundness; the patch retains Rust 1.68 MSRV.
-#   RUSTSEC-2026-0186  memmap2 0.9.8 -> 0.9.11. Unchecked range pointer
-#                      arithmetic; the patch retains Rust 1.65 MSRV.
-#   RUSTSEC-2023-0040 /
-#   RUSTSEC-2023-0059 /
-#   RUSTSEC-2025-0040  users 0.11.0 -> uzers 0.12.x via Cargo dependency
-#                      rename (`users = { package = "uzers", ... }`). The local
-#                      crate name stays `users` to avoid code churn, but the
-#                      advisory-bearing package leaves the graph.
-# Resolved advisories above are compile-verified on the pinned 1.75 toolchain
-# (lockdown on + off).
-#
-# This config targets `cargo deny check advisories`. The cargo-audit twin runs
-# from scripts/audit.sh, which derives its --ignore flags from THIS file (the
-# single accept-list source). The Dart `osv-scanner` gate is now WIRED too —
-# scripts/dart-audit.sh (with scripts/Dockerfile.dart-audit + the Dart accept-list
-# scripts/dart-audit-ignores.txt) mirrors this gate for flutter/pubspec.lock,
-# offline against a PINNED OSV "Pub" db snapshot. The audit MUST run against a
-# PINNED advisory-db snapshot recorded in the build provenance (R-B10/R-B12).
-# The product compiler remains Rust 1.75, but the audit tools are independent
-# release infrastructure and may use a newer compiler when their immutable image
-# is deliberately refreshed. The exact 2026-07-17 snapshot was reviewed on
-# 2026-07-22; its age remains subject to the unoverrideable 90-day R-S11bf limit
-# on every invocation. scripts/audit.sh also excludes mutable crates.io yank
-# state from its reproducible offline verdict while retaining the warning policy
-# here for other callers.
+# Both scanners check only crates.io packages. Git dependencies and the crates under libs/ that replace
+# upstream ones (arboard, enigo, nokhwa-bindings-linux, portable_pty, protobuf) need their upstream projects
+# watched instead.
 
 [advisories]
 db-urls = ["https://github.com/RustSec/advisory-db"]
 yanked = "warn"
 ignore = [
-  # ── code-vulns that the R-B5a 1.75 pin or "no upstream fix" blocks ──
-  { id = "RUSTSEC-2024-0013", reason = "libgit2-sys 0.14.2 memory-corruption. Build/dev-time transitive only (git2 tooling), NOT in the controlled runtime binary; the fix is a major bump (>=0.16.2) cascading git2. Tracked for the build-tooling bump." },
-  { id = "RUSTSEC-2026-0194", reason = "quick-xml <0.41 duplicate-attribute O(n^2) DoS. The macOS-only plist 0.31 path uses plain Reader without attribute iteration; and Wayland scanner 0.37 is a build-time proc macro over pinned local protocol XML. The 0.41 fix needs Rust 1.79 plus parent-major updates, beyond the product Rust 1.75 pin." },
-  { id = "RUSTSEC-2026-0195", reason = "quick-xml <0.41 NsReader namespace-allocation DoS. Neither remaining locked consumer constructs NsReader: macOS-only plist uses plain Reader, and the build-time Wayland scanner uses plain Reader over pinned local XML. The 0.41 fix needs Rust 1.79 plus parent-major updates." },
-  { id = "RUSTSEC-2026-0009", reason = "time 0.3.36 RFC-2822 parser stack exhaustion. The fix (>=0.3.47) is edition 2024 and requires Rust 1.88. Locked consumers format RFC 2822 or parse RFC 3339/fixed local formats; no shipped path parses attacker-provided RFC-2822 text. Revisit with the product toolchain bump." },
-  { id = "RUSTSEC-2026-0008", reason = "git2 0.16.1 Buf null-pointer unsoundness. It is present only through keepawake's build-time shadow-rs 0.21; direct source review shows repository discover/head/commit/status use and no Buf construction or dereference. The fix requires a shadow-rs/git2 major cascade." },
-  { id = "RUSTSEC-2026-0183", reason = "git2 0.16.1 Remote::list null-pointer unsoundness. Build-time shadow-rs is the sole puller and never constructs a remote or calls Remote::list; the >=0.21 fix requires a parent-major cascade." },
-  { id = "RUSTSEC-2026-0184", reason = "git2 0.16.1 blame-buffer Signature null-pointer unsoundness. Build-time shadow-rs is the sole puller and never uses blame_buffer or BlameHunk signatures; the >=0.21 fix requires a parent-major cascade." },
+  # Shipped, with a defect that our use does not reach.
+  { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 computes wrong products in its AVX-512 backend, which it compiles only with a nightly compiler. Every build uses stable Rust 1.75. The fix is the new major version 5.1, which needs Rust 1.85." },
+  { id = "RUSTSEC-2026-0386", reason = "tokio's AsyncFd accepts a descriptor that it does not own. The only constructor call is in src/whiteboard/server.rs and passes an OwnedFd, which the AsyncFd then keeps; inotify, the other locked user, has its stream feature off. The fix is tokio 1.51.6." },
+  { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.3 drops elements twice if an element's Drop panics. The only element type is f32 (src/client/audio_buffer.rs), which has no Drop. The fix is the new release series 0.5." },
+  { id = "RUSTSEC-2026-0486", reason = "rustix 1.x marks unwritten bytes as initialised in its extended-attribute functions. Only wayland-backend and wayland-client use the 1.x series, and neither calls them. The fix also needs newer libc, bitflags and linux-raw-sys." },
+  { id = "RUSTSEC-2026-0592", reason = "Url::origin can overflow the stack on nested blob: URLs. Only tao, and git2 in a build script, use the url crate, and neither calls it." },
+  { id = "RUSTSEC-2024-0429", reason = "glib 0.18 is unsound in VariantStrIter, which no locked crate uses. The fix is glib 0.20, which the GTK 3 bindings do not support." },
+  { id = "RUSTSEC-2021-0154", reason = "fuser calls libfuse 3 with a null operation list. That code is compiled only with the libfuse feature, which libs/clipboard turns off: we mount through fusermount and pass the descriptor to Session::from_fd. The fix needs Rust 1.85." },
 
-  # ── unmaintained/unsound accepted or cleared by completed fork/dependency work ──
-  { id = "RUSTSEC-2021-0145", reason = "atty unsound unaligned read. Build-time only; leaves with the bindgen 0.59->0.69 fork bump (R-R3)." },
-  { id = "RUSTSEC-2024-0375", reason = "atty unmaintained — same bindgen fork bump as 2021-0145." },
-  { id = "RUSTSEC-2021-0139", reason = "ansi_term unmaintained. Build/CLI-color only; leaves with the bindgen fork bump (drops ansi_term together with atty)." },
+  # Shipped and unmaintained, with no known defect.
+  { id = "RUSTSEC-2021-0137", reason = "sodiumoxide is deprecated. It wraps the libsodium secretbox of the session cipher and of stored secrets, which R-V3 audited. The C library is versioned separately, through libsodium-sys." },
+  { id = "RUSTSEC-2025-0056", reason = "adler is superseded by adler2. miniz_oxide 0.7 uses it to check PNG and EXR data (png 0.17, exr), on Linux and Windows. It forbids unsafe code." },
+  { id = "RUSTSEC-2026-0543", reason = "chrono formats log timestamps and the build date, directly and through flexi_logger, flutter_rust_bridge and allo-isolate." },
+  { id = "RUSTSEC-2026-0542", reason = "humantime formats env_logger's timestamps." },
+  { id = "RUSTSEC-2026-0441", reason = "pin-utils provides pinning macros to futures-util and nix 0.25." },
+  { id = "RUSTSEC-2026-0370", reason = "zvariant 3 is the wire format of zbus 3, which keepawake, system_shutdown and tao use on Linux to call the local D-Bus services. It was merged into zbus 6, which needs Rust 1.89." },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: the names of zbus 3; see zvariant, RUSTSEC-2026-0370." },
+  { id = "RUSTSEC-2024-0384", reason = "instant is std::time::Instant on every target that we build. tao uses it; fastrand 1 (under zbus 3) does so only on wasm32." },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the whiteboard and for window titles on Wayland. No font comes from a peer." },
+  { id = "RUSTSEC-2025-0075", reason = "unic-char-range: Unicode tables for piet, which only the macOS whiteboard uses." },
+  { id = "RUSTSEC-2025-0080", reason = "unic-common: Unicode tables for piet, which only the macOS whiteboard uses." },
+  { id = "RUSTSEC-2025-0081", reason = "unic-char-property: Unicode tables for piet, which only the macOS whiteboard uses." },
+  { id = "RUSTSEC-2025-0083", reason = "unic-ucd-bidi: Unicode tables for piet, which only the macOS whiteboard uses." },
+  { id = "RUSTSEC-2025-0096", reason = "unic-bidi: text direction for piet, which only the macOS whiteboard uses." },
+  { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version: Unicode tables for piet, which only the macOS whiteboard uses." },
 
-  # ── unmaintained, no drop-in / no exploitable path: documented accepts ──
-  { id = "RUSTSEC-2021-0137", reason = "sodiumoxide deprecated. It IS the libsodium secretbox session layer (R-P2/R-P10) and the §3.2-pinned crypto; no maintained drop-in. The construction is KAT-pinned and R-V3-audited; R-R3 governs the reasoned accept." },
-  { id = "RUSTSEC-2024-0436", reason = "paste unmaintained. Compile-time proc-macro (token pasting), no runtime surface, no drop-in; R-R3 governs the reasoned accept." },
-  { id = "RUSTSEC-2022-0056", reason = "clipboard unmaintained. The clipboard feature is policy-gated and the payloads are R-S7-bounded; no maintained pristine drop-in (successors are different crates). Radio-silence class." },
-  { id = "RUSTSEC-2023-0051", reason = "dlopen_derive unmaintained. Compile-time derive for dlopen; build-time, no runtime surface." },
-  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error unmaintained. Compile-time only (macro diagnostics), no runtime surface." },
-  { id = "RUSTSEC-2024-0384", reason = "instant unmaintained (wasm-era Instant shim). Transitive; native build uses std::time. No exploitable path." },
-  { id = "RUSTSEC-2024-0388", reason = "derivative unmaintained. Compile-time derive macro, no runtime surface." },
-  { id = "RUSTSEC-2017-0008", reason = "serial unmaintained. Transitive; no reachable use on the controlled box. Radio-silence class." },
-  { id = "RUSTSEC-2021-0154", reason = "fuser unsound. Retained for shipped non-root Linux CLIPRDR file clipboard request dispatch only: RustDesk mounts through a trusted fixed-path fusermount fd-passing path with canonical target checks, wraps the received fd with Session::from_fd using owner-only ACL, euid-0 FUSE initialization is refused, and FUSE mount-point/queue bounds remain on the reachable path." },
-  { id = "RUSTSEC-2025-0124", reason = "rand_os unmaintained (legacy rand 0.6 OS-RNG shim). Transitive; the live CSPRNG path is rand 0.8.6 (fixed above)." },
-  { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25 is unmaintained, with no reported vulnerability or maintained drop-in. The live whiteboard/fontdb path parses local system-font bytes, not remote-session font input. Migration to skrifa is tracked as a real API replacement rather than hidden behind a bulk ignore." },
-
-  # ── gtk-rs 0.18 cluster: GUI bindings, unmaintained (gtk3 EOL). All build/UI ──
-  # only, no known exploitable path; the GUI is unreachable from the headless
-  # --server entry (R-A6 call-graph), with the eventual gtk4 migration. Radio-silence.
-  { id = "RUSTSEC-2024-0411", reason = "gdkwayland-sys (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0412", reason = "gdk (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0413", reason = "atk (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0414", reason = "gdkx11-sys (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0415", reason = "gtk (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0416", reason = "atk-sys (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0418", reason = "gdk-sys (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0419", reason = "gtk3-macros (gtk-rs 0.18 gtk3-EOL cluster) — compile-time macro, UI-only." },
-  { id = "RUSTSEC-2024-0420", reason = "gtk-sys (gtk-rs 0.18 gtk3-EOL cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-  { id = "RUSTSEC-2024-0429", reason = "glib unsound VariantStrIter (gtk-rs 0.18 cluster) — UI-only; unreachable from the headless --server entry (R-A6)." },
-
-  # ── unic 0.9 cluster: unmaintained Unicode tables, transitive, build data ──
-  # only; no exploitable path. Radio-silence class.
-  { id = "RUSTSEC-2025-0075", reason = "unic-char-range unmaintained (unic 0.9 cluster) — transitive Unicode tables, no exploitable path." },
-  { id = "RUSTSEC-2025-0080", reason = "unic-common unmaintained (unic 0.9 cluster) — transitive, no exploitable path." },
-  { id = "RUSTSEC-2025-0081", reason = "unic-char-property unmaintained (unic 0.9 cluster) — transitive, no exploitable path." },
-  { id = "RUSTSEC-2025-0083", reason = "unic-ucd-bidi unmaintained (unic 0.9 cluster) — transitive, no exploitable path." },
-  { id = "RUSTSEC-2025-0096", reason = "unic-bidi unmaintained (unic 0.9 cluster) — transitive, no exploitable path." },
-  { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version unmaintained (unic 0.9 cluster) — transitive, no exploitable path." },
-
-  # ── transitive unmaintained, leaves with its puller ──
-  { id = "RUSTSEC-2025-0056", reason = "adler unmaintained (use adler2). Transitive (miniz_oxide/png path), build/data only, no exploitable surface." },
+  # Build scripts and procedural macros. They run in the offline build on pinned sources and ship nothing.
+  { id = "RUSTSEC-2024-0013", reason = "libgit2 1.5.1 has three memory and loop defects. keepawake's build script (shadow-rs 0.21) uses it to read the version of its own source; it opens no remote and adds nothing to an index." },
+  { id = "RUSTSEC-2026-0008", reason = "git2 0.16: undefined behaviour in an empty Buf, which shadow-rs never creates. Same build script as RUSTSEC-2024-0013." },
+  { id = "RUSTSEC-2026-0183", reason = "git2 0.16: undefined behaviour in Remote::list, which shadow-rs never calls. Same build script as RUSTSEC-2024-0013." },
+  { id = "RUSTSEC-2026-0184", reason = "git2 0.16: undefined behaviour in the signature of a buffer-created blame hunk, which shadow-rs never creates. Same build script as RUSTSEC-2024-0013." },
+  { id = "RUSTSEC-2026-0009", reason = "time 0.3.36 can exhaust the stack when it parses RFC 2822 text. shadow-rs formats such dates in the same build script; on macOS, plist parses only RFC 3339 dates. The fix needs Rust 1.88." },
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml before 0.41 checks duplicate attributes in quadratic time. wayland-scanner reads the pinned Wayland protocol files with it, in a procedural macro; on macOS, plist does not iterate over attributes. The fix needs Rust 1.79." },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml before 0.41 allocates without limit in NsReader, which neither wayland-scanner nor plist uses. The fix needs Rust 1.79." },
+  { id = "RUSTSEC-2021-0145", reason = "atty can read an unaligned pointer on Windows with an unusual allocator. bindgen 0.59 uses it in the build scripts of machine-uid and magnum-opus." },
+  { id = "RUSTSEC-2024-0375", reason = "atty is unmaintained; see RUSTSEC-2021-0145." },
+  { id = "RUSTSEC-2021-0139", reason = "ansi_term is unmaintained. bindgen 0.59 uses it, like atty; see RUSTSEC-2021-0145." },
+  { id = "RUSTSEC-2025-0124", reason = "rand_os is deprecated. target_build_utils uses it through phf_codegen, in the build scripts of scrap and magnum-opus." },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained: the derive macros of zvariant 3; see RUSTSEC-2026-0370." },
+  { id = "RUSTSEC-2024-0388", reason = "derivative is unmaintained: a derive macro of zbus 3." },
+  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained: diagnostics inside the macros of glib and gtk." },
+  { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained: a macro that nokhwa uses to build identifiers." },
+  { id = "RUSTSEC-2023-0051", reason = "dlopen_derive is unmaintained: the derive macro of dlopen." },
 ]

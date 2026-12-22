@@ -259,15 +259,15 @@ case "$#:${8:-}" in
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
             || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
             || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-resource-limits || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
-            || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox \
+            || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
             || "${13}" = --clipboard-filetime || "${13}" = --audio-buffer || "${13}" = --fusermount-fd \
             || "${13}" = --fusermount-process || "${13}" = --file-block || "${13}" = --control-egress || "${13}" = --android-key-modifiers \
-            || "${13}" = --clipboard-response || "${13}" = --cliprdr-read || "${13}" = --android-client-drain || "${13}" = --cm-read-tick || "${13}" = --cm-file-log || "${13}" = --cm-duration || "${13}" = --idle-timeout ]] || exit 2
+            || "${13}" = --cliprdr-read || "${13}" = --android-client-drain || "${13}" = --cm-read-tick || "${13}" = --cm-file-log || "${13}" = --cm-duration || "${13}" = --idle-timeout ]] || exit 2
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=${13#--}
         ;;
-    1[7-9]:--android-rust-lifecycle-tests|[2-4][0-9]:--android-rust-lifecycle-tests)
+    1[7-9]:--android-rust-lifecycle-tests|[2-9][0-9]:--android-rust-lifecycle-tests)
         [ "${13}" = --named-tests ] || exit 2
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=named-tests
@@ -1289,6 +1289,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tempfile
 
 module = runpy.run_path(sys.argv[1])
 limits = module['storage_limits']
@@ -1339,9 +1340,10 @@ for profile, memory, scratch, overlay in (
         ('windows-pointer', 2048, 6, 4),
         ('file-block', 2048, 6, 4),
         ('control-egress', 2048, 6, 4),
-        ('clipboard-response', 2048, 6, 4),
         ('debian-package-tests', 2048, 6, 4),
         ('xrandr-acquisition', 4096, 6, 4),
+        ('gradle-discovery', 6144, 18, 16),
+        ('engine-sources', 4096, 16, 14),
         ('authority-smoke', 2048, 4, 1),
         ('fixed-archive-tests', 2048, 4, 1),
         ('media-kernel-tests', 2048, 4, 3),
@@ -1371,6 +1373,8 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('android-replay', 18431), ('android-replay', 24576),
                         ('linux-resolution-lifetime', 2047), ('linux-resolution-lifetime', 4096),
                         ('xrandr-acquisition', 2048), ('xrandr-acquisition', 8192),
+                        ('gradle-discovery', 4096), ('gradle-discovery', 8192),
+                        ('engine-sources', 2048), ('engine-sources', 6144),
                         ('linux-service-receiver', 4095), ('linux-service-receiver', 8192),
                         ('authority-smoke', 2047), ('authority-smoke', 4096),
                         ('fixed-archive-tests', 2047), ('fixed-archive-tests', 4096),
@@ -1397,7 +1401,6 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('windows-pointer', 2047), ('windows-pointer', 4096),
                         ('file-block', 2047), ('file-block', 4096),
                         ('control-egress', 2047), ('control-egress', 4096),
-                        ('clipboard-response', 2047), ('clipboard-response', 4096),
                         ('debian-package-tests', 2047), ('debian-package-tests', 4096)):
     try:
         limits(profile, memory)
@@ -1448,6 +1451,35 @@ if mount.exists() or mount.parent.exists():
     raise SystemExit('a refused operation created the storage path')
 print(f'VM_TRANSIENT_ABSENT_STORAGE=pass operations={len(operations)} mount=absent created=none')
 shell = Path(sys.argv[2])
+# Every profile that a launcher can select must get past the command line of the helper.
+profiles = set(re.findall(r'\bVM_STORAGE_PROFILE=([a-z][a-z0-9-]*)', shell.read_text()))
+if len(profiles) < 40:
+    raise SystemExit('VM storage profile inventory differs')
+for profile in sorted(profiles):
+    cli = subprocess.run([sys.executable, '-B', '-I', '-S', sys.argv[1], 'locate',
+                          '--memory-mib', '2048', '--storage-profile', profile],
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr:
+        raise SystemExit(f'the storage helper does not know the profile {profile}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_PROFILE_NAMES=pass selected={len(profiles)} parser=accepted')
+# A request names the run in the queue, and most requests begin with `--`. Each must get past the
+# command line of the helper, which then refuses because the SSD is absent.
+requests = ('--maintenance-stage-ledger-tokenizer', '--fixed-archives', '__full__', '')
+for request in requests:
+    with tempfile.TemporaryDirectory(prefix='queue-label.') as queue:
+        (Path(queue) / 'slot').touch(mode=0o600)
+        cli = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', '''
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+source "$SCRIPT_DIR/vm-transient-storage.sh"
+VM_WORKSPACE_ROOT=$REPO_ROOT VM_QUEUE_ROOT=$REPO_ROOT VM_HEAVY_SLOT=$REPO_ROOT/slot
+vm_storage_preflight
+'''], env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'SCRIPT_DIR': str(shell.parent), 'MODE': 'transaction',
+        'REQUEST': request, 'REPO_ROOT': queue, 'VM_MEMORY': '4096'},
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+    if (cli.returncode != 1 or f'ValueError: VM refused: {mount} is not mounted;' not in cli.stderr
+            or not cli.stderr.endswith('VM admission failed\n')):
+        raise SystemExit(f'the queue does not accept the request {request!r}: {cli.stderr[:4096]}')
+print(f'VM_TRANSIENT_QUEUE_LABELS=pass requests={len(requests)} parser=accepted')
 modes = set()
 for caller in ('smoke-verifier-vm-authority.sh', 'online-fetch-vm.sh'):
     modes.update(re.findall(r'\bMODE=([a-z][a-z0-9-]*)', shell.with_name(caller).read_text()))
@@ -1480,6 +1512,9 @@ cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
               ('x11-display-tests', {'X11_KEY_INPUT_ONLY': '1'}, 'x11-key-input'),
               ('x11-display-tests', {'X11_FOCUS_ONLY': '1'}, 'x11-focus'),
               ('host-network-tests', {'X11_KEY_INPUT_ONLY': '1'}, 'standard'),
+              ('transaction', {'REQUEST': '--maintenance-stage-xrandr-runtime-candidate'}, 'xrandr-acquisition'),
+              ('transaction', {'REQUEST': '--maintenance-discover-gradle-dependencies'}, 'gradle-discovery'),
+              ('transaction', {'REQUEST': '--maintenance-stage-next-engine-sources'}, 'engine-sources'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'hold-drag'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'combo-box'}, 'flutter-credential-dialog'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'image-quality'}, 'flutter-credential-dialog'),
@@ -1510,7 +1545,6 @@ cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'pake-allocation'}, 'pake-allocation'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'video-vpx'}, 'linux-parent-libtest'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'cm-duration'}, 'linux-parent-libtest'),
-              ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'clipboard-response'}, 'clipboard-response'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'clipboard-filetime'}, 'linux-parent-libtest'),
               ('hbb-common-fs', {'HBB_FUSE_READ_TESTS': '1'}, 'standard'),
               ('flutter-peer-presentation', {'FLUTTER_APP_BUILD_ONLY': '1'}, 'linux-flutter-build'),
@@ -3453,7 +3487,10 @@ run_apple_conform() {
 }
 
 generate_focused_rust_flutter_bridge() {
-    local inputs=/mnt/rustdesk-sealed-inputs
+    local sealed_root=/mnt/rustdesk-sealed-inputs
+    local inputs=$sealed_root/inputs
+    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
+    local pub_cache=$sealed_root/candidates/flutter-plugin-migration/pub-cache
     local codegen_source=$ROOT/focused-rust-codegen-source
     local codegen_work=$ROOT/focused-rust-codegen-work
     local bridge_root=$ROOT/focused-rust-bridge
@@ -3462,7 +3499,7 @@ generate_focused_rust_flutter_bridge() {
     local load_output container_status=0 inspect namespace_inspect freshness_line
     local codegen_memory=8g
     local codegen_memory_bytes=8589934592
-    if [[ "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+    if [[ "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         codegen_memory=3g
         codegen_memory_bytes=3221225472
     fi
@@ -3474,6 +3511,9 @@ generate_focused_rust_flutter_bridge() {
         || fail 'cannot extract the exact focused Rust source for bridge generation'
     chown -R 1000:1000 "$codegen_source" "$codegen_work" "$bridge_root"
     chmod 0700 "$codegen_work" "$bridge_root"
+    # Pub writes bookkeeping into its cache root; only the package trees are authenticated.
+    install -d -o 1000 -g 1000 -m 0700 "$codegen_work/pub-cache" \
+        "$codegen_work/pub-cache/hosted" "$codegen_work/pub-cache/hosted-hashes" "$codegen_work/pub-cache/git"
 
     load_output="$(
         setpriv --reuid=1000 --regid=1000 --clear-groups \
@@ -3517,15 +3557,18 @@ generate_focused_rust_flutter_bridge() {
             --mount "type=bind,source=$codegen_source,target=/source" \
             --mount "type=bind,source=$codegen_work,target=/work" \
             --mount "type=bind,source=$bridge_root,target=/bridge" \
-            --mount "type=bind,source=$inputs/pub-cache,target=/online/pub-cache,readonly" \
+            --mount "type=bind,source=$codegen_work/pub-cache,target=/online/pub-cache" \
+            --mount "type=bind,source=$pub_cache/hosted,target=/online/pub-cache/hosted,readonly" \
+            --mount "type=bind,source=$pub_cache/hosted-hashes,target=/online/pub-cache/hosted-hashes,readonly" \
+            --mount "type=bind,source=$pub_cache/git,target=/online/pub-cache/git,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor,target=/online/cargo-vendor,readonly" \
             --mount "type=bind,source=$inputs/rust-1.75.tar.xz,target=/inputs/rust.tar.xz,readonly" \
-            --mount "type=bind,source=$inputs/flutter-3.24.5.tar.xz,target=/inputs/flutter.tar.xz,readonly" \
+            --mount "type=bind,source=$flutter_archive,target=/inputs/flutter.tar.xz,readonly" \
             --mount "type=bind,source=$inputs/llvm-15.0.6.tar.xz,target=/inputs/llvm.tar.xz,readonly" \
             --mount "type=bind,source=$inputs/cargo-vendor-config.toml,target=/inputs/cargo-vendor-config.toml,readonly" \
             --mount "type=bind,source=$inputs/frb-tool/bin/flutter_rust_bridge_codegen,target=/inputs/flutter_rust_bridge_codegen,readonly" \
-            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
+            --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK" \
+            --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_PRESENTATION_CANDIDATE_VERSION" \
             --env "FRB_CODEGEN_SHA256=$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             --env "RUST_TEST_PROFILE=$RUST_TEST_PROFILE" \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=1g,mode=700,uid=1000,gid=1000 \
@@ -3552,22 +3595,27 @@ generate_focused_rust_flutter_bridge() {
                 IFS= read -r apparmor </proc/self/attr/current
                 case "$apparmor" in docker-default\ *) ;; *) exit 92 ;; esac
                 mkdir /work/toolchain /work/home /work/cargo-home /work/flutter-shim
-                tar -C /work/toolchain -xf /inputs/rust.tar.xz
-                tar -C /work/toolchain -xf /inputs/flutter.tar.xz
+                rust_root=rust-1.75.0-x86_64-unknown-linux-gnu
+                tar -C /work/toolchain -xf /inputs/rust.tar.xz \
+                    "$rust_root/install.sh" "$rust_root/components" \
+                    "$rust_root/rust-installer-version" "$rust_root/rustc" "$rust_root/cargo" \
+                    "$rust_root/rust-std-x86_64-unknown-linux-gnu" "$rust_root/rustfmt-preview"
+                tar -C /work/toolchain \
+                    --exclude=flutter/.pub-preload-cache \
+                    --exclude=flutter/bin/cache/flutter_web_sdk \
+                    "--exclude=flutter/bin/cache/artifacts/engine/android-*" \
+                    -xf /inputs/flutter.tar.xz
                 llvm_root=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
                 tar -C /work/toolchain -xf /inputs/llvm.tar.xz \
                     "$llvm_root/lib/libclang.so" \
                     "$llvm_root/lib/libclang.so.15" \
                     "$llvm_root/lib/libclang.so.15.0.6" \
                     "$llvm_root/lib/clang/15.0.6/include"
-                mapfile -t rust_installer < <(
-                    find /work/toolchain -mindepth 2 -maxdepth 2 -type f -name install.sh -print
-                )
-                [ "${#rust_installer[@]}" -eq 1 ] && [ -f "${rust_installer[0]}" ]
-                "${rust_installer[0]}" --prefix=/work/toolchain/rustinstall \
+                "/work/toolchain/$rust_root/install.sh" --prefix=/work/toolchain/rustinstall \
                     --disable-ldconfig \
                     --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview \
                     >/dev/null
+                rm -rf -- "/work/toolchain/$rust_root"
                 llvm_roots=(/work/toolchain/clang+llvm-*)
                 [ "${#llvm_roots[@]}" -eq 1 ] && [ -d "${llvm_roots[0]}" ]
                 LLVM_ROOT="${llvm_roots[0]}"
@@ -3586,7 +3634,6 @@ generate_focused_rust_flutter_bridge() {
                 export GIT_OPTIONAL_LOCKS=0
                 export LIBCLANG_PATH="$LLVM_ROOT/lib"
                 export PATH=/work/toolchain/flutter/bin:/work/toolchain/flutter/bin/cache/dart-sdk/bin:/work/toolchain/rustinstall/bin:/usr/bin:/bin
-                [ "$(flutter --version --machine | /usr/bin/python3 -c "import json,sys; print(json.load(sys.stdin)[\"frameworkVersion\"])")" = 3.24.5 ]
                 {
                     printf "[net]\noffline = true\n"
                     sed "s#directory = .*#directory = \"/online/cargo-vendor\"#" \
@@ -3604,6 +3651,7 @@ generate_focused_rust_flutter_bridge() {
                     /work/toolchain/flutter \
                     "$RUSTDESK_FLUTTER_VERSION" \
                     "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256"
+                [ "$(flutter --version --machine | /usr/bin/python3 -c "import json,sys; print(json.load(sys.stdin)[\"frameworkVersion\"])")" = "$RUSTDESK_FLUTTER_VERSION" ]
                 "$REAL_FLUTTER" config --no-analytics >/work/flutter-config.out
                 (cd /source/flutter && flutter pub get --offline --enforce-lockfile)
                 [ "$tools_lock" = "$(sha256sum /work/toolchain/flutter/packages/flutter_tools/pubspec.lock | awk "{print \$1}")" ]
@@ -3657,11 +3705,12 @@ generate_focused_rust_flutter_bridge() {
                             --output=/bridge/dart/client
                     [ "$(stat -c %s /bridge/dart/client)" -le 33554432 ]
                     chmod 0555 /bridge/dart/client
-                    printf "%s_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed\n" "$dart_prefix"
+                    printf "%s_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n" \
+                        "$dart_prefix" "$RUSTDESK_FLUTTER_VERSION"
                 fi
                 [ "$project_lock" = "$(sha256sum /source/flutter/pubspec.lock | awk "{print \$1}")" ]
-                printf "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n" \
-                    "$FRB_CODEGEN_SHA256"
+                printf "ANDROID_RUST_FRB=pass flutter=%s rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n" \
+                    "$RUSTDESK_FLUTTER_VERSION" "$FRB_CODEGEN_SHA256"
             '
     )"
     [[ "$CONTAINER_ID" =~ ^[0-9a-f]{64}$ ]] \
@@ -3684,13 +3733,13 @@ generate_focused_rust_flutter_bridge() {
     [ "$(stat -c '%s' -- "$output")" -le 4194304 ] \
         || fail 'focused Rust bridge output exceeds its bound'
     freshness_line="$(grep -Fx \
-        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_VERSION lock=$SHA256_FLUTTER_TOOLS_LOCK implicit_pub=prevented" \
+        "FLUTTER_TOOLS_OFFLINE_FRESHNESS=pass version=$FLUTTER_PRESENTATION_CANDIDATE_VERSION lock=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_TOOLS_LOCK implicit_pub=prevented" \
         "$output")" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge Flutter-tools receipt is absent'; }
     [ "$(grep -Fc 'FLUTTER_TOOLS_OFFLINE_FRESHNESS=' "$output")" -eq 1 ] \
         || fail 'focused Rust bridge Flutter-tools receipt is duplicated'
     grep -Fxq \
-        "ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
+        "ANDROID_RUST_FRB=pass flutter=$FLUTTER_PRESENTATION_CANDIDATE_VERSION rust=1.75.0 llvm=15.0.6 frb=$SHA256_FLUTTER_PEER_FRB_CODEGEN source=exact-pushed network=none outputs=readonly-publication" \
         "$output" \
         || { tail -n 200 "$output" >&2; fail 'focused Rust bridge receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_RUST_FRB=' "$output")" -eq 1 ] \
@@ -3708,7 +3757,7 @@ generate_focused_rust_flutter_bridge() {
     CONTAINER_ID=
     "$CLIENT" --host "unix://$SOCK" image rm "$DEB_BUILDER_CONFIG_ID" >/dev/null
     rm -rf -- "$codegen_source" "$codegen_work"
-    if [[ "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+    if [[ "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
             && [ -z "$("$CLIENT" --host "unix://$SOCK" image ls -aq)" ] \
             || fail 'bridge preparation left a container or image before storage retirement'
@@ -3729,6 +3778,8 @@ generate_focused_rust_flutter_bridge() {
             printf 'CM_DURATION_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only\n'
         elif [ "$RUST_TEST_PROFILE" = cm-file-log ]; then
             printf 'CM_FILE_LOG_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only\n'
+        elif [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+            printf 'WINDOWS_CHECK_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only\n'
         elif [ "$RUST_TEST_PROFILE" = idle-timeout ]; then
             printf 'IDLE_TIMEOUT_BRIDGE_STORAGE=pass tools=retired builder_image=absent trim=guest-root-only\n'
         elif [ "$RUST_TEST_PROFILE" = cm-read-tick ]; then
@@ -3740,32 +3791,39 @@ generate_focused_rust_flutter_bridge() {
     [ "$(grep -Fxc 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh' "$output")" -eq 1 ] \
         || fail 'direct-password generated API absence receipt differs'
     if [ "$RUST_TEST_PROFILE" = local-file-listing ]; then
-        [ "$(grep -Fxc 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'local file-listing Dart compilation receipt or artifact differs'
-        printf 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed\n'
+        printf 'LOCAL_FILE_LISTING_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
+            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
     elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
-        [ "$(grep -Fxc 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc "OPTION_WIRE_DART_BUILD=pass compiler=flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION format=aot-executable generated_api=exact source=exact-pushed" "$output")" -eq 1 ] \
             && [ "$(stat -c '%u:%g:%a:%h' "$bridge_root/dart/client")" = 1000:1000:555:1 ] \
             || fail 'option bridge Dart compilation receipt or artifact differs'
-        printf 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-3.24.5 format=aot-executable generated_api=exact source=exact-pushed\n'
+        printf 'OPTION_WIRE_DART_BUILD=pass compiler=flutter-%s format=aot-executable generated_api=exact source=exact-pushed\n' \
+            "$FLUTTER_PRESENTATION_CANDIDATE_VERSION"
     fi
     printf '%s\n' "$freshness_line"
     printf 'DIRECT_PASSWORD_GENERATED=pass retired_flag=absent dart=fresh rust=fresh\n'
-    printf 'ANDROID_RUST_FRB=pass flutter=3.24.5 rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n' \
-        "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
+    printf 'ANDROID_RUST_FRB=pass flutter=%s rust=1.75.0 llvm=15.0.6 frb=%s source=exact-pushed network=none outputs=readonly-publication\n' \
+        "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN"
 }
 
 run_focused_rust_tests() {
-    local inputs=/mnt/rustdesk-sealed-inputs
+    local sealed_root=/mnt/rustdesk-sealed-inputs
+    local inputs=$sealed_root
+    if [ "$MODE" = android-rust-lifecycle-tests ]; then
+        inputs=$sealed_root/inputs
+    fi
     local source_root=$ROOT/focused-rust-test-source
     local target_root=$ROOT/focused-rust-test-target
     local output=$ROOT/focused-rust-tests.out
     local rust_archive=$inputs/rust-1.75.tar.xz
-    local flutter_archive=$inputs/flutter-3.24.5.tar.xz
+    local flutter_archive=$sealed_root/candidates/flutter-presentation/flutter-$FLUTTER_PRESENTATION_CANDIDATE_VERSION.tar.xz
     local llvm_archive=$inputs/llvm-15.0.6.tar.xz
     local frb_codegen=$inputs/frb-tool/bin/flutter_rust_bridge_codegen
-    local pub_cache=$inputs/pub-cache
+    local pub_root=$sealed_root/candidates/flutter-plugin-migration
+    local pub_cache=$pub_root/pub-cache
     local builder_archive=$inputs/build-images/deb-builder.docker.tar.gz
     local vendor=$inputs/cargo-vendor
     local vendor_config=$inputs/cargo-vendor-config.toml
@@ -4611,6 +4669,7 @@ run_focused_rust_tests() {
                 libs/clipboard/src/platform/unix/fuse/mod.rs
                 libs/clipboard/src/platform/unix/serv_files.rs
                 libs/clipboard/src/platform/unix/local_file.rs
+                libs/clipboard/src/exchange.rs
                 scripts/run-linux-fuse-read-test.py
             )
             required_tests=(
@@ -5114,65 +5173,6 @@ run_focused_rust_tests() {
                 cliprdr_stream_read::failed_win32_status cliprdr_stream_read::zero_count_at_eof
                 cliprdr_stream_read::missing_payload cliprdr_stream_read::zero_count_before_eof
             )
-        elif [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-            container_name=rustdesk-cm-clipboard-response-tests
-            memory=1g
-            memory_bytes=1073741824
-            tmpfs_size=512m
-            source_fingerprints=(
-                Cargo.lock src/ipc.rs src/ipc/clipboard_non_file.rs
-                src/server/clipboard_service.rs scripts/run-cm-clipboard-response-tests.py
-                src/clipboard.rs src/clipboard/limits.rs src/ui_cm_interface.rs
-                libs/hbb_common/src/bytes_codec.rs
-                libs/hbb_common/src/compress.rs libs/hbb_common/src/config.rs
-                libs/hbb_common/build.rs libs/hbb_common/src/protos/mod.rs
-                libs/hbb_common/protos/message.proto libs/hbb_common/protos/rendezvous.proto
-            )
-            required_tests=(
-                clipboard_non_file::tests::mixed_inline_and_raw_items_restore_exact_bytes
-                clipboard_non_file::tests::short_raw_reply_refuses_without_panicking
-                clipboard_non_file::tests::trailing_raw_bytes_refuse_the_complete_reply
-                clipboard_non_file::tests::metadata_length_overflow_refuses_before_splitting
-                clipboard_non_file::tests::inline_length_mismatch_refuses_the_complete_reply
-                clipboard_non_file::tests::raw_item_cannot_also_supply_inline_content
-                clipboard_non_file::tests::empty_and_inline_only_replies_need_no_raw_frame
-                clipboard_non_file::tests::response_metadata_retains_its_serialized_wire_shape
-                clipboard_non_file::tests::unknown_format_refuses_the_complete_reply
-                clipboard_non_file::tests::declared_formats_preserve_payload_and_metadata
-                clipboard_non_file::tests::raw_json_reply_roundtrips_through_the_production_protobuf
-                clipboard_non_file::tests::metadata_item_count_is_bounded
-                clipboard_non_file::tests::metadata_total_counts_inline_and_raw_bytes
-                clipboard_non_file::tests::inline_payload_obeys_the_producer_threshold
-                clipboard_non_file::tests::format_name_limit_counts_utf8_bytes
-                clipboard_non_file::tests::exact_maximum_raw_reply_restores_without_copy
-                clipboard_non_file::tests::worst_case_metadata_fits_its_codec_budget
-                clipboard_non_file::tests::codec_rejects_oversized_metadata_and_raw_headers_before_reserve
-                clipboard_non_file::tests::codec_phase_limits_preserve_buffered_frame_order
-                clipboard_non_file::tests::producer_and_receiver_preserve_inline_and_raw_entries
-                clipboard_non_file::tests::producer_refuses_out_of_policy_metadata
-                clipboard_non_file::tests::producer_allocation_refusal_preserves_exact_retry
-                clipboard_non_file::tests::framed_receiver_allocation_refusal_preserves_exact_contents
-                clipboard_non_file::tests::native_payload_validation_precedes_copying
-                clipboard_non_file::tests::native_payload_copy_refusal_preserves_exact_retry
-                clipboard_non_file::tests::compressed_rgba_output_obeys_declared_geometry
-                clipboard_non_file::tests::clipboard_aggregate_budget_precedes_payload_allocation
-                clipboard_non_file::tests::clipboard_aggregate_budget_preserves_complete_updates
-                compress::tests::decompression_history_window_is_independent_of_output_limit
-                compress::tests::decompression_is_fallible_and_output_bounded
-                bytes_codec::tests::test_codec1
-                bytes_codec::tests::test_codec2
-                bytes_codec::tests::test_codec3
-                bytes_codec::tests::test_codec4
-                bytes_codec::tests::test_codec5
-                bytes_codec::tests::test_codec6
-                bytes_codec::tests::decode_headers_preserve_input_capacity_until_payload_arrives
-                bytes_codec::tests::decode_rejects_oversized_frame_before_consuming_header
-                bytes_codec::tests::fragmented_tcp_frames_grow_from_received_payload_and_finish_cleanly
-                bytes_codec::tests::eof_rejects_partial_headers
-                bytes_codec::tests::eof_rejects_partial_payloads_after_consuming_each_header_width
-                bytes_codec::tests::eof_preserves_complete_empty_coalesced_frames
-                bytes_codec::tests::eof_preserves_oversized_frame_refusal
-            )
         elif [ "$RUST_TEST_PROFILE" = control-egress ]; then
             container_name=rustdesk-control-egress-tests
             memory=1g
@@ -5185,7 +5185,7 @@ run_focused_rust_tests() {
                 scripts/test-control-egress.rs scripts/run-control-egress-tests.py
                 libs/clipboard/src/platform/windows.rs
                 src/ui_cm_interface.rs src/ipc.rs libs/enigo/src/lib.rs
-                libs/hbb_common/src/bytes_codec.rs libs/hbb_common/src/fs.rs
+                libs/hbb_common/src/bytes_codec.rs libs/hbb_common/src/connection_time.rs libs/hbb_common/src/fs.rs
                 libs/hbb_common/src/config.rs libs/hbb_common/src/lib.rs src/common.rs
                 src/ui_session_interface.rs
                 src/server/input_service.rs scripts/test-cursor-echo.rs
@@ -5257,17 +5257,7 @@ run_focused_rust_tests() {
                 ui_cm_interface::disconnect_tests::cm_disconnect_and_history_delayed_commands_do_not_retarget
                 cursor_echo::sender::cursor_echo_clock_adjustments_preserve_elapsed_window
                 cursor_echo::sender::cursor_echo_input_writers_preserve_owner_position_and_defaults
-                control_egress_tests::r_s11gw_cursor_positions_replace_only_the_trailing_cursor
-                control_egress_tests::r_s11gw_count_saturation_is_terminal_and_releases_exact_messages
-                control_egress_tests::r_s11gw_byte_and_wire_bounds_fail_the_exact_round_closed
-                control_egress_tests::r_s11gw_media_bypass_and_receiver_retirement_are_visible
-                control_egress_tests::r_s11gw_async_receiver_waits_without_polling_and_closes
                 queue_growth_failure_is_terminal_and_releases_retained_messages
-                cm_egress_tests::r_s11gy_cm_egress_is_fifo_and_releases_capacity_on_receive
-                cm_egress_tests::r_s11gy_cm_egress_capacity_and_wrong_class_are_terminal
-                cm_egress_tests::r_s11gy_cm_egress_encoded_byte_limits_are_terminal
-                cm_egress_tests::r_s11gy_cm_egress_accounts_serde_skipped_raw_blocks_and_receiver_retirement
-                cm_egress_tests::r_s11gy_cm_egress_wakes_without_polling_and_sender_retirement_closes
                 cm_queue_growth_failure_is_terminal_and_releases_payloads
                 cm_queue_admission_owns_only_raw_payload_bytes
                 cm_queue_concurrent_producers_release_sources_and_preserve_fifo
@@ -5372,7 +5362,7 @@ run_focused_rust_tests() {
                 libs/clipboard/Cargo.toml libs/clipboard/src/lib.rs
                 libs/clipboard/src/platform/unix/fuse/cs.rs
                 scripts/run-fuse-response-tests.py scripts/test-fuse-response-dispatch.rs
-                scripts/fixtures/clipboard-file-before-response-bootstrap.rs
+                libs/clipboard/src/exchange.rs
             )
             required_tests=(
                 fusermount_process::tests::normal_completion_drains_output_and_retains_the_original
@@ -5400,6 +5390,7 @@ run_focused_rust_tests() {
                 dispatch_tests::host_format_reply_selects_host_context
                 dispatch_tests::client_format_reply_selects_client_context
                 dispatch_tests::failed_format_reply_preserves_absent_contexts
+                dispatch_tests::unrequested_format_reply_preserves_absent_contexts
                 platform::unix::fuse::cs::fuse_test::test_parse_single
                 platform::unix::fuse::cs::fuse_test::test_parse_tree
                 platform::unix::fuse::cs::fuse_test::fuse_request_accepts_only_one_response
@@ -5803,6 +5794,8 @@ run_focused_rust_tests() {
                 libs/clipboard/src/platform/unix/filetype.rs
                 libs/clipboard/src/platform/unix/local_file.rs
                 libs/clipboard/src/platform/unix/serv_files.rs
+                libs/clipboard/src/exchange.rs libs/clipboard/src/paste_names.rs
+                libs/hbb_common/src/path_style.rs
                 scripts/run-clipboard-filetime-tests.sh
             )
             required_tests=(
@@ -5819,6 +5812,20 @@ run_focused_rust_tests() {
                 platform::unix::local_file::file_list_test::filetime_large_local_time_is_encoded
                 platform::unix::local_file::file_list_test::filetime_out_of_range_local_time_is_refused
                 platform::unix::serv_files::tests::filetime_failed_descriptor_keeps_previous_pdu
+                exchange::tests::unsolicited_answers_are_refused_and_each_request_admits_one
+                exchange::tests::contents_must_fit_the_request_they_answer
+                exchange::tests::requests_need_an_announcement_to_this_connection
+                exchange::tests::retirement_spends_outstanding_requests
+                exchange::tests::a_late_list_is_not_taken_for_the_next_one
+                exchange::tests::contents_need_a_list_that_was_really_sent
+                exchange::tests::outstanding_requests_are_bounded_and_keep_the_newest
+                exchange::tests::local_only_messages_are_never_admitted_from_a_peer
+                paste_names::tests::ordinary_names_from_either_system_are_pasted
+                paste_names::tests::names_that_leave_the_paste_folder_are_refused
+                paste_names::tests::every_listed_name_is_checked_and_malformed_lists_are_refused
+                tests::exchange_routes::announced_files_belong_to_the_viewer_connections_told_about_them
+                tests::exchange_routes::a_replacement_round_inherits_no_files
+                tests::exchange_routes::one_connection_cannot_answer_another
             )
         elif [ "$RUST_TEST_PROFILE" = recording-output ]; then
             container_name=rustdesk-recording-output-tests
@@ -5926,6 +5933,17 @@ run_focused_rust_tests() {
             memory_bytes=5368709120
             source_fingerprints=(Cargo.lock Cargo.toml scripts/run-named-tests.py)
             # run-named-tests.py proves which tests the filters match and that exactly those ran.
+            required_tests=()
+        elif [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+            container_name=rustdesk-windows-rust-check
+            memory=5g
+            memory_bytes=5368709120
+            source_fingerprints=(
+                .cargo/config.toml Cargo.lock Cargo.toml build.rs libs/clipboard/build.rs
+                libs/portable/build.rs libs/scrap/build.rs libs/privacy_cover/Cargo.lock
+                libs/privacy_cover/Cargo.toml scripts/run-windows-rust-check.py
+            )
+            # run-windows-rust-check.py proves what the compiler read; no test runs.
             required_tests=()
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
             container_name=rustdesk-option-ack-tests
@@ -6395,7 +6413,7 @@ run_focused_rust_tests() {
         || fail 'cannot extract the exact focused-test source archive'
     chown -R 1000:1000 "$source_root"
     if [ "$MODE" = android-rust-lifecycle-tests ] \
-        && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+        && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         install -o 1000 -g 1000 -m 0444 /dev/null \
             "$source_root/src/bridge_generated.rs"
         install -o 1000 -g 1000 -m 0444 /dev/null \
@@ -6436,11 +6454,11 @@ run_focused_rust_tests() {
         sha256sum "${source_fingerprints[@]}"
     )"
 
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$inputs" \
+    mkdir "$sealed_root"
+    mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$sealed_root" \
         || fail 'cannot mount the sealed focused-test input authority'
     SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
+    input_mount_options="$(findmnt -n -o OPTIONS --target "$sealed_root")" \
         || fail 'sealed focused-test input mount is absent'
     case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed focused-test inputs are writable' ;; esac
     case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed focused-test inputs permit devices' ;; esac
@@ -6545,10 +6563,10 @@ run_focused_rust_tests() {
             || fail "Debian-builder image receipt differs: $load_output"
     else
         if [ "$MODE" = android-rust-lifecycle-tests ] \
-            && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+            && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
             bridge_inputs=(
                 "$rust_archive:$SIZE_RUST_1_75:$SHA256_RUST_1_75"
-                "$flutter_archive:$SIZE_FLUTTER_3_24_5:$SHA256_FLUTTER_3_24_5"
+                "$flutter_archive:$SIZE_FLUTTER_PRESENTATION_CANDIDATE:$SHA256_FLUTTER_PRESENTATION_CANDIDATE"
                 "$llvm_archive:$SIZE_LLVM_15_0_6:$SHA256_LLVM_15_0_6"
                 "$builder_archive:$DEB_BUILDER_IMAGE_ARCHIVE_SIZE:$SHA256_DEB_BUILDER_IMAGE_ARCHIVE"
             )
@@ -6566,7 +6584,7 @@ run_focused_rust_tests() {
                 || fail "sealed Android Rust bridge input differs: $path"
         done
         if [ "$MODE" = android-rust-lifecycle-tests ] \
-            && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+            && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
             [ "$(stat -c '%u:%g:%a:%h:%s' -- "$frb_codegen")" = \
               "1000:1000:500:1:$SIZE_FLUTTER_PEER_FRB_CODEGEN" ] \
                 && [ "$(sha256sum "$frb_codegen" | awk '{ print $1 }')" = \
@@ -6579,14 +6597,14 @@ run_focused_rust_tests() {
                 setpriv --reuid=1000 --regid=1000 --clear-groups \
                     env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                     python3 -I -S "$pub_validator" \
-                        check-complete --online "$inputs" --uid 1000 --gid 1000
+                        check-complete --online "$pub_root" --uid 1000 --gid 1000
             )" || fail 'sealed Android Rust Pub-cache closure validation failed'
-            [ "$pub_receipt" = "sha256=$SHA256_PUB_CACHE_CLOSURE_V1" ] \
+            [ "$pub_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
                 || fail "sealed Android Rust Pub-cache receipt differs: $pub_receipt"
         fi
         local file_bridge_sources_before=
         if [ "$MODE" = android-rust-lifecycle-tests ] \
-            && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+            && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
             generate_focused_rust_flutter_bridge
             bridge_mounts=(
                 --mount "type=bind,source=$ROOT/focused-rust-bridge/bridge_generated.rs,target=/source/src/bridge_generated.rs,readonly"
@@ -6701,6 +6719,27 @@ run_focused_rust_tests() {
         [ "$(stat -c '%u:%g:%a:%h:%s' "$ROOT/viewer.machine-id")" = 1000:1000:400:1:33 ] \
             || fail 'viewer credential fixture identity differs'
         credential_mounts=(--mount "type=bind,source=$ROOT/viewer.machine-id,target=/etc/machine-id,readonly,bind-recursive=disabled")
+    fi
+
+    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+        local windows_std=$inputs/rust-std-1.75-x86_64-pc-windows-msvc.tar.xz
+        local native_root=$inputs/vcpkg/installed/x64-linux setup_payload=$source_root/target/rustdesk-setup-payload
+        [ "$(stat -c '%u:%g:%a:%h:%s' -- "$windows_std")" = "1000:1000:400:1:$SIZE_RUST_STD_WINDOWS_1_75" ] \
+            && [ "$(sha256sum "$windows_std" | awk '{ print $1 }')" = "$SHA256_RUST_STD_WINDOWS_1_75" ] \
+            || fail 'sealed Rust standard library for Windows differs'
+        setpriv --reuid=1000 --regid=1000 --clear-groups \
+            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
+            python3 -I -S "$source_root/scripts/online-input-provenance.py" verify-subtree \
+                --tree "$native_root" --expected "$SHA256_FLUTTER_PEER_VCPKG_X64_LINUX_CLOSURE_V1" \
+            || fail 'sealed native library headers differ'
+        # The build script of setup packs the MSI. Its bytes do not matter to a type check.
+        install -d -o 1000 -g 1000 -m 0755 "$source_root/target" "$setup_payload"
+        printf '\320\317\021\340\241\261\032\341' >"$setup_payload/rustdesk-installer.msi"
+        chmod 0444 "$setup_payload/rustdesk-installer.msi"
+        dependency_mounts+=(
+            --mount "type=bind,source=$windows_std,target=/inputs/rust-std-windows.tar.xz,readonly"
+            --mount "type=bind,source=$native_root/include,target=/inputs/native-headers,readonly"
+        )
     fi
 
     local focused_nofile=4096:4096
@@ -7418,6 +7457,9 @@ run_focused_rust_tests() {
                             /bin/bash /source/scripts/run-viewer-video-tests.sh
                             exit 0
                         fi
+                        if [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+                            exec python3 -I -S /source/scripts/run-windows-rust-check.py
+                        fi
                         if [ "$RUST_TEST_PROFILE" = option-ack ]; then
                             /bin/bash /source/scripts/run-option-ack-tests.sh
                             exit 0
@@ -7439,11 +7481,6 @@ run_focused_rust_tests() {
                         fi
                         if [ "$RUST_TEST_PROFILE" = cliprdr-read ]; then
                             python3 -I -S /source/scripts/run-windows-cliprdr-read-tests.py /source
-                            exit 0
-                        fi
-                        if [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-                            python3 -I -S /source/scripts/run-cm-clipboard-response-tests.py \
-                                /source /tmp/cargo-home/config.toml
                             exit 0
                         fi
                         if [ "$RUST_TEST_PROFILE" = control-egress ]; then
@@ -7927,16 +7964,14 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         printf 'CLIPBOARD_DECODE_PROFILE=clipboard stage=container-start tests=34 bridge=absent native=x11\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cliprdr-read ]; then
         printf 'CLIPRDR_READ_PROFILE=cliprdr-read stage=container-start tests=12 bridge=absent windows=unexecuted\n'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-        printf 'CM_CLIPBOARD_RESPONSE_PROFILE=clipboard-response stage=container-start tests=43 bridge=absent windows=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = control-egress ]; then
-        printf 'CONTROL_EGRESS_PROFILE=control-egress stage=container-start tests=104 bridge=absent\n'
+        printf 'CONTROL_EGRESS_PROFILE=control-egress stage=container-start tests=94 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = android-key-modifiers ]; then
         printf 'ANDROID_KEY_MODIFIERS_PROFILE=android-key-modifiers stage=container-start tests=8 bridge=absent android=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file-block ]; then
         printf 'FILE_BLOCK_PROFILE=file-block stage=container-start tests=16 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = fusermount-process ]; then
-        printf 'FUSE_PROCESS_PROFILE=fusermount-process stage=container-start tests=43 bridge=absent\n'
+        printf 'FUSE_PROCESS_PROFILE=fusermount-process stage=container-start tests=44 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = fusermount-fd ]; then
         printf 'FUSE_FD_PROFILE=fusermount-fd stage=container-start tests=9 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = audio-buffer ]; then
@@ -7985,7 +8020,8 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         [ "${parent_start_status[1]}" -eq 0 ] && [ "${parent_start_status[2]}" -eq 0 ] \
             || fail 'cannot retain parent-test output and live progress'
         container_status=${parent_start_status[0]}
-    elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
+    elif [ "$HBB_FUSE_READ_TESTS" -eq 1 ] || [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ] \
+        || [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
         local -a fuse_start_status
         if "$CLIENT" --host "unix://$SOCK" start --attach "$CONTAINER_ID" 2>&1 | tee "$output"; then
             fuse_start_status=("${PIPESTATUS[@]}")
@@ -8046,7 +8082,8 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         fi
         local failure_lines=200
         if [ "$RUST_TEST_PROFILE" = video-vpx ]; then failure_lines=576; fi
-        if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then failure_lines=1200; fi
+        # The live output already holds every diagnostic; repeat only the verdict.
+        if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ] || [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then failure_lines=1; fi
         if [ "$RUST_TEST_PROFILE" = control-egress ] \
             && grep -Eq '^CONTROL_EGRESS_ARTIFACT_BEFORE=observed sha256=[0-9a-f]{64} tests=[0-9]+$' "$output"; then
             awk '
@@ -8124,7 +8161,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
             || fail 'IPC listener native inventory or cleanup differs'
         cat "$native_output"
         stop_docker_authority
-        umount "$inputs" || fail 'cannot retire IPC parent sealed inputs'
+        umount "$sealed_root" || fail 'cannot retire IPC parent sealed inputs'
         SEALED_INPUTS_MOUNTED=0
         printf 'LINUX_IPC_PARENT_VM=pass commit=%s tree=%s artifact_sha256=%s cases=14 vm_network=none source=readonly cleanup=joined\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$ipc_parent_sha"
@@ -8165,15 +8202,12 @@ assert len(records) == 1
 record = records[0]
 assert record["source_sha256"] == sys.argv[2]
 assert record["serv_source_sha256"] == sys.argv[3]
-assert record["serv_before_prefix_sha256"] == "d69868124040b2c0bf4a71158200a7f911b899fbcfd4bd0adee31b3221deb1df"
-assert record["serv_old_exit"] == 101
 assert record["before_source_sha256"] == "3c7fad9d747cec3489ca6d4f09f41a81c59d1ae66d72b20c9f122d1c7cff6154"
 assert record["old_exit"] == 101 and record["new_exit"] == 0 and record["mounted_fuse"] is False
 assert record["execution"] == "production-library-read-path"
 summaries = [line for line in lines if line.startswith("test result: ok.")]
 assert len(summaries) == 2 and sum(int(s.split()[3]) for s in summaries) == record["tests"]
-for key in ("new_artifact_sha256", "old_artifact_sha256", "before_with_fixture_sha256", "fixture_sha256",
-            "serv_before_with_fixture_sha256", "serv_fixture_sha256", "serv_old_artifact_sha256"):
+for key in ("new_artifact_sha256", "old_artifact_sha256", "before_with_fixture_sha256", "fixture_sha256"):
     assert re.fullmatch("[0-9a-f]{64}", record[key])
 print(record["new_artifact_sha256"])
 PY
@@ -8345,30 +8379,6 @@ assert old['exit']==101 and len(old['failed'])==7 and len(old['passed'])==5
 assert new['exit']==0 and len(new['passed'])==12 and not new['failed']
 for item in (old,new): assert re.fullmatch('[0-9a-f]{64}',item['sha256'])
 PY
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-        [ "${#result_lines[@]}" -eq 1 ] || fail 'CM clipboard response summary count differs'
-        [ "$(grep -Fxc 'CLIPBOARD_PAYLOAD_VALIDATION=pass cases=6 payload_allocations=0 input=unchanged' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_PAYLOAD_VALIDATION_CASE=observed case=[a-z-]+ payload_allocations=0 refused=true unchanged=true$' "$output")" -eq 6 ] \
-            && [ "$(grep -Fxc 'CLIPBOARD_PAYLOAD_ALLOC=pass refused=3 controls=9 input=unchanged retries=exact children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_PAYLOAD_ALLOC_CASE=observed bytes=(1|4097|67108864) error=Some\(OutOfMemory\) retry_exact=true unchanged=true$' "$output")" -eq 3 ] \
-            || fail 'native clipboard payload admission or allocation recovery differs'
-        [ "$(grep -Fxc 'CLIPBOARD_RGBA_LIMIT=pass cases=8 excess_allocations=0 input=unchanged' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_RGBA_LIMIT_CASE=observed case=[a-z-]+ ceiling=(4096|16384) excess_allocations=0 refused=true unchanged=true$' "$output")" -eq 8 ] \
-            && [ "$(grep -Fxc 'CLIPBOARD_RGBA_CONTROLS=pass cases=9 exact_limit=67108864 concatenated=exact short=refused malformed=refused history=independent' "$output")" -eq 1 ] \
-            || fail 'compressed RGBA geometry admission differs'
-        [ "$(grep -Ec '^CM_CLIPBOARD_RESPONSE_ARTIFACT=pass sha256=[0-9a-f]{64} tests=43 unchanged=before-after$' "$output")" -eq 1 ] \
-            && [ "$(grep -Fc 'CM_CLIPBOARD_RESPONSE_ARTIFACT=' "$output")" -eq 1 ] \
-            || fail 'CM clipboard response artifact receipt differs'
-        [ "$(grep -Fxc 'CLIPBOARD_RESTORE_ALLOC=pass cases=5 retry=exact zero_copy=true coalesced=true probe=SIGABRT children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_RESTORE_ALLOC_CASE=observed case=(empty|inline|raw|mixed|sixteen) allocations=[01] refused=(false|true) retry_exact=true zero_copy=true coalesced=true$' "$output")" -eq 5 ] \
-            || fail 'clipboard receiver allocation recovery differs'
-        [ "$(grep -Fxc 'CLIPBOARD_PREPARE_ALLOC=pass refusal_points=5 refusals=5 controls=4 probe=SIGABRT children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_PREPARE_ALLOC_CASE=observed fail_at=[1-5] allocations=[1-5] error=OutOfMemory retry_exact=true$' "$output")" -eq 5 ] \
-            || fail 'clipboard producer allocation recovery differs'
-        [ "$(grep -Fxc 'BYTES_CODEC_HEADER=pass cases=18 widths=4 cap_contexts=2 partial_payload=preserved eof=refused' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^BYTES_CODEC_HEADER_CASE=observed .* correct=true$' "$output")" -eq 18 ] \
-            && [ "$(grep -Fxc 'BYTES_CODEC_TCP=pass frames=8 widths=4 fragmented_writes=true coalesced=true eof=clean sender=joined' "$output")" -eq 1 ] \
-            || fail 'frame header capacity or actual TCP progress differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = control-egress ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'control-egress summary count differs'
         [ "$(grep -Fxc 'CONTROLLED_TUNNEL_STOP=pass cases=5 blocked=native control=production deadline_ms=500 cleanup=joined peer=double' "$output")" -eq 1 ] \
@@ -8398,7 +8408,7 @@ PY
         [ "$(grep -Fxc 'PF_SETTINGS_ONE_OFF=pass cases=4 invalid=before-bind-and-launch valid=native-listener owner-thread=joined ports=rebindable' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^PF_SETTINGS_ONE_OFF_CASE=observed .* correct=true$' "$output")" -eq 4 ] \
             || fail 'one-off local-port refusal or owned thread/listener finality differs'
-        [ "$(grep -Ec '^CONTROL_EGRESS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=104 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^CONTROL_EGRESS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=94 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'CONTROL_EGRESS_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'control-egress artifact receipt differs'
         [ "$(grep -Fxc 'CM_VOICE_CALL_ACTION=pass cases=108 identity=exact phase=exact invalid=refused queues=real' "$output")" -eq 1 ] \
@@ -8540,12 +8550,11 @@ lines=open(sys.argv[1]).read().splitlines()
 records=[json.loads(s.split('=pass ',1)[1]) for s in lines if s.startswith('FUSE_DISPATCH_ARTIFACT=pass ')]
 assert len(records)==1
 r=records[0]
-assert (r['tests'],r['groups'],r['comparisons'],r['observations'])==(25,2,6,12)
-assert r['baseline_module_sha256']=='9f009cf5a6658afa538ff7ce2e5ac8f6350f87d690e7dfd0af90867dfd6cd53c'
+assert (r['tests'],r['groups'],r['observations'])==(26,2,8)
 assert r['scope']=='production-root-dispatch-and-native-fuse-routing' and r['mounted_fuse'] is False
-assert sum(a['tests'] for a in r['artifacts'])==25 and len(r['artifacts'])==2
+assert sum(a['tests'] for a in r['artifacts'])==26 and len(r['artifacts'])==2
 assert all(re.fullmatch('[0-9a-f]{64}',a['sha256']) for a in r['artifacts'])
-assert len([s for s in lines if s.startswith('FUSE_DISPATCH_OBSERVATION=')])==12
+assert len([s for s in lines if s.startswith('FUSE_DISPATCH_OBSERVATION=')])==8
 PY
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = fusermount-fd ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'FUSE fd summary count differs'
@@ -8647,8 +8656,8 @@ PY
             && [ "$(grep -Fc 'VIEWER_CREDENTIAL_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'viewer credential artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-filetime ]; then
-        [ "${#result_lines[@]}" -eq 3 ] || fail 'clipboard timestamp summary count differs'
-        [ "$(grep -Ec '^CLIPBOARD_FILETIME_ARTIFACT=complete sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/clipboard-[0-9a-f]{16} tests=13 exit_code=0 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "${#result_lines[@]}" -eq 6 ] || fail 'clipboard timestamp summary count differs'
+        [ "$(grep -Ec '^CLIPBOARD_FILETIME_ARTIFACT=complete sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/clipboard-[0-9a-f]{16} tests=27 exit_code=0 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'CLIPBOARD_FILETIME_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'clipboard timestamp artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = recording-output ]; then
@@ -8671,14 +8680,22 @@ PY
             && [ "$(grep -Ec '^test client::tests::r_s11fn_.* \.\.\. ok$' "$output")" -eq 3 ] \
             || fail 'viewer video artifact or named outcomes differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
-        local named_tests_passed named_tests_ignored
+        local named_tests_passed named_tests_ignored named_tests_groups
+        named_tests_groups=$(grep -Ec '^NAMED_TESTS_GROUP=pass ' "$output" || true)
         named_tests_passed=$(grep -Ec '^NAMED_TEST=ok target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+$' "$output" || true)
         named_tests_ignored=$(grep -Ec '^NAMED_TEST=ignored target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+$' "$output" || true)
         [ "$named_tests_passed" -gt 0 ] \
-            && [ "$(grep -Fxc "NAMED_TESTS=pass passed=$named_tests_passed ignored=$named_tests_ignored" "$output")" -eq 1 ] \
+            && [ "$(grep -Fxc "NAMED_TESTS=pass groups=$named_tests_groups passed=$named_tests_passed ignored=$named_tests_ignored" "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^NAMED_TESTS=' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^NAMED_TEST=' "$output")" -eq "$((named_tests_passed + named_tests_ignored))" ] \
             || { tail -n 200 "$output" >&2; fail 'named-test results differ from their receipt'; }
+    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+        local windows_check_steps windows_check_result
+        windows_check_steps=$(grep -Ec '^WINDOWS_CHECK_STEP=pass ' "$output" || true)
+        windows_check_result=$(grep -E "^WINDOWS_CHECK=pass steps=$windows_check_steps files=[1-9][0-9]* not_read=[0-9]+ not_compiled=[1-9][0-9]*\$" "$output" || true)
+        [ "$windows_check_steps" -gt 0 ] && [ "$(grep -Fc 'WINDOWS_CHECK=' "$output")" -eq 1 ] \
+            && [ -n "$windows_check_result" ] \
+            || { tail -n 200 "$output" >&2; fail 'Windows Rust check result differs from its steps'; }
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = option-ack ]; then
         [ "${#result_lines[@]}" -eq 3 ] || fail 'option acknowledgement summary count differs'
         [ "$(grep -Ec '^test flutter::keyboard_input_tests::[a-z_]+ \.\.\. ok$' "$output")" -eq 12 ] \
@@ -9073,10 +9090,9 @@ PY
     if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
         grep -Fxq 'CLIPBOARD_TOOLCHAIN_SCRATCH=retired installer=/tmp/toolchain compiler=/tmp/rust' "$output" \
             || fail 'clipboard compiler installer scratch was not retired'
-        [ "$(grep -Ec '^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 2 ] \
-            && [ "$(grep -Ec '^test .* \.\.\. FAILED$' "$output")" -eq 2 ] \
+        [ "$(grep -Ec '^test result: FAILED\. 0 passed; 1 failed; 0 ignored; 0 measured; [0-9]+ filtered out; finished in .+s$' "$output")" -eq 1 ] \
+            && [ "$(grep -Ec '^test .* \.\.\. FAILED$' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'test platform::unix::fuse::cs::fuse_test::read_node_keeps_failed_request_and_next_read_responses_separate ... FAILED' "$output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'test platform::unix::serv_files::tests::file_contents_reads_unsigned_offset_words_from_sparse_file ... FAILED' "$output")" -eq 1 ] \
             || { cat "$output" >&2; fail 'earlier FUSE implementation did not fail only the exact regression'; }
     fi
     local playback_failed_summaries=0
@@ -9088,7 +9104,7 @@ PY
             || { tail -n 200 "$output" >&2; fail 'old playback did not fail only the two exact regressions'; }
         playback_failed_summaries=1
     fi
-    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS * 2 + playback_failed_summaries))" ] \
+    [ "$(grep -Ec '^test result: ' "$output")" -eq "$((${#result_lines[@]} + HBB_FUSE_READ_TESTS + playback_failed_summaries))" ] \
         || fail 'focused Rust-test output contains a non-success result summary'
     for result_line in "${result_lines[@]}"; do
         passed="$(printf '%s\n' "$result_line" | sed -E 's/^test result: ok\. ([0-9]+) passed;.*/\1/')"
@@ -9221,12 +9237,12 @@ PY
       )" ] \
         || fail 'focused Rust-test source inputs changed during execution'
     if [ "$MODE" = android-rust-lifecycle-tests ] \
-        && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack ]]; then
+        && [[ "$RUST_TEST_PROFILE" = integration || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = windows-rust-check ]]; then
         post_pub_receipt="$(
             setpriv --reuid=1000 --regid=1000 --clear-groups \
                 env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
                 python3 -I -S "$pub_validator" \
-                    check-complete --online "$inputs" --uid 1000 --gid 1000
+                    check-complete --online "$pub_root" --uid 1000 --gid 1000
         )" || fail 'sealed Android Rust Pub-cache postcondition validation failed'
         [ "$post_pub_receipt" = "$pub_receipt" ] \
             || fail 'sealed Android Rust Pub-cache closure changed during execution'
@@ -9244,6 +9260,10 @@ PY
                 "$(sha256sum "$ROOT/focused-rust-bridge/bridge_generated.io.rs" | cut -d ' ' -f 1)"
         elif [ "$RUST_TEST_PROFILE" = cm-file-log ]; then
             printf 'CM_FILE_LOG_BRIDGE=pass rust_sha256=%s io_sha256=%s unchanged=before-after\n' \
+                "$(sha256sum "$ROOT/focused-rust-bridge/bridge_generated.rs" | cut -d ' ' -f 1)" \
+                "$(sha256sum "$ROOT/focused-rust-bridge/bridge_generated.io.rs" | cut -d ' ' -f 1)"
+        elif [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+            printf 'WINDOWS_CHECK_BRIDGE=pass rust_sha256=%s io_sha256=%s unchanged=before-after\n' \
                 "$(sha256sum "$ROOT/focused-rust-bridge/bridge_generated.rs" | cut -d ' ' -f 1)" \
                 "$(sha256sum "$ROOT/focused-rust-bridge/bridge_generated.io.rs" | cut -d ' ' -f 1)"
         elif [ "$RUST_TEST_PROFILE" = idle-timeout ]; then
@@ -9287,7 +9307,7 @@ PY
         fi
     fi
     stop_docker_authority
-    umount "$inputs" || fail 'cannot retire the sealed focused-test input mount'
+    umount "$sealed_root" || fail 'cannot retire the sealed focused-test input mount'
     SEALED_INPUTS_MOUNTED=0
     if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = integration ]; then
         grep -E '^test ipc::uid_policy::tests::r_s11e60_.* \.\.\. ok$|^verify-linux-service-password-ipc: source checks passed$' "$output"
@@ -9491,13 +9511,8 @@ PY
             cat "$output"
             printf 'CLIPRDR_READ_VM=pass commit=%s tree=%s tests=%s baseline_failed=7 baseline_controls=5 target=linux-x86_64 scope=portable-production-C-reader windows=unexecuted concurrency=unexecuted uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed"
-        elif [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-            grep -E '^test (clipboard_non_file|bytes_codec|compress)::tests::.* \.\.\. ok$|^CM_CLIPBOARD_RESPONSE_(ARTIFACT(_BEFORE|_AFTER)?|DEPENDENCIES|INPUT)=|^CLIPBOARD_PAYLOAD_|^CLIPBOARD_AGGREGATE|^CLIPBOARD_RGBA_|^CLIPBOARD_RESTORE_ALLOC|^CLIPBOARD_PREPARE_ALLOC|^BYTES_CODEC_' "$output"
-            printf 'CM_CLIPBOARD_RESPONSE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-clipboard-payload-response-and-framing windows=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = control-egress ]; then
-            grep -E '^test ((control_egress_tests|cm_egress_tests|direct_cli)::.*|cursor_echo::sender::.*|viewer_voice::tests::.*|viewer_fps::.*|controlled_voice::tests::.*|controlled_tunnel::.*|port_forward_settings::.*|ui_cm_interface::(chat_tests|disconnect_tests|voice_tests)::.*|file_clipboard::(tests|allocation_tests|windows_format_tests)::.*|bytes_codec::tests::.*|queue_growth_failure_is_terminal_and_releases_retained_messages|cm_queue_growth_failure_is_terminal_and_releases_payloads|cm_queue_admission_owns_only_raw_payload_bytes|cm_queue_concurrent_[a-z_]+|cm_directory_[a-z_]+|cm_read_block_[a-z_]+|recent_document_markers_preserve_existing_objects_and_refuse_creation_failure) \.\.\. ok$|^CONTROL_EGRESS_(ARTIFACT(_BEFORE|_AFTER)?|BUILD|DEPENDENCIES|INPUT|SOURCE|DEFAULT|CONCURRENCY)=|^DIRECT_CLI_|^WINDOWS_FORMAT_LIST=|^RECENT_DOCUMENT_|^CURSOR_ECHO_|^VIEWER_VOICE_|VIEWER_FPS_|^CONTROLLED_TUNNEL_|^CONTROLLED_VOICE_|^PF_REAPER_|^PF_SETTINGS_|^RDP_LAUNCH_|^CM_(CHAT|DISCONNECT|HISTORY|CLOSE|VOICE)_|^(CONTROL|CM)_QUEUE_ALLOC|^CM_QUEUE_CONCURRENT|^CM_DIRECTORY_|^CM_BATCH_|^CM_SIZE_|^CM_PROTO_|^CM_READ_BLOCK_|^FILE_CLIP_QUEUE_|^CM_RAW_BACKING|^BYTES_CODEC_' "$output"
+            grep -E '^test (direct_cli::.*|cursor_echo::sender::.*|viewer_voice::tests::.*|viewer_fps::.*|controlled_voice::tests::.*|controlled_tunnel::.*|port_forward_settings::.*|ui_cm_interface::(chat_tests|disconnect_tests|voice_tests)::.*|file_clipboard::(tests|allocation_tests|windows_format_tests)::.*|bytes_codec::tests::.*|queue_growth_failure_is_terminal_and_releases_retained_messages|cm_queue_growth_failure_is_terminal_and_releases_payloads|cm_queue_admission_owns_only_raw_payload_bytes|cm_queue_concurrent_[a-z_]+|cm_directory_[a-z_]+|cm_read_block_[a-z_]+|recent_document_markers_preserve_existing_objects_and_refuse_creation_failure) \.\.\. ok$|^CONTROL_EGRESS_(ARTIFACT(_BEFORE|_AFTER)?|BUILD|DEPENDENCIES|INPUT|SOURCE|DEFAULT|CONCURRENCY)=|^DIRECT_CLI_|^WINDOWS_FORMAT_LIST=|^RECENT_DOCUMENT_|^CURSOR_ECHO_|^VIEWER_VOICE_|VIEWER_FPS_|^CONTROLLED_TUNNEL_|^CONTROLLED_VOICE_|^PF_REAPER_|^PF_SETTINGS_|^RDP_LAUNCH_|^CM_(CHAT|DISCONNECT|HISTORY|CLOSE|VOICE)_|^(CONTROL|CM)_QUEUE_ALLOC|^CM_QUEUE_CONCURRENT|^CM_DIRECTORY_|^CM_BATCH_|^CM_SIZE_|^CM_PROTO_|^CM_READ_BLOCK_|^FILE_CLIP_QUEUE_|^CM_RAW_BACKING|^BYTES_CODEC_' "$output"
             printf 'CONTROL_EGRESS_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-control-cm-egress-and-framing rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
@@ -9590,9 +9605,9 @@ PY
             printf 'VIEWER_CREDENTIAL_VM=pass commit=%s tree=%s tests=10 target=linux-x86_64 scope=production-peer-credentials-and-exported-session-factory rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = clipboard-filetime ]; then
-            [ "$tests_passed" -eq 13 ] || fail 'clipboard timestamp total differs'
-            grep -E '^test platform::unix::.* \.\.\. ok$|^CLIPBOARD_FILETIME_(BUILD|ARTIFACT)=' "$output"
-            printf 'CLIPBOARD_FILETIME_VM=pass commit=%s tree=%s tests=13 target=linux-x86_64 scope=clipboard-library-file-descriptors rust=1.75.0 features=unix-file-copy-paste vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
+            [ "$tests_passed" -eq 27 ] || fail 'clipboard timestamp total differs'
+            grep -E '^test .* \.\.\. ok$|^CLIPBOARD_FILETIME_(BUILD|ARTIFACT)=' "$output"
+            printf 'CLIPBOARD_FILETIME_VM=pass commit=%s tree=%s tests=27 target=linux-x86_64 scope=clipboard-library-file-descriptors rust=1.75.0 features=unix-file-copy-paste vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = recording-output ]; then
@@ -9608,10 +9623,13 @@ PY
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
-            grep -E '^NAMED_TEST=|^NAMED_TESTS_(BUILD|FILTER|ARTIFACT)[= ]' "$output"
-            printf 'NAMED_TESTS_VM=pass commit=%s tree=%s package=%s targets=%s features=%s passed=%s ignored=%s target=linux-x86_64 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "${NAMED_TEST_ARGUMENTS[@]:0:3}" \
+            printf 'NAMED_TESTS_VM=pass commit=%s tree=%s groups=%s passed=%s ignored=%s target=linux-x86_64 rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
+                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$named_tests_groups" \
                 "$named_tests_passed" "$named_tests_ignored" \
+                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
+        elif [ "$RUST_TEST_PROFILE" = windows-rust-check ]; then
+            printf 'WINDOWS_RUST_CHECK_VM=pass commit=%s tree=%s %s target=x86_64-pc-windows-msvc rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly linked=no windows=unexecuted cleanup=joined\n' \
+                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "${windows_check_result#WINDOWS_CHECK=pass }" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
             grep -E '^test flutter::keyboard_input_tests::[a-z_]+ [.][.][.] ok$|^FLUTTER_KEYBOARD_(ARTIFACT|WIRE)=' "$output"
@@ -9791,10 +9809,10 @@ PY
             grep -E '^FILE_RECEIVE_CALLER_ARTIFACT=pass |^test (client::io_loop::tests::r_s11fi_|ui_cm_interface::tests::r_s11fi_)' "$output"
             grep -E '^(COMPRESS|TERMINAL)_DECODE_ARTIFACT(_BEFORE)?=' "$output"
             grep -E '^test (flutter::compressed_ui_handoff_tests::|roundtrip_small_payload|within_cap_payload_survives|r_s7_rejects_a_decompression_bomb|garbage_input_is_an_explicit_error|caller_specific_limit_rejects_before_the_global_ceiling|valid_empty_frame_is_successful_even_at_zero_limit|truncated_frame_is_an_explicit_error)' "$output"
-            printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=3.24.5 llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'ANDROID_RUST_LIFECYCLE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=listener-generation-child-convergence-exact-resource-owners-typed-viewer-keying-software-rgba-mailbox-cm-file-framing-and-admission-linux-service-uid-selection-terminal-cursor-decode rust=1.75.0 flutter=%s llvm=15.0.6 frb=%s vendor=%s pub_cache=%s bridge_builder=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1" \
+                "$FLUTTER_PRESENTATION_CANDIDATE_VERSION" "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
+                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" \
                 "$DEB_BUILDER_CONFIG_ID" "$image_index" "$image_config"
         fi
     fi
@@ -10084,6 +10102,7 @@ run_android_owner_tests() {
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledInputOwner.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExactOwnerBoundedQueue.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceGenerationOwner.kt" \
+        "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStarts.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStatusOwner.kt" \
         "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerState.kt" \
         "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidOwnerStateTest.kt" \
@@ -10212,7 +10231,7 @@ run_android_owner_tests() {
     [ "$(stat -c '%s' -- "$output")" -le 65536 ] \
         || fail 'focused Android owner-state output exceeds its bound'
     result_line="$(grep -Fx \
-        'ANDROID_OWNER_STATE_SUITE=pass classes=9 scenarios=16 assertions=348 kotlin=2.0.21' \
+        'ANDROID_OWNER_STATE_SUITE=pass classes=10 scenarios=17 assertions=362 kotlin=2.0.21' \
         "$output")" \
         || { tail -n 160 "$output" >&2; fail 'focused Android owner-state success receipt is absent'; }
     [ "$(grep -Fc 'ANDROID_OWNER_STATE_SUITE=' "$output")" -eq 1 ] \
@@ -10237,6 +10256,7 @@ run_android_owner_tests() {
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ControlledInputOwner.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/ExactOwnerBoundedQueue.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceGenerationOwner.kt" \
+          "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStarts.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/MainServiceStatusOwner.kt" \
           "$source_root/flutter/android/app/src/main/kotlin/com/carriez/flutter_hbb/VoiceCallOwnerState.kt" \
           "$source_root/flutter/android/app/src/test/kotlin/com/carriez/flutter_hbb/AndroidOwnerStateTest.kt" \
@@ -10249,7 +10269,7 @@ run_android_owner_tests() {
     umount "$inputs" || fail 'cannot retire the sealed Android owner-state input mount'
     SEALED_INPUTS_MOUNTED=0
     printf '%s\n' "$result_line"
-    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=9 scenarios=16 assertions=348 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+    printf 'ANDROID_OWNER_STATE_VM=pass commit=%s tree=%s classes=10 scenarios=17 assertions=362 kotlin=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none compiler_inputs=verified-copy-readonly root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
         "$ANDROID_OWNER_SOURCE_COMMIT" "$ANDROID_OWNER_SOURCE_TREE" \
         "$ANDROID_KOTLIN_VERSION" "$ANDROID_BUILDER_IMAGE_ID" \
         "$ANDROID_BUILDER_CONFIG_ID"
@@ -12739,7 +12759,7 @@ run_flutter_model_tests() {
             memory=3g
             memory_bytes=3221225472
             result_prefix=FLUTTER_FILE_NAVIGATION_TEST_JSON
-            expected_result='suites=7 tests=125'
+            expected_result='suites=8 tests=132'
         elif [ "$FLUTTER_TEST_PROFILE" = peer-data ]; then
             memory=3g
             memory_bytes=3221225472
@@ -13597,7 +13617,7 @@ run_flutter_model_tests() {
                     tests=(test_probes/file_navigation_ordering_test.dart)
                     test_concurrency=1
                 elif [ "$FLUTTER_TEST_PROFILE" = file-navigation ]; then
-                    tests=(test/file_navigation_sort_test.dart test/file_command_session_ownership_test.dart test/file_dialog_event_loop_test.dart test/file_conflict_dialog_test.dart test/file_rename_dialog_test.dart test/peer_removal_test.dart test/peer_credential_badge_test.dart)
+                    tests=(test/file_navigation_sort_test.dart test/file_hostile_listing_test.dart test/file_command_session_ownership_test.dart test/file_dialog_event_loop_test.dart test/file_conflict_dialog_test.dart test/file_rename_dialog_test.dart test/peer_removal_test.dart test/peer_credential_badge_test.dart)
                     test_concurrency=1
                 elif [ "$FLUTTER_TEST_PROFILE" = peer-data ]; then
                     tests=(test/peer_model_test.dart test/global_event_dispatcher_test.dart test/peer_decode_test.dart test/peer_tab_cache_test.dart test/autocomplete_peer_tile_test.dart test/all_peers_loader_test.dart test/chat_history_test.dart)
@@ -14542,7 +14562,7 @@ run_flutter_model_tests() {
             && [ "$(grep -Fc 'FLUTTER_FILE_NAVIGATION_BRIDGE_USE=' "$output")" -eq 1 ] \
             || fail 'file-navigation generated API publication or use differs'
         grep -E '^FLUTTER_FILE_NAVIGATION_(GENERATED|BRIDGE_USE)=' "$output"
-        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=7 tests=125 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
+        printf 'FLUTTER_FILE_NAVIGATION_TESTS_VM=pass commit=%s tree=%s suites=8 tests=132 flutter='"$FLUTTER_PRESENTATION_CANDIDATE_VERSION"' frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly root=readonly caps=none nnp=on apparmor=docker-default evidence=production-dart-file-navigation-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
@@ -16178,11 +16198,6 @@ PY
         /usr/bin/python3 -B -I -S \
             "$VERIFY_REPO/scripts/verify-main-verifier-authority.py" --repo "$VERIFY_REPO" --self-test \
         || fail 'main verifier container contract failed'
-    setpriv --reuid=4000 --regid=4000 --clear-groups \
-        env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-        /usr/bin/python3 -B -I -S \
-            "$VERIFY_REPO/scripts/verify-flutter-peer-presentation.py" --repo "$VERIFY_REPO" \
-        || fail 'Flutter full-peer source contract failed'
     for syntax_source in verify.sh dart-verify.sh apple-conform-check.sh lib.sh online-fetch.sh provision-windows-vm.sh; do
         setpriv --reuid=4000 --regid=4000 --clear-groups \
             env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \

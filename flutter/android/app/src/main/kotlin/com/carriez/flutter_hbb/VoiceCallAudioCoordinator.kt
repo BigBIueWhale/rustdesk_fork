@@ -2,6 +2,7 @@ package com.carriez.flutter_hbb
 
 import android.content.Context
 import android.media.projection.MediaProjection
+import android.util.Log
 
 internal object VoiceCallAudioCoordinator {
     private val owners = VoiceCallOwnerState()
@@ -25,7 +26,8 @@ internal object VoiceCallAudioCoordinator {
         if (!alreadyCurrent) {
             playbackProjection = null
         }
-        return reconcileRecorder()
+        reconcileRecorderForOthers()
+        return true
     }
 
     @Synchronized
@@ -92,7 +94,8 @@ internal object VoiceCallAudioCoordinator {
         if (currentProjection != null) {
             playbackProjection = null
         }
-        return reconcileRecorder()
+        reconcileRecorderForOthers()
+        return true
     }
 
     @Synchronized
@@ -147,10 +150,21 @@ internal object VoiceCallAudioCoordinator {
                 return false
             }
             playbackProjection = null
-        } else {
-            playbackProjection = generation to projection
+            reconcileRecorderForOthers()
+            return true
         }
+        playbackProjection = generation to projection
         return reconcileRecorder()
+    }
+
+    /**
+     * The controlled side needs no audio yet, or no longer. What is left belongs to an outgoing call,
+     * and a call that cannot record must not keep the service from starting or ending.
+     */
+    private fun reconcileRecorderForOthers() {
+        if (!reconcileRecorder()) {
+            Log.w("VoiceCallAudio", "The outgoing voice call has no audio capture")
+        }
     }
 
     private fun reconcileRecorder(): Boolean {

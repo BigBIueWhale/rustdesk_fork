@@ -28,8 +28,10 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     1:--maintenance-stage-flutter-plugin-cache|1:--maintenance-probe-android-candidate-gradle|\
+    1:--maintenance-stage-next-flutter|1:--maintenance-discover-gradle-dependencies|\
+    1:--maintenance-stage-next-engine-sources|\
     1:--maintenance-discover-flutter-plugin-archives|1:--maintenance-discover-android-gradle|1:--fixed-archives|\
-    1:--rust-test-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-discover-flutter-android-maven|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|1:--maintenance-stage-flutter-presentation-candidate|1:--maintenance-discover-flutter-presentation-pub|\
+    1:--rust-test-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--windows-check-inputs|1:--windows-golden-inputs|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-discover-flutter-android-maven|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|1:--maintenance-stage-flutter-presentation-candidate|1:--maintenance-discover-flutter-presentation-pub|\
     1:--maintenance-build-deb-builder-bootstrap-candidate|\
     1:--maintenance-discover-flutter-linux-engine-bootstrap|\
     1:--maintenance-acquire-verifier-media-kernel|\
@@ -70,7 +72,7 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--windows-check-inputs|--windows-golden-inputs|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac
@@ -98,11 +100,13 @@ readonly RUN_SOCKETS="$SCRIPT_DIR/vm-run-sockets.py"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly SERIAL_LIMIT=16777216
 readonly SUCCESS_RECEIPT_LIMIT=65536
+ONLINE_GROWTH_GIB=0
 if [ "$MODE" = authority-smoke ]; then
     readonly VM_TIMEOUT_SECONDS=180
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=2048
-elif [ "$REQUEST" = --flutter-peer-archives ]; then
+elif [ "$REQUEST" = --flutter-peer-archives ] \
+     || [ "$REQUEST" = --windows-check-inputs ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
@@ -138,6 +142,31 @@ elif [ "$REQUEST" = --maintenance-stage-flutter-plugin-cache ]; then
     readonly VM_TIMEOUT_SECONDS=1200
     readonly OVERLAY_SIZE=12G
     readonly VM_MEMORY=3072
+    ONLINE_GROWTH_GIB=2
+elif [ "$REQUEST" = --maintenance-stage-next-flutter ]; then
+    # Two archives stream to disk; nothing is unpacked.
+    readonly VM_TIMEOUT_SECONDS=1200
+    readonly OVERLAY_SIZE=8G
+    readonly VM_MEMORY=2048
+    ONLINE_GROWTH_GIB=4
+elif [ "$REQUEST" = --windows-golden-inputs ]; then
+    # 2.3 GB of Build Tools stream to online/ and are hashed there; nothing is unpacked.
+    readonly VM_TIMEOUT_SECONDS=7200
+    readonly OVERLAY_SIZE=8G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=3
+elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
+    # Toolchains, SDK, Gradle home and outputs are on the guest's disk. The build container is
+    # limited to 5 GiB: a 1 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
+    readonly VM_TIMEOUT_SECONDS=3600
+    readonly OVERLAY_SIZE=24G
+    readonly VM_MEMORY=6144
+elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
+    # The five stages run one after another; the graph stage sets the memory and the disk.
+    readonly VM_TIMEOUT_SECONDS=7200
+    readonly OVERLAY_SIZE=32G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=10
 elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G
@@ -162,7 +191,15 @@ else
     readonly VM_TIMEOUT_SECONDS=43200
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
+    if [ "$REQUEST" = __full__ ]; then
+        # All inputs together stay below 26 GiB. Count what is not there yet.
+        online_present_gib="$(/usr/bin/du -s --block-size=1G -- "$REPO_ROOT/online/inputs" | /usr/bin/awk '{ print $1 }')"
+        [[ "$online_present_gib" =~ ^[0-9]+$ ]] \
+            || { echo 'online-fetch VM: cannot measure online/inputs' >&2; exit 1; }
+        ONLINE_GROWTH_GIB=$((online_present_gib < 25 ? 26 - online_present_gib : 1))
+    fi
 fi
+readonly ONLINE_GROWTH_GIB
 
 RUN=
 RUN_ID=
@@ -479,7 +516,7 @@ prepare_success_receipt() {
     buildx_line="ONLINE_FETCH_BUILDX_AUTHORITY=pass version=$VERIFIER_VM_BUILDX_VERSION commit=$VERIFIER_VM_BUILDX_COMMIT plugin=private driver=remote buildkit=$VERIFIER_VM_BUILDKIT_VERSION endpoint=guest-unix network=bridge snapshotter=overlayfs process_sandbox=enabled builder=rustdesk-online-fetch managed_container=absent image_store=separate"
     runtime_line=not-applicable
     if [ "$MODE" = authority-smoke ]; then
-        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
+        runtime_line="ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined"
     fi
     outer_line="ONLINE_FETCH_VM_OUTER=pass host_uid=$HOST_UID source=$SOURCE_COMMIT network=qemu-user-only hostfwd=absent udp=denied listeners=none-owned docker=guest-only buildkit=guest-only git=pinned-deb cache=virtiofs-atomic cleanup=joined elapsed_seconds=$elapsed_seconds receipt=$SUCCESS_RECEIPT_FINAL"
     {
@@ -694,6 +731,16 @@ admit_source
 # The guest writes to online/ and the boot cache may be published, both of which verifier runs read.
 VM_WRITES_INPUTS=1
 vm_storage_preflight
+if [ "$ONLINE_GROWTH_GIB" -gt 0 ]; then
+    # Acquired files stay on this file system, which other work on this machine shares.
+    online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
+    [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 30))" ] \
+        || {
+            printf 'this run adds up to %s GiB to online/ and must leave 30 GiB free; %s GiB are free\n' \
+                "$ONLINE_GROWTH_GIB" "$online_free_gib" >&2
+            vm_refuse 75 'the root disk is too full'
+        }
+fi
 admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     candidate="$REPO_ROOT/online/candidates/verifier-media-kernel"
@@ -861,6 +908,7 @@ readonly SEED=$VM_TRANSIENT/seed.iso
 readonly SOURCE_BUNDLE=$VM_TRANSIENT/source.bundle
 readonly REQUEST_FILE=$RUN/request
 readonly SOURCE_TREE_FILE=$RUN/source.tree
+readonly HOST_ADDRESSES_FILE=$RUN/host.addresses
 readonly SOURCE_BUNDLE_SHA_FILE=$RUN/source.bundle.sha256
 readonly SERIAL_SOCKET=$RUN/serial.sock
 readonly QMP_SOCKET=$RUN/qmp.sock
@@ -989,7 +1037,11 @@ SOURCE_BUNDLE_SHA256="$(/usr/bin/sha256sum "$SOURCE_BUNDLE" | /usr/bin/awk '{pri
 /usr/bin/printf '%s\n' "$REQUEST" >"$REQUEST_FILE"
 /usr/bin/printf '%s\n' "$SOURCE_TREE" >"$SOURCE_TREE_FILE"
 /usr/bin/printf '%s\n' "$SOURCE_BUNDLE_SHA256" >"$SOURCE_BUNDLE_SHA_FILE"
-/usr/bin/chmod 0400 "$REQUEST_FILE" "$SOURCE_TREE_FILE" "$SOURCE_BUNDLE_SHA_FILE"
+# The guest denies itself these as well, because a public address of the host is in no fixed range.
+/usr/sbin/ip -4 -o address show \
+    | /usr/bin/awk '{sub(/\/.*/, "", $4); print $4}' | LC_ALL=C /usr/bin/sort -u >"$HOST_ADDRESSES_FILE"
+/usr/bin/grep -Fxq 127.0.0.1 "$HOST_ADDRESSES_FILE" || fail "cannot read the host's own addresses"
+/usr/bin/chmod 0400 "$REQUEST_FILE" "$SOURCE_TREE_FILE" "$SOURCE_BUNDLE_SHA_FILE" "$HOST_ADDRESSES_FILE"
 vm_source_command /usr/bin/qemu-img create -q -f qcow2 -F qcow2 -b "$BASE" "$OVERLAY" "$OVERLAY_SIZE"
 [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$OVERLAY")" = "$HOST_UID:$HOST_GID:600:1" ] \
     || fail 'pass-private acquisition overlay metadata differs'
@@ -1026,7 +1078,7 @@ vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_ONLINE
     "docker-buildx=$BUILDX_BINARY" "buildkit.tgz=$BUILDKIT_BUNDLE" \
     "git.deb=$GIT_PACKAGE" \
     "source.bundle=$SOURCE_BUNDLE" "request=$REQUEST_FILE" \
-    "source.tree=$SOURCE_TREE_FILE" \
+    "source.tree=$SOURCE_TREE_FILE" "host.addresses=$HOST_ADDRESSES_FILE" \
     "source.bundle.sha256=$SOURCE_BUNDLE_SHA_FILE"
 /usr/bin/chmod 0400 "$PAYLOAD"
 /usr/bin/mkdir "$RUN/seed"
@@ -1175,6 +1227,8 @@ capture_status=0
 wait "$CAPTURE_PID" || capture_status=$?
 CAPTURE_PID=
 CAPTURE_START=
+# The supervisor gave up before it let the guest run.
+[ "$vm_status" -ne 75 ] || vm_refuse 75
 [ "$vm_status" -eq 0 ] \
     || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail "acquisition VM exited with status $vm_status"; }
 [ "$capture_status" -eq 0 ] || fail "bounded serial capture exited with status $capture_status"
@@ -1272,7 +1326,7 @@ fi
     || fail 'online-fetch Buildx authority receipt is absent'
 if [ "$MODE" = authority-smoke ]; then
     /usr/bin/grep -Fq \
-        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
+        "ONLINE_FETCH_VM_RUNTIME=pass network=qemu-user-only hostfwd=absent udp=denied host=denied docker=guest-bridge git=pinned-deb inner_uid=$HOST_UID https=sha256 cache=virtiofs-atomic cleanup=joined" \
         "$RESULT_EXPORT/transaction.stdout" \
         || fail 'focused acquisition runtime receipt is absent'
     for export_root in "$CACHE_EXPORT/inputs" "$CACHE_EXPORT/retired" "$SYSTEMD_EXPORT"; do

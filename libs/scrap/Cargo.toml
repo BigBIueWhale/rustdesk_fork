@@ -11,9 +11,8 @@ edition = "2018"
 
 [features]
 # R-X12 (§8): the `wayland` feature is REMOVED — the Wayland/pipewire/xdg-portal ScreenCast capture
-# (mod wayland) is excised; X11 is the compile-pinned sole capture backend (is_x11()==true). The
-# gstreamer/dbus/zbus/tracing optional deps it pulled are no longer enabled, so the pipewire+dbus
-# capture surface is not linked into the binary.
+# (mod wayland) is excised, with its gstreamer/dbus/zbus/tracing dependencies; X11 is the
+# compile-pinned sole capture backend (is_x11()==true).
 mediacodec = ["ndk"]
 linux-pkg-config = ["dep:pkg-config"]
 hwcodec = ["dep:hwcodec"]
@@ -36,7 +35,6 @@ features = ["dxgi", "dxgi1_2", "dxgi1_5", "d3d11", "winuser", "winerror", "errha
 block = "0.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
-android_logger = "0.13"
 jni = "0.21"
 lazy_static = "1.4"
 log = "0.4"
@@ -52,14 +50,6 @@ docopt = "1.1"
 target_build_utils = "0.3"
 bindgen = "0.65"
 pkg-config = { version = "0.3.27", optional = true }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-dbus = { version = "0.9", optional = true }
-tracing = { version = "0.1", optional = true }
-gstreamer = { version = "0.16", optional = true }
-gstreamer-app = { version = "0.16", features = ["v1_10"], optional = true }
-gstreamer-video = { version = "0.16", optional = true }
-zbus = { version = "3.15", optional = true }
 
 [dependencies.hwcodec]
 git = "https://github.com/rustdesk-org/hwcodec"

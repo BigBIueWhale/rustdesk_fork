@@ -40,7 +40,7 @@ $tc = (Get-PSDrive -PSProvider FileSystem |
        Select-Object -First 1).Root
 if (-not $tc) { Die 'toolchains CD not found (no drive has flutter-windows-3.24.5.zip)' }
 Log "toolchains media: $tc"
-$win = Join-Path $tc 'win'          # the captured installers (Git, rust-msvc.msi, rustup)
+$win = Join-Path $tc 'win'          # the captured installers (Git, rust-msvc.msi)
 
 # --- Git -------------------------------------------------------------------------------------
 Log 'installing Git'

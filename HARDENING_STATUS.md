@@ -456,7 +456,8 @@ The candidate lock requires Dart >=3.11.0-0, so this needs coherent Android/Wind
 input migration as well. Candidate Android first-pin provenance now passes at
 `8ebb6205`, TUF `YlFxrmrMzM`: all six embedding/ARM64/x86_64 JAR/POM objects match
 the exact Google object generations, publisher metadata size/MD5, and SHA-256 of
-the separately operated CFUG mirror. Metadata remains stable, POM coordinates,
+CFUG's server. (2026-12-22: that server passes on Google's own objects, so it was not a
+second source.) Metadata remains stable, POM coordinates,
 eleven embedding dependencies, archive CRC/inventory and ELF architecture pass.
 The hashes also equal the earlier direct Google discovery at `2fad6b89`.
 The publisher's SHA-1 sidecars are absent; the accepted provenance uses object
@@ -505,8 +506,9 @@ Screenshot saving and recording-directory selection use the new API; Windows/mac
 secondary windows register the selector, and macOS imports sqflite_darwin.
 Resolution/API evidence is in `flutter-plugin-migration-2aa4157d.json`;
 `flutter-plugin-archives-ba16484a.json` binds all fourteen changed archives to
-publisher metadata, exact pub.dev bytes, independently served CFUG bytes and the
-lock (767,477 bytes). Both new Android plugins use `flutter.compileSdkVersion`
+publisher metadata, exact pub.dev bytes, the bytes that CFUG serves and the
+lock (767,477 bytes). CFUG passes on the storage objects of pub.dev, so a second source
+for these archives is still OPEN. Both new Android plugins use `flutter.compileSdkVersion`
 (36 in the candidate SDK) and declare AGP 8.13.1; the selector declares Kotlin
 2.3.0. The earlier Gradle fixture does not resolve this new plugin closure.
 The separately published 272-package cache has pinned digest
@@ -1220,10 +1222,6 @@ cleanup/profile draft is retained in stash `000d0b21d4a3d77909197fde7629ef1f7048
 it has no accepted compilation or native result.
  chat lifecycle work stays open.
 
-**Checkpoint (2026-10-28):** The new October RustSec advisory/reachability review
-remains OPEN after read-only research. No dependency update, decoder
-regression or fresh advisory scan ran.
-
 **Checkpoint (2026-10-28):** Parent-build and option-ack integration validation
 remain OPEN. Diagnostic correction `b33e9f58` is committed; no current
 parent compilation or native option-ack run followed it. Audio device-selection
@@ -1822,7 +1820,7 @@ timings and process/private/RAM cleanup.
 | Text/fonts, `5de34d94` / `9752caf6` | Removed unused `extended_text`, `google_fonts`, `extended_text_library`; the local path-label widget and terminal monospace family already replaced their consumers. Offline enforced-lock resolution, sixteen rendered path-label cases, three scoped parser controls and inventory pass. Initial failure came from selecting the open models parser controls. | `fonts-labels-9752caf6.json`; `fonts-inventory-9752caf6.json`; initial refusal: `fonts-labels-5de34d94.json` |
 | UI dependencies, `c1613852` / `8d6d8707` | Removed unused `contextmenu`, `flex_color_picker`, `after_layout`, `animations`, `flex_seed_scheme`, `dropdown_button2` and the direct HTTP declaration. Tuple/HTTP remain transitive; SQLite remains required/pinned. The first snapshot passes 61 menu/widget cases and inventory; the second passes offline enforced-lock resolution, fresh bridge generation, twelve combo-box/widget cases, three parser controls and inventory. | `ui-deps-{menu,inventory}-c1613852.json`; `dropdown-{widget,inventory}-8d6d8707.json` |
 | Candidate Flutter lock, `59b51e80` | Removed the same eleven orphaned packages without upgrading retained records. Strict offline resolution, fresh bridge generation and the complete Linux build pass as recorded in Current Verdict. Additional artifact inventory remains OPEN; SDK promotion remains OPEN. | Current Verdict's candidate-SDK evidence |
-| Unused TLS builder, `c2fafa4d` | Deleted callerless `hbb_common::verifier`, four direct declarations and exclusive `tokio-rustls` / `webpki-roots`. Pinned Cargo 1.75 retains shared `ring` through `rustls-webpki` and removes inactive `rustls` log/ring edges. Offline locked build passes nineteen controller tests; inventory matches. Android platform-verifier JNI/Gradle, direct TCP/CPace and shared dependencies remain. Dormant-code retirement does not demonstrate a live LPE. | `unused-tls-builder-e8ebc14d.json` |
+| Unused TLS builder, `c2fafa4d` | Deleted callerless `hbb_common::verifier`, four direct declarations and exclusive `tokio-rustls` / `webpki-roots`. Pinned Cargo 1.75 retains shared `ring` through `rustls-webpki` and removes inactive `rustls` log/ring edges. Offline locked build passes nineteen controller tests; inventory matches. The Android platform verifier, which it kept, has since been removed (`cdf848e5`). Dormant-code retirement does not demonstrate a live LPE. | `unused-tls-builder-e8ebc14d.json` |
 | Clipboard dependency chain, `546fa719` / `12dc3926` | Removed eight unused declarations and five exclusive records: Git `x11-clipboard` 0.8.1, `x11rb` / `x11rb-protocol` 0.12.0, `gethostname` 0.3.0, `winapi-wsapoll` 0.1.2. Active X11 listener, registry `x11-clipboard` 0.9.2 and file-copy feature remain. The runner seeds its private lock from the root lock, selects fixture/clipboard together and requires file-copy, within unchanged 1-GiB container / 2-GiB guest limits. Pinned Rust 1.75 passes 43 helper/FD, dispatcher and routing cases with unchanged executables; inventory passes after reconciling earlier Wayland-removal drift. Publication is controlled; mounted FUSE and desktop clipboard sessions were not exercised. | `clipboard-dependencies-12dc3926.json` |
 
 Earlier inventory reconciliation, WebM, Wake-on-LAN, interface, OpenSSL and ZIP
@@ -2373,8 +2371,8 @@ compiler or runtime result. **OPEN:** exact Windows crate/app compilation and
 isolated native no-insertion/partial-click behavior, numeric-code retention
 across later formatting, zero/unknown-code refusal, thread-local error identity,
 real UIPI/desktop failures and installed/resource/release acceptance.
-`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso`,
-`online/inputs/win/vs_BuildTools.exe` and `online/inputs/win/rustup-init.exe`
+`.harness-state/win11-golden.qcow2`, `online/inputs/win11.iso` and
+`online/inputs/vs-buildtools.layout.tar`
 are absent; native execution and the full verification gate were not run.
 No Linux component result is Windows acceptance.
 
@@ -3281,12 +3279,53 @@ the last monitor. **Open defects of this area:**
 - A viewer's refresh, switch or capture request for a display that has just vanished closes its connection
   (`validate_peer_display_index` and `validate_peer_display_indexes`), although the viewer could not know yet.
   R-F5.
-- During an accepted voice call every `Remote` session with audio enabled receives the microphone, because
-  all of them share one input. The specification does not say who may hear it.
-- A `Remote` session that joined before another one turned privacy mode on is told to leave. A fork viewer
-  does, but the server neither ends the session nor stops its video.
-- At the macOS login window an agent runs as root (Apple TN2083) and Terminal is not refused, so it would be
-  a root shell. Windows refuses Terminal before logon. R-X8 decides this only for Linux.
+
+**Sessions that the host ends, voice calls and the macOS login window — source corrected; Linux unit tests
+pass; other compiles and native acceptance OPEN (R-S9, R-S19(d), R-S11bq, R-X8).**
+
+- *Password change.* `src/server/connection/host_end.rs` compares the credential that a session authenticated
+  with against the one in force in the serving process, which `Config` publishes. Another one, or none, ends
+  the session: every type, tunnels during their relay, and sessions that are still logging in. The same
+  password stored again, a lease renewal and a Windows change that is not stored end nothing. A macOS server
+  whose user left the console is refused by the root service and ends its sessions within about a second; if
+  the root service is silent, they end 60 seconds after the lease. launchd restarts that service within
+  seconds, and the clock (`CLOCK_UPTIME_RAW`) stops while the Mac sleeps. The credential reaches the serving
+  process as before, so this does not depend on how the Linux child receives it. The session loses its authority first; then the viewer gets the reason, which also stops
+  its automatic reconnect. A persistent terminal keeps running and needs the new password to be reached.
+- *Privacy mode.* The host ends every other `Remote` session and waits until each has stopped, for at most
+  5 seconds, before it reports privacy mode as on. If one does not stop, privacy mode is turned off again and
+  reported as failed. A login in progress looks at privacy mode again after it has entered the registry.
+- *Voice call.* The microphone has its own recording. Only the lease of an accepted call adds a listener. Each
+  audio service is created for a host or for a viewer and keeps that role. The system sound no longer follows
+  the call's device, and the default input no longer replaces a system sound that cannot be recorded; on macOS
+  without ScreenCaptureKit every session used to get the microphone that way. That no other session hears the
+  microphone is tested on Linux only. On Windows and macOS it rests on reading the code. On Android it does
+  not hold yet, see below.
+- *macOS.* Terminal is refused while nobody is logged in and whenever the receiver runs as root.
+
+At `8edb94d5` the library compiled for Linux with the file clipboard and without Flutter, and 61 tests of
+this area and four `config_it` tests passed in the verifier VM. They run the session loop and a tunnel's relay
+over loopback sockets with changed, repeated and removed passwords, a user switch, a silent owner until its
+time is over, a peer that never leaves, and privacy mode with every session type next to it. They also cover
+the subscriptions of a call, the late release of its lease, and the device that each audio service requests
+from the capture process. No test logs in through the connection manager, turns on a real privacy mode,
+records sound, or runs a terminal, and none runs on macOS.
+
+**Still required:** Windows, macOS, Android and Flutter compiles; a password change from another session, from
+the same session and from a terminal, in the user-owned and service-owned mode of each platform; privacy mode
+with a second viewer on Windows and macOS; a call next to a second session on every platform; and Terminal at
+the macOS login window. **Open defects of this area:**
+
+- On Linux and Android the other sessions hear nothing during a call. `start_pa` (`src/ipc/pulse_audio.rs`)
+  serves one capture at a time, and `AudioRecordHandle.kt` has one recorder. Both have to record twice at once
+  before R-S11bq is met there; `Recording::is_paused` then goes away.
+- On Android the recorder leaves the microphone only when the connection manager has handled the end of the
+  call. The system sound stays paused until that message is on its way and for one second more. The second is a
+  guess and not a proof. The Kotlin side has to label its samples.
+- Persistent terminals that an intruder left behind keep their processes, and their places among the
+  `MAX_SERVICES` terminals, until the service restarts. Ending them with the password would also end the
+  owner's own work, for example the `rustdesk --password` that made the change, and an intruder with a shell
+  can leave processes behind without them. The owner has no list of these terminals to end them by hand.
 
 Focused source gates in `scripts/verify.sh` bind derivation-before-options, dispatcher and sink allowlists,
 exact screenshot ownership, viewer/mobile confinement, voice-call ownership, and the Linux response router;
@@ -7477,12 +7516,11 @@ fixture and pinned dependencies, unchanged-product `ee93ff6a` fails the capacity
 and truncated EOF refusal. All 34 component tests pass in 0.33 seconds (97 seconds including
 VM setup/build), covering exact contents of eight real loopback TCP frames through pinned
 Tokio `FramedRead`, fragmented writes, coalesced frames, clean EOF and a joined sender.
-The focused inventory now includes four previously omitted existing EOF controls and that
-new TCP test. Its named `clipboard-response` profile uses a 2 GiB guest, 6 GiB RAM scratch
-and 4 GiB overlay ceiling instead of standard scratch sizing; admission, 6 GiB host headroom,
-monitoring, hard limits and joined retirement remain enforced. Both A/B RAM workspaces are
-retired. Source/artifact/raw bindings and the profile checks are retained in
-`.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`.
+The receipts are in `.harness-state/verifier-vm/frame-header-capacity-9ace55c5.json`. The program that
+ran them, `--cm-clipboard-response-tests`, is deleted: it rebuilt modules whose 43 tests are ordinary crate
+tests. All 43 passed there at `8aaa863b` with `--named-tests rustdesk lib linux-pkg-config clipboard_non_file::
++ hbb_common lib - compress::tests bytes_codec::tests`, 28 and 15. `verify.sh` also runs the 28,
+`--compression-tests` the 2 of `compress` and `--writer-retirement-tests` the 13 of `bytes_codec`.
 Capacity observations establish no total-allocation or whole-service memory bound, installed
 IPC/Windows clipboard acceptance, new LPE closure or R-F5 presentation/latency result.
 
@@ -8308,9 +8346,14 @@ At most two runs overlap. Each owns a ticket that all of its processes keep lock
 then its memory and disk reservation, and the name of its workspace, diagnostics and marker. A run starts when
 MemAvailable, less what the active runs reserved but their QEMU processes have not used yet, covers its own
 reservation and 6 GiB. QEMU's use is read before MemAvailable, so a guest that grows in between can only cause
-a refusal. Later runs may pass the first waiting one for 15 minutes, unless it would not fit even alone. The
+a refusal. Later runs may pass an earlier one for 15 minutes; this protects the first waiting run that would fit
+alone, so a run that cannot fit starves nobody behind it. The protection outlasts a lack of memory of up to a
+minute. A run whose launcher is stopped holds up no other run: later runs ignore an exclusive job that is stuck
+behind it, and it releases the slot if its helper still runs. A start step waits 30 seconds for the queue lock
+and then ends with 75. The
 acquisition launcher and a run that publishes the boot cache stay alone, because nearly every workload reads
-what they write. When memory or disk runs short the younger run stops first, with status 75. Every run holds
+what they write, and so do the PAKE timing comparisons, where the noise of a second guest could hide a leak.
+QEMU runs with `mem-merge=off`, because splitting merged pages would take memory that no run reserved. When memory or disk runs short the younger run stops first, with status 75. Every run holds
 the machine-wide slot in shared mode, so an exclusive job outside the queue, including a launcher from before
 the queue, overlaps with no run.
 
@@ -8354,6 +8397,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   subtracts a pretended shortage from MemAvailable, a second run waited until the memory for both was there.
   When both guests had grown and the value fell below the headroom, the younger guest was gone after 0.1 s and
   its launcher ended with 75; the older one passed.
+- `round-4/` (lane commit `62529eb2`): the fixture run passed with the cases for a run that cannot fit in front
+  of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
+  had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
+  launchers.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 
@@ -8365,9 +8412,11 @@ in a real run. A run that an outsider starves of memory between its admission an
 absent files that it has verified.
 A file that a guest unlinks but keeps open escapes the share limit and is bounded only by the disk
 headroom. The acquisition launcher still writes `online/` on the root disk without a byte limit: **OPEN**.
-The default authority workload stops before its admission cases because
-`verify-flutter-peer-presentation.py` requires `--connect 127.0.0.1`, which the committed stage script
-does not contain; that failure predates this change and is **OPEN**.
+The default authority workload stopped before its admission cases, because a string check of the Flutter
+peer scripts wanted text that a later commit had changed. That check is deleted because it only read source.
+The launcher and the harness enforce the isolation it looked for while they run. Its renderer-order part has
+no such counterpart: only `my_application.cc` and `flutter_window.cc` themselves choose the renderer before
+the engine starts, and nothing tests that order. The default workload has not run since: **OPEN**.
 
 The per-profile figures below that count RAM scratch are historical measurements of the earlier
 `/dev/shm` workspace; their scratch and overlay limits still apply, now on the SSD. The standard profile
@@ -12313,6 +12362,71 @@ and `cpu-features`, whose ports download their sources from GitHub. The guest ha
 provisioning media carry only the libvpx and libyuv sources and the build tools, so a new golden image
 cannot be built until those archives are pinned and staged.
 
+The old Windows ISO, golden image and Build Tools layout are gone. The pins of the first two are unset, so
+everything that needs them refuses. The third is now a Build Tools 17.14.47 layout made from 647 listed files that
+anyone can fetch again. `online-fetch.sh --windows-golden-inputs` acquires the layout and `vcpkg.exe`; `--windows-check-inputs` acquires the Rust standard
+library for a type check of the Windows code on Linux. A research download outside the acquisition VM
+matched every pin. OPEN: neither mode has run in that VM, and the guest setup still expects recommended components that the
+layout omits and a vcpkg bootstrap that downloads. Whether Visual Studio setup accepts a layout that its own program
+did not write is untested.
+
+*Origin of the Build Tools files, checked 2026-12-22.* `scripts/authenticate-windows-vs-layout.py` accepted 645 of the
+647 files and wrote `scripts/windows-vs-layout-record.tsv`. `online-fetch.sh --windows-golden-inputs` refuses a list
+that has no such record. Microsoft's roots were compared with the certificate store on a Windows ISO, not taken from
+the host that served the files. `scripts/test-authenticate-windows-vs-layout.py` gave it 27 altered or misplaced
+files, and it refused each. Both ran on the host; no gate runs them, because they need the 2.3 GB layout.
+
+- 640 files have a valid signature with a time stamp by one of three Microsoft names: 316 Authenticode and 324
+  packages. Only the Universal CRT MSI of 2015 rests on a SHA-1 of the file.
+- Three SDK MSIs (Application Verifier x64 and x86, WinAppDeploy) carry a valid signature that does not fit their
+  contents. Their size and SHA-1 are in the list inside the signed `winsdksetup.exe`, as for all 256 SDK payloads.
+- Two .NET archives are unsigned. Their SHA-512 is that of 10.0.16 in .NET's release metadata, which came over TLS.
+- A package signature does not cover the package's own `[Content_Types].xml` and signature file. The tool checks
+  that the content types equal the signed ones and that the signature file holds nothing else.
+- Each file is also the product, version and architecture that its place calls for, except where the record says that
+  the file does not name it: four scripts, the runtime inside the WebView2 installer, and the architecture of 15 packages.
+
+OPEN: the catalog and the channel manifest are not proven. The catalog says which of these files setup runs and how,
+so a false one could misuse genuine files. It is also what the packages and MSIs are compared with, so a false catalog
+with older files that fit it would pass. Only the programs, the installer, .NET and, through `winsdksetup.exe`, the
+SDK are compared with versions noted in the tool. Revocation was not checked.
+
+**Windows licence — DECIDED 2026-12-22, OPEN until the owner provides it.** The Windows guest is made from one Windows
+11 Pro full retail licence, activated offline once in the golden image, and never gets a network card. No Windows
+guest is installed before. Microsoft's evaluation copy is excluded: its licence allows use only when it is activated,
+for which our guest has no network, and not "for commercial, non-profit, or revenue-generating activities". A person
+fetches the multi-edition ISO, because Microsoft's links last 24 hours, and compares its SHA-256 with the list on
+Microsoft's page before it is pinned.
+
+The Windows VM will run on QEMU directly, without libvirt, and the golden image will be on the SSD. Neither
+is implemented, and `requirements.html` §12.2 still describes libvirt.
+
+**Type check of the Windows code on Linux — IMPLEMENTED; NOT YET RUN.** `--windows-rust-check` checks, in the Linux
+verifier VM, the Rust code of the library, setup and privacy cover that their features and the Windows target select.
+`scripts/README.md` lists what it cannot see. It is no Windows compile and closes no native item. Before it, the build scripts of `rustdesk`,
+`clipboard`, `scrap` and `rustdesk-portable-packer` looked at the building machine instead of the target; a cross
+build silently left out the native code and gave `scrap` the X11 capture code. OPEN: the first run.
+
+- `--apple-conform` is the only existing mode that this correction changes: for macOS, `scrap` now selects its Quartz
+  code instead of X11. OPEN: no run has checked it. The mode stops at the first missing Apple header, so even a
+  passing run may not have reached that code.
+- `build.rs` still compiles `macos.mm` only on a Mac.
+
+**Moving `online/` to the SSD — PLANNED; must come before `--windows-golden-inputs`.** It holds 31 GB
+on a root disk that must keep 30 GB free. The golden inputs add 2.3 GB, and a Windows ISO about 8 GB.
+
+- *Code.* Only two launchers derive the path on the host: `smoke-verifier-vm-authority.sh` (`INPUT_CHECKOUT/online`,
+  the sealed exports included) and `online-fetch-vm.sh` (`CACHE_EXPORT`, the candidate checks and the free-space
+  check). Take it from `vm-transient-storage.py`, which alone knows where the SSD is and refuses when it is not
+  mounted. Inside a guest it stays `online/` in the repository, so `lib.sh` and the builders do not change. The
+  free-space check must then count the scratch of active runs and the 64 GiB of headroom.
+- *Data.* Keep owner, modes, times and hard links; the launchers refuse symlinks, other modes and split
+  file systems. Both disks are ext4. `inputs` and `candidates` must stay on one file system.
+- *Proof.* Compare a complete list of paths, modes, links and SHA-256 of both copies before the old one goes.
+- *Moment.* No run active or queued: hold `locks/heavy.lock` exclusively from the copy until the change has
+  landed. Afterwards an older lane finds no inputs until it merges master.
+- *Texts.* `AGENTS.md`, `.gitignore`, `scripts/README.md` and `PROMPT.md` name the old place.
+
 **The remaining native-decode residual is distinct (recorded 2026-07-05 under the universal-deployment re-rating).**
 The in-process VP8/VP9, image, audio, clipboard, and compression decode paths on
 the peer-reachable **viewer** surface retain the general native-memory-safety
@@ -12336,17 +12450,105 @@ sandbox implementation and checker-repair history remain in Git.
 
 ## Open residuals (tracked, not regressions)
 
-- **Rust test profiles that generate the Flutter bridge — BROKEN on master, OPEN.** `--option-ack-tests`
-  at `cba90831` stops before it compiles anything: `generate_focused_rust_flutter_bridge` resolves
-  `flutter/pubspec.lock` with Flutter 3.24.5 and `online/inputs/pub-cache`, but since `d8d31d75` that lock
-  needs Flutter 3.47 and sqflite 2.4.6. The same function serves `--linux-file-receive-caller-tests`,
-  `--remote-restart-tests`, `--viewer-credential-tests`, `--viewer-resume-tests`,
-  `--local-file-listing-tests`, `--android-client-drain-tests`, `--cm-read-tick-tests`,
-  `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
-  `--android-rust-lifecycle-tests` without a shard. It must use the candidate SDK and the migrated
-  cache, as `--flutter-model-tests` does. That cache (`online/candidates/flutter-plugin-migration`) was
-  absent from this machine on 2026-12-21. Until both are fixed, `src/flutter*.rs` is not compiled by any
-  Rust test profile.
+- **Rust test profiles that generate the Flutter bridge — repaired; one of twelve has run, OPEN.**
+  Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
+  `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
+  `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
+  anything. The function now uses the SDK and the migrated cache of `--flutter-model-tests`, with a private
+  writable Pub root over the read-only package trees. It serves twelve profiles: `--option-ack-tests`,
+  `--linux-file-receive-caller-tests`, `--remote-restart-tests`, `--viewer-credential-tests`,
+  `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
+  `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
+  `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
+  `online/candidates/flutter-plugin-migration`.
+  - *What has run.* `--option-ack-tests` passes all 14 tests at `03bf63c0`. That proves the generator, the option-ack Dart
+    client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
+    other ten profiles have not compiled since `d8d31d75`.
+  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
+    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
+    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
+    select 3.24.5 and the older cache, which cannot resolve the current lock.
+
+- **Focused tests that rebuild extracted source — OPEN.** `--control-egress-tests`, `--audio-mailbox-tests`,
+  `--android-key-modifier-tests` and `--apple-conform --cursor-compile` cut fragments out of the source by
+  text markers and compile them against stand-in types. They test real behavior that nothing else covers,
+  but a change near a fragment breaks them. After `087f5e99` replaced crates.io protobuf with
+  `libs/protobuf` on 2026-11-14, none of the four could reach its first test, and `51d63ac1` and `f4f544cf`
+  had broken the first one already. `e2a76d27` and `4e358c70` then rewrote the Android frame sources and
+  tests of the audio program, so its present 57 tests have never been compiled. All four are repaired in
+  source. `--control-egress-tests` passed its 94 tests at `8aaa863b`. `a19162ea` then let the host
+  end a controlled tunnel, which broke the program again; it is repaired and has not run since. Neither
+  have the other three. `run-fuse-response-tests.py` had the same protobuf fault; `200a56f0` corrects it, and
+  `--fusermount-process-tests` passes its 44 tests there. Most of these tests can be ordinary crate
+  tests: the manager registry, queues, tunnels, saved mappings and cursor state are reachable there, and
+  `src/server/connection/session_type_tests.rs` builds a real `Connection`. The allocation tests need the
+  test allocator of `src/ipc/clipboard_non_file.rs` in a shared module. Code that only Windows, Android or
+  macOS compiles stays outside until it is moved into platform-neutral functions. Move them group by
+  group, and delete the extracted copy each time.
+
+- **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
+  `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
+  file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
+  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
+  publisher's digest matches and a mirror of another operator serves the same bytes; two were vendored crate files
+  that `Cargo.lock` authenticated; they left the list with the rustls verifier. No staged file differed. Fifteen
+  altered files were all refused. On 2026-12-22 a mirror also served the same bytes for each of the 1,218 signed
+  files, so the first list of keys rests on both.
+  - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
+    any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
+    not prove who owns a key.
+  - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
+    files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
+    those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
+    `XXPermissions` is built by JitPack, not by its author.
+  - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
+    Gradle's writing options, when the file trusts
+    anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
+    and the Windows builder refuse that variable too.
+  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
+    `com.github.getActivity:XXPermissions`, and Flutter's own repository only the group `io.flutter`. No locked plugin
+    declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
+  - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
+    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other versions, must
+    regenerate the file, and must add Flutter's own engine artifacts, which it leaves out. The staged Gradle home
+    was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
+    warmed again from empty with this file in place before a release build uses it.
+
+- **One Flutter version for every platform — 3.47.9; acquisition prepared, switch OPEN.** Debian, Android,
+  Windows, `dart-verify.sh`, `frb-codegen.sh` and the Android Rust check still select 3.24.5, which cannot resolve
+  `flutter/pubspec.lock`; model tests, bridge profiles and the Linux app use 3.47.5. 3.47.9 adds the Windows
+  timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
+  nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
+  - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
+    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory; under
+    `online/candidates/flutter-sdk`, because the builders accept only one Flutter archive in `online/inputs`),
+    `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
+    13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
+  - The first and the third keep files on the root disk and refuse to start unless 30 GiB stay free there. The
+    second keeps only two lists. Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the build, the run fails and
+    publishes nothing; the next size is an 8 GiB guest with a 7 GiB container, which needs 15 GiB of host memory.
+  - *Engine files for Gradle.* Google Storage gives only an MD5, and CFUG's server passes on the same objects. The second
+    source is the pinned SDK archive: its `flutter.jar` files hold every class and library, and its generator writes the
+    same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
+    refused. The SDK archive itself still has only Google as its source.
+  - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
+  - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
+    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets a container try the host and
+    requires that a rule counts it. It has not run yet and comes before any other acquisition.
+  - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
+    another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
+    scratch on the SSD. A build with less memory has not been tried.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
+    no library of the new embedding needs more. Each
+    plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
+    SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
+    appear inside the SDK directory, or Flutter configures a CMake build to download one.
+  - *Same landing as the switch.* Delete the 3.24.5 and 3.47.5 pins and modes and the stock-Flutter peer mode;
+    regenerate `verification-metadata.xml`; give every builder the private writable Pub root; turn off Flutter's
+    own deep linking, which is on by default since 3.27, in the Android manifest and the iOS `Info.plist`.
+  - *`XXPermissions`.* The app makes three calls to it for four permissions. From API 30 the platform offers all of
+    them directly, so replacing it removes JitPack instead of trusting it.
 
 - **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
   `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a
@@ -12363,7 +12565,12 @@ sandbox implementation and checker-repair history remain in Git.
     task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
   - Should Android start a second instance nevertheless, it closes without running Dart and brings the running
     one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
-  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again. A link that
+    arrives while a dialog is open is refused with a message, instead of replacing that dialog.
+  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. Setting the permanent password,
+    accepting a voice call, connecting by a link, and switching auto-disconnect off or to a longer time refuse a tap
+    that passed through a foreign window, on Android 11 also one while such a window covers another part of the app,
+    and say so. Every other control works as before, above all Stop, Disconnect and removing the password.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
@@ -12372,15 +12579,18 @@ sandbox implementation and checker-repair history remain in Git.
   Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
   2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
   restricted standby bucket, unless it has the battery exemption; after the update, an old Recents card that a
-  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid; and
-  a service that keeps running with a closed port, only because its cleanup failed, is not reported as running, so
-  it has no Stop button.
+  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid.
   Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
   and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
   session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
-  icon leaves one Recents card; a second instance, forced on Android 11 or 12, closes and leaves the sessions
+  icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over "Accept" of a
+  voice call, "OK" of a link or "OK" of the password dialog gets no tap through on Android 11 and disappears on
+  12; on Android 11 the volume panel, a toast, the preview of a screenshot and a chat head leave a viewer
+  session, Stop and Disconnect usable;
+  a second instance, forced on Android 11 or 12, closes and leaves
+  the sessions
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
@@ -12417,7 +12627,9 @@ sandbox implementation and checker-repair history remain in Git.
   without a person and that a hostile input would be offered again.
   `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
   there when the process starts, it notifies. It stays silent if Android's record for that process says that a
-  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  person ended it, and after a reboot if the boot start brings the service back. Before Android 14 the record of an
+  update looks like a person's stop; only an end more than a minute before the update counts as one. A service that
+  has to end itself, because it cannot listen, notifies at once. Other apps can push that record
   out of the short list by crashing `:launch`; the notice then appears.
   Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
   something starts it, also after an update. It needs the notification permission, reaches only a person at the
@@ -12425,6 +12637,40 @@ sandbox implementation and checker-repair history remain in Git.
   Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
   apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
   main process ends.
+
+- **Android service status, Stop and restart (R-D7a, R-S11hq) — OPEN; corrected in source; not compiled, no device
+  evidence.** The page said "the service is not running" whenever the port was closed. A quick Stop and Start failed
+  silently, because the old listener still owned the native side. A service whose cleanup failed, or whose listener
+  had died, stayed in the foreground without a Stop button.
+  - The page shows the state of the socket and the cause while it is closed: no service, no or an unreadable
+    password, another app on the port, the error of the system, or earlier connections that are still ending.
+  - A start that finds an older listener which has accepted its stop request waits for exactly its end and then runs.
+    Stop cancels it. Any other obstacle ends the start at once with a notice, because nothing would continue it. The
+    JVM test `startsWaitOnlyForAnEndingListener` covers the wait. A process that ends during it leaves a notice.
+  - An outgoing voice call without microphone access no longer keeps the service from starting or ending.
+  - When a peer leaves, the capture is reconciled first, and a failure while its input, voice call or notification
+    ends no longer keeps the other steps from running. The message about failed voice-call audio is sent on the main
+    thread; from a Rust thread Flutter throws, which also lost the notification of an incoming call.
+  - A service that cannot listen ends itself and says so, on the page and in a notification. That covers the health
+    check, whose failure only closed the capture prompt.
+  - After Stop the page waits up to ten seconds for the listener. It then names what is left, the open port or the
+    connections, and offers Stop again, which repeats the exact cleanup on the same generation.
+  - A destroyed service no longer counts as running, so the page cannot start it again by asking for its health.
+
+  Known limits: a further Stop finishes a cleanup that lost the report of its listener or failed for a passing
+  reason. It cannot end a connection that hangs in the system, for example on a dead storage device. R-S11hq forbids
+  the app to end its own process, so the page then names Android's force stop, which also turns off input control.
+  Open in an emulator: each cause of a closed port, with another app on port 21118 and with the network permission
+  withdrawn where the system allows it; port 21118 held by another app at boot and released with the screen off; Stop
+  and an immediate Start during a long file transfer; Stop during that wait; the process killed during that wait; Start
+  and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
+  of `deactivateServer` followed by a second Stop.
+
+- **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
+  A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting
+  again; it used to return silently. A phone that is controlled still accepts a file transfer without that access.
+  The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
+  the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and
@@ -13540,7 +13786,8 @@ sandbox implementation and checker-repair history remain in Git.
   owns each acquisition container and only its typed cache outputs. Host Docker, root, a live-source mount,
   host forwarding/TAP/bridge, a published port, and a non-loopback management listener are absent.
 
-  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its guest test is OPEN. Until
+  Listener refusal decides by ownership (`scripts/vm-run-sockets.py`); its cases passed in the guest at
+  `93cde5cc` on 2026-12-22 (`--host-network-tests`). Until
   2026-12-22 the launcher compared the whole host's listeners, so another project's port 127.0.0.1:38085 failed
   an acquisition. It now refuses a run only when one of the run's own processes has a listening TCP or a bound
   UDP socket on any address, or cannot be read: before QEMU starts, about every two seconds while it runs, and
@@ -14033,10 +14280,10 @@ sandbox implementation and checker-repair history remain in Git.
   writable, permissive, or mixed seeds.
 
   The dependency-controlled JVM no longer executes against a virtiofs-backed writable output or directly
-  memory-maps its SDK/Maven classpath archives through virtiofs. The transaction makes independently validated
-  guest-local projections of the exact Android SDK closure (including the pinned command-line-tools archive for
-  closure validation) and the `rustls-platform-verifier-android` Maven repository, then shadow-mounts only the
-  SDK and Maven subtrees read-only at their canonical `/online` paths. The canonical inputs remain read-only.
+  memory-maps its SDK classpath archives through virtiofs. The transaction makes an independently validated
+  guest-local projection of the exact Android SDK closure (including the pinned command-line-tools archive for
+  closure validation), then shadow-mounts only the SDK subtree read-only at its canonical `/online` path. The
+  canonical inputs remain read-only.
   Gradle writes one different-filesystem guest-local producer root; only after exit does trusted code revalidate
   canonical and projected inputs, normalize and digest the quiescent output, import it into the still-unmounted
   durable candidate, require producer-before/import/producer-after/durable digests to agree, and publish.
@@ -14433,8 +14680,8 @@ sandbox implementation and checker-repair history remain in Git.
   parameter. A null decision output, missing bundled core, or missing symbol still returns
   `EXIT_FAILURE`; a successful false decision returns `EXIT_SUCCESS`; and only a true decision
   enters `g_application_run`. Rust's existing nonzero exits for validation, authorization, and
-  command failures are unchanged. The fast full-peer harness source-contract check binds both
-  branches in the actual Linux runner. The
+  command failures are unchanged. The R-S11c-10s check in `verify.sh` binds both branches in the
+  actual Linux runner. The
   sixth exact committed release-bundle transaction made the shipped authenticated
   `--password-stdin` command print `Done!` and exit zero, after which the same process reached typed
   `user-server` state. The run then stopped at the separate literal-loopback harness contradiction
@@ -14506,18 +14753,7 @@ sandbox implementation and checker-repair history remain in Git.
   change the host RustDesk service, binary, configuration, listener, display, firewall, route, or
   network state. A green transaction does not establish the broader R-B10 online closure.
 
-  The focused source checker follows the maintained retained-app replay entry and receipts, fixed
-  guest Docker channel with pre/post generation replay, digest-bound read-only source, bounded-RAM
-  no-NIC admission, renderer ordering and real viewer/controller result path. Obsolete candidate CLI,
-  SDK/build-log and pin-wording catalogues are removed (352 to 233 lines). The shared gate remains;
-  the checker also runs as numeric UID/GID 4000 in the ordinary authority VM. The unchanged old checker
-  fails there on its retired `assert_clean_worktree` requirement; `d6f1088d` passes the checker and the
-  existing VM authority transaction in 96 seconds, including real guest-Docker allowed/refused entry
-  controls and joined cleanup. `peer-source-contract-413d11d4.json` retains both runs and scope.
-  This checks source and entry authority only; it supplies no new app build, pixel, recovery,
-  installed or current-product evidence. The former self-mutation catalogue, documentation wording
-  checks and verifier-of-verifier copies remain deleted. The real full-peer harness remains the
-  authoritative executable presentation test.
+  The real full-peer harness is the only presentation test. The check that searched its source is deleted.
 
   The obsolete five-file synthetic Flutter texture/X11 smoke was also deleted. It acquired direct
   host-Docker authority and could not establish an authenticated capture-to-present product path,
@@ -14737,7 +14973,7 @@ sandbox implementation and checker-repair history remain in Git.
   source hashes and the final ledger count. Earlier `88fcbcef` receipts remain historical
   in Git/audit; string-mutation counts are not native acceptance.
   **OPEN:** current cold all-fourteen response/redirect coverage, the complete canonical input closure,
-  moving operator-captured rustup-init, Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
+  Cargo/dependency producers, Windows Flutter engine/Pub/WiX,
   maintenance publication, signing/golden/operator assets, exact cold R-B2/R-B10 artifacts,
   native/device/product behavior, independent reproduction and R-V3 review remain open.
   This acquisition is not a product correction, display-delay fix, installed-service proof
@@ -15321,8 +15557,8 @@ sandbox implementation and checker-repair history remain in Git.
   complete canonical closure, current cold/release/signed artifacts, native/device and display/session
   behavior, performance/soak and external review remain OPEN. No pin, product, scanner, freshness
   rule or broader release acceptance changed in this current-state ledger correction.
-- **R-S11dg/R-S11e-125 — Rust advisory execution authority — CURRENT NO-NIC
-  RUSTSEC SCAN PASS 2026-09-22; RELEASE EVIDENCE OPEN.** `scripts/audit.sh`
+- **R-S11dg/R-S11e-125 — Rust advisory execution authority — SNAPSHOT EXPIRED
+  2026-10-15; LAST SCAN PASS 2026-09-22; RELEASE EVIDENCE OPEN.** `scripts/audit.sh`
   refuses UID/GID zero and authenticates R-S11dh before reading repository audit
   inputs or creating scratch. Both immutable-image inspections and all three
   bounded preflight/scanner launches use only the fixed guest client,
@@ -16507,19 +16743,68 @@ sandbox implementation and checker-repair history remain in Git.
   bundle, including the Apple gate and the release-gate ledger/requirements
   wording, so future Apple-source drift fails release verification rather than passing a
   "complete/proven" milestone silently.
-- **R-R3 dependency-advisory gates** — `scripts/audit.sh` now separates image acquisition from verdict execution,
-  uses only one exact local image content ID, verifies its acquisition metadata, scanner bytes, toolchain, and exact
-  RustSec checkout, enforces an unoverrideable 90-day database-age ceiling, and runs both `cargo-audit` and
-  locked/offline `cargo-deny check advisories` nonroot with no pull/network/capabilities, read-only inputs, bounded
-  resources, strict structured finality, and a canonical-hashed Cargo vendor closure. The exact 2026-07-17 RustSec
-  snapshot and policy were reviewed on 2026-07-22; both scanner verdicts are green for the recorded lockfile, policy,
-  vendor closure, image, and snapshot, while freshness is reevaluated on every invocation. Independently archived
-  and provenance-verified image distribution plus exact R-B2/R-B10 artifacts remain open. `scripts/dart-audit.sh`
-  runs pinned offline OSV for `flutter/pubspec.lock` and requires reason-bearing future accepts. Exact no-NIC VM
-  run `run.EDeOJHBrIT` is green for the 2026-09-10 Pub snapshot, current lockfile, empty policy, and pinned audit
-  image at source commit `a82aaba`; its precise scope and remaining gaps are recorded in R-S11df. `scripts/verify.sh`
-  mutation-binds both advisory authority models; `scripts/native-codec-watch.sh` covers the vcpkg native-codec watch
-  separately.
+- **Rust dependencies (R-R3, R-S7, R-B12) — corrected in source; the downloads, both audit verdicts and every
+  Windows and Android compile are OPEN.** Both audit gates are red: the RustSec snapshot of 2026-07-17 passed its
+  90 days on 2026-10-15 and the Pub snapshot its 30 days on 2026-10-10.
+
+  | Defect | Reach | State |
+  | --- | --- | --- |
+  | zstd decodes v0.4 to v0.7 frames before it checks the window limit; v0.7 allocates up to 128 MiB | An authenticated peer, through every decoder | Fixed: the legacy decoders are not compiled |
+  | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | An authenticated peer: the bytes land in a file or clipboard content that it sent (`src/clipboard/limits.rs:61`), and it can read a received file back | Needs zstd 1.6.0: follow-up commit |
+  | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
+  | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the reader crashes or its heap goes to the peer | Fixed: `libs/arboard/src/item.rs` cuts the fragment out within the data |
+  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed: more than 65 MiB (text: 65 Mi UTF-16 units) is refused before the copy |
+  | Colours or a colour profile before the pixels were decoded as pixels | A wrong image, no memory fault | Fixed in `dib.rs`; profiles before and after the pixels are read |
+  | Reading CF_DIBV5 first after PrtSc makes Windows shift what other programs paste later by three pixels | The user's other programs, while a session shares the clipboard | Fix taken from rustdesk-org/arboard (`c4e55f0`, `e993c4d`, `cb51d0e`), not run on Windows |
+
+  Tests in the networkless verifier VM at `9882ef7b`: twelve decoder tests of hbb_common and the sixteen tests of the
+  separate file-block crate pass. With the legacy decoders compiled in again (`f9fdedbc`, not landed), the same test
+  fails because a v0.7 frame that declares a 128 MiB window decodes. Peers of earlier fork versions stay compatible
+  by reasoning only: the frame format is unchanged, and for a file block both compressors declare at most 128 KiB.
+  At `24281d0b` those twelve tests pass again, and eleven of `libs/arboard`: image layouts, truncation at every
+  length, every value of every header byte, every pair of HTML offsets, and the size limit. The main crate compiles
+  for Linux with the smaller lockfile, without the `flutter` feature; 30 clipboard and `common` tests pass, and 8
+  that need an X11 display are ignored. The code that calls Windows in `libs/arboard/src/platform/windows.rs` has
+  been read only, not compiled. The Linux and macOS readers of that crate still copy an item of any size.
+
+  On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
+  `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
+  started. The LocalSystem `--server` asks it over IPC and would read the clipboard itself only if
+  `is_local_system()` failed on its own token. When the app runs without the service, `--cm` inherits the token
+  of the app, and the viewer reads in the app itself. If the user started the app as administrator, both are
+  elevated and read what the user's ordinary programs put on the clipboard.
+
+  The rustls verifier, which only an Android start-up call used, is gone with twelve other crates and its
+  prebuilt AAR. 52 more packages that no code used are gone too. Most were optional and never enabled, but the
+  `serial` crates were compiled on Linux and Windows, and `cacao` with its dependencies on macOS.
+
+  `deny.toml` was rewritten against the RustSec database of 2026-12-21 (`068bac9e`): matched against the
+  follow-up's lockfile, its 38 accepts are exactly the advisories that remain. Neither scanner checks Git
+  dependencies or the crates in `libs/` that replace upstream ones, so `arboard`, `enigo`, `nokhwa-bindings-linux`,
+  `portable_pty` and `protobuf` need their upstreams watched.
+
+  Until the follow-up updates their crates, 14 more advisories match the lockfile and have no accept. None reaches us:
+
+  | Crate | Advisory | Why it does not reach us |
+  | --- | --- | --- |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0395, 0399, 0402, 0404 | Need its `experimental` feature, which is off |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0401, 0403, 0406 | Need `zdict_builder`, `legacy` and `zstdmt`, which are off |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0397 | Needs `OutBuffer::around_pos`, which neither we nor the zstd crate call |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0400 | Needs one context for streaming and one-shot calls; ours do one or the other |
+  | zstd-sys 2.0.11 | RUSTSEC-2026-0410 | Only on wasm32 |
+  | event-listener 5.3.1 | RUSTSEC-2026-0221 | Needs a tag that must not change threads; async-lock and event-listener-strategy set no tag |
+  | libz-sys 1.1.18 | RUSTSEC-2026-0418 | Its build script prints the environment only with cc 1.6.0 or later; cc 1.2.13 is locked |
+  | serde_json 1.0.118 | RUSTSEC-2026-0650 | Needs `raw_value`, which is off on every target |
+  | serde_json 1.0.118 | RUSTSEC-2026-0659 | Needs a map with `bool` keys read from JSON text; there is none |
+
+  Remaining, in this order, after the source commits land: (1) make the follow-up commit against the lockfile of
+  that moment and compute its closure pins; (2) move `online/inputs/cargo-vendor` and `cargo-vendor-config.toml`
+  aside and run `scripts/online-fetch.sh --rust-test-inputs`, which must reproduce those pins; (3) run
+  `--maintenance-discover-osv-pub-database`, commit its pins and retire the old `dart-audit-inputs/Pub-all.zip`;
+  (4) build both audit image candidates, commit the pins that they print, retire the old image archives, promote
+  the candidates and run `--rust-audit` and `--dart-audit`; (5) pin the whole input closure again. Also open:
+  removing the never-enabled `hwcodec`, `vram` and `mediacodec` features with their code, and the independently
+  archived image distribution of R-B2/R-B10. `scripts/native-codec-watch.sh` covers the vcpkg codecs.
 - **Peer-avatar remote-image egress — ✅ CLOSED 2026-07-01.** The 2026-07-01
   completion review found the sole open gap: a CPace-authenticated peer's
   `LoginRequest.avatar` (`connection.rs:1447` → CM `Client`) was rendered by
@@ -17170,8 +17455,11 @@ do not explain the older Android/Windows/Debian symptoms.  consolidation changes
 
 **Named Linux components accepted; current whole-application, installed/native,
 other-platform and release acceptance OPEN.** R-S11gw–R-S11gz below share the
-focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`.
-The latest retained run is `91e4a699`: all 92 named component tests, 37 source inputs
+focused command `bash scripts/smoke-verifier-vm-authority.sh --control-egress-tests`. Its latest run passed
+all 94 tests at `8aaa863b`. The ten it no longer extracts, `control_egress_tests::` and `r_s11gy_cm_egress`,
+passed in the crate at the same commit with `--named-tests rustdesk lib linux-pkg-config`; `verify.sh` runs
+them only with the `flutter` feature, which is another build.
+The latest run with a retained capsule is `91e4a699`: all 92 named component tests, 37 source inputs
 and 62 extracted production parts are bound in `session-tunnel-mode-6e51cedc.json`.
 It predates the later receive-parent correction and is not current whole-app proof.
 The older 69-case `b292e2bf` result, including checked voice-request allocation,
@@ -17423,6 +17711,64 @@ source/fixtures/artifacts, full serial, endpoint/storage and source/control free
 Unattributed endpoint changes remain untouched. Mounted FUSE, PAKE, native clipboard,
 viewer/CM/installed and other-platform acceptance remain OPEN; no broader privilege
 or release closure follows.
+
+### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
+
+**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; LINUX COMPILED AND ITS COMPONENT TESTS PASS;
+FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
+Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
+chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
+the source, checks it against the rules of the system that will create it, and joins it. Nested
+empty directories and every component of a recursive listing pass the same check. Ordinary Unix
+names (`a:b`, `a\b`, newlines, `aux`) still transfer to Unix. Windows refuses them, and one such
+name (`aux.c`) stops a whole folder; the job now shows which file it was. See the next item.
+
+Clipboard: only a Remote session with the live view-only, option and host-permission state open
+exchanges anything, for every CLIPRDR variant and for text in both directions. Each file-clipboard
+route owns its exchange (`libs/clipboard/src/exchange.rs`): the list announced to that connection,
+the list it was last sent, and the requests this computer still has outstanding. The process-wide
+Unix file list and the shared Windows list are gone. A withdrawn list is released in the C code too,
+and Windows serves no other clipboard format. Every content request has its own id, so a late answer
+cannot fill a later one. File list answers have no id: a late one is refused by order, and a request
+that is never answered costs one later paste, plus one more each time the option is switched off and
+on while that paste is failing. The controlled side runs the same exchange. On macOS a paste target
+is used once, by the connection the paste belongs to. On Windows a pasted file list whose names leave
+the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
+object.
+
+Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
+(`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
+tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
+messages, the message limits and the existing viewer-loop tests; at `0930b526` the main library with
+`flutter`, including `src/flutter_ffi.rs` (`--option-ack-tests`, whose 14 tests cover other code).
+
+Open: the tests in `src/client/io_loop/hostile_host_tests.rs` need `flutter` and
+`unix-file-copy-paste` together, which only `scripts/dart-verify.sh` builds, so no test has yet driven
+the viewer loop with a hostile host or switched the option during a paste. Also open: the FUSE read, control-egress, CLIPRDR read, Dart
+file-navigation and `path_style` runs; a compile and focused tests on Windows (C and Rust) and macOS;
+installed file copy in both directions with a hostile peer on each; the `src/server` follow-ups named
+in the audit entry.
+Following the host's current display and the terminal-tab limit are separate work.
+
+### R-S11c-4 — transfer the rest of a folder when the destination refuses some names
+
+**OPEN; NOT STARTED; FOLLOWS THE RECEIVE-LAYOUT LANE.**
+Copying a folder to Windows stops completely when one name in it cannot exist there (`aux.c`,
+`a:b`, a trailing dot). The user should get every other file and one report that lists the refused
+names. This holds for uploads and downloads. A name that would leave the chosen folder must still end
+the job, because no honest host lists one.
+
+- Upload: the file list sent to the host must have the same indexes as `job.files()`, so the refused
+  entries have to leave the job before that list is sent (`src/client/io_loop.rs`).
+- Download: the receiver answers `Skip` for each refused file. `inspect_receive_digest` in
+  `libs/hbb_common/src/fs.rs` also commits the previous file and advances `file_num`, and `confirm`
+  rejects a skip for any other file number. A refused entry must therefore still go through it, and
+  only the inspection of its path is left out. The job keeps the set of refused indexes: `set_files`
+  accepts those entries without treating them as paths, `write` refuses blocks for them, and the
+  totals leave them out.
+
+Done when both directions deliver the rest, name every refused file, and never report the whole
+folder as complete.
 
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 

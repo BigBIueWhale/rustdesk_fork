@@ -5,7 +5,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Mutex, RwLock},
+    sync::{Mutex, RwLock, RwLockWriteGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +17,8 @@ use rand::Rng;
 use serde as de;
 use serde_derive::{Deserialize, Serialize};
 use serde_json;
-use sodiumoxide::base64;
+use sodiumoxide::{base64, crypto::auth::hmacsha256};
+use tokio::sync::watch;
 
 mod permanent_password;
 
@@ -1863,18 +1864,71 @@ lazy_static::lazy_static! {
     pub static ref HARD_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     pub static ref BUILTIN_SETTINGS: RwLock<HashMap<String, String>> = Default::default();
     static ref RUNTIME_PERMANENT_PASSWORD_PRS: RwLock<Option<String>> = RwLock::new(None);
-    // Set only where the runtime PRS is a lease: from this moment on, this process has no credential.
-    static ref RUNTIME_PERMANENT_PASSWORD_LEASE_END: RwLock<Option<Instant>> = RwLock::new(None);
+    // Set only where the runtime PRS is a lease.
+    static ref RUNTIME_PERMANENT_PASSWORD_LEASE: RwLock<Option<ReplicaLease>> = RwLock::new(None);
     // This lock is the credential publication/authorization linearization point. Writers hold it
     // while publishing a changed persisted or runtime credential and advancing the generation;
     // a new session holds the read side while validating its captured generation and committing
-    // its authorization state. Existing authorized sessions deliberately do not retain the lock.
+    // its authorization state. An authorized session does not retain the lock. It compares the
+    // credential that it authenticated with against `PERMANENT_PASSWORD_STATE` and ends when
+    // another one is in force.
     static ref PERMANENT_PASSWORD_CREDENTIAL_GENERATION: RwLock<u64> = RwLock::new(1);
+    static ref PERMANENT_PASSWORD_STATE: watch::Sender<PermanentPasswordState> =
+        watch::channel(Config::permanent_password_state()).0;
+    static ref PERMANENT_PASSWORD_COMPARISON_KEY: hmacsha256::Key = hmacsha256::Key(rand::random());
 }
 
-#[cfg(target_os = "android")]
-lazy_static::lazy_static! {
-    pub static ref ANDROID_RUSTLS_PLATFORM_VERIFIER_INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How long this process may use the replica of a credential that a service owns.
+#[derive(Clone, Copy)]
+enum ReplicaLease {
+    /// The clock does not run while a Mac sleeps, so neither does the lease.
+    Until(Instant),
+    /// The service no longer gives this process the credential.
+    Revoked,
+}
+
+impl ReplicaLease {
+    fn has_ended(self, now: Instant) -> bool {
+        match self {
+            Self::Until(end) => now >= end,
+            Self::Revoked => true,
+        }
+    }
+}
+
+/// What a process can say about the credential in force, in a form that can only be compared. A
+/// generation also advances when a replica is withdrawn and the same credential returns; this does
+/// not change then, so it tells a new password from an interruption.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum PermanentPasswordInForce {
+    /// A keyed digest of the PRS. The key is random and never leaves this process.
+    Set([u8; 32]),
+    /// The process holds an empty credential.
+    Empty,
+    /// The owner of the credential has not renewed the replica since then.
+    OwnerSilent(Instant),
+    /// The process is not entitled to the replica any more, so it cannot learn of a change.
+    NotEntitled,
+}
+
+/// The credential that this process holds, and its lease.
+#[derive(Clone, Copy)]
+pub struct PermanentPasswordState {
+    held: PermanentPasswordInForce,
+    lease: Option<ReplicaLease>,
+}
+
+impl PermanentPasswordState {
+    /// A lease ends by itself, without a publication, so the answer depends on the time.
+    pub fn at(&self, now: Instant) -> PermanentPasswordInForce {
+        match self.lease {
+            Some(ReplicaLease::Revoked) => PermanentPasswordInForce::NotEntitled,
+            Some(ReplicaLease::Until(end)) if now >= end => {
+                PermanentPasswordInForce::OwnerSilent(end)
+            }
+            _ => self.held,
+        }
+    }
 }
 
 lazy_static::lazy_static! {
@@ -5132,6 +5186,7 @@ impl Config {
         drop(config);
         if Self::read_permanent_password_prs_unlocked() != old_effective_prs {
             advance_permanent_password_credential_generation(&mut generation);
+            Self::publish_permanent_password_state(&generation);
         }
         Ok(true)
     }
@@ -5153,6 +5208,11 @@ impl Config {
         if Self::runtime_permanent_password_lease_has_ended() {
             return PermanentPasswordPrsRead::Empty;
         }
+        Self::held_permanent_password_prs()
+    }
+
+    /// The credential in this process's memory, whether or not its lease still allows its use.
+    fn held_permanent_password_prs() -> PermanentPasswordPrsRead {
         if let Some(prs) = RUNTIME_PERMANENT_PASSWORD_PRS.read().unwrap().as_ref() {
             return if prs.is_empty() {
                 PermanentPasswordPrsRead::Empty
@@ -5227,7 +5287,9 @@ impl Config {
             sodiumoxide::utils::memzero(unsafe { previous.as_mut_vec() });
         }
         *runtime_prs = Some(prs.to_owned());
+        drop(runtime_prs);
         advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
         Ok(true)
     }
 
@@ -5237,14 +5299,66 @@ impl Config {
     /// authorizes, and the user's own stored credential does not stand in. A caller that extends
     /// the lease has already installed the PRS the extension is for.
     pub fn set_runtime_permanent_password_lease_end(end: Instant) {
-        *RUNTIME_PERMANENT_PASSWORD_LEASE_END.write().unwrap() = Some(end);
+        Self::set_runtime_permanent_password_lease(ReplicaLease::Until(end));
+    }
+
+    /// End the lease because the service no longer gives this process the credential. Extending the
+    /// lease again undoes this.
+    pub fn revoke_runtime_permanent_password_lease() {
+        Self::set_runtime_permanent_password_lease(ReplicaLease::Revoked);
+    }
+
+    fn set_runtime_permanent_password_lease(lease: ReplicaLease) {
+        let generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        *RUNTIME_PERMANENT_PASSWORD_LEASE.write().unwrap() = Some(lease);
+        Self::publish_permanent_password_state(&generation);
+    }
+
+    /// Follows the credential for as long as a session lives.
+    pub fn watch_permanent_password_state() -> watch::Receiver<PermanentPasswordState> {
+        PERMANENT_PASSWORD_STATE.subscribe()
+    }
+
+    /// The credential of `generation`, or `None` if that generation can no longer authorize.
+    pub fn permanent_password_in_force_at(generation: u64) -> Option<PermanentPasswordInForce> {
+        Self::with_current_permanent_password_generation(generation, || {
+            Self::comparable_permanent_password()
+        })
+    }
+
+    /// The caller still holds the generation lock, so publications keep the order of the changes.
+    /// Sessions wake up only if the answer changes, and not whenever a lease is renewed.
+    fn publish_permanent_password_state(_generation: &RwLockWriteGuard<'_, u64>) {
+        let state = Self::permanent_password_state();
+        let now = Instant::now();
+        PERMANENT_PASSWORD_STATE.send_if_modified(|published| {
+            std::mem::replace(published, state).at(now) != state.at(now)
+        });
+    }
+
+    fn permanent_password_state() -> PermanentPasswordState {
+        PermanentPasswordState {
+            held: Self::comparable_permanent_password(),
+            lease: *RUNTIME_PERMANENT_PASSWORD_LEASE.read().unwrap(),
+        }
+    }
+
+    fn comparable_permanent_password() -> PermanentPasswordInForce {
+        match Self::held_permanent_password_prs() {
+            PermanentPasswordPrsRead::Available(prs) => PermanentPasswordInForce::Set(
+                hmacsha256::authenticate(prs.as_bytes(), &PERMANENT_PASSWORD_COMPARISON_KEY).0,
+            ),
+            PermanentPasswordPrsRead::Empty | PermanentPasswordPrsRead::UndecryptableStorage => {
+                PermanentPasswordInForce::Empty
+            }
+        }
     }
 
     fn runtime_permanent_password_lease_has_ended() -> bool {
-        RUNTIME_PERMANENT_PASSWORD_LEASE_END
+        RUNTIME_PERMANENT_PASSWORD_LEASE
             .read()
             .unwrap()
-            .is_some_and(|end| Instant::now() >= end)
+            .is_some_and(|lease| lease.has_ended(Instant::now()))
     }
 
     fn permanent_password_prs_from_storage(storage: &str, salt: &str) -> Result<String> {

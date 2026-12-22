@@ -135,7 +135,6 @@ Future<void> requestCmClientClosures(List<Client> clients,
 
 class ServerModel with ChangeNotifier {
   final _androidServiceUiState = AndroidServiceUiState();
-  bool _directListenerBound = false;
   IncomingRecordingStatus? incomingRecordingStatus;
   String? _incomingRecordingJson;
   final incomingRecordingSetting = IncomingRecordingSettingModel((enabled) async {
@@ -175,9 +174,19 @@ class ServerModel with ChangeNotifier {
 
   final _wakelockKey = UniqueKey();
 
-  bool get isStart => _androidServiceUiState.observedRunning;
+  /// Android: whether Stop has something to end. A listener can outlive its service.
+  bool get canStopService => !_androidServiceUiState.ended || _mediaOk;
 
-  bool get directListenerBound => _directListenerBound;
+  bool get portOpen => _androidServiceUiState.portOpen;
+
+  bool get serviceNeedsAttention => _androidServiceUiState.needsAttention;
+
+  String portStatus({required bool passwordSet}) {
+    final status = translate(
+        _androidServiceUiState.portStatus(passwordSet: passwordSet));
+    final error = _androidServiceUiState.portError;
+    return error.isEmpty ? status : '$status ($error)';
+  }
 
   bool get mediaOk => _mediaOk;
 
@@ -250,13 +259,10 @@ class ServerModel with ChangeNotifier {
       incomingRecordingSetting.update(const IncomingRecordingSetting(null, false));
       debugPrint('Incoming recording setting unavailable: $error');
     }
-    if (isMobile) {
-      final bound =
-          bind.mainGetCommonSync(key: 'direct-listener-bound') == 'true';
-      if (_directListenerBound != bound) {
-        _directListenerBound = bound;
-        notifyListeners();
-      }
+    if (isAndroid &&
+        _androidServiceUiState.observeListener(
+            bind.mainGetCommonSync(key: 'direct-listener-state'))) {
+      notifyListeners();
     }
     if (desktopType == DesktopType.cm || isMobile) {
       // Incremental events are the low-latency path. This complete snapshot is the repair path:
@@ -386,7 +392,8 @@ class ServerModel with ChangeNotifier {
       final res =
           await AndroidPermissionManager.request(kManageExternalStorage);
       if (!res) {
-        showToast(translate('Failed'));
+        showToast(translate(
+            'File transfer needs access to all files on this phone.'));
         return;
       }
     }
@@ -563,7 +570,13 @@ class ServerModel with ChangeNotifier {
   Future<void> stopService() =>
       _runAndroidServiceUiCommand('MainService stop request', () async {
         parent.target?.dialogManager.dismissByTag(_startServiceDialogTag);
-        await _androidServiceUiState.runStop(_stopService);
+        final stop = _androidServiceUiState.runStop(_stopService);
+        notifyListeners();
+        try {
+          await stop;
+        } finally {
+          notifyListeners();
+        }
       });
 
   Future<void> _stopService() async {
@@ -579,11 +592,12 @@ class ServerModel with ChangeNotifier {
     }
     // R-D7a/R-S11en: Kotlin requests Context.stopService. MainService.onDestroy owns the exact
     // listener/resource teardown.
-    final retired = await target.invokeMethod("stop_service");
-    if (retired != true) {
-      throw StateError('Android reported no MainService lifetime to retire');
-    }
+    // Without a running service this repeats the cleanup of the last one.
+    await target.invokeMethod("stop_service");
     WakelockManager.disable(_wakelockKey);
+    // The page then says what is left. A slow end can still complete later.
+    await _androidServiceUiState.whenEnded
+        .timeout(const Duration(seconds: 10), onTimeout: () {});
   }
 
   changeStatue(String name, bool value) {
@@ -596,6 +610,9 @@ class ServerModel with ChangeNotifier {
         break;
       case "service":
         changed = _androidServiceUiState.observeRunning(value);
+        break;
+      case "service_failed":
+        changed = _androidServiceUiState.observeFailure();
         break;
       case "input":
         // M2 / R-S16: no enable-keyboard write — the key is policy-pinned Y (R-S16), so the write was
@@ -769,9 +786,10 @@ class ServerModel with ChangeNotifier {
         close();
       }
 
-      submit() {
-        onSubmit?.call();
-        close();
+      submit() async {
+        if (await mayGrantAfterTouch() && close()) {
+          onSubmit?.call();
+        }
       }
 
       return CustomAlertDialog(

@@ -570,7 +570,7 @@ def queued_run(helper, base, label, memory_mib, options):
             memory_mib=int(memory_mib), storage_profile=options.get('profile', 'standard'), ticket=str(path),
             ticket_fd=ticket, slot_fd=slot, parent=options.get('launcher', os.getpid()),
             label=label, checkout='fixture',
-            writer=options.get('writer', False)))
+            writer=options.get('writer', False), reads_no_inputs=options.get('apart', False)))
     except subject.NotAdmitted as refusal:
         publish(base / f'refused.{label}', {'status': refusal.status, 'reason': str(refusal)})
         return
@@ -870,6 +870,21 @@ def run_queue_cases(helper):
         queue.waits('b')
         queue.finish('writer')
         queue.starts('b')
+
+    # Whoever does not read the shared inputs runs beside a change of them, but not beside a timing run.
+    with queue_of(helper, 40) as queue:
+        queue.add('apart', apart=True)
+        queue.starts('apart')
+        queue.add('writer', writer=True)
+        queue.starts('writer')
+        queue.add('later', apart=True)
+        queue.starts('later')
+        queue.finish('writer')
+        queue.add('timing', 4096, profile='pake-timing')
+        queue.waits('timing')
+        queue.finish('apart')
+        queue.finish('later')
+        queue.starts('timing')
 
     with queue_of(helper, 10) as queue:
         queue.add('a')

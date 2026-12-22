@@ -15,9 +15,8 @@ const TAKE_OVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The viewer tries again by itself (`client::check_if_retry`).
 pub(super) const NO_PLACE: &str = "Too many sessions are open on the remote computer.";
 
-/// The viewer's previous session still holds what this login needs. It ends soon if it is dead, and
-/// the viewer tries again until then.
-pub(super) const PREVIOUS_SESSION: &str = "The previous session of this viewer has not ended yet.";
+/// So it does if a session that is ending still holds what the login needs.
+pub(super) const EARLIER_SESSION: &str = "An earlier session has not ended yet.";
 
 struct Place {
     id: i32,
@@ -38,12 +37,16 @@ pub(super) fn keyed_connections() -> usize {
     PLACES.lock().unwrap().len()
 }
 
-/// Whether `viewer` has a session of this type besides connection `id`.
-pub(super) fn has_other_session(id: i32, conn_type: AuthConnType, viewer: &SessionKey) -> bool {
+/// Whether privacy mode, which connection `holder` has turned on, can soon end for a login of
+/// `viewer`: the session is over, or it is an earlier one of this viewer and may be dead.
+pub(super) fn may_make_way(holder: i32, viewer: &SessionKey) -> bool {
     let sessions = AUTHED_CONNS.lock().unwrap();
     sessions
         .iter()
-        .any(|session| session.conn_id != id && session.belongs_to(conn_type, viewer))
+        .find(|session| session.conn_id == holder && session.is_live())
+        .map_or(true, |session| {
+            session.belongs_to(AuthConnType::Remote, viewer)
+        })
 }
 
 /// What a peer holds from its keying until its connection has ended.

@@ -1,4 +1,4 @@
-use super::session_place::{has_other_session, NO_PLACE, PREVIOUS_SESSION};
+use super::session_place::{may_make_way, EARLIER_SESSION, NO_PLACE};
 use super::session_type_tests::{connection, next_message};
 use super::*;
 use hbb_common::{tcp::FramedStream, tokio_util::sync::CancellationToken};
@@ -109,13 +109,9 @@ async fn a_silent_session_is_replaced_even_if_places_are_free() {
     let viewer = viewer_of(id);
     assert!(newcomer.admits(AuthConnType::Remote, &viewer).await);
     assert_eq!(*requests.borrow(), None, "it answers");
-    assert!(has_other_session(5_515_001, AuthConnType::Remote, &viewer));
-    assert!(!has_other_session(id, AuthConnType::Remote, &viewer));
-    assert!(!has_other_session(
-        5_515_001,
-        AuthConnType::Terminal,
-        &viewer
-    ));
+    assert!(may_make_way(id, &viewer));
+    assert!(!may_make_way(id, &viewer_of(5_515_001)));
+    assert!(may_make_way(5_515_002, &viewer), "nobody has that ID");
     old.set_silent(true);
     let end = async {
         requests.changed().await.unwrap();
@@ -170,8 +166,8 @@ async fn a_reconnect_replaces_the_dead_session_and_no_live_one() {
     for (reason, before_first_message) in [
         (NO_PLACE, false),
         (NO_PLACE, true),
-        (PREVIOUS_SESSION, false),
-        (PREVIOUS_SESSION, true),
+        (EARLIER_SESSION, false),
+        (EARLIER_SESSION, true),
     ] {
         assert!(crate::client::check_if_retry(
             "error",

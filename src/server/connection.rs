@@ -7892,19 +7892,15 @@ impl Connection {
 
     async fn check_privacy_mode_on(&mut self) -> bool {
         // Turning privacy mode on or off can hold its lock for seconds.
-        let on = tokio::task::spawn_blocking(privacy_mode::is_in_privacy_mode).await;
-        if on.unwrap_or(true) {
-            let (id, viewer) = (self.inner.id(), self.session_key());
-            if session_place::has_other_session(id, AuthConnType::Remote, &viewer) {
-                // Another viewer's privacy mode would have ended that session.
-                self.ask_to_retry(session_place::PREVIOUS_SESSION).await;
-            } else {
-                self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await;
+        let holder = tokio::task::spawn_blocking(privacy_mode::get_privacy_mode_conn_id).await;
+        match holder {
+            Ok(None) => return true,
+            Ok(Some(holder)) if session_place::may_make_way(holder, &self.session_key()) => {
+                self.ask_to_retry(session_place::EARLIER_SESSION).await
             }
-            false
-        } else {
-            true
+            _ => self.send_login_error(host_end::PRIVACY_MODE_IS_ON).await,
         }
+        false
     }
 
     async fn on_open(&mut self, addr: SocketAddr) -> bool {
@@ -10967,7 +10963,7 @@ impl Connection {
                 err
             );
             if terminal_service::is_attached(&self.terminal_service_id) {
-                self.ask_to_retry(session_place::PREVIOUS_SESSION).await;
+                self.ask_to_retry(session_place::EARLIER_SESSION).await;
                 return Some(false);
             }
             self.send_login_error("Failed to establish terminal authority.")

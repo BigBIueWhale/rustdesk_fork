@@ -653,6 +653,18 @@ async fn a_host_lists_only_the_folders_that_were_asked_for() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn a_list_that_would_fill_the_memory_is_not_shown() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    for (files, shown, errors) in [(MAX_SHOWN_FILES, vec![(0, MAX_SHOWN_FILES)], 0), (MAX_SHOWN_FILES + 1, vec![], 1)] {
+        // The home folder, which comes without a question.
+        let mut remote = remote(ConnType::FILE_TRANSFER);
+        exchange(&mut remote, &mut viewer, &mut host, &listing(0, &vec!["a"; files])).await;
+        assert_eq!(remote.handler.ui_handler.take_file_lists(), shown);
+        assert_eq!(remote.handler.ui_handler.take_folder_errors().len(), errors);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_changed_display_has_no_more_than_a_first_one() {
     let (mut viewer, mut host) = keyed_pair().await;
     let mut remote = remote(ConnType::DEFAULT_CONN);

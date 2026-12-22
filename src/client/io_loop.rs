@@ -1056,6 +1056,10 @@ impl ParsedPeerInfo {
     }
 }
 
+/// How many files of one list go to the window. The list of a computer with this version ends before that, and the
+/// window shows only about a third of it.
+const MAX_SHOWN_FILES: usize = 1_000_000;
+
 fn take_one(awaited: &mut usize) -> bool {
     let is_awaited = *awaited > 0;
     *awaited = awaited.saturating_sub(1);
@@ -4244,8 +4248,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         Some(file_response::Union::EmptyDirs(res)) => {
                             if !take_one(&mut self.awaited_empty_dirs) {
                                 log::warn!("dropping empty folders that nobody asked for");
-                            } else if res.empty_dirs.len() > 1 && res.empty_dirs.iter().any(|dir| dir.path.is_empty()) {
-                                log::warn!("dropping empty folders without names");
+                            } else if res.empty_dirs.len() > MAX_SHOWN_FILES
+                                || res.empty_dirs.len() > 1 && res.empty_dirs.iter().any(|dir| dir.path.is_empty()) {
+                                log::warn!("dropping empty folders that have no names or are too many");
                             } else {
                                 self.handler.update_empty_dirs(res);
                             }
@@ -4265,8 +4270,17 @@ impl<T: InvokeUiSession> Remote<T> {
                             let (mut entries, piece) = (fd.entries, fd.piece.into_option());
                             // The list of a transfer has more checks, see `take_list`.
                             let is_shown = !self.write_jobs.iter().any(|job| job.id() == fd.id);
-                            if is_shown && entries.len() > 1 && entries.iter().any(|file| file.name.is_empty()) {
-                                let error = "The remote computer sent a list with nameless files.".to_owned();
+                            let fault = if !is_shown {
+                                None
+                            } else if entries.len() > MAX_SHOWN_FILES {
+                                Some("This folder has too many files to show them.")
+                            } else if entries.len() > 1 && entries.iter().any(|file| file.name.is_empty()) {
+                                Some("The remote computer sent a list with nameless files.")
+                            } else {
+                                None
+                            };
+                            if let Some(error) = fault {
+                                let error = error.to_owned();
                                 if fd.id == 0 {
                                     self.handler.folder_error(&fd.path, &error);
                                 } else {

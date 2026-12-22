@@ -46,7 +46,9 @@ pub(crate) const APP_TYPE_CM: &str = "main";
 // pub(crate) const APP_TYPE_DESKTOP_FILE_TRANSFER: &str = "file transfer";
 // pub(crate) const APP_TYPE_DESKTOP_PORT_FORWARD: &str = "port forward";
 
-const MAX_REMOTE_CURSOR_PIXELS: usize = 1024 * 1024;
+/// Real cursors have at most 256 pixels on a side. The window systems end the program, or freeze it, over very long ones.
+const MAX_REMOTE_CURSOR_SIDE: usize = 1024;
+const MAX_REMOTE_CURSOR_PIXELS: usize = MAX_REMOTE_CURSOR_SIDE * MAX_REMOTE_CURSOR_SIDE;
 const MAX_REMOTE_CURSOR_RGBA_BYTES: usize = MAX_REMOTE_CURSOR_PIXELS * 4;
 const CURSOR_SHAPE_CACHE_MAX_ENTRIES: usize = 64;
 const CURSOR_SHAPE_CACHE_MAX_RGBA_BYTES: usize = 16 * 1024 * 1024;
@@ -133,14 +135,14 @@ impl AndroidClientOwnerState {
 fn remote_cursor_rgba_len(width: i32, height: i32) -> Option<usize> {
     let width = usize::try_from(width).ok()?;
     let height = usize::try_from(height).ok()?;
-    if width == 0 || height == 0 {
+    if width == 0
+        || height == 0
+        || width > MAX_REMOTE_CURSOR_SIDE
+        || height > MAX_REMOTE_CURSOR_SIDE
+    {
         return None;
     }
-    let pixels = width.checked_mul(height)?;
-    if pixels > MAX_REMOTE_CURSOR_PIXELS {
-        return None;
-    }
-    pixels.checked_mul(4)
+    Some(width * height * 4)
 }
 
 fn remote_cursor_rgba_for_ui(cd: &CursorData) -> Option<Vec<u8>> {
@@ -4964,6 +4966,17 @@ mod compressed_ui_handoff_tests {
             ..Default::default()
         };
         assert_eq!(remote_cursor_rgba_for_ui(&cursor), Some(vec![1, 2, 3, 4]));
+        // Few pixels, but X11 ends a program over such a side.
+        for (width, height, accepted) in [(1, 1024, true), (1, 40_000, false), (40_000, 1, false)] {
+            let colors = hbb_common::compress::compress(&vec![0; (width * height * 4) as usize]);
+            let long = CursorData {
+                width,
+                height,
+                colors: colors.expect("compress cursor fixture").into(),
+                ..Default::default()
+            };
+            assert_eq!(remote_cursor_rgba_for_ui(&long).is_some(), accepted, "{width}x{height}");
+        }
         let mut truncated = cursor.colors.to_vec();
         assert!(truncated.pop().is_some());
         for encoded in [

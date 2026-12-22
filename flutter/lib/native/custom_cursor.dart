@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_custom_cursor/cursor_manager.dart'
     as custom_cursor_manager;
 
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/custom_cursor_pointer_route.dart';
 import 'package:flutter_hbb/models/custom_cursor_registry.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -55,16 +56,27 @@ MouseCursor buildCursorOfCache(
       if (data == null) {
         return false;
       }
-      final registered =
-          await custom_cursor_manager.CursorManager.instance.registerCursor(
-        custom_cursor_manager.CursorData()
-          ..name = platformKey
-          ..buffer = data
-          ..width = target.width
-          ..height = target.height
-          ..hotX = target.hotx
-          ..hotY = target.hoty,
-      );
+      // The Windows engine copies as many bytes as the size asks for.
+      if (isWindows && data.length != target.rgbaBytes) {
+        return false;
+      }
+      final String registered;
+      try {
+        registered =
+            await custom_cursor_manager.CursorManager.instance.registerCursor(
+          custom_cursor_manager.CursorData()
+            ..name = platformKey
+            ..buffer = data
+            ..width = target.width
+            ..height = target.height
+            ..hotX = target.hotx
+            ..hotY = target.hoty,
+        );
+      } on PlatformException catch (error) {
+        // The platform has made no cursor of this image. Others may still work.
+        debugPrint('Custom cursor $platformKey refused: ${error.message}');
+        return false;
+      }
       if (registered == platformKey) {
         return true;
       }

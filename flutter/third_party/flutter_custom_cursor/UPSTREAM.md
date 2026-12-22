@@ -10,3 +10,5 @@ tests and template documentation are omitted. Native ownership verification live
 in `scripts/test-linux-cursor-image.py` and `scripts/test-linux-cursor-image.cc`.
 Linux cursor registration owns its copied pixbuf with `g_autoptr`, releasing the
 reference when registration returns, including when cursor creation fails.
+An image that cannot become a cursor gets an error as its answer. Upstream built a
+string from a null pointer there, which ends the program.

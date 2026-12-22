@@ -24,7 +24,7 @@ For all of them also NVD, OSV and the security trackers of Debian and Ubuntu.
   minute. `build-windows.ps1` does the same on Windows.
 - The build fails if the finished program does not contain the message of our frame limit, because then it does not contain our libvpx.
 - Builds with the feature `linux-pkg-config`, such as the tests of `scripts/fast`, use the libraries of Debian instead. They say nothing about
-  ours.
+  ours. `scripts/build deb` runs the two tests of our libvpx, `frame_size_limit.rs` and `size_change.rs`, before it makes the package.
 - Two test paths, the Flutter peer build and the host side of the Android emulator, still read older ready-made libraries. They should use the
   script too.
 
@@ -74,6 +74,25 @@ one processor core of a phone has to execute, in millions of instructions for ea
 These are counts from qemu, not times. How long a phone needs has not been measured. On a PC, the same step from C to instructions of 128 bits
 makes decoding 2.5 to 4.7 times faster and encoding 1.5 to 3 times. libvpx also has code for the newer instructions dotprod, i8mm and SVE. No
 phone is promised to have them, they save nothing in the decoder and at most 8 % in the encoder, so they are not built in.
+
+*Threads.* `codec_thread_num` in `libs/scrap/src/common/codec.rs` decides by the size of the picture and the number of cores, and not by what the
+computer does while somebody connects, because the number stays for the whole session. One picture of a scrolling desktop, encoded with VP9 on
+free cores of a fast PC, in milliseconds:
+
+| Threads | 1 | 2 | 4 | 8 |
+| --- | --- | --- | --- | --- |
+| 1280x720 | 3.9 | **2.5** | 2.0 | 1.8 |
+| 1920x1080 | 8.8 | 5.0 | **3.5** | 3.1 |
+| 2560x1440 | 15.7 | 9.6 | **5.8** | 5.5 |
+| 3840x2160 | 37 | 23 | 15 | **10** |
+
+The bold ones are used, but at most half of the cores, and four on a phone. A thread takes 4 MiB in the encoder and nothing worth mentioning in the
+decoder. Together the threads take hardly more processor time than one does (10 instead of 9 ms at 1920x1080), so other programs do not notice how many
+there are. With all cores busy, a picture needs about 15 ms at 1920x1080, 25 at 2560x1440 and 50 at 3840x2160, with several threads as with one or
+sooner.
+
+VP8 gets one thread. Its threads wait for each other without sleeping (`vp8/common/threading.h`), and on a busy computer two of them needed 300 ms
+for a picture that one encodes in 12. Its decoder can use several threads only for streams in several parts, and ours have one part.
 
 *Damaged streams.* An hour of processor time went into 180,000 sessions with damaged packets, made from recordings of real sessions by a fuzzer
 that follows the code coverage. AddressSanitizer and UndefinedBehaviorSanitizer found nothing, neither in the C code nor in that for PCs. All

@@ -7324,7 +7324,7 @@ impl Connection {
                 }
                 continue;
             }
-            let now = Instant::now();
+            let now = std::time::Instant::now();
             let waited = pastes.next(now);
             if let Some(kind) = pastes.news(now) {
                 // The user sees why nothing happens.

@@ -160,7 +160,7 @@ impl LiveInputWorker {
         let (tx, responses) = control_egress_channel();
         let native_execution = Arc::clone(&execution);
         let join = std::thread::spawn(move || {
-            Connection::handle_input(id, receiver, tx, native_execution);
+            Connection::handle_input(id, receiver, tx, native_execution, Default::default());
         });
         join_tx.try_send(join).unwrap();
         drop(join_tx);

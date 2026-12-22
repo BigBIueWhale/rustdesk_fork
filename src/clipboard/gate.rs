@@ -57,7 +57,7 @@ impl Gate {
     }
 
     /// Something was copied, and nobody knows yet what.
-    pub(super) fn announced(&self) {
+    pub(crate) fn announced(&self) {
         self.begin(Stage::Announced);
     }
 
@@ -69,7 +69,7 @@ impl Gate {
         }
     }
 
-    pub(super) fn on_its_way(&self) {
+    pub(crate) fn on_its_way(&self) {
         self.begin(Stage::OnItsWay);
     }
 

@@ -6,7 +6,7 @@ use hbb_common::fs::{
     MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -96,7 +96,6 @@ impl Direction {
 pub(super) struct TransferQueue {
     uploads: Direction,
     downloads: Direction,
-    started_downloads: HashSet<i32>,
 }
 
 impl Default for TransferQueue {
@@ -105,7 +104,6 @@ impl Default for TransferQueue {
             // The host writes what is uploaded and reads what is downloaded.
             uploads: Direction::new(MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN),
             downloads: Direction::new(MAX_ACTIVE_FILE_TRANSFER_READ_JOBS_PER_CONN),
-            started_downloads: HashSet::new(),
         }
     }
 }
@@ -149,9 +147,6 @@ impl TransferQueue {
         };
         let transfer = direction.waiting.pop_front()?;
         direction.at_host.insert(transfer.id(), None);
-        if transfer.is_download() {
-            self.started_downloads.insert(transfer.id());
-        }
         Some(transfer)
     }
 
@@ -169,10 +164,6 @@ impl TransferQueue {
         if let Some(until) = self.uploads.at_host.get_mut(&id) {
             until.get_or_insert_with(|| Instant::now() + CANCELLED_UPLOAD);
         }
-    }
-
-    pub fn was_download(&self, id: i32) -> bool {
-        self.started_downloads.contains(&id)
     }
 
     /// The uploads or downloads that have not started, as they are saved for the next connection.

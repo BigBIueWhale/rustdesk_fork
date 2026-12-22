@@ -38,11 +38,8 @@ fn drain() -> ResultType<&'static Drain> {
             .spawn(move || {
                 while let Ok(join) = receiver.recv() {
                     match crate::futures::executor::block_on(join.task) {
-                        Ok(WorkerResult::Confirmed(mut job, _)) => {
-                            if let Err(error) = job.retire_current_file_state() {
-                                log::error!("abandoned file confirmation cleanup failed: {error}");
-                            }
-                        }
+                        // The next connection can continue the part of this file.
+                        Ok(WorkerResult::Confirmed(job, _)) => drop(job),
                         Ok(WorkerResult::Retired { result: Err(error), .. }) => {
                             log::error!("abandoned file confirmation failed: {error}");
                         }
@@ -195,6 +192,8 @@ impl FileConfirmations {
     }
 
     pub async fn next(&mut self) -> Completion {
+        // The connection is gone. The next one can continue the part of this file.
+        let keep = self.closed;
         let (index, result) = std::future::poll_fn(|cx| {
             for (index, pending) in self.pending.iter_mut().enumerate() {
                 if let Some(join) = pending.join.as_mut() {
@@ -211,7 +210,8 @@ impl FileConfirmations {
                                 // and owns cleanup even if this wait or its connection disappears.
                                 join.task = tokio::task::spawn_blocking(move || {
                                     let mut cancelled_log = None;
-                                    let result = match job.retire_current_file_state() {
+                                    let retired = if keep { Ok(()) } else { job.retire_current_file_state() };
+                                    let result = match retired {
                                         Err(cleanup) => Err(anyhow!("file confirmation cleanup failed: {cleanup}; operation error: {:?}", result.err())),
                                         Ok(()) if cancelled.load(Ordering::Acquire) => {
                                             cancelled_log = Some(super::serialize_transfer_job(&job, false, true, ""));
@@ -276,7 +276,7 @@ impl FileConfirmations {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     #[cfg(target_arch = "x86_64")]
-    mod slow_sync;
+    mod slow_removal;
 
     use super::*;
     use crate::{fs::JobType, message_proto::*};
@@ -332,32 +332,32 @@ mod tests {
     struct ReceiveFixture {
         directory: Fixture,
         target: PathBuf,
-        payload: PathBuf,
-        digest: PathBuf,
-        lease: PathBuf,
+        part: PathBuf,
         size: u64,
         offset: u64,
     }
 
     impl ReceiveFixture {
         fn new(large: bool) -> Self {
-            use super::super::{FileDigest, ReceiveClaimCleanup, ReceiveWriteClaim};
+            use super::super::{receive::{Incoming, Target}, FileDigest};
             let directory = Fixture::new();
             let (size, offset) = if large { (u32::MAX as u64 + 4, u32::MAX as u64) } else { (6, 3) };
             let target = directory.0.join("received.zip");
             std::fs::write(&target, b"original").unwrap();
-            let (mut stream, mut claim) = ReceiveWriteClaim::start_new(
-                target.clone(), FileDigest { size, modified: 31 },
-            ).unwrap();
+            // What a lost connection leaves.
+            let incoming = Incoming::create(&Target { base: directory.0.clone(), name: "received.zip".to_owned() },
+                &FileDigest { size, modified: 31 }, true).unwrap();
+            let mut stream = incoming.stream(0).unwrap();
             if large { stream.set_len(offset).unwrap(); }
             else { stream.write_all(b"abc").unwrap(); }
-            stream.sync_all().unwrap();
-            let path = |file: &std::fs::File| std::fs::read_link(format!("/proc/thread-self/fd/{}", file.as_raw_fd())).unwrap();
-            let (payload, digest, lease) = (path(&claim.download_file), path(&claim.digest_file), path(&claim._lease.file));
-            drop(stream);
-            claim.cleanup_on_drop = ReceiveClaimCleanup::Lease;
-            claim.cleanup().unwrap();
-            Self { directory, target, payload, digest, lease, size, offset }
+            drop((stream, incoming));
+            let part = Self::part(&directory.0).unwrap();
+            Self { directory, target, part, size, offset }
+        }
+
+        fn part(directory: &std::path::Path) -> Option<PathBuf> {
+            std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path())
+                .find(|path| path.to_str().unwrap().ends_with(".rustdesk.part"))
         }
 
         async fn job(&self, id: i32) -> TransferJob {
@@ -376,16 +376,17 @@ mod tests {
             job
         }
 
-        fn assert_preserved(&self, digest: &[u8]) {
+        /// The part stays for the next attempt, or it is removed. No handle remains.
+        fn assert_retired(&self, kept: bool) {
             assert_eq!(std::fs::read(&self.target).unwrap(), b"original");
-            assert_eq!(std::fs::metadata(&self.payload).unwrap().len(), self.offset);
-            if self.offset == 3 { assert_eq!(std::fs::read(&self.payload).unwrap(), b"abc"); }
-            assert_eq!(std::fs::read(&self.digest).unwrap(), digest);
-            assert!(!self.lease.exists());
-            let expected = std::fs::metadata(&self.payload).unwrap();
+            assert_eq!(Self::part(&self.directory.0), kept.then(|| self.part.clone()));
+            if kept {
+                assert_eq!(std::fs::metadata(&self.part).unwrap().len(), self.offset);
+                if self.offset == 3 { assert_eq!(std::fs::read(&self.part).unwrap(), b"abc"); }
+            }
             for entry in std::fs::read_dir("/proc/thread-self/fd").unwrap() {
-                match std::fs::metadata(entry.unwrap().path()) {
-                    Ok(meta) => assert_ne!((meta.dev(), meta.ino()), (expected.dev(), expected.ino())),
+                match std::fs::read_link(entry.unwrap().path()) {
+                    Ok(path) => assert!(!path.starts_with(&self.directory.0), "retained handle: {path:?}"),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     Err(error) => panic!("cannot inspect receive handle retirement: {error}"),
                 }
@@ -568,7 +569,7 @@ mod tests {
             receiver.finalize_write(sender.file_num()).await.unwrap();
             assert_eq!(std::fs::read(&fixture.target).unwrap(), b"abcdef");
             assert_eq!((sender.finished_size(), receiver.finished_size()), (6, 6));
-            assert!(!fixture.payload.exists() && !fixture.digest.exists() && !fixture.lease.exists());
+            assert!(!fixture.part.exists());
             assert_eq!(fixture.directory.source_handles(), 0);
             drop((sender, receiver, fixture));
             println!("FILE_CONFIRMATION_PREPARE=pass receiving={receiving} wire=roundtripped peer=verified final=exact handles=retired");
@@ -576,14 +577,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn prepared_receive_cancellation_preserves_partial_and_checkpoint_rules() {
+    async fn prepared_receive_keeps_the_part_unless_it_was_cancelled() {
         for phase in ["before", "during", "completed", "close", "drop"] {
             let large = matches!(phase, "during" | "close" | "drop");
             let fixture = ReceiveFixture::new(large);
-            let digest = std::fs::read(&fixture.digest).unwrap();
             let job = fixture.job(721).await;
             let expected_meta = serde_json::to_value(job.gen_meta()).unwrap();
-            let mut watch = AccessWatch::new(&fixture.payload);
+            let mut watch = AccessWatch::new(&fixture.part);
             let mut owner = FileConfirmations::default();
             owner.prepare(&mut vec![job], 721, 0, fixture.offset).unwrap();
             if large { watch.wait().await; }
@@ -628,11 +628,11 @@ mod tests {
                 assert!(result.job.unwrap().is_none() && result.confirmation.is_none());
                 assert!(result.cancelled_log.is_some());
             }
-            fixture.assert_preserved(&digest);
-            let mut lease = super::super::ReceivePathLease::acquire(&fixture.target, false).unwrap();
-            lease.retire().unwrap();
-            drop((lease, watch, fixture));
-            println!("FILE_CONFIRMATION_RECEIVE_CANCEL=pass phase={phase} partial=preserved final=preserved proof=unpublished lease=reacquired checkpoint=exact");
+            // A job that was cancelled before it started has not touched the part.
+            let kept = matches!(phase, "before" | "close" | "drop");
+            fixture.assert_retired(kept);
+            drop((watch, fixture));
+            println!("FILE_CONFIRMATION_RECEIVE_CANCEL=pass phase={phase} part_kept={kept} final=preserved proof=unpublished checkpoint=exact");
         }
     }
 

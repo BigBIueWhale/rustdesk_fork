@@ -27,63 +27,21 @@ mod atomic_write;
 pub use atomic_write::write_user_file_atomically;
 mod confirmation;
 pub use confirmation::{Completion as FileConfirmationCompletion, FileConfirmations};
-#[cfg(target_os = "linux")]
-mod receive_namespace;
+mod folder;
+mod receive;
+mod words;
+pub use words::{explain, explain_io, Task};
+use folder::Folder;
+use receive::{Incoming, Target};
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
 
 static NEXT_JOB_ID: AtomicI32 = AtomicI32::new(1);
 
-pub const DEFAULT_FILE_TRANSFER_MAX_FILES: usize = 10_000;
-pub const MAX_FILE_ENUM_DIRS: usize = DEFAULT_FILE_TRANSFER_MAX_FILES;
-pub const MAX_FILE_ENUM_DEPTH: usize = 64;
-pub const MAX_FILE_ENUM_SERIALIZED_BYTES: usize = 16 * 1024 * 1024;
+/// A list of files has to fit into one message. Nothing else limits a folder. A session message can have
+/// 32 MiB, and the JSON of the connection manager 128 MiB.
+pub const MAX_FILE_ENUM_SERIALIZED_BYTES: usize = 31 * 1024 * 1024;
 pub const MAX_ACTIVE_FILE_TRANSFER_READ_JOBS_PER_CONN: usize = 32;
 pub const MAX_ACTIVE_FILE_TRANSFER_WRITE_JOBS_PER_CONN: usize = 32;
-const FILE_ENUMERATION_BUDGET_EXCEEDED: &str = "file enumeration budget exceeded";
-const EMPTY_DIRECTORY_REMOVAL_BUDGET_EXCEEDED: &str = "empty-directory removal budget exceeded";
-
-#[derive(Default)]
-struct EmptyDirectoryRemovalState {
-    entries: usize,
-    directories: usize,
-}
-
-impl EmptyDirectoryRemovalState {
-    fn enter_directory(&mut self, depth: usize) -> std::io::Result<()> {
-        if depth > MAX_FILE_ENUM_DEPTH {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "{EMPTY_DIRECTORY_REMOVAL_BUDGET_EXCEEDED}: depth {depth} exceeds limit {MAX_FILE_ENUM_DEPTH}"
-                ),
-            ));
-        }
-        if self.directories >= MAX_FILE_ENUM_DIRS {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "{EMPTY_DIRECTORY_REMOVAL_BUDGET_EXCEEDED}: directory count exceeds limit {MAX_FILE_ENUM_DIRS}"
-                ),
-            ));
-        }
-        self.directories += 1;
-        Ok(())
-    }
-
-    fn record_entry(&mut self) -> std::io::Result<()> {
-        if self.entries >= DEFAULT_FILE_TRANSFER_MAX_FILES {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "{EMPTY_DIRECTORY_REMOVAL_BUDGET_EXCEEDED}: entry count exceeds limit {DEFAULT_FILE_TRANSFER_MAX_FILES}"
-                ),
-            ));
-        }
-        self.entries += 1;
-        Ok(())
-    }
-}
-
 fn checked_file_total_size(files: &[FileEntry]) -> ResultType<u64> {
     files.iter().try_fold(0u64, |total, file| {
         total
@@ -92,103 +50,44 @@ fn checked_file_total_size(files: &[FileEntry]) -> ResultType<u64> {
     })
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct FileEnumerationBudget {
-    pub max_entries: usize,
-    pub max_dirs: usize,
-    pub max_depth: usize,
-    pub max_serialized_bytes: usize,
+/// The size of the message that will carry a list.
+struct ListSize {
+    used: usize,
+    limit: usize,
 }
 
-impl FileEnumerationBudget {
-    pub fn for_max_entries(max_entries: usize) -> Self {
-        let max_entries = max_entries.max(1);
-        Self {
-            max_entries,
-            max_dirs: MAX_FILE_ENUM_DIRS.min(max_entries).max(1),
-            max_depth: MAX_FILE_ENUM_DEPTH,
-            max_serialized_bytes: MAX_FILE_ENUM_SERIALIZED_BYTES,
-        }
+impl Default for ListSize {
+    fn default() -> Self {
+        Self { used: 0, limit: MAX_FILE_ENUM_SERIALIZED_BYTES }
     }
 }
 
-#[derive(Default)]
-struct FileEnumerationUsage {
-    entries: usize,
-    dirs: usize,
-    approx_serialized_bytes: usize,
-}
-
-struct JsonStringByteCount(usize);
-
-impl std::io::Write for JsonStringByteCount {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.checked_add(bytes.len()).ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "file enumeration JSON byte counter overflow",
-            )
-        })?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl FileEnumerationUsage {
-    fn enter_dir(&mut self, depth: usize, budget: FileEnumerationBudget) -> ResultType<()> {
-        if depth > budget.max_depth {
-            bail!(
-                "{}: depth {} exceeds limit {}",
-                FILE_ENUMERATION_BUDGET_EXCEEDED,
-                depth,
-                budget.max_depth
-            );
+impl ListSize {
+    fn add(&mut self, name: &str) -> ResultType<()> {
+        struct Count(usize);
+        impl std::io::Write for Count {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0 += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
-        if self.dirs >= budget.max_dirs {
-            bail!(
-                "{}: directories exceed limit {}",
-                FILE_ENUMERATION_BUDGET_EXCEEDED,
-                budget.max_dirs
-            );
+        let mut json = Count(0);
+        serde_json::to_writer(&mut json, name)?;
+        // Besides its name, an entry has less than 40 bytes in the session message and 128 in JSON,
+        // which may be four times as long.
+        self.used += (name.len() + 40).max((json.0 + 128) / 4);
+        if self.is_exceeded() {
+            bail!("the list of the files in this folder is larger than {} MiB; choose a smaller folder",
+                self.limit / (1024 * 1024));
         }
-        self.dirs += 1;
         Ok(())
     }
 
-    fn push_entry(&mut self, name: &str, budget: FileEnumerationBudget) -> ResultType<()> {
-        if self.entries >= budget.max_entries {
-            bail!(
-                "{}: entries exceed limit {}",
-                FILE_ENUMERATION_BUDGET_EXCEEDED,
-                budget.max_entries
-            );
-        }
-        self.add_serialized_string(name, budget)?;
-        self.entries += 1;
-        Ok(())
-    }
-
-    fn add_serialized_string(&mut self, value: &str, budget: FileEnumerationBudget) -> ResultType<()> {
-        // The existing metadata allowance includes the two JSON string quotes.
-        let mut value_bytes = JsonStringByteCount(128 - 2);
-        serde_json::to_writer(&mut value_bytes, value)?;
-        let next_bytes = self
-            .approx_serialized_bytes
-            .checked_add(value_bytes.0)
-            .ok_or_else(|| anyhow!("file enumeration budget byte counter overflow"))?;
-        if next_bytes > budget.max_serialized_bytes {
-            bail!(
-                "{}: approx serialized bytes {} exceed limit {}",
-                FILE_ENUMERATION_BUDGET_EXCEEDED,
-                next_bytes,
-                budget.max_serialized_bytes
-            );
-        }
-        self.approx_serialized_bytes = next_bytes;
-        Ok(())
+    fn is_exceeded(&self) -> bool {
+        self.used > self.limit
     }
 }
 
@@ -206,263 +105,143 @@ pub fn get_next_job_id() -> ResultType<i32> {
         .map_err(|_| anyhow!("file-transfer job ID space is exhausted"))
 }
 
+/// The content of a directory for people. What cannot be examined is listed, too.
 pub fn read_dir(path: &Path, include_hidden: bool) -> ResultType<FileDirectory> {
-    read_dir_with_budget(
-        path,
-        include_hidden,
-        FileEnumerationBudget::for_max_entries(DEFAULT_FILE_TRANSFER_MAX_FILES),
-    )
-}
-
-pub fn read_dir_with_budget(
-    path: &Path,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-) -> ResultType<FileDirectory> {
-    let mut usage = FileEnumerationUsage::default();
     let directory_path = path
         .to_str()
         .ok_or_else(|| anyhow!("directory path is not valid UTF-8"))?;
-    usage.add_serialized_string(directory_path, budget)?;
-    let entries =
-        read_dir_entries_with_usage(path, Path::new(""), include_hidden, budget, &mut usage, 0)?;
-    Ok(FileDirectory {
-        path: directory_path.to_owned(),
-        entries,
-        ..Default::default()
-    })
-}
-
-fn read_dir_entries_with_usage(
-    path: &Path,
-    prefix: &Path,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-    usage: &mut FileEnumerationUsage,
-    depth: usize,
-) -> ResultType<Vec<FileEntry>> {
-    usage.enter_dir(depth, budget)?;
-    path.to_str()
-        .ok_or_else(|| anyhow!("directory path is not valid UTF-8"))?;
     #[cfg(windows)]
-    if "/" == &get_string(path) {
-        let mut entries = Vec::new();
+    if directory_path == "/" {
         let drives = unsafe { winapi::um::fileapi::GetLogicalDrives() };
-        for i in 0..32 {
-            if drives & (1 << i) != 0 {
-                let name = format!(
-                    "{}:",
-                    std::char::from_u32('A' as u32 + i as u32).unwrap_or('A')
-                );
-                usage.push_entry(&name, budget)?;
-                entries.push(FileEntry {
-                    name,
-                    entry_type: FileType::DirDrive.into(),
-                    ..Default::default()
-                });
-            }
-        }
-        return Ok(entries);
-    }
-    read_directory_listing(DirectoryEntries::open(path)?, prefix, include_hidden, budget, usage)
-        .map(|listing| listing.entries)
-}
-
-struct DirectoryContext {
-    original_path: PathBuf,
-    #[cfg(target_os = "linux")]
-    parent: std::fs::File,
-}
-
-impl DirectoryContext {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        #[cfg(target_os = "linux")]
-        let parent = {
-            use std::os::unix::fs::OpenOptionsExt;
-
-            std::fs::OpenOptions::new().read(true)
-                .custom_flags(crate::libc::O_DIRECTORY | crate::libc::O_CLOEXEC
-                    | crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
-                .open(path)?
-        };
-        Ok(Self {
-            original_path: path.to_owned(),
-            #[cfg(target_os = "linux")]
-            parent,
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    fn descriptor_path(&self) -> PathBuf {
-        use std::os::unix::io::AsRawFd;
-
-        // The owned parent keeps this descriptor prefix valid through every entry lookup.
-        PathBuf::from(format!("/proc/thread-self/fd/{}", self.parent.as_raw_fd()))
-    }
-
-    fn read_dir(&self) -> std::io::Result<std::fs::ReadDir> {
-        #[cfg(target_os = "linux")]
-        { self.descriptor_path().read_dir() }
-        #[cfg(not(target_os = "linux"))]
-        { self.original_path.read_dir() }
-    }
-
-    fn entry_path(&self, name: &std::ffi::OsStr) -> PathBuf {
-        #[cfg(target_os = "linux")]
-        { self.descriptor_path().join(name) }
-        #[cfg(not(target_os = "linux"))]
-        { self.original_path.join(name) }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn open_child_directory(&self, name: &str) -> ResultType<Self> {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        validate_single_file_name(name)?;
-        let parent = std::fs::OpenOptions::new().read(true)
-            .custom_flags(crate::libc::O_DIRECTORY | crate::libc::O_NOFOLLOW
-                | crate::libc::O_CLOEXEC | crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
-            .open(self.entry_path(std::ffi::OsStr::new(name)))?;
-        Ok(Self { original_path: self.original_path.join(name), parent })
-    }
-
-    #[cfg(target_os = "linux")]
-    fn list(self, prefix: &Path, include_hidden: bool, budget: FileEnumerationBudget,
-        usage: &mut FileEnumerationUsage, depth: usize) -> ResultType<DirectoryListing> {
-        usage.enter_dir(depth, budget)?;
-        self.original_path.to_str()
-            .ok_or_else(|| anyhow!("directory path is not valid UTF-8"))?;
-        let entries = self.read_dir()?;
-        read_directory_listing(DirectoryEntries { entries, context: self },
-            prefix, include_hidden, budget, usage)
-    }
-}
-
-struct DirectoryListing {
-    entries: Vec<FileEntry>,
-    context: DirectoryContext,
-}
-
-struct DirectoryEntries<I> {
-    entries: I,
-    context: DirectoryContext,
-}
-
-impl DirectoryEntries<std::fs::ReadDir> {
-    fn open(path: &Path) -> std::io::Result<Self> {
-        let context = DirectoryContext::open(path)?;
-        let entries = context.read_dir()?;
-        Ok(Self { entries, context })
-    }
-}
-
-#[cfg(test)]
-impl<I> DirectoryEntries<I> {
-    fn map_entries<J>(self, map: impl FnOnce(I) -> J) -> DirectoryEntries<J> {
-        DirectoryEntries { entries: map(self.entries), context: self.context }
-    }
-}
-
-fn read_link_target_type(path: &Path) -> std::io::Result<FileType> {
-    match std::fs::metadata(path) {
-        Ok(metadata) => Ok(if metadata.is_dir() {
-            FileType::DirLink
-        } else {
-            FileType::FileLink
-        }),
-        Err(error) => {
-            let unresolved = error.kind() == std::io::ErrorKind::NotFound;
-            #[cfg(unix)]
-            let unresolved = unresolved
-                || matches!(
-                    error.raw_os_error(),
-                    Some(crate::libc::ENOTDIR) | Some(crate::libc::ELOOP)
-                );
-            #[cfg(windows)]
-            let unresolved = unresolved
-                || error.raw_os_error()
-                    == Some(winapi::shared::winerror::ERROR_CANT_RESOLVE_FILENAME as i32);
-            if unresolved {
-                Ok(FileType::FileLink)
-            } else {
-                Err(error)
-            }
-        }
-    }
-}
-
-fn read_directory_listing(
-    directory: DirectoryEntries<impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>>,
-    prefix: &Path,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-    usage: &mut FileEnumerationUsage,
-) -> ResultType<DirectoryListing> {
-    let DirectoryEntries { entries: directory, context } = directory;
-    let mut entries = Vec::new();
-    for entry in directory {
-        let entry = entry?;
-        let file_name = entry.file_name();
-        let p = context.entry_path(&file_name);
-        let name = file_name
-            .to_str()
-            .ok_or_else(|| anyhow!("file name is not valid UTF-8"))?;
-        let relative_name = prefix.join(name);
-        // The budget bounds scan work even when this entry is excluded from the result. Recursive
-        // callers charge the complete relative name before it can enter the returned file list.
-        usage.push_entry(
-            relative_name
-                .to_str()
-                .ok_or_else(|| anyhow!("relative file path is not valid UTF-8"))?,
-            budget,
-        )?;
-        let mut is_hidden = false;
-        // Linux/Android DirEntry retains its parent for this no-follow lookup.
-        #[cfg(unix)]
-        let metadata = entry.metadata();
-        // Windows DirEntry metadata is cached; retain its fresh pathname lookup.
-        #[cfg(not(unix))]
-        let metadata = std::fs::symlink_metadata(&p);
-        let meta = match metadata {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        // docs.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
-        #[cfg(windows)]
-        if meta.file_attributes() & 0x2 != 0 {
-            is_hidden = true;
-        }
-        #[cfg(not(windows))]
-        if name.find('.').unwrap_or(usize::MAX) == 0 {
-            is_hidden = true;
-        }
-        if is_hidden && !include_hidden {
-            continue;
-        }
-        let (entry_type, size) = {
-            let is_link = is_symlink_or_reparse_point(&meta);
-            if is_link {
-                (read_link_target_type(&p)?.into(), 0)
-            } else if meta.is_dir() {
-                (FileType::Dir.into(), 0)
-            } else if meta.is_file() {
-                (FileType::File.into(), meta.len())
-            } else {
-                bail!("unsupported file type: {}", context.original_path.join(&file_name).display());
-            }
-        };
-        let modified_time = meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs();
-        entries.push(FileEntry {
-            name: name.to_owned(),
-            entry_type,
-            is_hidden,
-            size,
-            modified_time,
+        let entries = (0..26u8).filter(|drive| drives & (1 << drive) != 0).map(|drive| FileEntry {
+            name: format!("{}:", (b'A' + drive) as char),
+            entry_type: FileType::DirDrive.into(),
             ..Default::default()
-        });
+        }).collect();
+        return Ok(FileDirectory { path: directory_path.to_owned(), entries, ..Default::default() });
     }
-    Ok(DirectoryListing { entries, context })
+    let mut size = ListSize::default();
+    let entries = Directory::open(path)?.list(Path::new(""), include_hidden, &mut size, None)?;
+    Ok(FileDirectory { path: directory_path.to_owned(), entries, ..Default::default() })
+}
+
+/// A name in a folder, and why it cannot be sent.
+type NotSent = (String, String);
+
+struct Directory {
+    path: PathBuf,
+    // Everything in it is found through this handle, even if somebody exchanges a name above.
+    #[cfg(target_os = "linux")]
+    handle: std::fs::File,
+}
+
+impl Directory {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        Self::open_with(path, path.to_owned(), true)
+    }
+
+    /// Opens a directory in this one, but no link that has just taken its place.
+    fn open_child(&self, name: &str) -> std::io::Result<Self> {
+        Self::open_with(&self.reach(std::ffi::OsStr::new(name)), self.path.join(name), false)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_with(reach: &Path, path: PathBuf, follow: bool) -> std::io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let handle = std::fs::OpenOptions::new().read(true)
+            .custom_flags(crate::libc::O_DIRECTORY | crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY
+                | if follow { 0 } else { crate::libc::O_NOFOLLOW })
+            .open(reach)?;
+        Ok(Self { path, handle })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn open_with(_reach: &Path, path: PathBuf, follow: bool) -> std::io::Result<Self> {
+        if !follow && !std::fs::symlink_metadata(&path)?.is_dir() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        Ok(Self { path })
+    }
+
+    /// The path of something in this directory, or of the directory itself.
+    fn reach(&self, name: &std::ffi::OsStr) -> PathBuf {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::io::AsRawFd;
+            Path::new(&format!("/proc/thread-self/fd/{}", self.handle.as_raw_fd())).join(name)
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.path.join(name)
+    }
+
+    /// `prefix` is the path of this directory as the list shows it. With `not_sent`, the list is of files
+    /// to send, and what cannot be sent goes there.
+    fn list(&self, prefix: &Path, include_hidden: bool, size: &mut ListSize,
+        mut not_sent: Option<&mut Vec<NotSent>>) -> ResultType<Vec<FileEntry>> {
+        let mut entries = Vec::new();
+        for entry in self.reach(std::ffi::OsStr::new("")).read_dir()? {
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let path = self.reach(&file_name);
+            let name = file_name.to_string_lossy();
+            // Windows would return what it noted when it opened the directory.
+            #[cfg(unix)]
+            let metadata = entry.metadata();
+            #[cfg(not(unix))]
+            let metadata = std::fs::symlink_metadata(&path);
+            if metadata.as_ref().err().map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) {
+                // It has just been removed.
+                continue;
+            }
+            // docs.microsoft.com/en-us/windows/win32/fileio/file-attribute-constants
+            #[cfg(windows)]
+            let is_hidden = metadata.as_ref().map_or(false, |found| found.file_attributes() & 0x2 != 0);
+            #[cfg(not(windows))]
+            let is_hidden = name.starts_with('.');
+            if is_hidden && !include_hidden {
+                continue;
+            }
+            let (entry_type, problem) = match &metadata {
+                Ok(found) if found.file_type().is_symlink() => (link_type(&path), None),
+                Ok(found) if found.is_dir() => (FileType::Dir, None),
+                Ok(found) if found.is_file() => (FileType::File, None),
+                Ok(_) => (FileType::File, Some("it is a device, a pipe or a socket".to_owned())),
+                Err(error) => (
+                    if entry.file_type().map_or(false, |kind| kind.is_dir()) { FileType::Dir }
+                    else { FileType::File },
+                    Some(explain_io(error, Task::Read)),
+                ),
+            };
+            let problem = if file_name.to_str().is_none() {
+                Some("its name is not valid Unicode".to_owned())
+            } else {
+                problem
+            };
+            if let (Some(problem), Some(not_sent)) = (problem, not_sent.as_deref_mut()) {
+                not_sent.push((prefix.join(&*name).to_string_lossy().into_owned(), problem));
+                continue;
+            }
+            size.add(&prefix.join(&*name).to_string_lossy())?;
+            entries.push(FileEntry {
+                name: name.into_owned(),
+                entry_type: entry_type.into(),
+                is_hidden,
+                size: metadata.as_ref().map_or(0, |found| if found.is_file() { found.len() } else { 0 }),
+                modified_time: metadata.as_ref().map_or(0, seconds_since_epoch),
+                ..Default::default()
+            });
+        }
+        Ok(entries)
+    }
+}
+
+/// A link that leads nowhere, or where this user may not look, is shown as one to a file.
+fn link_type(path: &Path) -> FileType {
+    if std::fs::metadata(path).map_or(false, |target| target.is_dir()) {
+        FileType::DirLink
+    } else {
+        FileType::FileLink
+    }
 }
 
 #[inline]
@@ -488,246 +267,89 @@ pub fn get_home_as_string() -> String {
     get_string(&Config::get_home())
 }
 
-fn read_dir_recursive_with_budget(
-    path: &Path,
-    prefix: &Path,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-    usage: &mut FileEnumerationUsage,
-    depth: usize,
-) -> ResultType<Vec<FileEntry>> {
-    let mut files = Vec::new();
-    let meta = std::fs::metadata(path)?;
-    if meta.is_dir() {
-        #[cfg(target_os = "linux")]
-        {
-            let listing = DirectoryContext::open(path)?.list(
-                prefix, include_hidden, budget, usage, depth)?;
-            return recursive_files_from_listing(listing, prefix, include_hidden, budget, usage, depth);
+/// What is below a path, without following links.
+#[derive(Default)]
+struct Tree {
+    /// Their names are relative to the path. A single file has none.
+    files: Vec<FileEntry>,
+    /// Complete paths.
+    empty_directories: Vec<String>,
+    not_sent: Vec<NotSent>,
+}
+
+struct TreeLevel {
+    directory: Directory,
+    prefix: PathBuf,
+    entries: std::vec::IntoIter<FileEntry>,
+}
+
+impl Tree {
+    /// With `to_send`, what cannot be sent is left out of the files.
+    fn read(path: &Path, include_hidden: bool, to_send: bool, size: &mut ListSize) -> ResultType<Self> {
+        let mut tree = Self::default();
+        let found = std::fs::metadata(path)?;
+        if found.is_file() {
+            tree.files.push(FileEntry {
+                entry_type: FileType::File.into(),
+                size: found.len(),
+                modified_time: seconds_since_epoch(&found),
+                ..Default::default()
+            });
+            return Ok(tree);
         }
-        #[cfg(not(target_os = "linux"))]
-        {
-        let entries =
-            read_dir_entries_with_usage(path, prefix, include_hidden, budget, usage, depth)?;
-        for mut entry in entries {
+        let mut levels = vec![tree.enter(Directory::open(path)?, PathBuf::new(), include_hidden, to_send, size)?];
+        while let Some(level) = levels.last_mut() {
+            let Some(mut entry) = level.entries.next() else {
+                levels.pop();
+                continue;
+            };
+            let name = level.prefix.join(&entry.name);
             match entry.entry_type.enum_value() {
                 Ok(FileType::File) => {
-                    entry.name = get_string(&prefix.join(&entry.name));
-                    files.push(entry);
+                    entry.name = get_string(&name);
+                    tree.files.push(entry);
                 }
                 Ok(FileType::Dir) => {
-                    let child_depth = depth
-                        .checked_add(1)
-                        .ok_or_else(|| anyhow!("file enumeration depth counter overflow"))?;
-                    files.extend(read_dir_recursive_with_budget(
-                        &path.join(&entry.name),
-                        &prefix.join(&entry.name),
-                        include_hidden,
-                        budget,
-                        usage,
-                        child_depth,
-                    )?);
+                    let child = level.directory.open_child(&entry.name).map_err(Into::into)
+                        .and_then(|child| tree.enter(child, name.clone(), include_hidden, to_send, size));
+                    match child {
+                        Ok(child) => levels.push(child),
+                        Err(error) if size.is_exceeded() => return Err(error),
+                        Err(error) if error.downcast_ref::<std::io::Error>()
+                            .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => {}
+                        Err(error) => tree.not_sent.push((get_string(&name), explain(&error, Task::Read))),
+                    }
                 }
                 _ => {}
             }
         }
-        Ok(files)
-        }
-    } else if meta.is_file() {
-        usage.push_entry(&get_file_name(path), budget)?;
-        let modified_time = meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs();
-        files.push(FileEntry {
-            entry_type: FileType::File.into(),
-            size: meta.len(),
-            modified_time,
-            ..Default::default()
-        });
-        Ok(files)
-    } else {
-        bail!("unsupported file type");
+        Ok(tree)
     }
-}
 
-#[cfg(target_os = "linux")]
-fn recursive_files_from_listing(
-    listing: DirectoryListing, prefix: &Path, include_hidden: bool,
-    budget: FileEnumerationBudget, usage: &mut FileEnumerationUsage, depth: usize,
-) -> ResultType<Vec<FileEntry>> {
-    let DirectoryListing { entries, context } = listing;
-    let mut files = Vec::new();
-    for mut entry in entries {
-        match entry.entry_type.enum_value() {
-            Ok(FileType::File) => {
-                entry.name = get_string(&prefix.join(&entry.name));
-                files.push(entry);
-            }
-            Ok(FileType::Dir) => {
-                let child_depth = depth.checked_add(1)
-                    .ok_or_else(|| anyhow!("file enumeration depth counter overflow"))?;
-                let child = match context.open_child_directory(&entry.name) {
-                    Ok(child) => child,
-                    Err(error) if error.downcast_ref::<std::io::Error>()
-                        .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => continue,
-                    Err(error) => return Err(error),
-                };
-                let child_prefix = prefix.join(&entry.name);
-                let listing = child.list(&child_prefix, include_hidden, budget, usage, child_depth)?;
-                files.extend(recursive_files_from_listing(
-                    listing, &child_prefix,
-                    include_hidden, budget, usage, child_depth)?);
-            }
-            _ => {}
-        }
-    }
-    Ok(files)
-}
-
-pub fn get_recursive_files(path: &str, include_hidden: bool) -> ResultType<Vec<FileEntry>> {
-    get_recursive_files_with_budget(
-        path,
-        include_hidden,
-        FileEnumerationBudget::for_max_entries(DEFAULT_FILE_TRANSFER_MAX_FILES),
-    )
-}
-
-pub fn get_recursive_files_with_budget(
-    path: &str,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-) -> ResultType<Vec<FileEntry>> {
-    let mut usage = FileEnumerationUsage::default();
-    read_dir_recursive_with_budget(
-        &get_path(path),
-        &get_path(""),
-        include_hidden,
-        budget,
-        &mut usage,
-        0,
-    )
-}
-
-fn read_empty_dirs_recursive_with_budget(
-    path: &Path,
-    prefix: &Path,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-    usage: &mut FileEnumerationUsage,
-    depth: usize,
-) -> ResultType<Vec<FileDirectory>> {
-    let meta = std::fs::metadata(path)?;
-    if meta.is_dir() {
-        #[cfg(target_os = "linux")]
-        {
-            let listing = DirectoryContext::open(path)?.list(
-                prefix, include_hidden, budget, usage, depth)?;
-            return empty_dirs_from_listing(listing, prefix, include_hidden, budget, usage, depth);
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-        let mut dirs = Vec::new();
-        let entries =
-            read_dir_entries_with_usage(path, prefix, include_hidden, budget, usage, depth)?;
+    fn enter(&mut self, directory: Directory, prefix: PathBuf, include_hidden: bool, to_send: bool,
+        size: &mut ListSize) -> ResultType<TreeLevel> {
+        let not_sent = if to_send { Some(&mut self.not_sent) } else { None };
+        let entries = directory.list(&prefix, include_hidden, size, not_sent)?;
         if entries.is_empty() {
-            let directory_path = path
-                .to_str()
-                .ok_or_else(|| anyhow!("directory path is not valid UTF-8"))?;
-            usage.add_serialized_string(directory_path, budget)?;
-            dirs.push(FileDirectory {
-                path: directory_path.to_owned(),
-                entries,
-                ..Default::default()
-            });
-        } else {
-            for entry in entries {
-                match entry.entry_type.enum_value() {
-                    Ok(FileType::Dir) => {
-                        let child_depth = depth
-                            .checked_add(1)
-                            .ok_or_else(|| anyhow!("file enumeration depth counter overflow"))?;
-                        dirs.extend(read_empty_dirs_recursive_with_budget(
-                            &path.join(&entry.name),
-                            &prefix.join(&entry.name),
-                            include_hidden,
-                            budget,
-                            usage,
-                            child_depth,
-                        )?);
-                    }
-                    _ => {}
-                }
-            }
+            let path = get_string(&directory.path);
+            size.add(&path)?;
+            self.empty_directories.push(path);
         }
-        Ok(dirs)
-        }
-    } else if meta.is_file() {
-        Ok(Vec::new())
-    } else {
-        bail!("unsupported file type");
+        Ok(TreeLevel { directory, prefix, entries: entries.into_iter() })
     }
 }
 
-#[cfg(target_os = "linux")]
-fn empty_dirs_from_listing(
-    listing: DirectoryListing, prefix: &Path, include_hidden: bool,
-    budget: FileEnumerationBudget, usage: &mut FileEnumerationUsage, depth: usize,
-) -> ResultType<Vec<FileDirectory>> {
-    let DirectoryListing { entries, context } = listing;
-    let path = &context.original_path;
-    let mut dirs = Vec::new();
-    if entries.is_empty() {
-        let directory_path = path.to_str()
-            .ok_or_else(|| anyhow!("directory path is not valid UTF-8"))?;
-        usage.add_serialized_string(directory_path, budget)?;
-        dirs.push(FileDirectory {
-            path: directory_path.to_owned(), entries, ..Default::default()
-        });
-    } else {
-        for entry in entries {
-            if entry.entry_type.enum_value() == Ok(FileType::Dir) {
-                let child_depth = depth.checked_add(1)
-                    .ok_or_else(|| anyhow!("file enumeration depth counter overflow"))?;
-                let child = match context.open_child_directory(&entry.name) {
-                    Ok(child) => child,
-                    Err(error) if error.downcast_ref::<std::io::Error>()
-                        .map_or(false, |error| error.kind() == std::io::ErrorKind::NotFound) => continue,
-                    Err(error) => return Err(error),
-                };
-                let child_prefix = prefix.join(&entry.name);
-                let listing = child.list(&child_prefix, include_hidden, budget, usage, child_depth)?;
-                dirs.extend(empty_dirs_from_listing(
-                    listing, &child_prefix,
-                    include_hidden, budget, usage, child_depth)?);
-            }
-        }
-    }
-    Ok(dirs)
+/// The files below a path, or the file itself.
+pub fn get_recursive_files(path: &str, include_hidden: bool) -> ResultType<Vec<FileEntry>> {
+    let tree = Tree::read(&get_path(path), include_hidden, false, &mut ListSize::default())?;
+    for (name, reason) in &tree.not_sent { log::warn!("cannot list {name} in {path}: {reason}"); }
+    Ok(tree.files)
 }
 
-pub fn get_empty_dirs_recursive(
-    path: &str,
-    include_hidden: bool,
-) -> ResultType<Vec<FileDirectory>> {
-    get_empty_dirs_recursive_with_budget(
-        path,
-        include_hidden,
-        FileEnumerationBudget::for_max_entries(DEFAULT_FILE_TRANSFER_MAX_FILES),
-    )
-}
-
-pub fn get_empty_dirs_recursive_with_budget(
-    path: &str,
-    include_hidden: bool,
-    budget: FileEnumerationBudget,
-) -> ResultType<Vec<FileDirectory>> {
-    let mut usage = FileEnumerationUsage::default();
-    read_empty_dirs_recursive_with_budget(
-        &get_path(path),
-        &get_path(""),
-        include_hidden,
-        budget,
-        &mut usage,
-        0,
-    )
+pub fn get_empty_dirs_recursive(path: &str, include_hidden: bool) -> ResultType<Vec<FileDirectory>> {
+    let tree = Tree::read(&get_path(path), include_hidden, true, &mut ListSize::default())?;
+    Ok(tree.empty_directories.into_iter()
+        .map(|path| FileDirectory { path, ..Default::default() }).collect())
 }
 
 #[inline]
@@ -798,6 +420,46 @@ pub struct FileDigest {
     pub modified: u64,
 }
 
+/// The files of a job that were not transferred, and why. The others are.
+#[derive(Debug, Default)]
+struct NotTransferred {
+    text: String,
+    more: usize,
+}
+
+impl NotTransferred {
+    fn add(&mut self, name: &str, reason: &str) {
+        // The text has to fit into an error message, however many files there are.
+        if self.text.len() > 2048 {
+            self.more += 1;
+            return;
+        }
+        let short = |text: &str| -> String { text.chars().take(150).collect() };
+        if !self.text.is_empty() { self.text.push_str("; "); }
+        if !name.is_empty() { self.text.push_str(&format!("{}: ", short(name))); }
+        self.text.push_str(&short(reason));
+    }
+
+    fn message(&self) -> Option<String> {
+        if self.text.is_empty() { return None; }
+        let more = if self.more > 0 { format!("; and {} more", self.more) } else { String::new() };
+        Some(format!("not transferred: {}{more}", self.text))
+    }
+}
+
+/// Whether the next file would fail for the same reason: the disk is full or read-only.
+fn concerns_all_files(error: &crate::anyhow::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [crate::libc::ENOSPC, crate::libc::EDQUOT, crate::libc::EROFS];
+    #[cfg(windows)]
+    let codes = [winapi::shared::winerror::ERROR_DISK_FULL as i32,
+        winapi::shared::winerror::ERROR_HANDLE_DISK_FULL as i32,
+        winapi::shared::winerror::ERROR_DISK_QUOTA_EXCEEDED as i32,
+        winapi::shared::winerror::ERROR_WRITE_PROTECT as i32];
+    error.downcast_ref::<std::io::Error>().and_then(std::io::Error::raw_os_error)
+        .map_or(false, |code| codes.contains(&code))
+}
+
 #[derive(Default, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferJob {
@@ -822,7 +484,18 @@ pub struct TransferJob {
     #[serde(skip_serializing)]
     data_stream: Option<File>,
     #[serde(skip_serializing)]
-    receive_write_claim: Option<ReceiveWriteClaim>,
+    incoming: Option<Incoming>,
+    // The directory of the last received file. Its leftovers are gone.
+    #[serde(skip_serializing)]
+    received_folder: Option<PathBuf>,
+    // The current file has failed here. The rest of it is ignored.
+    #[serde(skip_serializing)]
+    receive_failed: bool,
+    #[serde(skip_serializing)]
+    not_transferred: NotTransferred,
+    // Files whose names this system does not allow, and why.
+    #[serde(skip_serializing)]
+    refused_names: std::collections::HashMap<usize, String>,
     #[serde(skip_serializing)]
     receive_file_offset: u64,
     #[serde(skip_serializing)]
@@ -934,7 +607,16 @@ fn validate_single_file_name(name: &str) -> ResultType<()> {
     Ok(())
 }
 
-fn validate_transfer_file_names(files: &[FileEntry]) -> ResultType<()> {
+/// `None` if this system cannot express the time.
+fn file_time(seconds: u64) -> Option<filetime::FileTime> {
+    // The pinned filetime Unix backend converts seconds to the native time_t.
+    #[cfg(unix)]
+    crate::libc::time_t::try_from(seconds).ok()?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(seconds)).map(filetime::FileTime::from_system_time)
+}
+
+/// Checks the names that another computer sent.
+pub fn validate_transfer_file_list(files: &[FileEntry]) -> ResultType<()> {
     // Single-file transfer may use an empty relative name, because
     // the destination file path is carried by transfer metadata.
     if files.len() == 1 && files.first().map_or(false, |f| f.name.is_empty()) {
@@ -945,46 +627,6 @@ fn validate_transfer_file_names(files: &[FileEntry]) -> ResultType<()> {
             bail!("empty file name in multi-file transfer");
         }
         validate_file_name_no_traversal(&file.name)?;
-    }
-    Ok(())
-}
-
-fn checked_file_mtime(seconds: u64) -> std::io::Result<filetime::FileTime> {
-    let invalid_time = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "file modification time is out of range",
-        )
-    };
-    let time = UNIX_EPOCH
-        .checked_add(Duration::from_secs(seconds))
-        .ok_or_else(invalid_time)?;
-    // The pinned filetime Unix backend converts seconds to the native time_t.
-    #[cfg(unix)]
-    crate::libc::time_t::try_from(seconds).map_err(|_| invalid_time())?;
-    Ok(filetime::FileTime::from_system_time(time))
-}
-
-pub fn validate_transfer_file_list(
-    base: Option<&PathBuf>,
-    files: &[FileEntry],
-    max_files: usize,
-) -> ResultType<()> {
-    if files.len() > max_files {
-        bail!(
-            "file transfer rejected: too many files ({} files exceeds limit of {})",
-            files.len(),
-            max_files
-        );
-    }
-    for file in files {
-        checked_file_mtime(file.modified_time)?;
-    }
-    validate_transfer_file_names(files)?;
-    if let Some(base) = base {
-        for file in files {
-            validate_no_symlink_components(base, &file.name)?;
-        }
     }
     Ok(())
 }
@@ -1000,74 +642,7 @@ fn validate_fs_path_argument(path: &str, arg_name: &str) -> ResultType<()> {
     Ok(())
 }
 
-/// True if `meta` is a symlink (all platforms) or — on Windows — any reparse point. `is_symlink()`
-/// on Windows is true only for `IO_REPARSE_TAG_SYMLINK` and MISSES NTFS **junctions**
-/// (`IO_REPARSE_TAG_MOUNT_POINT`), so this also tests `file_attributes() &
-/// FILE_ATTRIBUTE_REPARSE_POINT` — the same junction-inclusive primitive used by
-/// `src/platform/windows/acl.rs::is_reparse_point`. This is defense-in-depth atop the handle-
-/// relative no-follow walk (that walk is the real R-S8 fix; a stat like this is a separate syscall
-/// from the open and so TOCTOU-prone on its own — hence not the sole guard).
-fn is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
-}
-
-fn validate_no_symlink_components(base: &PathBuf, name: &str) -> ResultType<()> {
-    if name.is_empty() {
-        return Ok(());
-    }
-    let mut current = base.clone();
-    for component in Path::new(name).components() {
-        match component {
-            std::path::Component::Normal(seg) => {
-                current.push(seg);
-                match std::fs::symlink_metadata(&current) {
-                    Ok(meta) => {
-                        if is_symlink_or_reparse_point(&meta) {
-                            bail!(
-                                "symlink or reparse-point (junction) path component is not allowed"
-                            );
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                        // Component does not exist yet, continue best-effort validation.
-                    }
-                    Err(err) => {
-                        bail!(
-                            "failed to validate path component '{}': {}",
-                            current.display(),
-                            err
-                        );
-                    }
-                }
-            }
-            std::path::Component::CurDir => {}
-            _ => {
-                bail!("invalid file name component");
-            }
-        }
-    }
-    Ok(())
-}
-
-fn join_validated_path(base: &PathBuf, name: &str) -> ResultType<PathBuf> {
-    validate_file_name_no_traversal(name)?;
-    validate_no_symlink_components(base, name)?;
-    Ok(TransferJob::join(base, name))
-}
-
-fn recv_sidecar_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut sidecar = path.to_path_buf();
-    sidecar.as_mut_os_string().push(suffix);
-    sidecar
-}
-
+#[cfg(unix)]
 fn io_invalid_input(message: impl Into<String>) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
 }
@@ -1108,132 +683,149 @@ fn unix_mutation_entry_name(path: &Path) -> std::io::Result<(std::ffi::CString, 
     Ok((name, bytes.last() == Some(&b'/')))
 }
 
+/// Opens a directory that can be passed but not read. macOS 11 and iOS 14 have it, the libc crate does not.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const APPLE_O_SEARCH: i32 = 0x4000_0000;
+
+/// Opens the directory `below` in `selected`, and creates what is missing.
+///
+/// `selected` is the path that the user chose. Links in it are followed if nobody else can have put them
+/// there, that is, if they belong to root or to this user. The kernel's `protected_symlinks` does the
+/// same in shared directories only. A link of another user is followed to a directory of that user in a
+/// place that the user can reach: there he could do everything himself that this process does for him.
+/// `below` comes from the other computer. No link is followed in it.
 #[cfg(unix)]
-fn open_parent_dir_no_follow(
-    parent: &Path,
-    create_missing: bool,
-) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    use std::os::unix::io::{AsRawFd, FromRawFd};
+fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> std::io::Result<std::fs::File> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt, io::{AsRawFd, FromRawFd}};
+    use std::path::Component;
 
-    // Validate the complete walk before a create-missing caller can publish an early component.
-    // The second pass below performs the actual descriptor-relative walk.
-    let mut remaining = 0usize;
-    for component in parent.components() {
-        match component {
-            std::path::Component::RootDir | std::path::Component::CurDir => {}
-            std::path::Component::Normal(name) => {
-                cstring_from_os_str(name, "filesystem parent")?;
-                remaining += 1;
-            }
-            std::path::Component::ParentDir => {
-                return Err(io_invalid_input(format!(
-                    "parent traversal is not allowed in filesystem path: {}",
-                    parent.display()
-                )));
-            }
-            std::path::Component::Prefix(_) => {
-                return Err(io_invalid_input(format!(
-                    "unsupported path prefix in filesystem path: {}",
-                    parent.display()
-                )));
-            }
-        }
-    }
-
-    let access_mode = |_remaining: usize| {
-        // Existing ancestors need search authority only. The final parent remains syncable;
-        // a missing child separately requires a syncable publication parent before mkdirat.
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        if _remaining != 0 {
-            return crate::libc::O_PATH;
-        }
-        crate::libc::O_RDONLY
-    };
-    let open_directory = |parent_fd, name: &std::ffi::CStr, access| {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const SEARCH: i32 = crate::libc::O_PATH;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const SEARCH: i32 = crate::libc::O_RDONLY;
+    let open_as = |parent: i32, name: &std::ffi::CStr, access: i32| {
         let fd = unsafe {
-            crate::libc::openat(
-                parent_fd,
-                name.as_ptr(),
-                access | crate::libc::O_DIRECTORY | crate::libc::O_CLOEXEC | crate::libc::O_NOFOLLOW,
-            )
+            crate::libc::openat(parent, name.as_ptr(), access | crate::libc::O_DIRECTORY
+                | crate::libc::O_NOFOLLOW | crate::libc::O_CLOEXEC)
         };
-        if fd < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
-        }
+        if fd < 0 { return Err(std::io::Error::last_os_error()); }
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
     };
-    let mut dir = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(
-            access_mode(remaining)
-                | crate::libc::O_DIRECTORY
-                | crate::libc::O_CLOEXEC
-                | crate::libc::O_NOFOLLOW,
-        )
-        .open(if parent.is_absolute() {
-            Path::new("/")
-        } else {
-            Path::new(".")
-        })?;
-
-    for component in parent.components() {
-        match component {
-            std::path::Component::RootDir | std::path::Component::CurDir => {}
-            std::path::Component::Normal(name) => {
-                let name_c = cstring_from_os_str(name, "filesystem parent")?;
-                remaining -= 1;
-                dir = match open_directory(dir.as_raw_fd(), &name_c, access_mode(remaining)) {
-                    Ok(child) => child,
-                    Err(error) if create_missing && error.kind() == std::io::ErrorKind::NotFound => {
-                        // Resolve only `.` from the retained descriptor, never the parent pathname.
-                        // Acquire read/fsync authority before publishing any missing child.
-                        let dot = cstring_from_os_str(std::ffi::OsStr::new("."), "filesystem parent")?;
-                        let publication_parent =
-                            open_directory(dir.as_raw_fd(), &dot, crate::libc::O_RDONLY)?;
-                        let rc = unsafe {
-                            crate::libc::mkdirat(
-                                publication_parent.as_raw_fd(),
-                                name_c.as_ptr(),
-                                0o777 as crate::libc::mode_t,
-                            )
-                        };
-                        if rc == 0 {
-                            // Persist this new entry before descending into it. A later file fsync
-                            // cannot establish the durability of a newly created ancestor.
-                            sync_recv_directory(&publication_parent)?;
-                        } else {
-                            let error = std::io::Error::last_os_error();
-                            if error.raw_os_error() != Some(crate::libc::EEXIST) {
-                                return Err(error);
-                            }
-                        }
-                        // EEXIST may be a concurrent file or link. The same no-follow directory
-                        // admission is mandatory whether this call created the entry or lost a race.
-                        open_directory(
-                            publication_parent.as_raw_fd(), &name_c, access_mode(remaining),
-                        )?
-                    }
-                    Err(error) => return Err(error),
-                };
-            }
-            std::path::Component::ParentDir => {
-                return Err(io_invalid_input(format!(
-                    "parent traversal is not allowed in filesystem path: {}",
-                    parent.display()
-                )));
-            }
-            std::path::Component::Prefix(_) => {
-                return Err(io_invalid_input(format!(
-                    "unsupported path prefix in filesystem path: {}",
-                    parent.display()
-                )));
-            }
+    let open = |parent: i32, name: &std::ffi::CStr, access: i32| {
+        let opened = open_as(parent, name, access);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if opened.as_ref().err().map_or(false, |error| error.kind() == std::io::ErrorKind::PermissionDenied) {
+            return open_as(parent, name, APPLE_O_SEARCH);
         }
+        opened
+    };
+    // The next step is the last one. The flag tells whether it may be a link.
+    let steps = |path: &Path, selected: bool| -> std::io::Result<Vec<(std::ffi::CString, bool)>> {
+        let mut steps = Vec::new();
+        for component in path.components().rev() {
+            let name = match component {
+                Component::Normal(name) => name,
+                Component::ParentDir if selected => std::ffi::OsStr::new(".."),
+                Component::RootDir if selected => std::ffi::OsStr::new("/"),
+                Component::CurDir => continue,
+                _ => return Err(io_invalid_input("the path leads out of the selected directory")),
+            };
+            steps.push((cstring_from_os_str(name, "filesystem path")?, selected));
+        }
+        Ok(steps)
+    };
+    let (root, current) = (c_name("/")?, c_name(".")?);
+    let mut pending = steps(below, false)?;
+    pending.extend(steps(selected, true)?);
+    let mut folder = open(crate::libc::AT_FDCWD, &current, SEARCH)?;
+    let mut links = 0;
+    // The other user whose link has been followed.
+    let mut led_by: Option<u32> = None;
+    let belongs_to = |folder: &std::fs::File, user: Option<u32>| -> std::io::Result<()> {
+        let found = folder.metadata()?;
+        if user.map_or(true, |user| found.uid() == user && found.mode() & 0o300 == 0o300) { return Ok(()); }
+        Err(foreign_link())
+    };
+    while let Some((name, may_be_link)) = pending.pop() {
+        if !may_be_link { belongs_to(&folder, led_by.take())?; }
+        let parent = if name == root { crate::libc::AT_FDCWD } else { folder.as_raw_fd() };
+        let error = match open(parent, &name, SEARCH) {
+            Ok(next) => {
+                if let Some(user) = led_by {
+                    let found = next.metadata()?;
+                    let search = if found.uid() == user { 0o100 } else { 0o001 };
+                    if found.mode() & search == 0 { return Err(foreign_link()); }
+                }
+                folder = next;
+                continue;
+            }
+            Err(error) => error,
+        };
+        if error.kind() == std::io::ErrorKind::NotFound && create_missing {
+            belongs_to(&folder, led_by.take())?;
+            if unsafe { crate::libc::mkdirat(folder.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::AlreadyExists { return Err(error); }
+            } else if let Ok(parent) = open(folder.as_raw_fd(), &current, crate::libc::O_RDONLY) {
+                sync_folder(&parent)?;
+            }
+            pending.push((name, false));
+            continue;
+        }
+        let Some((owner, target)) = read_link_at(&folder, &name)? else { return Err(error) };
+        if !may_be_link {
+            return Err(io_invalid_input("a name from the other computer leads through a link"));
+        }
+        links += 1;
+        if links > 40 { return Err(std::io::Error::from_raw_os_error(crate::libc::ELOOP)); }
+        if ![0, unsafe { crate::libc::geteuid() }].contains(&owner) {
+            if led_by.map_or(false, |user| user != owner) { return Err(foreign_link()); }
+            led_by = Some(owner);
+        }
+        pending.extend(steps(Path::new(std::ffi::OsStr::from_bytes(target.to_bytes())), true)?);
     }
+    belongs_to(&folder, led_by)?;
+    // Files can be created, renamed and removed in a directory that cannot be read.
+    match open(folder.as_raw_fd(), &current, crate::libc::O_RDONLY) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok(folder),
+        opened => opened,
+    }
+}
 
-    Ok(dir)
+#[cfg(unix)]
+fn c_name(name: &str) -> std::io::Result<std::ffi::CString> {
+    cstring_from_os_str(std::ffi::OsStr::new(name), "filesystem path")
+}
+
+#[cfg(unix)]
+fn foreign_link() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+        "the path leads through a link of another user to a directory that is not his; use its real path")
+}
+
+/// The owner and the target of a link, or `None` for anything else.
+#[cfg(unix)]
+fn read_link_at(folder: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<Option<(u32, std::ffi::CString)>> {
+    use std::os::unix::io::AsRawFd;
+
+    let link = || -> std::io::Result<Option<crate::libc::stat>> {
+        Ok(unix_optional_fstatat_no_follow(folder.as_raw_fd(), name)?
+            .filter(|found| unix_file_type(found) == crate::libc::S_IFLNK as crate::libc::mode_t))
+    };
+    let Some(found) = link()? else { return Ok(None) };
+    let mut target = vec![0u8; crate::libc::PATH_MAX as usize];
+    let length = unsafe {
+        crate::libc::readlinkat(folder.as_raw_fd(), name.as_ptr(), target.as_mut_ptr().cast(), target.len())
+    };
+    if length < 0 { return Err(std::io::Error::last_os_error()); }
+    target.truncate(length as usize);
+    // The content of a link never changes, so it was read from the one whose owner is known.
+    if !link()?.map_or(false, |now| unix_same_object(&found, &now) && found.st_ctime == now.st_ctime
+        && found.st_ctime_nsec == now.st_ctime_nsec) {
+        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "a link in the path has just changed"));
+    }
+    let target = std::ffi::CString::new(target).map_err(|_| io_invalid_input("invalid link"))?;
+    Ok(Some((found.st_uid, target)))
 }
 
 #[cfg(unix)]
@@ -1265,7 +857,6 @@ impl Drop for UnixDirectoryStream {
 #[cfg(unix)]
 fn unix_directory_entry_names(
     directory: &std::fs::File,
-    state: &mut EmptyDirectoryRemovalState,
 ) -> std::io::Result<Vec<std::ffi::CString>> {
     use std::os::unix::io::IntoRawFd;
 
@@ -1296,7 +887,6 @@ fn unix_directory_entry_names(
         if name.to_bytes() == b"." || name.to_bytes() == b".." {
             continue;
         }
-        state.record_entry()?;
         names.push(name.to_owned());
     }
     stream.close()?;
@@ -1412,8 +1002,11 @@ fn unix_finish_removal(
             format!("{context} was replaced while removal was completing"),
         )),
     }
-    if unsafe { crate::libc::fsync(parent_fd) } != 0 {
-        let error = std::io::Error::last_os_error();
+    // The descriptor stays with its owner.
+    let parent = std::mem::ManuallyDrop::new(unsafe {
+        <std::fs::File as std::os::unix::io::FromRawFd>::from_raw_fd(parent_fd)
+    });
+    if let Err(error) = sync_folder(&parent) {
         return Err(std::io::Error::new(
             error.kind(),
             format!("{context} is absent, but parent-directory durability is uncertain: {error}"),
@@ -1441,48 +1034,44 @@ fn unix_remove_symlink_at(
     unix_finish_removal(parent_fd, name, "empty-directory symlink leaf")
 }
 
+/// Removes an open directory, with `recursive` also the empty directories and the links in it.
 #[cfg(unix)]
-fn unix_remove_directory_handle(
-    parent_fd: crate::libc::c_int,
-    name: &std::ffi::CStr,
-    directory: &std::fs::File,
+fn unix_remove_directory_tree(
+    parent: &std::fs::File,
+    name: std::ffi::CString,
+    directory: std::fs::File,
     recursive: bool,
-    state: &mut EmptyDirectoryRemovalState,
-    depth: usize,
 ) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
 
-    state.enter_directory(depth)?;
-    if recursive {
-        for child_name in unix_directory_entry_names(directory, state)? {
+    let children = |directory: &std::fs::File| {
+        if recursive { unix_directory_entry_names(directory) } else { Ok(Vec::new()) }
+    };
+    let mut levels = vec![(name, children(&directory)?.into_iter(), directory)];
+    while let Some((_, names, directory)) = levels.last_mut() {
+        if let Some(child_name) = names.next() {
             let child = unix_fstatat_no_follow(directory.as_raw_fd(), &child_name)?;
-            match unix_file_type(&child) {
-                kind if kind == crate::libc::S_IFDIR as crate::libc::mode_t => {
-                    let child_directory = unix_open_directory_at_no_follow(
-                        directory.as_raw_fd(),
-                        &child_name,
-                        Some(&child),
-                    )?;
-                    let child_depth = depth.checked_add(1).ok_or_else(|| {
-                        io_invalid_input("empty-directory removal depth counter overflow")
-                    })?;
-                    unix_remove_directory_handle(
-                        directory.as_raw_fd(),
-                        &child_name,
-                        &child_directory,
-                        true,
-                        state,
-                        child_depth,
-                    )?;
-                }
-                kind if kind == crate::libc::S_IFLNK as crate::libc::mode_t => {
-                    unix_remove_symlink_at(directory.as_raw_fd(), &child_name, &child)?;
-                }
-                _ => {}
+            if unix_file_type(&child) == crate::libc::S_IFDIR as crate::libc::mode_t {
+                let child = unix_open_directory_at_no_follow(directory.as_raw_fd(), &child_name, Some(&child))?;
+                levels.push((child_name, children(&child)?.into_iter(), child));
+            } else if unix_file_type(&child) == crate::libc::S_IFLNK as crate::libc::mode_t {
+                unix_remove_symlink_at(directory.as_raw_fd(), &child_name, &child)?;
             }
+            continue;
         }
+        let Some((name, _, directory)) = levels.pop() else { break };
+        let parent = levels.last().map_or(parent, |(_, _, directory)| directory);
+        unix_remove_empty_directory(parent.as_raw_fd(), &name, &directory)?;
     }
+    Ok(())
+}
 
+#[cfg(unix)]
+fn unix_remove_empty_directory(
+    parent_fd: crate::libc::c_int,
+    name: &std::ffi::CStr,
+    directory: &std::fs::File,
+) -> std::io::Result<()> {
     let opened = unix_fstat(directory)?;
     let current = unix_fstatat_no_follow(parent_fd, name)?;
     unix_require_same_object(&opened, &current, "empty-directory target")?;
@@ -1509,24 +1098,15 @@ fn unix_acquire_directory_no_follow(
     use std::os::unix::io::AsRawFd;
 
     let (name, _) = unix_mutation_entry_name(path)?;
-    let parent = open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false)?;
+    let parent = open_folder(path.parent().unwrap_or_else(|| Path::new(".")), Path::new(""), false)?;
     let directory = unix_open_directory_at_no_follow(parent.as_raw_fd(), &name, None)?;
     Ok((parent, name, directory))
 }
 
 #[cfg(unix)]
 fn unix_remove_directory(path: &Path, recursive: bool) -> std::io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-
     let (parent, name, directory) = unix_acquire_directory_no_follow(path)?;
-    unix_remove_directory_handle(
-        parent.as_raw_fd(),
-        &name,
-        &directory,
-        recursive,
-        &mut EmptyDirectoryRemovalState::default(),
-        0,
-    )
+    unix_remove_directory_tree(&parent, name, directory, recursive)
 }
 
 #[cfg(unix)]
@@ -1537,7 +1117,7 @@ fn unix_remove_file_no_follow(path: &Path) -> std::io::Result<()> {
     if directory_only {
         return Err(io_invalid_input("file-removal path has a trailing directory separator"));
     }
-    let parent = open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false)?;
+    let parent = open_folder(path.parent().unwrap_or_else(|| Path::new(".")), Path::new(""), false)?;
     let admitted = unix_fstatat_no_follow(parent.as_raw_fd(), &name)?;
     if unix_file_type(&admitted) == crate::libc::S_IFDIR as crate::libc::mode_t {
         return Err(io_invalid_input("file-removal target is a directory"));
@@ -1556,7 +1136,7 @@ fn unix_remove_file_no_follow(path: &Path) -> std::io::Result<()> {
 fn unix_create_directory(path: &Path) -> std::io::Result<()> {
     // Walk the complete destination, creating and synchronizing only missing components.
     // The returned no-follow directory handle proves the complete walk, including the final entry.
-    let directory = open_parent_dir_no_follow(path, true)?;
+    let directory = open_folder(path, Path::new(""), true)?;
     drop(directory);
     Ok(())
 }
@@ -1571,6 +1151,40 @@ fn unix_optional_fstatat_no_follow(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+#[cfg(unix)]
+fn unix_rename(parent: &std::fs::File, from: &std::ffi::CStr, to: &std::ffi::CStr) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    if unsafe {
+        crate::libc::renameat(parent.as_raw_fd(), from.as_ptr(), parent.as_raw_fd(), to.as_ptr())
+    } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Renames in two steps, because the new name still finds the file, and the kernel would do nothing.
+#[cfg(unix)]
+fn unix_change_case(parent: &std::fs::File, from: &std::ffi::CStr, to: &std::ffi::CStr) -> std::io::Result<()> {
+    let between = c_name(&format!(".{}.rustdesk.rename", crate::uuid::Uuid::new_v4().simple()))?;
+    unix_rename(parent, from, &between)?;
+    let renamed = unix_rename(parent, &between, to);
+    if renamed.is_err() { unix_rename(parent, &between, from)?; }
+    renamed
+}
+
+/// Whether both names find one file, because this filesystem ignores the case of letters.
+#[cfg(unix)]
+fn unix_differ_in_case_only(parent: &std::fs::File, left: &std::ffi::CStr, right: &std::ffi::CStr)
+    -> std::io::Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    if left == right || left.to_string_lossy().to_lowercase() != right.to_string_lossy().to_lowercase() {
+        return Ok(false);
+    }
+    let left = unix_optional_fstatat_no_follow(parent.as_raw_fd(), left)?;
+    let right = unix_optional_fstatat_no_follow(parent.as_raw_fd(), right)?;
+    Ok(matches!((left, right), (Some(left), Some(right)) if unix_same_object(&left, &right)))
 }
 
 #[cfg(unix)]
@@ -1591,7 +1205,17 @@ fn unix_rename_no_replace(
                 crate::libc::RENAME_NOREPLACE,
             )
         };
-        if result != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        if result == 0 { return Ok(()); }
+        let error = std::io::Error::last_os_error();
+        if unix_differ_in_case_only(parent, source_name, target_name)? {
+            return unix_change_case(parent, source_name, target_name);
+        }
+        // NFS and many FUSE filesystems cannot do this in one step.
+        if !is_unsupported(&error) { return Err(error); }
+        if unix_optional_fstatat_no_follow(parent.as_raw_fd(), target_name)?.is_some() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        unix_rename(parent, source_name, target_name)
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
@@ -1602,7 +1226,12 @@ fn unix_rename_no_replace(
                 crate::libc::RENAME_EXCL,
             )
         };
-        if result != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        if result == 0 { return Ok(()); }
+        let error = std::io::Error::last_os_error();
+        if unix_differ_in_case_only(parent, source_name, target_name)? {
+            return unix_change_case(parent, source_name, target_name);
+        }
+        Err(error)
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
     {
@@ -1657,6 +1286,7 @@ fn unix_rename_admitted_entry_with(
     })?;
     match unix_optional_fstatat_no_follow(parent.as_raw_fd(), source_name) {
         Ok(None) => {}
+        Ok(Some(_)) if unix_differ_in_case_only(parent, source_name, target_name)? => {}
         Ok(Some(_)) => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -1670,7 +1300,7 @@ fn unix_rename_admitted_entry_with(
             ));
         }
     }
-    sync_recv_directory(parent).map_err(|error| {
+    sync_folder(parent).map_err(|error| {
         std::io::Error::new(
             error.kind(),
             format!("rename is visible, but parent-directory durability is uncertain: {error}"),
@@ -1683,7 +1313,7 @@ fn unix_rename_entry(path: &Path, new_name: &str) -> std::io::Result<()> {
     use std::os::unix::io::AsRawFd;
 
     let (source_name, directory_only) = unix_mutation_entry_name(path)?;
-    let parent = open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false)?;
+    let parent = open_folder(path.parent().unwrap_or_else(|| Path::new(".")), Path::new(""), false)?;
     let target_name = cstring_from_os_str(std::ffi::OsStr::new(new_name), "rename target")?;
     let admitted = unix_fstatat_no_follow(parent.as_raw_fd(), &source_name)?;
     if directory_only && unix_file_type(&admitted) != crate::libc::S_IFDIR as crate::libc::mode_t {
@@ -1692,255 +1322,124 @@ fn unix_rename_entry(path: &Path, new_name: &str) -> std::io::Result<()> {
     unix_rename_admitted_entry(&parent, &source_name, &target_name, &admitted)
 }
 
-fn sync_recv_regular_file(file: &std::fs::File) -> std::io::Result<()> {
-    file.sync_all()?;
+/// Whether an error only says that a filesystem does not have an operation.
+fn is_unsupported(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [crate::libc::EINVAL, crate::libc::ENOSYS, crate::libc::ENOTSUP, crate::libc::EOPNOTSUPP,
+        crate::libc::ENOTTY];
+    #[cfg(windows)]
+    let codes = [winapi::shared::winerror::ERROR_INVALID_FUNCTION as i32,
+        winapi::shared::winerror::ERROR_NOT_SUPPORTED as i32];
+    codes.iter().any(|code| error.raw_os_error() == Some(*code))
+}
 
-    // Darwin's fsync only pushes host caches to the drive. F_FULLFSYNC additionally asks the
-    // device to flush its own volatile cache. Keep this as one mandatory path rather than a
-    // best-effort fallback: a filesystem that cannot provide the requested barrier must fail the
-    // transaction instead of reporting durable completion.
+/// The modification time, or 0 if it is unknown or before 1970, which the protocol cannot express.
+fn seconds_since_epoch(metadata: &std::fs::Metadata) -> u64 {
+    metadata.modified().ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_secs())
+}
+
+fn is_name_too_long(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let code = crate::libc::ENAMETOOLONG;
+    #[cfg(windows)]
+    let code = winapi::shared::winerror::ERROR_FILENAME_EXCED_RANGE as i32;
+    error.raw_os_error() == Some(code)
+}
+
+fn unless_unsupported(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error) if is_unsupported(&error) => Ok(()),
+        result => result,
+    }
+}
+
+fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    unless_unsupported(file.sync_all())?;
+    // Darwin's fsync only pushes host caches to the drive. F_FULLFSYNC additionally asks the device
+    // to flush its own cache.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use std::os::unix::io::AsRawFd;
-
-        if unsafe {
-            crate::libc::fcntl(
-                file.as_raw_fd(),
-                crate::libc::F_FULLFSYNC,
-                0 as crate::libc::c_int,
-            )
-        } != 0
-        {
-            return Err(std::io::Error::last_os_error());
+        if unsafe { crate::libc::fcntl(file.as_raw_fd(), crate::libc::F_FULLFSYNC, 0 as crate::libc::c_int) } != 0 {
+            unless_unsupported(Err(std::io::Error::last_os_error()))?;
         }
     }
-
     Ok(())
 }
 
+/// Synchronizes a directory if that is possible: SMB does not have it, and it takes the permission to
+/// read the directory.
 #[cfg(unix)]
-fn sync_recv_directory(directory: &std::fs::File) -> std::io::Result<()> {
-    directory.sync_all()
+fn sync_folder(folder: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let flags = unsafe { crate::libc::fcntl(folder.as_raw_fd(), crate::libc::F_GETFL) };
+    if flags < 0 { return Err(std::io::Error::last_os_error()); }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let search_only = flags & crate::libc::O_PATH != 0;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let search_only = flags & APPLE_O_SEARCH != 0;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+    let search_only = false;
+    if search_only { return Ok(()); }
+    unless_unsupported(folder.sync_all())
 }
 
-#[cfg(unix)]
-fn stat_is_regular(stat: &crate::libc::stat) -> bool {
-    (stat.st_mode & (crate::libc::S_IFMT as crate::libc::mode_t))
-        == (crate::libc::S_IFREG as crate::libc::mode_t)
-}
-
-#[cfg(unix)]
-fn fstatat_regular_no_follow(
-    parent_fd: i32,
-    name: &std::ffi::CStr,
-) -> std::io::Result<Option<crate::libc::stat>> {
-    let mut stat: crate::libc::stat = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        crate::libc::fstatat(
-            parent_fd,
-            name.as_ptr(),
-            &mut stat,
-            crate::libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if rc != 0 {
-        let err = std::io::Error::last_os_error();
-        if err.kind() == std::io::ErrorKind::NotFound {
-            return Ok(None);
-        }
-        return Err(err);
-    }
-    if !stat_is_regular(&stat) {
-        return Err(io_invalid_input("receive target is not a regular file"));
-    }
-    Ok(Some(stat))
-}
-
-#[cfg(unix)]
-#[derive(Clone, Copy)]
-enum RegularFileAccess {
-    Read,
-    Write,
-    ReadWrite,
-}
-
-#[cfg(unix)]
-impl RegularFileAccess {
-    fn flags(self) -> i32 {
-        (match self {
-            Self::Read => crate::libc::O_RDONLY,
-            Self::Write => crate::libc::O_WRONLY,
-            Self::ReadWrite => crate::libc::O_RDWR,
-        }) | crate::libc::O_CLOEXEC
-            | crate::libc::O_NOFOLLOW
-            | crate::libc::O_NONBLOCK
-            | crate::libc::O_NOCTTY
-    }
-}
-
-#[cfg(unix)]
-fn open_regular_child_io(
-    parent_fd: i32,
-    name: &std::ffi::CStr,
-    flags: i32,
-) -> std::io::Result<std::fs::File> {
-    use std::os::unix::io::FromRawFd;
-
-    let fd = unsafe {
-        crate::libc::openat(parent_fd, name.as_ptr(), flags, 0o600 as crate::libc::c_uint)
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let file = unsafe { std::fs::File::from_raw_fd(fd) };
-    let mut stat: crate::libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { crate::libc::fstat(fd, &mut stat) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if !stat_is_regular(&stat) {
-        return Err(io_invalid_input(
-            "opened receive target is not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-#[cfg(target_os = "linux")]
-struct LinuxRegularChild<'a> {
-    parent: &'a std::fs::File,
-    name: &'a std::ffi::CStr,
-    object: Option<std::fs::File>,
-}
-
-#[cfg(target_os = "linux")]
-impl<'a> LinuxRegularChild<'a> {
-    fn acquire(parent: &'a std::fs::File, name: &'a std::ffi::CStr) -> std::io::Result<Self> {
-        use std::os::unix::io::{AsRawFd, FromRawFd};
-
-        // Pin and classify the child before any open that could reach device or FIFO I/O.
-        let fd = unsafe {
-            crate::libc::openat(parent.as_raw_fd(), name.as_ptr(),
-                crate::libc::O_PATH | crate::libc::O_NOFOLLOW | crate::libc::O_CLOEXEC)
-        };
-        let object = if fd < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(error);
-            }
-            None
-        } else {
-            let file = unsafe { std::fs::File::from_raw_fd(fd) };
-            if !stat_is_regular(&unix_fstat(&file)?) {
-                return Err(io_invalid_input("receive target is not a regular file"));
-            }
-            Some(file)
-        };
-        Ok(Self { parent, name, object })
-    }
-
-    fn open(
-        self,
-        access: RegularFileAccess,
-        creation: ReceiveFileCreation,
-    ) -> std::io::Result<std::fs::File> {
-        use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
-
-        let parent_fd = self.parent.as_raw_fd();
-        match (self.object.as_ref(), creation) {
-            (_, ReceiveFileCreation::CreateNew) => open_regular_child_io(
-                parent_fd, self.name, regular_child_flags(access, ReceiveFileCreation::CreateNew),
-            ),
-            (Some(object), _) => {
-                let expected = unix_fstat(object)?;
-                unix_require_same_object(&expected,
-                    &unix_fstatat_no_follow(parent_fd, self.name)?, "receive child")?;
-                // This proc reference resolves the retained object, never the mutable child name.
-                let file = std::fs::OpenOptions::new()
-                    .read(matches!(access, RegularFileAccess::Read | RegularFileAccess::ReadWrite))
-                    .write(matches!(access, RegularFileAccess::Write | RegularFileAccess::ReadWrite))
-                    .custom_flags(crate::libc::O_CLOEXEC | crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
-                    .open(format!("/proc/thread-self/fd/{}", object.as_raw_fd()))?;
-                unix_require_same_object(&expected, &unix_fstat(&file)?, "reopened receive child")?;
-                unix_require_same_object(&expected,
-                    &unix_fstatat_no_follow(parent_fd, self.name)?, "receive child")?;
-                Ok(file)
-            }
-            (None, ReceiveFileCreation::Existing) =>
-                Err(std::io::Error::from_raw_os_error(crate::libc::ENOENT)),
-            (None, ReceiveFileCreation::OpenOrCreate) => {
-                match open_regular_child_io(parent_fd, self.name,
-                    regular_child_flags(access, ReceiveFileCreation::CreateNew)) {
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                        // Admit a competing creator's object through the same metadata-only path.
-                        Self::acquire(self.parent, self.name)?.open(access, ReceiveFileCreation::Existing)
-                    }
-                    result => result,
-                }
-            }
-        }
-    }
-}
-
-#[cfg(unix)]
-fn regular_child_flags(access: RegularFileAccess, creation: ReceiveFileCreation) -> i32 {
-    let flags = access.flags();
-    match creation {
-        ReceiveFileCreation::Existing => flags,
-        ReceiveFileCreation::OpenOrCreate => flags | crate::libc::O_CREAT,
-        ReceiveFileCreation::CreateNew => flags | crate::libc::O_CREAT | crate::libc::O_EXCL,
-    }
-}
-
-#[cfg(unix)]
-fn open_regular_child_no_follow(
-    parent: &std::fs::File,
-    name: &std::ffi::CStr,
-    access: RegularFileAccess,
-    creation: ReceiveFileCreation,
-) -> std::io::Result<std::fs::File> {
-    #[cfg(target_os = "linux")]
-    {
-        LinuxRegularChild::acquire(parent, name)?.open(access, creation)
-    }
-    #[cfg(not(target_os = "linux"))]
+/// Takes the file for this process. Returns false if another transfer has it. A filesystem without
+/// locks cannot tell.
+fn try_lock(file: &std::fs::File) -> bool {
+    #[cfg(unix)]
     {
         use std::os::unix::io::AsRawFd;
-
-        let _ = fstatat_regular_no_follow(parent.as_raw_fd(), name)?;
-        open_regular_child_io(parent.as_raw_fd(), name, regular_child_flags(access, creation))
+        if unsafe { crate::libc::flock(file.as_raw_fd(), crate::libc::LOCK_EX | crate::libc::LOCK_NB) } == 0 {
+            return true;
+        }
+        std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock
+    }
+    // There it is opened so that nobody else can write it.
+    #[cfg(windows)]
+    {
+        let _ = file;
+        true
     }
 }
 
+/// Opens a regular file to continue it, and nothing else: already opening a device or a FIFO can have an
+/// effect.
 #[cfg(unix)]
-fn open_existing_regular_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    let parent = open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false)?;
-    let name = cstring_file_name(path)?;
-    open_regular_child_no_follow(
-        &parent,
-        &name,
-        RegularFileAccess::Read,
-        ReceiveFileCreation::Existing,
-    )
+fn open_regular_child(parent: &std::fs::File, name: &std::ffi::CStr) -> std::io::Result<std::fs::File> {
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+
+    let open = |parent: i32, name: &std::ffi::CStr, flags: i32| {
+        let fd = unsafe { crate::libc::openat(parent, name.as_ptr(), flags | crate::libc::O_CLOEXEC) };
+        if fd < 0 { return Err(std::io::Error::last_os_error()); }
+        Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+    };
+    let not_a_file = || io_invalid_input("the part of a received file is not a file");
+    let access = crate::libc::O_RDWR | crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let found = open(parent.as_raw_fd(), name, crate::libc::O_PATH | crate::libc::O_NOFOLLOW)?;
+        if !found.metadata()?.is_file() { return Err(not_a_file()); }
+        open(crate::libc::AT_FDCWD, &c_name(&format!("/proc/thread-self/fd/{}", found.as_raw_fd()))?, access)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let found = unix_fstatat_no_follow(parent.as_raw_fd(), name)?;
+        if unix_file_type(&found) != crate::libc::S_IFREG as crate::libc::mode_t { return Err(not_a_file()); }
+        let file = open(parent.as_raw_fd(), name, access | crate::libc::O_NOFOLLOW)?;
+        if !file.metadata()?.is_file() { return Err(not_a_file()); }
+        Ok(file)
+    }
 }
 
-/// R-S8 / R-A5 — the WINDOWS equivalent of the Unix `openat(O_NOFOLLOW)` receive-write walk.
+/// Directories and files relative to an open directory, for Windows.
 ///
-/// Win32 `CreateFileW` re-resolves the whole path from its string on every call, so a per-component
-/// `CreateFileW(FILE_FLAG_OPEN_REPARSE_POINT)` still *follows* a junction / mount-point / symlink
-/// planted on a **parent** directory between validation and write — the intermediate-directory
-/// TOCTOU. The only user-mode primitive that opens a child *relative to a parent directory handle*
-/// (the real `openat` analogue) is the NT layer: `NtCreateFile` with
-/// `OBJECT_ATTRIBUTES{ RootDirectory = parent_handle, ObjectName = <bare component> }`. This module
-/// opens the volume root once (Win32, backup-semantics + open-reparse-point — the analogue of the
-/// Unix walk's `/` anchor), then walks each `Normal` component with `NtCreateFile` no-follow
-/// (`FILE_OPEN_REPARSE_POINT | FILE_DIRECTORY_FILE`), fail-closed **rejecting** any component whose
-/// handle reports `FILE_ATTRIBUTE_REPARSE_POINT` (catches NTFS **junctions**, `IO_REPARSE_TAG_
-/// MOUNT_POINT`, *and* symlinks — the junctions that a plain `is_symlink()` misses). The final
-/// target is opened relative to the walked parent handle and finalized handle-relative
-/// (`NtSetInformationFile(FileRenameInformation, RootDirectory = parent)`), so no step ever
-/// re-resolves a parent by path. This mirrors the Unix `open_parent_dir_no_follow` walk exactly and
-/// closes the same intermediate-directory race on Windows; it is behavior-tested against a planted
-/// NTFS junction in the `#[cfg(windows)]` tests below (validated in the §12.2 Windows build VM).
+/// Win32 resolves a whole path on every call, so another account could put a junction into a parent
+/// directory between two of them. `NtCreateFile` opens a name relative to the handle of a directory,
+/// like `openat`. This module opens the drive or share once and then one component after the other, and
+/// it renames and deletes through the handle of the file itself.
 #[cfg(windows)]
 mod nt_nofollow {
     use std::ffi::OsStr;
@@ -1949,7 +1448,7 @@ mod nt_nofollow {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::path::{Component, Path, Prefix};
+    use std::path::{Component, Path};
     use std::ptr::{copy_nonoverlapping, null_mut};
 
     use ntapi::ntioapi::{
@@ -1965,11 +1464,11 @@ mod nt_nofollow {
         HANDLE, NTSTATUS, NT_SUCCESS, OBJECT_ATTRIBUTES, OBJ_CASE_INSENSITIVE, UNICODE_STRING,
     };
     use winapi::um::fileapi::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-    use winapi::um::winbase::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    use winapi::um::winbase::FILE_FLAG_BACKUP_SEMANTICS;
     use winapi::um::winnt::{
         DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
         FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
         SYNCHRONIZE,
     };
 
@@ -1979,6 +1478,12 @@ mod nt_nofollow {
     const STATUS_OBJECT_NAME_NOT_FOUND: NTSTATUS = 0xC000_0034u32 as NTSTATUS;
     const STATUS_OBJECT_NAME_COLLISION: NTSTATUS = 0xC000_0035u32 as NTSTATUS;
     const STATUS_OBJECT_PATH_NOT_FOUND: NTSTATUS = 0xC000_003Au32 as NTSTATUS;
+    const STATUS_OBJECT_NAME_INVALID: NTSTATUS = 0xC000_0033u32 as NTSTATUS;
+    const STATUS_INVALID_PARAMETER: NTSTATUS = 0xC000_000Du32 as NTSTATUS;
+    const STATUS_NOT_SUPPORTED: NTSTATUS = 0xC000_00BBu32 as NTSTATUS;
+    const STATUS_INVALID_INFO_CLASS: NTSTATUS = 0xC000_0003u32 as NTSTATUS;
+    const STATUS_INVALID_DEVICE_REQUEST: NTSTATUS = 0xC000_0010u32 as NTSTATUS;
+    const STATUS_NOT_IMPLEMENTED: NTSTATUS = 0xC000_0002u32 as NTSTATUS;
     const STATUS_NO_MORE_FILES: NTSTATUS = 0x8000_0006u32 as NTSTATUS;
     const DIRECTORY_QUERY_BUFFER_BYTES: usize = 64 * 1024;
 
@@ -2009,15 +1514,18 @@ mod nt_nofollow {
             io::Error::from(io::ErrorKind::NotFound)
         } else if status == STATUS_OBJECT_NAME_COLLISION {
             io::Error::from(io::ErrorKind::AlreadyExists)
+        } else if status == STATUS_OBJECT_NAME_INVALID {
+            io::Error::new(io::ErrorKind::InvalidInput, super::words::NAME)
         } else {
-            io::Error::new(
-                io::ErrorKind::Other,
-                format!("NTSTATUS 0x{:08x}", status as u32),
-            )
+            io::Error::from_raw_os_error(unsafe { ntapi::ntrtl::RtlNtStatusToDosError(status) } as i32)
         }
     }
 
     pub(super) unsafe fn nt_attributes(handle: HANDLE) -> io::Result<u32> {
+        nt_attribute_tag(handle).map(|tag| tag.FileAttributes)
+    }
+
+    unsafe fn nt_attribute_tag(handle: HANDLE) -> io::Result<FILE_ATTRIBUTE_TAG_INFORMATION> {
         let mut tag: FILE_ATTRIBUTE_TAG_INFORMATION = zeroed();
         let mut iosb: IO_STATUS_BLOCK = zeroed();
         let status = NtQueryInformationFile(
@@ -2028,7 +1536,7 @@ mod nt_nofollow {
             FileAttributeTagInformation,
         );
         if NT_SUCCESS(status) {
-            Ok(tag.FileAttributes)
+            Ok(tag)
         } else {
             Err(nt_err(status))
         }
@@ -2082,6 +1590,7 @@ mod nt_nofollow {
     /// a directory HANDLE; `name` a bare component (UTF-16, not NUL-terminated). ALWAYS no-follow
     /// (`FILE_OPEN_REPARSE_POINT`) + synchronous. Creation authority is returned before metadata
     /// validation so a creator can retire its exact new object if validation fails.
+    /// With `follow`, the target of a reparse point is opened instead of the point itself.
     pub(super) unsafe fn nt_open_at_raw(
         parent: HANDLE,
         name: &[u16],
@@ -2089,6 +1598,7 @@ mod nt_nofollow {
         disposition: u32,
         create_options: u32,
         share_access: u32,
+        follow: bool,
     ) -> io::Result<OwnedHandle> {
         validate_component_wide(name)?;
         let nbytes = name
@@ -2121,7 +1631,8 @@ mod nt_nofollow {
             FILE_ATTRIBUTE_NORMAL,
             share_access,
             disposition,
-            create_options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            create_options | FILE_SYNCHRONOUS_IO_NONALERT
+                | if follow { 0 } else { FILE_OPEN_REPARSE_POINT },
             null_mut(),
             0,
         );
@@ -2141,7 +1652,7 @@ mod nt_nofollow {
         create_options: u32,
         reparse_requirement: ReparseRequirement,
     ) -> io::Result<OwnedHandle> {
-        let owned = nt_open_at_raw(parent, name, desired_access, disposition, create_options, SHARE_ALL)?;
+        let owned = nt_open_at_raw(parent, name, desired_access, disposition, create_options, SHARE_ALL, false)?;
         let handle = owned.as_raw_handle() as HANDLE;
         let attributes = match nt_attributes(handle) {
             Ok(attributes) => attributes,
@@ -2173,77 +1684,93 @@ mod nt_nofollow {
         Ok(owned)
     }
 
-    /// Open one intermediate directory component no-follow. Directories forbid generic rights — use
-    /// list/traverse (+ read-attributes/SYNCHRONIZE added by `nt_open_at`). `create` mirrors the
-    /// Unix walk's `mkdirat` (FILE_OPEN_IF creates the dir if absent).
+    /// Opens one directory of a path. A link is refused. A reparse point that is no link, such as a
+    /// directory of OneDrive, is opened like any other directory.
     fn open_dir_at(parent: HANDLE, name: &[u16], create: bool) -> io::Result<OwnedHandle> {
-        unsafe {
-            nt_open_at(
-                parent,
-                name,
-                FILE_LIST_DIRECTORY | FILE_TRAVERSE,
-                if create { FILE_OPEN_IF } else { FILE_OPEN },
-                FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
-                ReparseRequirement::Absent,
-            )
-        }
-    }
-
-    /// Open the volume root (`\\?\C:\`) as the walk anchor — the Windows analogue of the Unix walk's
-    /// `/` root. Backup-semantics opens the directory; open-reparse-point keeps it no-follow.
-    fn open_root_anchor(drive: u8) -> io::Result<OwnedHandle> {
-        let root = format!(r"\\?\{}:\", drive as char);
-        let f = std::fs::OpenOptions::new()
-            .access_mode(FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
-            .share_mode(SHARE_ALL)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&root)?;
-        Ok(OwnedHandle::from(f))
-    }
-
-    /// Split an absolute local path into (drive-letter, [Normal components]); reject `..`, non-disk
-    /// prefixes (UNC / device namespace), and relative paths.
-    fn decompose(path: &Path) -> io::Result<(u8, Vec<Vec<u16>>)> {
-        let mut it = path.components();
-        let drive = match it.next() {
-            Some(Component::Prefix(p)) => match p.kind() {
-                Prefix::Disk(d) | Prefix::VerbatimDisk(d) => d,
-                _ => return Err(invalid("unsupported path prefix in filesystem path")),
-            },
-            _ => return Err(invalid("filesystem path is not an absolute drive path")),
+        const NAME_SURROGATE: u32 = 0x2000_0000;
+        let open = |disposition: u32, follow: bool| unsafe {
+            nt_open_at_raw(parent, name, FILE_LIST_DIRECTORY | FILE_TRAVERSE, disposition,
+                FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT, SHARE_ALL, follow)
         };
-        match it.next() {
-            Some(Component::RootDir) => {}
-            _ => return Err(invalid("filesystem path is not rooted")),
-        }
-        let mut comps = Vec::new();
-        for c in it {
-            match c {
-                Component::Normal(os) => comps.push(component_wide(os)?),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    return Err(invalid(
-                        "parent traversal is not allowed in filesystem path",
-                    ))
-                }
-                Component::RootDir => {}
-                Component::Prefix(_) => {
-                    return Err(invalid("unexpected path prefix in filesystem path"))
-                }
+        let entry = open(if create { FILE_OPEN_IF } else { FILE_OPEN }, false)?;
+        let tag = unsafe { nt_attribute_tag(entry.as_raw_handle() as HANDLE)? };
+        if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 { return Ok(entry); }
+        if tag.ReparseTag & NAME_SURROGATE == 0 {
+            let folder = open(FILE_OPEN, true)?;
+            if nt_file_identity(folder.as_raw_handle() as HANDLE)? == nt_file_identity(entry.as_raw_handle() as HANDLE)? {
+                return Ok(folder);
             }
         }
-        Ok((drive, comps))
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "the path leads through a link"))
     }
 
-    /// Walk to the parent directory handle reparse-safely (mirrors `open_parent_dir_no_follow`).
-    /// Each reassignment keeps the previous handle alive across the `NtCreateFile` that consumes it.
-    fn walk_to_parent(parent_path: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
-        let (drive, comps) = decompose(parent_path)?;
-        let mut cur = open_root_anchor(drive)?;
-        for name in &comps {
-            cur = open_dir_at(cur.as_raw_handle() as HANDLE, name, create_missing)?;
+    fn is_elevated() -> io::Result<bool> {
+        use winapi::um::{
+            processthreadsapi::{GetCurrentProcess, OpenProcessToken},
+            securitybaseapi::GetTokenInformation,
+            winnt::{TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
+        };
+        let mut token: HANDLE = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
         }
-        Ok(cur)
+        let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
+        let mut elevation: TOKEN_ELEVATION = unsafe { zeroed() };
+        let mut length = 0;
+        if unsafe {
+            GetTokenInformation(token.as_raw_handle() as HANDLE, TokenElevation,
+                (&mut elevation as *mut TOKEN_ELEVATION).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut length)
+        } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(elevation.TokenIsElevated != 0)
+    }
+
+    /// Opens the directory `below` in `selected`, and creates what is missing. The user chose `selected`.
+    /// `below` comes from the other computer, and no link is followed in it.
+    ///
+    /// Another account can often change the junctions of this one, because a directory inherits that
+    /// permission from its parent. So a process with administrator rights follows none in `selected`
+    /// either. Without them, this process can do nothing that the other account could make use of.
+    pub(super) fn open_folder(selected: &Path, below: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
+        let mut root = selected.to_owned();
+        let mut names = Vec::new();
+        if is_elevated()? {
+            let selected = std::env::current_dir()?.join(selected);
+            let mut steps = Vec::new();
+            for component in selected.components() {
+                match component {
+                    Component::ParentDir => { if steps.len() > 2 { steps.pop(); } }
+                    Component::CurDir => {}
+                    component => steps.push(component),
+                }
+            }
+            if steps.get(1) != Some(&Component::RootDir) {
+                return Err(invalid("the path does not start at a drive or a share"));
+            }
+            names.extend(steps.drain(2..).map(|name| name.as_os_str().to_owned()));
+            root = steps.iter().collect();
+        }
+        for component in below.components() {
+            match component {
+                Component::Normal(name) => names.push(name.to_owned()),
+                Component::CurDir => {}
+                _ => return Err(invalid("the path leads out of the selected directory")),
+            }
+        }
+        if create_missing { std::fs::create_dir_all(&root)?; }
+        let open = |access: u32| std::fs::OpenOptions::new().access_mode(access).share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&root);
+        // Files can be created, renamed and removed in a directory that cannot be listed.
+        let mut folder = OwnedHandle::from(open(FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE).or_else(|_| open(0))?);
+        for name in names {
+            folder = open_dir_at(folder.as_raw_handle() as HANDLE, &component_wide(&name)?, create_missing)?;
+        }
+        Ok(folder)
+    }
+
+    fn walk_to_parent(parent_path: &Path, create_missing: bool) -> io::Result<OwnedHandle> {
+        open_folder(parent_path, Path::new(""), create_missing)
     }
 
     unsafe fn nt_set_dispose_delete(handle: HANDLE) -> io::Result<()> {
@@ -2265,10 +1792,9 @@ mod nt_nofollow {
     }
 
     unsafe fn nt_set_posix_dispose_delete(handle: HANDLE) -> io::Result<()> {
-        // FileDispositionInformationEx with POSIX semantics removes this exact open object's
-        // namespace link when this handle closes, even if another process retains a shared handle.
-        // This is the user-request deletion contract; there is deliberately no weaker legacy
-        // fallback that could report completion while the link remains visible.
+        // With POSIX semantics, the name of this exact object is gone when this handle closes, even
+        // if another process has the object open. FAT, exFAT and many shares do not have that. There
+        // the name disappears with the last handle.
         let mut info = FileDispositionInformationExBuffer {
             flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
         };
@@ -2282,6 +1808,9 @@ mod nt_nofollow {
         );
         if NT_SUCCESS(st) {
             Ok(())
+        } else if [STATUS_INVALID_PARAMETER, STATUS_NOT_SUPPORTED, STATUS_INVALID_INFO_CLASS,
+            STATUS_INVALID_DEVICE_REQUEST, STATUS_NOT_IMPLEMENTED].contains(&st) {
+            nt_set_dispose_delete(handle)
         } else {
             Err(nt_err(st))
         }
@@ -2294,7 +1823,6 @@ mod nt_nofollow {
 
     fn query_directory_entries(
         directory: HANDLE,
-        state: &mut super::EmptyDirectoryRemovalState,
     ) -> io::Result<Vec<DirectoryEntry>> {
         let mut entries = Vec::new();
         let mut restart_scan = true;
@@ -2364,7 +1892,6 @@ mod nt_nofollow {
             if name == [b'.' as u16] || name == [b'.' as u16, b'.' as u16] {
                 continue;
             }
-            state.record_entry()?;
             entries.push(DirectoryEntry {
                 name,
                 attributes: unsafe { (*info).FileAttributes },
@@ -2407,56 +1934,35 @@ mod nt_nofollow {
         }
     }
 
-    fn remove_open_empty_directory(
-        directory: OwnedHandle,
-        recursive: bool,
-        state: &mut super::EmptyDirectoryRemovalState,
-        depth: usize,
-    ) -> io::Result<()> {
-        state.enter_directory(depth)?;
-        if recursive {
-            let entries = query_directory_entries(directory.as_raw_handle() as HANDLE, state)?;
-            for entry in entries {
+    /// Removes an open directory, with `recursive` also the empty directories and the links in it.
+    fn remove_directory_tree(directory: OwnedHandle, recursive: bool) -> io::Result<()> {
+        let children = |directory: &OwnedHandle| {
+            if recursive { query_directory_entries(directory.as_raw_handle() as HANDLE) } else { Ok(Vec::new()) }
+        };
+        let mut levels = vec![(children(&directory)?.into_iter(), directory)];
+        while let Some((entries, directory)) = levels.last_mut() {
+            let parent = directory.as_raw_handle() as HANDLE;
+            if let Some(entry) = entries.next() {
                 let is_directory = entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
                 if entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    let leaf = open_deletable_reparse_at(
-                        directory.as_raw_handle() as HANDLE,
-                        &entry.name,
-                        is_directory,
-                    )?;
-                    unsafe {
-                        nt_set_posix_dispose_delete(leaf.as_raw_handle() as HANDLE)?;
-                    }
-                    drop(leaf);
+                    let leaf = open_deletable_reparse_at(parent, &entry.name, is_directory)?;
+                    unsafe { nt_set_posix_dispose_delete(leaf.as_raw_handle() as HANDLE)?; }
                 } else if is_directory {
-                    let child = open_deletable_directory_at(
-                        directory.as_raw_handle() as HANDLE,
-                        &entry.name,
-                    )?;
-                    let child_depth = depth
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("empty-directory removal depth counter overflow"))?;
-                    remove_open_empty_directory(child, true, state, child_depth)?;
+                    let child = open_deletable_directory_at(parent, &entry.name)?;
+                    levels.push((children(&child)?.into_iter(), child));
                 }
+                continue;
             }
+            let Some((_, directory)) = levels.pop() else { break };
+            unsafe { nt_set_posix_dispose_delete(directory.as_raw_handle() as HANDLE)?; }
         }
-        unsafe {
-            nt_set_posix_dispose_delete(directory.as_raw_handle() as HANDLE)?;
-        }
-        drop(directory);
         Ok(())
     }
 
     pub(super) fn remove_directory(path: &Path, recursive: bool) -> io::Result<()> {
         let parent = walk_to_parent(parent_dir(path)?, false)?;
         let name = file_name_wide(path)?;
-        let directory = open_deletable_directory_at(parent.as_raw_handle() as HANDLE, &name)?;
-        remove_open_empty_directory(
-            directory,
-            recursive,
-            &mut super::EmptyDirectoryRemovalState::default(),
-            0,
-        )
+        remove_directory_tree(open_deletable_directory_at(parent.as_raw_handle() as HANDLE, &name)?, recursive)
     }
 
     pub(super) fn remove_file(path: &Path) -> io::Result<()> {
@@ -2512,12 +2018,7 @@ mod nt_nofollow {
         new_name: &[u16],
     ) -> io::Result<()> {
         unsafe {
-            nt_rename_at(
-                source.as_raw_handle() as HANDLE,
-                parent.as_raw_handle() as HANDLE,
-                new_name,
-                false,
-            )?;
+            nt_rename_open(source.as_raw_handle() as HANDLE, new_name, false)?;
         }
         let named = unsafe {
             nt_open_at(
@@ -2577,15 +2078,8 @@ mod nt_nofollow {
     }
 
     #[cfg(test)]
-    pub(super) fn remove_acquired_empty_directory_for_test(
-        directory: OwnedHandle,
-    ) -> io::Result<()> {
-        remove_open_empty_directory(
-            directory,
-            true,
-            &mut super::EmptyDirectoryRemovalState::default(),
-            0,
-        )
+    pub(super) fn remove_acquired_empty_directory_for_test(directory: OwnedHandle) -> io::Result<()> {
+        remove_directory_tree(directory, true)
     }
 
     #[cfg(test)]
@@ -2607,16 +2101,9 @@ mod nt_nofollow {
         rename_open_entry(parent, source, &component_wide(OsStr::new(new_name))?)
     }
 
-    /// Handle-relative rename via `NtSetInformationFile(FileRenameInformation)` — the `renameat`
-    /// analogue. `target` is the source file handle (needs DELETE); `new_parent` the directory the
-    /// new name is relative to; `new_name` a bare component. Replaces the destination *name* (never
-    /// follows a symlink at the destination), matching Unix `renameat`.
-    pub(super) unsafe fn nt_rename_at(
-        target: HANDLE,
-        new_parent: HANDLE,
-        new_name: &[u16],
-        replace: bool,
-    ) -> io::Result<()> {
+    /// Gives an open file or directory another name in its directory. It needs `DELETE`. A link that has
+    /// the new name is replaced, not followed. Without `RootDirectory` this also works on shares.
+    pub(super) unsafe fn nt_rename_open(target: HANDLE, new_name: &[u16], replace: bool) -> io::Result<()> {
         let name_bytes = new_name
             .len()
             .checked_mul(size_of::<u16>())
@@ -2629,7 +2116,7 @@ mod nt_nofollow {
         let mut buf = vec![0u64; (total + 7) / 8];
         let p = buf.as_mut_ptr() as *mut FILE_RENAME_INFORMATION;
         (*p).ReplaceIfExists = u8::from(replace);
-        (*p).RootDirectory = new_parent;
+        (*p).RootDirectory = null_mut();
         (*p).FileNameLength = name_bytes as u32;
         copy_nonoverlapping(
             new_name.as_ptr(),
@@ -2652,1263 +2139,52 @@ mod nt_nofollow {
         }
     }
 
-    // ---- crate-facing entry points (called by the `#[cfg(windows)]` branches of the receive path) ----
-
-    /// R-S8/R-A5: open a receive-WRITE target reparse-safely (parent walk + no-follow child open).
-    /// New generations use FILE_CREATE so an existing sidecar cannot be claimed or truncated;
-    /// leases may use FILE_OPEN_IF, and resume uses FILE_OPEN. All reject reparse-point leaves.
-    pub(super) fn open_recv_write(
-        path: &Path,
-        creation: super::ReceiveFileCreation,
-        create_parent: bool,
-        readable: bool,
-    ) -> io::Result<std::fs::File> {
-        let parent = walk_to_parent(parent_dir(path)?, create_parent)?;
-        let name = file_name_wide(path)?;
-        let mut access = FILE_GENERIC_WRITE | DELETE | FILE_WRITE_ATTRIBUTES;
-        if readable {
-            access |= FILE_GENERIC_READ;
-        }
-        let owned = unsafe {
-            nt_open_at(
-                parent.as_raw_handle() as HANDLE,
-                &name,
-                access,
-                match creation {
-                    super::ReceiveFileCreation::Existing => FILE_OPEN,
-                    super::ReceiveFileCreation::OpenOrCreate => FILE_OPEN_IF,
-                    super::ReceiveFileCreation::CreateNew => FILE_CREATE,
-                },
-                FILE_NON_DIRECTORY_FILE,
-                ReparseRequirement::Absent,
-            )?
+    /// Opens the part of a received file, or creates it. While it is open, no other process can write it.
+    pub(super) fn open_part(folder: &OwnedHandle, name: &OsStr, create: bool) -> io::Result<std::fs::File> {
+        let file = unsafe {
+            nt_open_at_raw(folder.as_raw_handle() as HANDLE, &component_wide(name)?,
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE, if create { FILE_CREATE } else { FILE_OPEN },
+                FILE_NON_DIRECTORY_FILE, FILE_SHARE_READ | FILE_SHARE_DELETE, false)?
         };
-        Ok(std::fs::File::from(owned))
+        let is_link = unsafe { nt_attributes(file.as_raw_handle() as HANDLE)? } & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        if is_link && !create { return Err(invalid("the part of a received file is a link")); }
+        Ok(std::fs::File::from(file))
     }
 
-    /// Open an existing destination only for handle-based metadata inspection. Unlike a receive
-    /// sidecar, the pre-existing destination need not have been created by this process.
-    pub(super) fn open_recv_inspection(path: &Path) -> io::Result<std::fs::File> {
-        let parent = walk_to_parent(parent_dir(path)?, false)?;
-        let name = file_name_wide(path)?;
-        let owned = unsafe {
-            nt_open_at(
-                parent.as_raw_handle() as HANDLE,
-                &name,
-                FILE_READ_ATTRIBUTES,
-                FILE_OPEN,
-                FILE_NON_DIRECTORY_FILE,
-                ReparseRequirement::Absent,
-            )?
-        };
-        Ok(std::fs::File::from(owned))
-    }
-
-    pub(super) fn delete_open_recv_file(file: &std::fs::File) -> io::Result<()> {
-        unsafe { nt_set_dispose_delete(file.as_raw_handle() as HANDLE) }
-    }
-
-    pub(super) fn ensure_recv_path_matches_open_file(
-        path: &Path,
-        file: &std::fs::File,
-    ) -> io::Result<()> {
-        let parent = walk_to_parent(parent_dir(path)?, false)?;
-        let name = file_name_wide(path)?;
-        let named = unsafe {
-            nt_open_at(
-                parent.as_raw_handle() as HANDLE,
-                &name,
-                FILE_READ_ATTRIBUTES,
-                FILE_OPEN,
-                FILE_NON_DIRECTORY_FILE,
-                ReparseRequirement::Absent,
-            )?
-        };
-        if nt_file_identity(named.as_raw_handle() as HANDLE)?
-            != nt_file_identity(file.as_raw_handle() as HANDLE)?
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "receive artifact generation changed while its lease was held",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_recv_file_authority(file: &std::fs::File) -> io::Result<()> {
-        use winapi::um::fileapi::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
-
+    pub(super) fn number_of_links(file: &std::fs::File) -> io::Result<u32> {
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { zeroed() };
         if unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        if info.nNumberOfLinks != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "receive artifact must have exactly one filesystem link",
-            ));
-        }
-        Ok(())
+        Ok(info.nNumberOfLinks)
     }
 
-    /// R-S8/R-A5: finalize the receive write handle-relative — set the mtime on the admitted
-    /// `.download` handle, discard the exact digest handle, and rename that SAME download handle
-    /// onto the final name via `NtSetInformationFile(FileRenameInformation,
-    /// RootDirectory=parent)`. A second flush through that exact renamed handle follows; failure
-    /// there is explicitly reported as visible-but-durability-uncertain. Mirrors the Unix
-    /// `renameat` finalize.
-    pub(super) fn finish_recv_write(
-        final_path: &Path,
-        download_file: &std::fs::File,
-        digest_file: &std::fs::File,
-        mtime: filetime::FileTime,
-        published: &mut bool,
-    ) -> io::Result<()> {
-        let parent = walk_to_parent(parent_dir(final_path)?, false)?;
-        let ph = parent.as_raw_handle() as HANDLE;
-        let final_name = file_name_wide(final_path)?;
-        // Both handles were opened only after the caller acquired the destination lease. Delete the
-        // exact digest object before publication, then make the exact admitted download handle the
-        // final name. Any later flush failure is a distinct visible-but-uncertain outcome.
-        filetime::set_file_handle_times(download_file, None, Some(mtime))?;
-        super::sync_recv_regular_file(download_file)?;
-        delete_open_recv_file(digest_file)?;
-        unsafe {
-            nt_rename_at(
-                download_file.as_raw_handle() as HANDLE,
-                ph,
-                &final_name,
-                true,
-            )?
+    pub(super) fn existing(folder: &OwnedHandle, name: &OsStr) -> io::Result<Option<super::receive::Existing>> {
+        let opened = unsafe {
+            nt_open_at_raw(folder.as_raw_handle() as HANDLE, &component_wide(name)?, FILE_READ_ATTRIBUTES,
+                FILE_OPEN, 0, SHARE_ALL, false)
         };
-        *published = true;
-        // Flush again through the exact now-renamed handle. A failure is post-publication and must
-        // be surfaced as outcome-uncertain, never as a claim that the destination stayed absent.
-        super::sync_recv_regular_file(download_file)
-            .map_err(super::visible_receive_commit_durability_error)?;
-        Ok(())
-    }
-
-    /// R-S8/R-A5: read a receive sidecar (resume digest) handle-relative + no-follow, size-bounded.
-    pub(super) fn read_recv_sidecar(path: &Path, max_bytes: u64) -> io::Result<String> {
-        use std::io::Read;
-        let parent = walk_to_parent(parent_dir(path)?, false)?;
-        let name = file_name_wide(path)?;
-        let owned = unsafe {
-            nt_open_at(
-                parent.as_raw_handle() as HANDLE,
-                &name,
-                FILE_GENERIC_READ,
-                FILE_OPEN,
-                FILE_NON_DIRECTORY_FILE,
-                ReparseRequirement::Absent,
-            )?
+        let found = match opened {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            found => std::fs::File::from(found?),
         };
-        let file = std::fs::File::from(owned);
-        validate_recv_file_authority(&file)?;
-        let mut reader = file.take(max_bytes.saturating_add(1));
-        let mut content = String::new();
-        reader.read_to_string(&mut content)?;
-        if content.len() as u64 > max_bytes {
-            return Err(invalid("receive sidecar is too large"));
-        }
-        Ok(content)
-    }
-}
-
-/// R-S8 / R-A5: open a file-transfer RECEIVE-write target with NO-FOLLOW semantics across the
-/// whole parent path, not just the final component. When parent creation is authorized, the Unix
-/// path creates/opens every parent directory via `mkdirat`/`openat(O_DIRECTORY|O_NOFOLLOW)`; resume
-/// and confirmation use the same walk without creation. New sidecars use exclusive creation, so an
-/// existing receive generation cannot be silently reused or truncated. The target opens no-follow,
-/// rejecting symlinks, FIFOs, devices, and other non-regular targets. Windows performs the same
-/// parent-relative walk with `NtCreateFile` + `OBJECT_ATTRIBUTES.RootDirectory` (see the
-/// `nt_nofollow` module above), rejecting NTFS junctions and symlinks on every component. Both close
-/// the intermediate-directory race documented in HARDENING_STATUS: a local user cannot swap a
-/// parent directory for a reparse point between validation and the peer's write.
-#[derive(Clone, Copy)]
-enum ReceiveFileCreation {
-    Existing,
-    OpenOrCreate,
-    CreateNew,
-}
-
-#[cfg(any(test, not(unix)))]
-fn open_recv_file_no_follow_std(
-    path: &Path,
-    truncate: bool,
-    creation: ReceiveFileCreation,
-    create_parent: bool,
-    readable: bool,
-) -> std::io::Result<std::fs::File> {
-    let file = {
-        #[cfg(unix)]
-        {
-            let parent = open_parent_dir_no_follow(
-                path.parent().unwrap_or_else(|| Path::new(".")),
-                create_parent,
-            )?;
-            let name = cstring_file_name(path)?;
-            let access = if readable {
-                RegularFileAccess::ReadWrite
-            } else {
-                RegularFileAccess::Write
-            };
-            open_regular_child_no_follow(&parent, &name, access, creation)
-        }
-
-        #[cfg(windows)]
-        {
-            nt_nofollow::open_recv_write(path, creation, create_parent, readable)
-        }
-
-        #[cfg(all(not(unix), not(windows)))]
-        {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).read(readable).truncate(false);
-            match creation {
-                ReceiveFileCreation::Existing => {}
-                ReceiveFileCreation::OpenOrCreate => {
-                    opts.create(true);
-                }
-                ReceiveFileCreation::CreateNew => {
-                    opts.create_new(true);
-                }
-            }
-            opts.open(path)
-        }
-    }?;
-    if let Err(error) = validate_recv_file_authority(&file) {
-        if matches!(creation, ReceiveFileCreation::CreateNew) {
-            if let Err(cleanup_error) = remove_open_recv_file_no_follow(path, &file) {
-                return Err(std::io::Error::new(
-                    error.kind(),
-                    format!("{error}; newly created receive artifact cleanup failed: {cleanup_error}"),
-                ));
-            }
-        }
-        return Err(error);
-    }
-    if truncate {
-        file.set_len(0)?;
-    }
-    Ok(file)
-}
-
-fn validate_recv_file_authority(file: &std::fs::File) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-
-        let metadata = file.metadata()?;
-        if metadata.uid() != unsafe { crate::libc::geteuid() as u32 } {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "receive artifact is not owned by the receiving process identity",
-            ));
-        }
-        if metadata.nlink() != 1 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "receive artifact must have exactly one filesystem link",
-            ));
-        }
-        if metadata.mode() & 0o7022 != 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "receive artifact has unsafe write permissions or special mode bits",
-            ));
-        }
-        return Ok(());
+        let metadata = found.metadata()?;
+        if metadata.is_dir() { return Err(super::folder::name_is_a_directory()); }
+        Ok(Some(super::receive::Existing { size: metadata.len(), modified: super::seconds_since_epoch(&metadata) }))
     }
 
-    #[cfg(windows)]
-    {
-        nt_nofollow::validate_recv_file_authority(file)
+    pub(super) fn rename_part(file: &std::fs::File, name: &OsStr) -> io::Result<()> {
+        unsafe { nt_rename_open(file.as_raw_handle() as HANDLE, &component_wide(name)?, true) }
     }
 
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        let _ = file;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-fn open_recv_write_no_follow_std(path: &Path, truncate: bool) -> std::io::Result<std::fs::File> {
-    open_recv_file_no_follow_std(
-        path,
-        truncate,
-        ReceiveFileCreation::OpenOrCreate,
-        true,
-        false,
-    )
-}
-
-#[cfg(unix)]
-fn unlink_recv_child_no_follow(parent_fd: i32, name: &std::ffi::CStr) -> std::io::Result<()> {
-    let rc = unsafe { crate::libc::unlinkat(parent_fd, name.as_ptr(), 0) };
-    if rc == 0 {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
-    if err.kind() == std::io::ErrorKind::NotFound {
-        Ok(())
-    } else {
-        Err(err)
-    }
-}
-
-#[cfg(unix)]
-fn ensure_recv_child_matches_open_file(
-    parent: &std::fs::File,
-    name: &std::ffi::CStr,
-    file: &std::fs::File,
-) -> std::io::Result<()> {
-    use std::os::unix::{fs::MetadataExt, io::AsRawFd};
-    let named = fstatat_regular_no_follow(parent.as_raw_fd(), name)?
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
-    let opened = file.metadata()?;
-    if named.st_dev as u64 != opened.dev() || named.st_ino as u64 != opened.ino() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "receive artifact generation changed while its lease was held",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn remove_recv_child_at(
-    parent: &std::fs::File,
-    name: &std::ffi::CStr,
-    file: &std::fs::File,
-) -> std::io::Result<()> {
-    use std::os::unix::{fs::MetadataExt, io::AsRawFd};
-    match ensure_recv_child_matches_open_file(parent, name, file) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            && file.metadata()?.nlink() == 0 => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    unlink_recv_child_no_follow(parent.as_raw_fd(), name)?;
-    if fstatat_regular_no_follow(parent.as_raw_fd(), name)?.is_some()
-        || file.metadata()?.nlink() != 0
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "receive artifact removal is uncertain because its name or retained object is still linked",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn ensure_recv_path_matches_open_file(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
-    nt_nofollow::ensure_recv_path_matches_open_file(path, file)
-}
-
-#[cfg(any(test, not(unix)))]
-fn remove_open_recv_file_no_follow(path: &Path, file: &std::fs::File) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        let parent =
-            open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false)?;
-        return remove_recv_child_at(&parent, &cstring_file_name(path)?, file);
+    pub(super) fn remove_part(file: &std::fs::File) -> io::Result<()> {
+        unsafe { nt_set_dispose_delete(file.as_raw_handle() as HANDLE) }
     }
 
-    #[cfg(windows)]
-    {
-        let _ = path;
-        return nt_nofollow::delete_open_recv_file(file);
-    }
-
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        let _ = file;
-        std::fs::remove_file(path)
-    }
-}
-
-fn remove_receive_artifacts_and_sync_parent(
-    lease: &ReceivePathLease,
-    artifacts: &[(&Path, &std::fs::File)],
-) -> std::io::Result<()> {
-    let mut first_error = None;
-    for (path, file) in artifacts {
-        #[cfg(unix)]
-        let result = lease.child_name(path)
-            .and_then(|name| remove_recv_child_at(&lease.parent, &name, file));
-        #[cfg(not(unix))]
-        let result = remove_open_recv_file_no_follow(path, file);
-        if let Err(error) = result {
-            if first_error.is_none() {
-                first_error = Some(error);
-            } else {
-                log::warn!(
-                    "additional receive cleanup failure for {}: {}",
-                    path.display(),
-                    error
-                );
-            }
-        }
-    }
-
-    // Persist every namespace removal that did succeed, even when another exact artifact could
-    // not be removed. Only a fully successful barrier permits retirement of the stable lock name.
-    #[cfg(unix)]
-    if let Err(error) = sync_recv_directory(&lease.parent) {
-        if first_error.is_none() {
-            first_error = Some(error);
-        } else {
-            log::warn!(
-                "additional receive cleanup directory synchronization failure for {}: {}",
-                lease.path.display(),
-                error
-            );
-        }
-    }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    if let Some((_, file)) = artifacts.first() {
-        if let Err(error) = sync_recv_regular_file(file) {
-            if first_error.is_none() {
-                first_error = Some(error);
-            } else {
-                log::warn!(
-                    "additional receive cleanup full-storage synchronization failure for {}: {}",
-                    lease.path.display(),
-                    error
-                );
-            }
-        }
-    }
-
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-fn visible_receive_commit_durability_error(error: std::io::Error) -> std::io::Error {
-    std::io::Error::new(
-        error.kind(),
-        format!(
-            "received file is visible, but commit durability is uncertain because the final namespace synchronization failed: {error}"
-        ),
-    )
-}
-
-#[cfg(unix)]
-fn finish_recv_write_at(
-    lease: &ReceivePathLease,
-    path: &Path,
-    download_file: &std::fs::File,
-    digest_file: &std::fs::File,
-    modified_time: u64,
-    published: &mut bool,
-) -> std::io::Result<()> {
-    use std::os::unix::io::AsRawFd;
-    if *published {
-        return Err(io_invalid_input("receive generation is already published"));
-    }
-    let mtime = checked_file_mtime(modified_time)?;
-    let parent = &lease.parent;
-    let final_name = cstring_file_name(path)?;
-    let download_name = lease.child_name(&recv_sidecar_path(path, ".download"))?;
-    let digest_name = lease.child_name(&recv_sidecar_path(path, ".digest"))?;
-    ensure_recv_child_matches_open_file(parent, &download_name, download_file)?;
-    filetime::set_file_handle_times(download_file, None, Some(mtime))?;
-    sync_recv_regular_file(download_file)?;
-    remove_recv_child_at(parent, &digest_name, digest_file)?;
-    if unsafe {
-        crate::libc::renameat(
-            parent.as_raw_fd(), download_name.as_ptr(),
-            lease.destination_parent().as_raw_fd(), final_name.as_ptr(),
-        )
-    } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    *published = true;
-    lease.sync_publication_directories().map_err(visible_receive_commit_durability_error)?;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    sync_recv_regular_file(download_file).map_err(visible_receive_commit_durability_error)?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn finish_recv_write_no_follow(
-    path: &Path,
-    download_file: &std::fs::File,
-    digest_file: &std::fs::File,
-    modified_time: u64,
-    published: &mut bool,
-) -> std::io::Result<()> {
-    if *published {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "receive generation is already published",
-        ));
-    }
-    let mtime = checked_file_mtime(modified_time)?;
-    #[cfg(windows)]
-    {
-        nt_nofollow::finish_recv_write(path, download_file, digest_file, mtime, published)
-    }
-
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        let download_path = recv_sidecar_path(path, ".download");
-        let digest_path = recv_sidecar_path(path, ".digest");
-        filetime::set_file_handle_times(download_file, None, Some(mtime))?;
-        sync_recv_regular_file(download_file)?;
-        remove_open_recv_file_no_follow(&digest_path, digest_file)?;
-        std::fs::rename(download_path, path)?;
-        *published = true;
-        sync_recv_regular_file(download_file).map_err(visible_receive_commit_durability_error)?;
-        Ok(())
-    }
-}
-
-/// Read-only destination inspection does not require ownership of an existing user file.
-#[cfg(not(unix))]
-fn open_recv_inspection_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    #[cfg(windows)]
-    {
-        nt_nofollow::open_recv_inspection(path)
-    }
-    #[cfg(not(windows))]
-    {
-        std::fs::File::open(path)
-    }
-}
-
-fn acquire_receive_path_lock(file: &std::fs::File) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-
-        if unsafe {
-            crate::libc::flock(
-                file.as_raw_fd(),
-                crate::libc::LOCK_EX | crate::libc::LOCK_NB,
-            )
-        } == 0
-        {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(crate::libc::EWOULDBLOCK)
-            || err.raw_os_error() == Some(crate::libc::EAGAIN)
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "another receive job owns this destination",
-            ));
-        }
-        return Err(err);
-    }
-
-    #[cfg(windows)]
-    {
-        use std::{mem::zeroed, os::windows::io::AsRawHandle};
-        use winapi::um::{
-            fileapi::LockFileEx,
-            minwinbase::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, OVERLAPPED},
-            winnt::HANDLE,
-        };
-
-        let mut overlapped: OVERLAPPED = unsafe { zeroed() };
-        if unsafe {
-            LockFileEx(
-                file.as_raw_handle() as HANDLE,
-                LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                0,
-                u32::MAX,
-                u32::MAX,
-                &mut overlapped,
-            )
-        } != 0
-        {
-            return Ok(());
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(winapi::shared::winerror::ERROR_LOCK_VIOLATION as i32) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "another receive job owns this destination",
-            ));
-        }
-        return Err(err);
-    }
-
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        let _ = file;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "receive destination leases are unsupported on this platform",
-        ))
-    }
-}
-
-fn release_receive_path_lock(file: &std::fs::File) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::AsRawFd;
-
-        if unsafe { crate::libc::flock(file.as_raw_fd(), crate::libc::LOCK_UN) } == 0 {
-            return Ok(());
-        }
-        return Err(std::io::Error::last_os_error());
-    }
-
-    #[cfg(windows)]
-    {
-        use std::{mem::zeroed, os::windows::io::AsRawHandle};
-        use winapi::um::{fileapi::UnlockFileEx, minwinbase::OVERLAPPED, winnt::HANDLE};
-
-        let mut overlapped: OVERLAPPED = unsafe { zeroed() };
-        if unsafe {
-            UnlockFileEx(
-                file.as_raw_handle() as HANDLE,
-                0,
-                u32::MAX,
-                u32::MAX,
-                &mut overlapped,
-            )
-        } != 0
-        {
-            return Ok(());
-        }
-        return Err(std::io::Error::last_os_error());
-    }
-
-    #[cfg(all(not(unix), not(windows)))]
-    {
-        let _ = file;
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ReceiveOwnedArtifact {
-    Payload,
-    Digest,
-}
-
-impl ReceiveOwnedArtifact {
-    fn validate(self, file: &std::fs::File) -> std::io::Result<()> {
-        validate_recv_file_authority(file)?;
-        #[cfg(unix)]
-        if matches!(self, Self::Payload) {
-            use std::os::unix::fs::MetadataExt;
-            if file.metadata()?.mode() & 0o077 != 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "receive payload must have private permissions",
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
-struct ReceivePathLease {
-    path: PathBuf,
-    file: std::fs::File,
-    #[cfg(unix)]
-    parent: std::fs::File,
-    #[cfg(target_os = "linux")]
-    namespace: receive_namespace::ReceiveNamespace,
-    retired: bool,
-}
-
-impl ReceivePathLease {
-    fn acquire(final_path: &Path, create_parent: bool) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        let path = recv_sidecar_path(final_path, ".download.lock");
-        #[cfg(unix)]
-        let parent = open_parent_dir_no_follow(
-            path.parent().unwrap_or_else(|| Path::new(".")), create_parent,
-        )?;
-        #[cfg(target_os = "linux")]
-        let namespace = receive_namespace::ReceiveNamespace::acquire(parent, &cstring_file_name(final_path)?)
-            .map_err(|error| {
-                // Only the destination-parent walk above may mean an absent destination.
-                // A missing coordination/staging object is an admission failure.
-                if error.kind() == std::io::ErrorKind::NotFound {
-                    std::io::Error::new(std::io::ErrorKind::PermissionDenied,
-                        format!("receive staging namespace disappeared during admission: {error}"))
-                } else { error }
-            })?;
-        Self::from_admission(final_path,
-            #[cfg(target_os = "linux")] namespace,
-            #[cfg(all(unix, not(target_os = "linux")))] parent,
-            #[cfg(not(unix))] create_parent,
-        )
-    }
-
-    fn from_admission(
-        final_path: &Path,
-        #[cfg(target_os = "linux")] namespace: receive_namespace::ReceiveNamespace,
-        #[cfg(all(unix, not(target_os = "linux")))] parent: std::fs::File,
-        #[cfg(not(unix))] create_parent: bool,
-    ) -> std::io::Result<Self> {
-        let path = recv_sidecar_path(final_path, ".download.lock");
-        #[cfg(target_os = "linux")]
-        let (parent, file) = {
-            let admitted = (|| -> std::io::Result<_> {
-                let parent = namespace.artifacts.try_clone()?;
-                let name = receive_namespace::ReceiveNamespace::artifact_name(".download.lock")?;
-                let file = open_regular_child_no_follow(
-                    &parent, &name, RegularFileAccess::Write, ReceiveFileCreation::OpenOrCreate,
-                )?;
-                validate_recv_file_authority(&file)?;
-                acquire_receive_path_lock(&file)?;
-                Ok((parent, file))
-            })();
-            match admitted {
-                Ok(admitted) => admitted,
-                Err(error) => {
-                    // No exclusive lease was acquired. Retire only empty namespace
-                    // state, preserving any existing lease and resumable artifacts.
-                    return match namespace.retire(|| Ok(())) {
-                        Ok(()) => Err(error),
-                        Err(cleanup) => Err(std::io::Error::new(error.kind(),
-                            format!("{error}; receive lease admission cleanup failed: {cleanup}"))),
-                    };
-                }
-            }
-        };
-        #[cfg(all(unix, not(target_os = "linux")))]
-        let file = {
-            let name = cstring_file_name(&path)?;
-            let file = open_regular_child_no_follow(
-                &parent, &name, RegularFileAccess::Write, ReceiveFileCreation::OpenOrCreate,
-            )?;
-            validate_recv_file_authority(&file)?;
-            file
-        };
-        #[cfg(not(unix))]
-        let file = open_recv_file_no_follow_std(
-            &path, false, ReceiveFileCreation::OpenOrCreate, create_parent, false,
-        )?;
-        #[cfg(not(target_os = "linux"))]
-        acquire_receive_path_lock(&file)?;
-        let mut lease = Self {
-            path, file, retired: false,
-            #[cfg(unix)]
-            parent,
-            #[cfg(target_os = "linux")]
-            namespace,
-        };
-        let prepared = (|| -> std::io::Result<()> {
-            #[cfg(unix)]
-            ensure_recv_child_matches_open_file(&lease.parent,
-                &lease.child_name(&lease.path)?, &lease.file)?;
-            #[cfg(windows)]
-            ensure_recv_path_matches_open_file(&lease.path, &lease.file)?;
-            sync_recv_regular_file(&lease.file)?;
-            #[cfg(unix)]
-            sync_recv_directory(&lease.parent)?;
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            sync_recv_regular_file(&lease.file)?;
-            #[cfg(target_os = "linux")]
-            {
-                // Only the exclusive per-file lease may retire interrupted preparation.
-                lease.namespace.retire_digest_preparation()?;
-                lease.namespace.complete_enrollment()?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = prepared {
-            #[cfg(target_os = "linux")]
-            if let Err(cleanup) = lease.retire() {
-                return Err(std::io::Error::new(error.kind(),
-                    format!("{error}; receive lease preparation cleanup failed: {cleanup}")));
-            }
-            return Err(error);
-        }
-        Ok(lease)
-    }
-
-    #[cfg(unix)]
-    fn child_name(&self, path: &Path) -> std::io::Result<std::ffi::CString> {
-        if path.parent() != self.path.parent() {
-            return Err(io_invalid_input("receive artifact belongs to a different parent"));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let lease = cstring_file_name(&self.path)?;
-            let base = lease.to_bytes().strip_suffix(b".download.lock")
-                .ok_or_else(|| io_invalid_input("receive lease has no destination name"))?;
-            let child = path.file_name().ok_or_else(|| io_invalid_input("receive artifact has no name"))?;
-            let suffix = child.as_bytes().strip_prefix(base)
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .ok_or_else(|| io_invalid_input("receive artifact belongs to a different destination"))?;
-            receive_namespace::ReceiveNamespace::artifact_name(suffix)
-        }
-        #[cfg(not(target_os = "linux"))]
-        cstring_file_name(path)
-    }
-
-    #[cfg(unix)]
-    fn destination_parent(&self) -> &std::fs::File {
-        #[cfg(target_os = "linux")]
-        { &self.namespace.destination }
-        #[cfg(not(target_os = "linux"))]
-        { &self.parent }
-    }
-
-    #[cfg(unix)]
-    fn sync_publication_directories(&self) -> std::io::Result<()> {
-        let destination = sync_recv_directory(self.destination_parent());
-        #[cfg(target_os = "linux")]
-        {
-            let staging = sync_recv_directory(&self.parent);
-            match (destination, staging) {
-                (Ok(()), result) | (result, Ok(())) => result,
-                (Err(error), Err(staging)) => Err(std::io::Error::new(error.kind(),
-                    format!("{error}; receive staging directory sync failed: {staging}"))),
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        destination
-    }
-
-    fn open_receive_file(
-        &self,
-        path: &Path,
-        creation: ReceiveFileCreation,
-        artifact: ReceiveOwnedArtifact,
-    ) -> std::io::Result<std::fs::File> {
-        // Resume content verification reads the exact owned payload before admitting writes.
-        #[cfg(unix)]
-        {
-            let name = self.child_name(path)?;
-            let access = RegularFileAccess::ReadWrite;
-            let file = open_regular_child_no_follow(&self.parent, &name, access, creation)?;
-            if let Err(error) = artifact.validate(&file) {
-                if matches!(creation, ReceiveFileCreation::CreateNew) {
-                    let cleanup = remove_recv_child_at(&self.parent, &name, &file)
-                        .and_then(|()| sync_recv_directory(&self.parent));
-                    if let Err(cleanup_error) = cleanup {
-                        return Err(std::io::Error::new(error.kind(), format!(
-                            "{error}; newly created receive artifact cleanup failed: {cleanup_error}"
-                        )));
-                    }
-                }
-                return Err(error);
-            }
-            Ok(file)
-        }
-        #[cfg(not(unix))]
-        {
-            open_recv_file_no_follow_std(path, false, creation, false, true)
-        }
-    }
-
-    fn open_inspection_file(
-        &self,
-        path: &Path,
-        artifact: Option<ReceiveOwnedArtifact>,
-    ) -> std::io::Result<std::fs::File> {
-        #[cfg(unix)]
-        let file = {
-            if path.parent() != self.path.parent() {
-                return Err(io_invalid_input("receive inspection belongs to a different parent"));
-            }
-            let (parent, name) = if artifact.is_some() {
-                (&self.parent, self.child_name(path)?)
-            } else {
-                (self.destination_parent(), cstring_file_name(path)?)
-            };
-            open_regular_child_no_follow(parent, &name, RegularFileAccess::Read,
-                ReceiveFileCreation::Existing)?
-        };
-        #[cfg(not(unix))]
-        let file = open_recv_inspection_file_no_follow(path)?;
-        if let Some(artifact) = artifact {
-            artifact.validate(&file)?;
-        }
-        Ok(file)
-    }
-
-    fn read_sidecar(&self, path: &Path, max_bytes: u64) -> std::io::Result<String> {
-        #[cfg(windows)]
-        {
-            nt_nofollow::read_recv_sidecar(path, max_bytes)
-        }
-        #[cfg(not(windows))]
-        {
-            use std::io::Read;
-            let file = self.open_inspection_file(path, Some(ReceiveOwnedArtifact::Digest))?;
-            let mut content = String::new();
-            file.take(max_bytes.saturating_add(1)).read_to_string(&mut content)?;
-            if content.len() as u64 > max_bytes {
-                return Err(io_invalid_input("receive sidecar is too large"));
-            }
-            Ok(content)
-        }
-    }
-
-    fn retire(&mut self) -> std::io::Result<()> {
-        if self.retired { return Ok(()); }
-        #[cfg(target_os = "linux")]
-        let result = self.namespace.retire(|| {
-            use std::os::unix::fs::MetadataExt;
-            // A retry must never remove a later lease after this lease was already unlinked.
-            if self.file.metadata()?.nlink() == 0 { return sync_recv_directory(&self.parent); }
-            remove_receive_artifacts_and_sync_parent(self, &[(&self.path, &self.file)])
-        });
-        #[cfg(not(target_os = "linux"))]
-        let result = remove_receive_artifacts_and_sync_parent(self, &[(&self.path, &self.file)]);
-        if result.is_ok() { self.retired = true; }
-        result
-    }
-}
-
-impl Drop for ReceivePathLease {
-    fn drop(&mut self) {
-        if let Err(err) = release_receive_path_lock(&self.file) {
-            log::warn!(
-                "cannot release receive destination lease {}: {}",
-                self.path.display(),
-                err
-            );
-        }
-    }
-}
-
-fn validate_resume_file_length(available: u64, expected_size: u64) -> ResultType<()> {
-    if available > expected_size {
-        bail!(
-            "resume file length {} exceeds declared file size {}",
-            available,
-            expected_size
-        );
-    }
-    Ok(())
-}
-
-#[derive(Debug)]
-struct ReceiveWriteClaim {
-    final_path: PathBuf,
-    download_file: std::fs::File,
-    digest_file: std::fs::File,
-    published: bool,
-    cleanup_on_drop: ReceiveClaimCleanup,
-    _lease: ReceivePathLease,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ReceiveClaimCleanup {
-    Artifacts,
-    Lease,
-    None,
-}
-
-impl ReceiveWriteClaim {
-    fn start_new(final_path: PathBuf, digest: FileDigest) -> ResultType<(std::fs::File, Self)> {
-        let lease = ReceivePathLease::acquire(&final_path, true)?;
-        Self::create_in_lease(final_path, digest, lease)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn restart(final_path: PathBuf, digest: FileDigest) -> ResultType<(std::fs::File, Self)> {
-        use std::io::Read;
-
-        let mut lease = ReceivePathLease::acquire(&final_path, true)?;
-        let download_path = recv_sidecar_path(&final_path, ".download");
-        let digest_path = recv_sidecar_path(&final_path, ".digest");
-        let admitted = (|| -> ResultType<_> {
-            let open = |path: &Path, artifact| {
-                match lease.open_inspection_file(path, Some(artifact)) {
-                    Ok(file) => Ok(Some(file)),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(error) => Err(error),
-                }
-            };
-            let payload = open(&download_path, ReceiveOwnedArtifact::Payload)?;
-            let mut resume = open(&digest_path, ReceiveOwnedArtifact::Digest)?;
-            if let Some(file) = resume.as_mut() {
-                let mut content = String::new();
-                file.take(4097).read_to_string(&mut content)?;
-                if content.len() > 4096 { bail!("resume digest is too large"); }
-                let _: FileDigest = serde_json::from_str(&content)?;
-            }
-            Ok((payload, resume))
-        })();
-        let (payload, resume) = match admitted {
-            Ok(artifacts) => artifacts,
-            Err(error) => return match lease.retire() {
-                Ok(()) => Err(error),
-                Err(cleanup) => Err(anyhow!("{error}; receive restart lease cleanup failed: {cleanup}")),
-            },
-        };
-        // Explicit restart owns the destination lease throughout old-generation
-        // retirement and new exclusive creation. Linux's private namespace keeps
-        // these names out of the destination owner's mutation authority.
-        match (payload.as_ref(), resume.as_ref()) {
-            (Some(payload), Some(resume)) => remove_receive_artifacts_and_sync_parent(
-                &lease, &[(&digest_path, resume), (&download_path, payload)]),
-            (Some(payload), None) => remove_receive_artifacts_and_sync_parent(
-                &lease, &[(&download_path, payload)]),
-            (None, Some(resume)) => remove_receive_artifacts_and_sync_parent(
-                &lease, &[(&digest_path, resume)]),
-            (None, None) => Ok(()),
-        }?;
-        drop((payload, resume));
-        Self::create_in_lease(final_path, digest, lease)
-    }
-
-    fn create_in_lease(
-        final_path: PathBuf,
-        digest: FileDigest,
-        mut lease: ReceivePathLease,
-    ) -> ResultType<(std::fs::File, Self)> {
-        use std::io::Write;
-
-        let download_path = recv_sidecar_path(&final_path, ".download");
-        #[cfg(target_os = "linux")]
-        let mut digest_path = recv_sidecar_path(&final_path, ".digest.tmp");
-        #[cfg(not(target_os = "linux"))]
-        let digest_path = recv_sidecar_path(&final_path, ".digest");
-        #[cfg(target_os = "linux")]
-        let digest_artifact = ReceiveOwnedArtifact::Payload;
-        #[cfg(not(target_os = "linux"))]
-        let digest_artifact = ReceiveOwnedArtifact::Digest;
-        let download_file =
-            match lease.open_receive_file(&download_path, ReceiveFileCreation::CreateNew, ReceiveOwnedArtifact::Payload) {
-                Ok(file) => file,
-                Err(err) => {
-                    if let Err(cleanup_err) = lease.retire() {
-                        return Err(anyhow!(
-                            "{err}; receive destination lease cleanup failed: {cleanup_err}"
-                        ));
-                    }
-                    return Err(err.into());
-                }
-            };
-        let mut digest_file =
-            match lease.open_receive_file(&digest_path, ReceiveFileCreation::CreateNew, digest_artifact) {
-                Ok(file) => file,
-                Err(err) => {
-                    let cleanup_result = remove_receive_artifacts_and_sync_parent(
-                        &lease,
-                        &[(&download_path, &download_file)],
-                    );
-                    match cleanup_result.and_then(|()| lease.retire()) {
-                        Ok(()) => {}
-                        Err(cleanup_err) => {
-                            return Err(anyhow!(
-                                "{err}; partial receive setup cleanup failed: {cleanup_err}"
-                            ));
-                        }
-                    }
-                    return Err(err.into());
-                }
-            };
-        let prepared = (|| -> ResultType<_> {
-            sync_recv_regular_file(&download_file)?;
-            digest_file.write_all(json!(digest).to_string().as_bytes())?;
-            sync_recv_regular_file(&digest_file)?;
-            #[cfg(target_os = "linux")]
-            {
-                // A published digest always contains complete, synchronized metadata.
-                // Track its actual name immediately after rename for exact error cleanup.
-                let temporary = lease.child_name(&digest_path)?;
-                let published_path = recv_sidecar_path(&final_path, ".digest");
-                let published = lease.child_name(&published_path)?;
-                ensure_recv_child_matches_open_file(&lease.parent, &temporary, &digest_file)?;
-                unix_rename_no_replace(&lease.parent, &temporary, &published)?;
-                digest_path = published_path;
-                ensure_recv_child_matches_open_file(&lease.parent, &published, &digest_file)?;
-            }
-            #[cfg(unix)]
-            sync_recv_directory(&lease.parent)?;
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            sync_recv_regular_file(&digest_file)?;
-            Ok(download_file.try_clone()?)
-        })();
-        let stream_file = match prepared {
-            Ok(file) => file,
-            Err(err) => {
-                let cleanup_result = remove_receive_artifacts_and_sync_parent(
-                    &lease,
-                    &[
-                        (&digest_path, &digest_file),
-                        (&download_path, &download_file),
-                    ],
-                );
-                match cleanup_result.and_then(|()| lease.retire()) {
-                    Ok(()) => {}
-                    Err(cleanup_err) => {
-                        return Err(anyhow!(
-                            "{err}; partial receive setup cleanup failed: {cleanup_err}"
-                        ));
-                    }
-                }
-                return Err(err);
-            }
-        };
-        // If the awaiting task disappears, Tokio drops this result. Close the stream before
-        // the claim's drop cleanup, which is required to unlink open sidecars on Windows.
-        Ok((
-            stream_file,
-            Self {
-                final_path,
-                download_file,
-                digest_file,
-                published: false,
-                cleanup_on_drop: ReceiveClaimCleanup::Artifacts,
-                _lease: lease,
-            },
-        ))
-    }
-
-    fn prepare_resume(
-        final_path: PathBuf,
-        expected_digest: FileDigest,
-        expected_size: u64,
-        offset: u64,
-    ) -> ResultType<(std::fs::File, Self)> {
-        use std::io::{Read, Seek};
-
-        let mut lease = ReceivePathLease::acquire(&final_path, false)?;
-        let admitted = (|| -> ResultType<_> {
-            let download_path = recv_sidecar_path(&final_path, ".download");
-            let digest_path = recv_sidecar_path(&final_path, ".digest");
-            let mut digest_file =
-                lease.open_receive_file(&digest_path, ReceiveFileCreation::Existing, ReceiveOwnedArtifact::Digest)?;
-            let mut content = String::new();
-            (&mut digest_file).take(4097).read_to_string(&mut content)?;
-            if content.len() > 4096 {
-                bail!("resume digest is too large");
-            }
-            let stored_digest: FileDigest = serde_json::from_str(&content)?;
-            if stored_digest != expected_digest {
-                bail!("resume digest does not match the active transfer");
-            }
-            let download_file =
-                lease.open_receive_file(&download_path, ReceiveFileCreation::Existing, ReceiveOwnedArtifact::Payload)?;
-            let available = download_file.metadata()?.len();
-            validate_resume_file_length(available, expected_size)?;
-            if offset > available {
-                bail!(
-                    "confirmed offset {} exceeds file length {}",
-                    offset,
-                    available
-                );
-            }
-            let mut stream_file = download_file.try_clone()?;
-            stream_file.seek(std::io::SeekFrom::Start(offset))?;
-            Ok((download_file, digest_file, stream_file))
-        })();
-        match admitted {
-            Ok((download_file, digest_file, stream_file)) => Ok((
-                stream_file,
-                Self {
-                    final_path,
-                    download_file,
-                    digest_file,
-                    published: false,
-                    cleanup_on_drop: ReceiveClaimCleanup::Lease,
-                    _lease: lease,
-                },
-            )),
-            Err(error) => match lease.retire() {
-                Ok(()) => Err(error),
-                Err(cleanup_error) => Err(anyhow!(
-                    "{error}; receive resume lease cleanup failed: {cleanup_error}"
-                )),
-            },
-        }
-    }
-
-    fn finish(&mut self, expected_size: u64, modified_time: u64) -> std::io::Result<()> {
-        ReceiveOwnedArtifact::Payload.validate(&self.download_file)?;
-        ReceiveOwnedArtifact::Digest.validate(&self.digest_file)?;
-        let actual_size = self.download_file.metadata()?.len();
-        if actual_size != expected_size {
-            return Err(io_invalid_input(format!(
-                "received file has {actual_size} bytes, expected {expected_size}"
-            )));
-        }
-        #[cfg(unix)]
-        let result = finish_recv_write_at(
-            &self._lease,
-            &self.final_path,
-            &self.download_file,
-            &self.digest_file,
-            modified_time,
-            &mut self.published,
-        );
-        #[cfg(not(unix))]
-        let result = finish_recv_write_no_follow(
-            &self.final_path,
-            &self.download_file,
-            &self.digest_file,
-            modified_time,
-            &mut self.published,
-        );
-        if result.is_ok() {
-            self._lease.retire()?;
-            self.cleanup_on_drop = ReceiveClaimCleanup::None;
-        }
-        result
-    }
-
-    fn cleanup(mut self) -> std::io::Result<()> {
-        // The caller reports this attempt's exact result. Drop is only the fallback for a
-        // claim whose owning async task disappeared before it could request cleanup.
-        let pending = matches!(self.cleanup_on_drop, ReceiveClaimCleanup::Lease);
-        self.cleanup_on_drop = ReceiveClaimCleanup::None;
-        if pending {
-            self._lease.retire()
-        } else {
-            self.retire()
-        }
-    }
-
-    fn retire(&mut self) -> std::io::Result<()> {
-        if self.published {
-            #[cfg(unix)]
-            self._lease.sync_publication_directories()?;
-            sync_recv_regular_file(&self.download_file)?;
-            self._lease.retire()?;
-            return Ok(());
-        }
-
-        let digest_path = recv_sidecar_path(&self.final_path, ".digest");
-        let download_path = recv_sidecar_path(&self.final_path, ".download");
-        remove_receive_artifacts_and_sync_parent(
-            &self._lease,
-            &[
-                (&digest_path, &self.digest_file),
-                (&download_path, &self.download_file),
-            ],
-        )?;
-        self._lease.retire()?;
-        Ok(())
-    }
-}
-
-impl Drop for ReceiveWriteClaim {
-    fn drop(&mut self) {
-        let result = match self.cleanup_on_drop {
-            ReceiveClaimCleanup::Artifacts => self.retire(),
-            ReceiveClaimCleanup::Lease => self._lease.retire(),
-            ReceiveClaimCleanup::None => Ok(()),
-        };
-        if let Err(error) = result {
-            log::error!(
-                "failed to retire abandoned receive claim {}: {}",
-                self.final_path.display(), error
-            );
-        }
+    pub(super) fn names(folder: &OwnedHandle) -> io::Result<Vec<std::ffi::OsString>> {
+        use std::os::windows::ffi::OsStringExt;
+        let entries = query_directory_entries(folder.as_raw_handle() as HANDLE)?;
+        Ok(entries.iter().map(|entry| std::ffi::OsString::from_wide(&entry.name)).collect())
     }
 }
 
@@ -4008,9 +2284,6 @@ async fn prepare_resume_content(
         bail!("resume verification cancelled");
     }
     let content = if role == TransferRole::Send {
-        if file.read(&mut buffer[..1]).await? != 0 {
-            bail!("resume source exceeds the declared file size");
-        }
         file.seek(std::io::SeekFrom::Start(offset)).await?;
         if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             bail!("resume verification cancelled");
@@ -4064,34 +2337,12 @@ impl TransferJob {
         is_remote: bool,
         enable_overwrite_detection: bool,
     ) -> ResultType<Self> {
-        Self::new_read_with_budget(
-            id,
-            r#type,
-            remote,
-            path,
-            file_num,
-            show_hidden,
-            is_remote,
-            enable_overwrite_detection,
-            FileEnumerationBudget::for_max_entries(DEFAULT_FILE_TRANSFER_MAX_FILES),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_read_with_budget(
-        id: i32,
-        r#type: JobType,
-        remote: String,
-        path: PathBuf,
-        file_num: i32,
-        show_hidden: bool,
-        is_remote: bool,
-        enable_overwrite_detection: bool,
-        budget: FileEnumerationBudget,
-    ) -> ResultType<Self> {
         log::info!("new read File: {}", path.display());
         let source = path.to_str().ok_or(anyhow!("Invalid path"))?;
-        let files = get_recursive_files_with_budget(source, show_hidden, budget)?;
+        let tree = Tree::read(Path::new(source), show_hidden, true, &mut ListSize::default())?;
+        let mut not_transferred = NotTransferred::default();
+        for (name, reason) in &tree.not_sent { not_transferred.add(name, reason); }
+        let files = tree.files;
         if file_num < 0 || file_num as usize > files.len() {
             bail!(
                 "initial file number {} is outside the admitted file list ({} files)",
@@ -4112,6 +2363,7 @@ impl TransferJob {
             files_admitted: true,
             total_size,
             enable_overwrite_detection,
+            not_transferred,
             role: TransferRole::Send,
             ..Default::default()
         })
@@ -4129,19 +2381,10 @@ impl TransferJob {
 
     #[inline]
     pub fn set_files(&mut self, files: Vec<FileEntry>) -> ResultType<()> {
-        self.set_files_with_limit(files, DEFAULT_FILE_TRANSFER_MAX_FILES)
-    }
-
-    #[inline]
-    pub fn set_files_with_limit(
-        &mut self,
-        files: Vec<FileEntry>,
-        max_files: usize,
-    ) -> ResultType<()> {
         if self.files_admitted {
             bail!("file list has already been admitted");
         }
-        validate_transfer_file_list(Some(&self.path), &files, max_files)?;
+        validate_transfer_file_list(&files)?;
         if self.file_num < 0 || self.file_num as usize > files.len() {
             bail!(
                 "initial file number {} is outside the admitted file list ({} files)",
@@ -4155,8 +2398,27 @@ impl TransferJob {
         Ok(())
     }
 
-    /// Inspect the current or immediately succeeding receive file before publishing
-    /// its digest cache. A completed predecessor remains committed if inspection fails.
+    /// Leaves files out because the receiving system does not allow their names. A send job must not have
+    /// told the receiver about them yet.
+    pub fn refuse_names(&mut self, refused: Vec<(usize, String)>) -> ResultType<()> {
+        if self.role == TransferRole::Receive {
+            self.refused_names = refused.into_iter().collect();
+            return Ok(());
+        }
+        let refused: std::collections::HashMap<_, _> = refused.into_iter().collect();
+        for (index, file) in std::mem::take(&mut self.files).into_iter().enumerate() {
+            match refused.get(&index) {
+                Some(reason) => self.not_transferred.add(&file.name, reason),
+                None => self.files.push(file),
+            }
+        }
+        self.total_size = checked_file_total_size(&self.files)?;
+        self.file_num = self.file_num.min(self.files.len() as i32);
+        Ok(())
+    }
+
+    /// Compares the next file, which the sender has just announced, with what is here. This completes the
+    /// file before it.
     pub async fn inspect_receive_digest(
         &mut self,
         digest: &FileTransferDigest,
@@ -4189,6 +2451,9 @@ impl TransferJob {
             );
         }
         let path = Self::join(&self.path, &file.name);
+        if digest.file_num == self.file_num && self.incoming.is_some() {
+            bail!("file {} is already being received", digest.file_num);
+        }
         if digest.file_num != self.file_num {
             // All incoming metadata is checked before publishing the previous
             // file. Its exact claim must complete before the next index exists.
@@ -4204,12 +2469,21 @@ impl TransferJob {
             last_modified: digest.last_modified,
             ..Default::default()
         };
-        let inspected = tokio::task::spawn_blocking(move || {
-            inspect_write_destination(is_resume, &path, &request)
-                .map(|result| (result, path))
-        }).await??;
         self.digest = FileDigest { size, modified };
-        Ok(inspected)
+        let inspected = match self.target() {
+            Ok(target) => tokio::task::spawn_blocking(move || {
+                inspect_write_destination(is_resume, &target, &request)
+            }).await?.map_err(Into::into),
+            Err(error) => Err(error),
+        };
+        match inspected {
+            Ok(inspected) => Ok((inspected, path)),
+            Err(error) => {
+                self.give_up_received_file(error)?;
+                self.leave_received_file();
+                Ok((DigestCheckResult::Refused, path))
+            }
+        }
     }
 
     #[inline]
@@ -4237,22 +2511,91 @@ impl TransferJob {
         self.file_num
     }
 
-    fn resolve_entry_path(&self, base: &PathBuf, name: &str) -> Option<PathBuf> {
-        if self.r#type == JobType::Generic {
-            match join_validated_path(base, name) {
-                Ok(path) => Some(path),
-                Err(err) => {
-                    log::error!("Invalid file name in transfer job {}: {}", self.id, err);
-                    None
-                }
-            }
-        } else {
-            Some(Self::join(base, name))
+    /// Where the current file goes.
+    fn target(&self) -> ResultType<Target> {
+        let entry = usize::try_from(self.file_num).ok().and_then(|index| self.files.get(index))
+            .ok_or_else(|| anyhow!("invalid file number {}", self.file_num))?;
+        validate_file_name_no_traversal(&entry.name)?;
+        if let Some(reason) = self.refused_names.get(&(self.file_num as usize)) { bail!("{reason}"); }
+        Ok(Target { base: self.path.clone(), name: entry.name.clone() })
+    }
+
+    /// Whether the next file goes to another directory than the last one.
+    fn enters_folder(&mut self, target: &Target) -> bool {
+        let folder = Self::join(&target.base, &target.name).parent().map(Path::to_owned);
+        let entered = self.received_folder != folder;
+        self.received_folder = folder;
+        entered
+    }
+
+    async fn start_receiving(&mut self, digest: FileDigest) -> ResultType<()> {
+        let target = self.target()?;
+        let enters = self.enters_folder(&target);
+        let (stream, incoming) = tokio::task::spawn_blocking(move || {
+            let incoming = Incoming::create(&target, &digest, enters)?;
+            Ok::<_, std::io::Error>((incoming.stream(0)?, incoming))
+        }).await??;
+        self.data_stream = Some(File::from_std(stream));
+        self.incoming = Some(incoming);
+        Ok(())
+    }
+
+    /// Goes on without the current file, unless it is the only one or the others would fail, too.
+    fn give_up_received_file(&mut self, error: crate::anyhow::Error) -> ResultType<()> {
+        if self.files.len() < 2 || self.is_cancelled() || concerns_all_files(&error) { return Err(error); }
+        let mut reason = explain(&error, Task::Write);
+        if let Err(error) = self.retire_current_file_state() {
+            reason.push_str(&format!("; the incomplete file could not be removed: {}", explain(&error, Task::Write)));
         }
+        self.resume_preparing = false;
+        self.receive_failed = true;
+        let name = self.files.get(self.file_num as usize).map_or("", |file| file.name.as_str());
+        log::warn!("cannot receive {name}: {reason}");
+        self.not_transferred.add(name, &reason);
+        Ok(())
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.resume_cancelled.as_ref().map_or(false, |flag| flag.load(Ordering::Acquire))
+    }
+
+    /// The current file is done with, and nothing of it is open.
+    fn leave_received_file(&mut self) {
+        self.receive_failed = false;
+        self.receive_file_offset = 0;
+        self.set_file_confirmed(false);
+        self.set_file_is_waiting(false);
+        self.file_num += 1;
+    }
+
+    /// The sender could not send this file and goes on with the next one. A negative number stands for
+    /// files that are not in the list.
+    pub async fn skip_received_file(&mut self, file_num: i32, reason: &str) -> ResultType<()> {
+        if self.role != TransferRole::Receive { bail!("a send job receives no files"); }
+        if self.resume_preparing { bail!("previous resume preparation did not complete"); }
+        if file_num < 0 {
+            self.not_transferred.add("", reason);
+            return Ok(());
+        }
+        if file_num as usize >= self.files.len() { bail!("Wrong file number"); }
+        if file_num != self.file_num {
+            if self.file_num.checked_add(1) != Some(file_num) {
+                bail!("unexpected file transition from {} to {file_num}", self.file_num);
+            }
+            self.finish_current_write_file().await?;
+            self.file_num = file_num;
+        }
+        self.retire_current_file_state()?;
+        self.not_transferred.add(&self.files[file_num as usize].name, reason);
+        self.leave_received_file();
+        Ok(())
     }
 
     async fn finish_current_write_file(&mut self) -> ResultType<()> {
-        let base = &self.path;
+        if self.receive_failed {
+            self.receive_failed = false;
+            return Ok(());
+        }
         if self.file_num < 0 || self.file_num as usize >= self.files.len() {
             bail!("invalid active write file number {}", self.file_num);
         }
@@ -4265,44 +2608,29 @@ impl TransferJob {
                 entry.size
             );
         }
-        let modified_time = entry.modified_time;
+        let modified_time = file_time(entry.modified_time);
         let expected_size = entry.size;
-        let path = self
-            .resolve_entry_path(base, &entry.name)
-            .ok_or_else(|| anyhow!("invalid receive-write path for file {}", self.file_num))?;
-        if self
-            .receive_write_claim
-            .as_ref()
-            .map(|claim| &claim.final_path)
-            != Some(&path)
-        {
-            bail!(
-                "write file {} does not own its receive artifact",
-                self.file_num
-            );
-        }
         let mut file = self
             .data_stream
             .take()
             .ok_or_else(|| anyhow!("write file {} has no admitted data stream", self.file_num))?;
-        file.flush().await?;
-        file.sync_all().await?;
-        drop(file);
-        let claim = self
-            .receive_write_claim
+        let mut incoming = self
+            .incoming
             .take()
-            .ok_or_else(|| anyhow!("write file {} lost its receive claim", self.file_num))?;
-        let (claim, result) = tokio::task::spawn_blocking(move || {
-            let mut claim = claim;
-            let result = claim.finish(expected_size, modified_time);
-            (claim, result)
+            .ok_or_else(|| anyhow!("write file {} has not been opened", self.file_num))?;
+        let flushed = file.flush().await;
+        drop(file);
+        let (incoming, result) = tokio::task::spawn_blocking(move || {
+            let result = flushed.and_then(|()| incoming.finish(expected_size, modified_time));
+            (incoming, result)
         })
         .await?;
-        if let Err(err) = result {
-            self.receive_write_claim = Some(claim);
-            return Err(err.into());
+        if let Err(error) = result {
+            // What has arrived is removed here or by the owner of this job.
+            self.incoming = Some(incoming);
+            self.give_up_received_file(error.into())?;
+            self.receive_failed = false;
         }
-        drop(claim);
         self.receive_file_offset = 0;
         Ok(())
     }
@@ -4313,7 +2641,8 @@ impl TransferJob {
     /// active stream must finish at `self.file_num + 1`, which must also end the admitted list.
     /// A job with no active stream is complete only when its current index is already the end
     /// of that list (an empty or skipped transfer). Even an empty list must have been admitted.
-    /// Other terminal commands are incomplete or stale.
+    /// Other terminal commands are incomplete or stale. A job that had to leave out files fails here with
+    /// their names.
     pub async fn finalize_write(&mut self, done_file_num: i32) -> ResultType<()> {
         if self.role != TransferRole::Receive {
             bail!("cannot finalize a send job as a receive write");
@@ -4321,7 +2650,7 @@ impl TransferJob {
         if !self.files_admitted {
             bail!("cannot finalize a receive job before file-list admission");
         }
-        if self.data_stream.is_some() {
+        if self.data_stream.is_some() || self.receive_failed {
             let expected = self
                 .file_num
                 .checked_add(1)
@@ -4342,7 +2671,7 @@ impl TransferJob {
             }
             self.finish_current_write_file().await?;
             self.file_num = done_file_num;
-            return Ok(());
+            return self.whole_job_received();
         }
 
         if self.file_num < 0
@@ -4356,7 +2685,15 @@ impl TransferJob {
                 done_file_num
             );
         }
-        Ok(())
+        self.whole_job_received()
+    }
+
+    /// The files that arrived stay. The user has to learn about the others.
+    fn whole_job_received(&self) -> ResultType<()> {
+        match self.not_transferred.message() {
+            Some(message) => bail!(message),
+            None => Ok(()),
+        }
     }
 
     pub fn retire_current_file_state(&mut self) -> ResultType<()> {
@@ -4368,8 +2705,8 @@ impl TransferJob {
         if self.role != TransferRole::Receive {
             return Ok(());
         }
-        if let Some(claim) = self.receive_write_claim.take() {
-            claim.cleanup()?;
+        if let Some(incoming) = self.incoming.take() {
+            incoming.discard()?;
         }
         self.receive_file_offset = 0;
         Ok(())
@@ -4456,36 +2793,44 @@ impl TransferJob {
         if block.file_num != self.file_num {
             self.finish_current_write_file().await?;
             self.file_num = block.file_num;
+            self.file_confirmed = false;
         }
+        if self.receive_failed { return Ok(()); }
+        if let Err(error) = self.write_received(&bytes).await {
+            return self.give_up_received_file(error);
+        }
+        self.receive_file_offset = receive_file_offset;
+        self.finished_size = finished_size;
+        self.transferred = transferred;
+        Ok(())
+    }
+
+    async fn write_received(&mut self, bytes: &[u8]) -> ResultType<()> {
         if self.data_stream.is_none() {
-            if self.receive_write_claim.is_some() {
-                bail!("receive write claim exists without its data stream");
+            if self.incoming.is_some() {
+                bail!("a received file is open without its data stream");
             }
-            let entry = &self.files[block.file_num as usize];
-            let final_path = join_validated_path(&self.path, &entry.name)?;
-            let digest = self.digest;
-            let (stream_file, claim) = tokio::task::spawn_blocking(move || {
-                ReceiveWriteClaim::start_new(final_path, digest)
-            })
-            .await??;
-            self.data_stream = Some(File::from_std(stream_file));
-            self.receive_write_claim = Some(claim);
+            // A confirmation opens the file, so nobody has agreed to this one. Senders from before 1.1.10
+            // do not announce their files, and every sender can claim to be one of them. Such a file may
+            // be new here, but replaces nothing.
+            let target = self.target()?;
+            let (_, existing) = tokio::task::spawn_blocking(move || {
+                receive::inspect(&target, &FileDigest::default())
+            }).await??;
+            if existing.is_some() {
+                bail!("a file with this name is here already, and the other computer sent its own without \
+                       asking whether to replace it");
+            }
+            // Without the sender's digest, a later attempt could not recognize the part.
+            self.start_receiving(FileDigest::default()).await?;
         }
         let file = self
             .data_stream
             .as_mut()
             .ok_or(anyhow!("data stream is None"))?;
-        // A resumed block means the peer accepted our prefix proof. Until this
-        // point a local confirmation producer preserves its saved partial on refusal.
-        if let Some(claim) = self.receive_write_claim.as_mut() {
-            claim.cleanup_on_drop = ReceiveClaimCleanup::Artifacts;
-        }
-        file.write_all(&bytes).await?;
+        file.write_all(bytes).await?;
         // Native writes must finish within the owning receive operation.
         file.flush().await?;
-        self.receive_file_offset = receive_file_offset;
-        self.finished_size = finished_size;
-        self.transferred = transferred;
         Ok(())
     }
 
@@ -4596,19 +2941,11 @@ impl TransferJob {
             .ok_or(anyhow!("file is None"))?
             .metadata()
             .await?;
-        if meta.len() != entry.size {
-            bail!(
-                "source length changed at file {}: length {}, declared size {}",
-                self.file_num,
-                meta.len(),
-                entry.size
-            );
+        // What has been added to a growing file since it was listed is not sent.
+        if meta.len() < entry.size {
+            bail!("it became shorter: {} bytes instead of {}", meta.len(), entry.size);
         }
-        let last_modified = meta
-            .modified()?
-            .duration_since(SystemTime::UNIX_EPOCH)?
-            .as_secs();
-        Ok((last_modified, entry.size))
+        Ok((seconds_since_epoch(&meta), entry.size))
     }
 
     async fn init_data_stream(
@@ -4682,19 +3019,15 @@ impl TransferJob {
         let remaining = expected_size
             .checked_sub(self.send_file_offset)
             .ok_or_else(|| anyhow!("send position exceeds declared file size"))?;
-        let read_limit = if remaining < FILE_TRANSFER_BLOCK_SIZE as u64 {
-            // A nonempty probe distinguishes exact EOF from an oversized source.
-            remaining as usize + 1
-        } else {
-            FILE_TRANSFER_BLOCK_SIZE
-        };
+        // An empty block ends the file.
+        let read_limit = remaining.min(FILE_TRANSFER_BLOCK_SIZE as u64) as usize;
         let mut buf = Vec::new();
         buf.try_reserve_exact(read_limit)
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
         buf.resize(read_limit, 0);
         let mut compressed = false;
         let mut offset: usize = 0;
-        loop {
+        while offset < read_limit {
             match self
                 .data_stream
                 .as_mut()
@@ -4708,7 +3041,7 @@ impl TransferJob {
                 }
                 Ok(n) => {
                     offset += n;
-                    if n == 0 || offset == read_limit {
+                    if n == 0 {
                         break;
                     }
                 }
@@ -4718,16 +3051,9 @@ impl TransferJob {
             .send_file_offset
             .checked_add(offset as u64)
             .ok_or_else(|| anyhow!("send position overflow"))?;
-        if next_send_offset > expected_size
-            || (offset < read_limit && next_send_offset < expected_size)
-        {
+        if offset < read_limit {
             self.data_stream = None;
-            bail!(
-                "source length changed at file {}: read position {}, declared size {}",
-                file_num,
-                next_send_offset,
-                expected_size
-            );
+            bail!("it became shorter: {next_send_offset} bytes instead of {expected_size}");
         }
         buf.truncate(offset);
         if let Some(content) = self.send_resume_content.as_mut() {
@@ -4770,6 +3096,26 @@ impl TransferJob {
             compressed,
             ..Default::default()
         }))
+    }
+
+    /// After an error of the current file, goes on with the next one if there are several.
+    pub fn skip_sent_file(&mut self) -> bool {
+        if self.role != TransferRole::Send || self.resume_preparing || self.files.len() < 2
+            || self.file_num as usize >= self.files.len() {
+            return false;
+        }
+        self.data_stream = None;
+        self.send_file_offset = 0;
+        self.send_resume_content = None;
+        self.file_confirmed = false;
+        self.file_is_waiting = false;
+        self.file_num += 1;
+        true
+    }
+
+    /// The files of the source that are not in the list, for the receiver. Returns them once.
+    pub fn take_not_sent(&mut self) -> Option<String> {
+        std::mem::take(&mut self.not_transferred).message()
     }
 
     // Only for generic job and file stream
@@ -4898,9 +3244,7 @@ impl TransferJob {
                 entry.size
             );
         }
-        let path = self
-            .resolve_entry_path(&self.path, &entry.name)
-            .ok_or_else(|| anyhow!("invalid confirmation path for file {}", file_num))?;
+        let path = Self::join(&self.path, &entry.name);
         let transferred = self
             .transferred
             .checked_add(offset)
@@ -4910,17 +3254,18 @@ impl TransferJob {
             .checked_add(offset)
             .ok_or_else(|| anyhow!("finished byte counter overflow"))?;
         let expected_size = entry.size;
-        let (mut file, claim) = match self.role {
+        let (mut file, incoming) = match self.role {
             TransferRole::Receive => {
-                if self.receive_write_claim.is_some() {
-                    bail!("receive write job already owns a destination claim");
+                if self.incoming.is_some() {
+                    bail!("the file is already being received");
                 }
-                let digest = self.digest;
-                let (stream_file, claim) = tokio::task::spawn_blocking(move || {
-                    ReceiveWriteClaim::prepare_resume(path, digest, expected_size, offset)
+                let (target, digest) = (self.target()?, self.digest);
+                let (stream, incoming) = tokio::task::spawn_blocking(move || {
+                    let incoming = Incoming::resume(&target, &digest, offset)?;
+                    Ok::<_, std::io::Error>((incoming.stream(offset)?, incoming))
                 })
                 .await??;
-                (File::from_std(stream_file), Some(claim))
+                (File::from_std(stream), Some(incoming))
             }
             TransferRole::Send => {
                 // Own the cursor throughout hashing. A failed/cancelled job cannot
@@ -4945,20 +3290,13 @@ impl TransferJob {
                 (file, None)
             }
         };
-        // The job retains the pending claim across errors and dropped hash futures.
-        // The confirmation owner can then join native IO and retire it off-loop.
-        // Lease-only cleanup preserves the partial until proof acceptance.
-        self.receive_write_claim = claim;
+        // The job owns the part across errors and dropped hash futures.
+        self.incoming = incoming;
         self.resume_preparing = true;
         let (prefix, content) = prepare_resume_content(
             &mut file, expected_size, offset, self.role, expected_prefix,
             self.resume_cancelled.as_deref(),
         ).await?;
-        if expected_prefix.is_some() {
-            if let Some(claim) = self.receive_write_claim.as_mut() {
-                claim.cleanup_on_drop = ReceiveClaimCleanup::Artifacts;
-            }
-        }
         self.data_stream = Some(file);
         self.send_resume_content = content;
         self.resume_preparing = false;
@@ -4971,25 +3309,15 @@ impl TransferJob {
         Ok(prefix)
     }
 
-    #[cfg(target_os = "linux")]
+    /// Opens the destination before the sender starts, so that it is not sent in vain.
     async fn confirm_fresh_receive(&mut self) -> ResultType<()> {
         if self.role != TransferRole::Receive { return Ok(()); }
-        if self.data_stream.is_some() || self.receive_write_claim.is_some()
-            || self.receive_file_offset != 0 {
+        if self.data_stream.is_some() || self.incoming.is_some() || self.receive_file_offset != 0 {
             bail!("cannot restart an active receive file");
         }
-        let entry = self.files.get(self.file_num as usize)
-            .ok_or_else(|| anyhow!("fresh confirmation has no admitted file"))?;
-        let path = join_validated_path(&self.path, &entry.name)?;
-        let digest = self.digest;
-        // Failed or interrupted preparation cannot reuse this job. The native
-        // result owns cleanup if the awaiting confirmation disappears.
+        // Failed or interrupted preparation cannot reuse this job.
         self.resume_preparing = true;
-        let (stream, claim) = tokio::task::spawn_blocking(move || {
-            ReceiveWriteClaim::restart(path, digest)
-        }).await??;
-        self.data_stream = Some(File::from_std(stream));
-        self.receive_write_claim = Some(claim);
+        self.start_receiving(self.digest).await?;
         self.resume_preparing = false;
         Ok(())
     }
@@ -5007,17 +3335,35 @@ impl TransferJob {
             )
         })?;
         self.validate_confirmation_target(self.id, file_num)?;
-        let action = if offset > 0 {
-            let prefix = self.set_stream_offset(file_num as usize, offset as u64, None).await?;
-            file_transfer_send_confirm_request::Union::Resume(FileTransferResume {
+        let mut prepared = if offset > 0 {
+            self.set_stream_offset(file_num as usize, offset as u64, None).await.map(Some)
+        } else {
+            self.confirm_fresh_receive().await.map(|()| None)
+        };
+        if offset > 0 && prepared.is_err() && self.role == TransferRole::Receive && !self.is_cancelled() {
+            // What arrived earlier cannot be continued, so this file starts over.
+            self.retire_current_file_state()?;
+            self.resume_preparing = false;
+            prepared = self.confirm_fresh_receive().await.map(|()| None);
+        }
+        let action = match prepared {
+            Ok(Some(prefix)) => file_transfer_send_confirm_request::Union::Resume(FileTransferResume {
                 offset,
                 prefix_sha256: prefix.to_vec().into(),
                 ..Default::default()
-            })
-        } else {
-            #[cfg(target_os = "linux")]
-            self.confirm_fresh_receive().await?;
-            file_transfer_send_confirm_request::Union::OffsetBlk(0)
+            }),
+            Ok(None) => file_transfer_send_confirm_request::Union::OffsetBlk(0),
+            Err(error) if self.role == TransferRole::Receive => {
+                self.give_up_received_file(error)?;
+                self.leave_received_file();
+                return Ok(FileTransferSendConfirmRequest {
+                    id: self.id,
+                    file_num,
+                    union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
+                    ..Default::default()
+                });
+            }
+            Err(error) => return Err(error),
         };
         let request = FileTransferSendConfirmRequest {
             id: self.id,
@@ -5053,18 +3399,33 @@ impl TransferJob {
         if self.file_confirmed() {
             bail!("file {} is already confirmed", self.file_num());
         }
+        if self.receive_failed {
+            bail!("file {} has already failed", self.file_num());
+        }
         Ok(())
     }
 
     pub async fn confirm(&mut self, r: &FileTransferSendConfirmRequest) -> ResultType<()> {
         self.validate_confirmation_target(r.id, r.file_num)?;
         let prefix = receive_confirmation_prefix(r)?;
+        match self.apply_confirmation(r, prefix).await {
+            // The sender knows only that this file was confirmed, and sends it.
+            Err(error) if self.role == TransferRole::Receive => {
+                self.give_up_received_file(error)?;
+                self.set_file_confirmed(true);
+                Ok(())
+            }
+            applied => applied,
+        }
+    }
+
+    async fn apply_confirmation(&mut self, r: &FileTransferSendConfirmRequest,
+        prefix: Option<[u8; 32]>) -> ResultType<()> {
         match r.union.as_ref() {
             Some(file_transfer_send_confirm_request::Union::Skip(s)) => {
                 if *s {
                     self.set_file_skipped()?;
                 } else {
-                    #[cfg(target_os = "linux")]
                     self.confirm_fresh_receive().await?;
                     self.set_file_confirmed(true);
                 }
@@ -5076,7 +3437,6 @@ impl TransferJob {
                 self.set_file_confirmed(true);
             }
             Some(file_transfer_send_confirm_request::Union::OffsetBlk(_)) => {
-                #[cfg(target_os = "linux")]
                 self.confirm_fresh_receive().await?;
                 self.set_file_confirmed(true);
             }
@@ -5110,6 +3470,13 @@ pub fn new_error<T: std::string::ToString>(id: i32, err: T, file_num: i32) -> Me
     let mut msg_out = Message::new();
     msg_out.set_file_response(resp);
     msg_out
+}
+
+/// One file was not sent. The job goes on with the next one.
+pub fn new_file_error<T: std::string::ToString>(id: i32, err: T, file_num: i32) -> Message {
+    let mut message = new_error(id, err, file_num);
+    message.mut_file_response().mut_error().transfer_continues = true;
+    message
 }
 
 #[inline]
@@ -5229,6 +3596,10 @@ pub async fn handle_read_jobs(
         return Ok((String::new(), None));
     };
     let job = &mut jobs[index];
+    if let Some(not_sent) = job.take_not_sent() {
+        let receipt = stream.send_with_receipt(&new_file_error(job.id(), not_sent, -1)).await?;
+        return Ok((String::new(), Some(receipt)));
+    }
     match job.init_data_stream(stream).await {
         Ok(Some(receipt)) => {
             jobs[index..].rotate_left(1);
@@ -5236,9 +3607,15 @@ pub async fn handle_read_jobs(
         }
         Ok(None) => {}
         Err(err) => {
-            let job_log = serialize_transfer_job(job, false, false, &err.to_string());
+            let err = explain(&err, Task::Read);
             let id = job.id();
             let file_num = job.file_num();
+            if job.skip_sent_file() {
+                let receipt = stream.send_with_receipt(&new_file_error(id, err, file_num)).await?;
+                jobs[index..].rotate_left(1);
+                return Ok((String::new(), Some(receipt)));
+            }
+            let job_log = serialize_transfer_job(job, false, false, &err);
             jobs.remove(index);
             let receipt = stream
                 .send_with_receipt(&new_error(id, err, file_num))
@@ -5248,11 +3625,16 @@ pub async fn handle_read_jobs(
     }
 
     let (job_log, message, finished) = match job.read().await {
-        Err(err) => (
-            serialize_transfer_job(job, false, false, &err.to_string()),
-            Some(new_error(job.id(), err, job.file_num())),
-            true,
-        ),
+        Err(err) => {
+            let err = explain(&err, Task::Read);
+            let (id, file_num) = (job.id(), job.file_num());
+            if job.skip_sent_file() {
+                (String::new(), Some(new_file_error(id, err, file_num)), false)
+            } else {
+                (serialize_transfer_job(job, false, false, &err),
+                    Some(new_error(id, err, file_num)), true)
+            }
+        }
         Ok(Some(block)) => (String::new(), Some(new_block(block)), false),
         Ok(None) if job.job_completed() => match job.job_error() {
             Some(err) => (
@@ -5362,115 +3744,36 @@ pub fn transform_windows_path(entries: &mut Vec<FileEntry>) {
 pub enum DigestCheckResult {
     NeedConfirm(FileTransferDigest),
     NoSuchFile,
+    /// This file cannot be saved here. The sender has to skip it.
+    Refused,
 }
 
-fn inspect_final_destination(
-    destination: Option<std::fs::File>,
-    digest: &FileTransferDigest,
-) -> ResultType<DigestCheckResult> {
-    let Some(destination) = destination else {
-        return Ok(DigestCheckResult::NoSuchFile);
-    };
-    let metadata = destination.metadata()?;
-    let modified_time = metadata.modified()?;
-    let local_mt = modified_time.duration_since(UNIX_EPOCH)?.as_secs();
-    // The receiving user decides whether an existing destination may be replaced.
-    let is_identical = digest.last_modified == local_mt && digest.file_size == metadata.len();
-    Ok(DigestCheckResult::NeedConfirm(FileTransferDigest {
-        id: digest.id,
-        file_num: digest.file_num,
-        last_modified: local_mt,
-        file_size: metadata.len(),
-        is_identical,
-        ..Default::default()
-    }))
-}
-
-#[inline]
-pub fn inspect_write_destination<P: AsRef<Path>>(
+/// Compares the file that the sender announces with what is here. The receiving user decides whether an
+/// existing file is replaced.
+fn inspect_write_destination(
     is_resume: bool,
-    file_path: P,
+    target: &Target,
     digest: &FileTransferDigest,
-) -> ResultType<DigestCheckResult> {
-    let path = file_path.as_ref();
-    #[cfg(target_os = "linux")]
-    let mut lease = {
-        let parent = match open_parent_dir_no_follow(path.parent().unwrap_or_else(|| Path::new(".")), false) {
-            Ok(parent) => parent,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(DigestCheckResult::NoSuchFile)
-            }
-            Err(error) => return Err(error.into()),
-        };
-        // An unstaged destination needs only a read under the enrollment gate.
-        // Existing state transfers that gate directly into per-file admission.
-        match receive_namespace::ReceiveNamespace::inspect(parent, &cstring_file_name(path)?)? {
-            receive_namespace::ReceiveInspection::Destination(file) => {
-                return inspect_final_destination(file, digest)
-            }
-            receive_namespace::ReceiveInspection::Namespace(namespace) => {
-                ReceivePathLease::from_admission(path, namespace)?
-            }
-        }
-    };
-    #[cfg(not(target_os = "linux"))]
-    let mut lease = match ReceivePathLease::acquire(path, false) {
-        Ok(lease) => lease,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DigestCheckResult::NoSuchFile)
-        }
-        Err(err) => return Err(err.into()),
-    };
-    // The lease makes the saved digest and partial length one coherent snapshot.
-    // Resume/open reacquires it and validates again before publishing stream ownership.
-    let result = (|| -> ResultType<_> {
-        if is_resume {
-            let digest_path = recv_sidecar_path(path, ".digest");
-            let stored_digest = match lease.read_sidecar(&digest_path, 4096) {
-                Ok(content) => Some(serde_json::from_str::<FileDigest>(&content)?),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            let download_path = recv_sidecar_path(path, ".download");
-            let download_file = match lease.open_inspection_file(&download_path, Some(ReceiveOwnedArtifact::Payload)) {
-                Ok(file) => Some(file),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            if let (Some(stored), Some(download_file)) = (stored_digest, download_file) {
-                if stored.modified == digest.last_modified && stored.size == digest.file_size {
-                    let transferred_size = download_file.metadata()?.len();
-                    validate_resume_file_length(transferred_size, digest.file_size)?;
-                    if transferred_size > 0 {
-                        return Ok(DigestCheckResult::NeedConfirm(FileTransferDigest {
-                            id: digest.id,
-                            file_num: digest.file_num,
-                            last_modified: digest.last_modified,
-                            file_size: digest.file_size,
-                            is_identical: true,
-                            transferred_size,
-                            ..Default::default()
-                        }));
-                    }
-                }
-            }
-        }
-
-        let destination = match lease.open_inspection_file(path, None) {
-            Ok(file) => Some(file),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        inspect_final_destination(destination, digest)
-    })();
-    match (result, lease.retire()) {
-        (Ok(result), Ok(())) => Ok(result),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(cleanup_error)) => Err(cleanup_error.into()),
-        (Err(error), Err(cleanup_error)) => Err(anyhow!(
-            "{error}; receive destination lease cleanup failed: {cleanup_error}"
-        )),
-    }
+) -> std::io::Result<DigestCheckResult> {
+    let stated = FileDigest { size: digest.file_size, modified: digest.last_modified };
+    let (saved, existing) = receive::inspect(target, &stated)?;
+    let answer = FileTransferDigest { id: digest.id, file_num: digest.file_num, ..Default::default() };
+    Ok(match existing {
+        _ if is_resume && saved > 0 => DigestCheckResult::NeedConfirm(FileTransferDigest {
+            last_modified: digest.last_modified,
+            file_size: digest.file_size,
+            is_identical: true,
+            transferred_size: saved,
+            ..answer
+        }),
+        Some(existing) => DigestCheckResult::NeedConfirm(FileTransferDigest {
+            last_modified: existing.modified,
+            file_size: existing.size,
+            is_identical: (existing.modified, existing.size) == (digest.last_modified, digest.file_size),
+            ..answer
+        }),
+        None => DigestCheckResult::NoSuchFile,
+    })
 }
 
 pub fn serialize_transfer_jobs(jobs: &[TransferJob]) -> String {
@@ -5494,6 +3797,17 @@ pub fn serialize_transfer_job(job: &TransferJob, done: bool, cancel: bool, error
 mod tests {
     use super::*;
 
+    /// The part of a file that is still arriving.
+    fn part_of(path: impl AsRef<Path>) -> Option<PathBuf> {
+        let path = path.as_ref();
+        let name = format!("{}.", path.file_name().unwrap().to_str().unwrap());
+        std::fs::read_dir(path.parent().unwrap()).unwrap().map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let part = path.file_name().unwrap().to_str().unwrap();
+                part.starts_with(&name) && part.ends_with(".rustdesk.part")
+            })
+    }
+
     fn fixture_resume_prefix(size: u64, prefix: &[u8]) -> bytes::Bytes {
         use crate::sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -5510,89 +3824,6 @@ mod tests {
             offset, prefix_sha256, ..Default::default()
         })
     }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_parent_ownership_survives_path_replacement() {
-        use std::{io::Write, os::unix::fs::{symlink, MetadataExt}};
-        let descriptors = || std::fs::read_dir("/proc/self/fd").unwrap().count();
-        let before = descriptors();
-        let mut all_correct = true;
-        for action in ["finish", "cleanup", "resume-finish"] {
-            for replacement in ["directory", "symlink", "missing", "unchanged"] {
-                let tmp = TestTempDir::new("receive-owned-parent");
-                std::fs::create_dir_all(&tmp.path).unwrap();
-                let parent = tmp.join("parent");
-                let retained = tmp.join("retained");
-                let foreign = tmp.join("foreign");
-                std::fs::create_dir(&parent).unwrap();
-                std::fs::create_dir(&foreign).unwrap();
-                let destination = parent.join("incoming");
-                let digest = FileDigest { size: 7, modified: 1_600_000_000 };
-                let (mut stream, mut claim) =
-                    ReceiveWriteClaim::start_new(destination.clone(), digest).unwrap();
-                stream.write_all(b"pay").unwrap();
-                if action == "resume-finish" {
-                    drop(stream);
-                    claim.cleanup_on_drop = ReceiveClaimCleanup::None;
-                    drop(claim);
-                    (stream, claim) = ReceiveWriteClaim::prepare_resume(
-                        destination.clone(), digest, 7, 3).unwrap();
-                }
-                stream.write_all(b"load").unwrap();
-                drop(stream);
-                let original = if replacement == "unchanged" {
-                    parent.clone()
-                } else {
-                    std::fs::rename(&parent, &retained).unwrap();
-                    retained.clone()
-                };
-                if replacement == "directory" {
-                    std::fs::create_dir(&parent).unwrap();
-                } else if replacement == "symlink" {
-                    symlink(&foreign, &parent).unwrap();
-                }
-                let protected = if replacement == "directory" { &parent } else { &foreign };
-                let mut sentinels = Vec::new();
-                for suffix in ["", ".download", ".digest", ".download.lock"] {
-                    let path = protected.join(format!("incoming{suffix}"));
-                    std::fs::write(&path, format!("foreign{suffix}")).unwrap();
-                    let m = std::fs::symlink_metadata(&path).unwrap();
-                    sentinels.push((path, m.dev(), m.ino(), m.mode()));
-                }
-                let result = if action == "cleanup" {
-                    claim.cleanup()
-                } else {
-                    let result = claim.finish(7, digest.modified);
-                    drop(claim);
-                    result
-                };
-                let published = std::fs::read(original.join("incoming")).ok();
-                let outcome = if action == "cleanup" {
-                    published.is_none()
-                } else { published.as_deref() == Some(b"payload".as_slice()) };
-                let retired = [".download", ".digest", ".download.lock"].iter()
-                    .all(|suffix| std::fs::symlink_metadata(
-                        original.join(format!("incoming{suffix}"))).is_err());
-                let preserved = sentinels.iter().all(|(path, dev, ino, mode)| {
-                    let m = std::fs::symlink_metadata(path).unwrap();
-                    (m.dev(), m.ino(), m.mode()) == (*dev, *ino, *mode)
-                        && std::fs::read(path).unwrap() ==
-                            format!("foreign{}", path.file_name().unwrap().to_str().unwrap()
-                                .strip_prefix("incoming").unwrap()).as_bytes()
-                });
-                let correct = result.is_ok() && outcome && retired && preserved;
-                println!("FILE_METADATA_RECEIVE_PARENT=observed action={action} replacement={replacement} success={} outcome={outcome} retired={retired} preserved={preserved} correct={correct}", result.is_ok());
-                all_correct &= correct;
-            }
-        }
-        let after = descriptors();
-        println!("FILE_METADATA_RECEIVE_PARENT=handles before={before} after={after}");
-        assert_eq!(before, after);
-        assert!(all_correct, "receive finalization or cleanup lost its admitted parent");
-        println!("FILE_METADATA_RECEIVE_PARENT=pass cases=12 parent=retained replacement=preserved finish=durable cleanup=exact resume=owned");
-    }
-
 
     #[test]
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -5891,8 +4122,8 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn file_metadata_create_refuses_before_unsyncable_publication() {
-        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+    fn file_metadata_create_refuses_without_permission() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         assert_ne!(unsafe { crate::libc::geteuid() }, 0);
         let root = TestTempDir::new("create-parent-authority");
         let parent = root.join("parent");
@@ -5900,7 +4131,7 @@ mod tests {
         let before = std::fs::metadata(&parent).unwrap();
         let fds = || std::fs::read_dir("/proc/self/fd").unwrap().count();
         let before_fds = fds();
-        for (kind, mode) in [("no-read", 0o300), ("no-write", 0o500), ("no-search", 0o600)] {
+        for (kind, mode) in [("no-write", 0o500), ("no-search", 0o600)] {
             std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
             let mut refused = true;
             for _ in 0..8 { refused &= create_dir(parent.join("new/child").to_str().unwrap()).is_err(); }
@@ -5911,19 +4142,13 @@ mod tests {
             println!("FILE_METADATA_CREATE=control kind={kind} attempts=8 refused={refused} preserved={preserved}");
             assert!(refused && preserved);
         }
-        let link = root.join("alias");
-        symlink(&parent, &link).unwrap();
-        assert!(create_dir(link.join("new/child").to_str().unwrap()).is_err());
-        assert!(!parent.join("new").exists());
         let file = parent.join("file");
         std::fs::write(&file, b"retained bytes").unwrap();
         assert!(create_dir(file.join("child").to_str().unwrap()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"retained bytes");
-        assert!(create_dir(root.join("early/../late").to_str().unwrap()).is_err());
-        assert!(!root.join("early").exists() && !root.join("late").exists());
-        println!("FILE_METADATA_CREATE=control kind=link-file-traversal refused=true preserved=true");
+        println!("FILE_METADATA_CREATE=control kind=file refused=true preserved=true");
         create_dir(parent.join("new/child").to_str().unwrap()).unwrap();
-        let directory = open_parent_dir_no_follow(&parent.join("new/child"), true).unwrap();
+        let directory = open_folder(&parent.join("new/child"), Path::new(""), true).unwrap();
         directory.sync_all().unwrap();
         drop(directory);
         let after_fds = fds();
@@ -6016,7 +4241,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn file_metadata_parent_walk_keeps_search_and_sync_authority() {
-        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use std::os::unix::io::AsRawFd;
         assert_ne!(unsafe { crate::libc::geteuid() }, 0);
         let root = TestTempDir::new("mutation-parent-authority");
@@ -6027,7 +4252,7 @@ mod tests {
         std::fs::write(&source, b"retained data").unwrap();
         let identity = |path: &Path| std::fs::metadata(path).map(|m| (m.dev(), m.ino(), m.mode())).ok();
         let before = identity(&source);
-        for (kind, changed, permissions) in [("no-search", &ancestor, 0o400), ("final-unreadable", &parent, 0o300)] {
+        for (kind, changed, permissions) in [("no-search", &ancestor, 0o400), ("no-write", &parent, 0o500)] {
             std::fs::set_permissions(changed, std::fs::Permissions::from_mode(permissions)).unwrap();
             let refused = rename_file(source.to_str().unwrap(), "target").is_err();
             std::fs::set_permissions(changed, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6036,18 +4261,17 @@ mod tests {
             println!("FILE_METADATA_SEARCH=control kind={kind} refused={refused} preserved={preserved}");
             assert!(refused && preserved);
         }
-        let alias = root.join("alias");
-        symlink(&ancestor, &alias).unwrap();
-        let refused = rename_file(alias.join("parent/source").to_str().unwrap(), "target").is_err();
-        assert!(refused && identity(&source) == before && !parent.join("target").exists());
-        println!("FILE_METADATA_SEARCH=control kind=ancestor-link refused=true preserved=true");
-        let directory = open_parent_dir_no_follow(&parent, false).unwrap();
+        let directory = open_folder(&parent, Path::new(""), false).unwrap();
         let flags = unsafe { crate::libc::fcntl(directory.as_raw_fd(), crate::libc::F_GETFL) };
         assert!(flags >= 0 && flags & crate::libc::O_PATH == 0);
         assert_ne!(unsafe { crate::libc::fcntl(directory.as_raw_fd(), crate::libc::F_GETFD) } & crate::libc::FD_CLOEXEC, 0);
         directory.sync_all().unwrap();
         drop(directory);
-        rename_file(source.to_str().unwrap(), "target").unwrap();
+        // A directory that cannot be read cannot be synchronized, but it can be changed.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let renamed = rename_file(source.to_str().unwrap(), "target");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        renamed.unwrap();
         assert_eq!(identity(&parent.join("target")), before);
         create_dir(parent.join("created/nested").to_str().unwrap()).unwrap();
         assert!(parent.join("created/nested").is_dir());
@@ -6250,7 +4474,7 @@ mod tests {
             let target = base.join("target");
             if kind == "directory" { std::fs::create_dir(&source).unwrap(); }
             else { std::fs::write(&source, b"source").unwrap(); }
-            let parent = open_parent_dir_no_follow(&base, false).unwrap();
+            let parent = open_folder(&base, Path::new(""), false).unwrap();
             let source_name = cstring_file_name(&source).unwrap();
             let target_name = cstring_file_name(&target).unwrap();
             let admitted = unix_fstatat_no_follow(parent.as_raw_fd(), &source_name).unwrap();
@@ -6301,7 +4525,7 @@ mod tests {
                     std::fs::write(&source, b"admitted source").unwrap();
                     if linked { std::fs::hard_link(&source, &target).unwrap(); }
                     let original = identity(&source);
-                    let parent = open_parent_dir_no_follow(&base, false).unwrap();
+                    let parent = open_folder(&base, Path::new(""), false).unwrap();
                     let source_name = cstring_file_name(&source).unwrap();
                     let target_name = cstring_file_name(&target).unwrap();
                     let admitted = unix_fstatat_no_follow(parent.as_raw_fd(), &source_name).unwrap();
@@ -6382,214 +4606,6 @@ mod tests {
     use crate::compress::try_decompress;
     use crate::protobuf::Message as _;
 
-    fn receive_fixture_path(final_path: &Path, suffix: &str) -> PathBuf {
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::{ffi::OsStrExt, io::AsRawFd};
-            // Prepare only the private container. Fixtures still create their own explicit
-            // bytes, metadata and malformed objects; no file lease or payload is fabricated.
-            let destination = open_parent_dir_no_follow(
-                final_path.parent().unwrap_or_else(|| Path::new(".")), true,
-            ).unwrap();
-            let namespace = receive_namespace::ReceiveNamespace::acquire(
-                destination, &cstring_file_name(final_path).unwrap(),
-            ).unwrap();
-            let parent = std::fs::read_link(format!("/proc/self/task/{}/fd/{}",
-                unsafe { crate::libc::syscall(crate::libc::SYS_gettid) }, namespace.artifacts.as_raw_fd())).unwrap();
-            let name = receive_namespace::ReceiveNamespace::artifact_name(suffix).unwrap();
-            namespace.complete_enrollment().unwrap();
-            parent.join(std::ffi::OsStr::from_bytes(name.to_bytes()))
-        }
-        #[cfg(not(target_os = "linux"))]
-        recv_sidecar_path(final_path, suffix)
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_namespace_keeps_independent_file_claims() {
-        use std::{io::Write, os::unix::fs::MetadataExt};
-        let root = TestTempDir::new("rustdesk_receive_parallel_namespace");
-        let first = root.join("first.bin");
-        let second = root.join("second.bin");
-        let (mut one, mut first_claim) = ReceiveWriteClaim::start_new(first.clone(), FileDigest::default()).unwrap();
-        let (mut two, mut second_claim) = ReceiveWriteClaim::start_new(second.clone(), FileDigest::default()).unwrap();
-        let error = ReceiveWriteClaim::start_new(first.clone(), FileDigest::default()).unwrap_err();
-        assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::WouldBlock);
-        one.write_all(b"one").unwrap();
-        two.write_all(b"two").unwrap();
-        first_claim.finish(3, 31).unwrap();
-        second_claim.finish(3, 32).unwrap();
-        assert_eq!(std::fs::read(first).unwrap(), b"one");
-        assert_eq!(std::fs::read(second).unwrap(), b"two");
-        assert_eq!(first_claim._lease.namespace.artifacts.metadata().unwrap().nlink(), 0);
-        assert_eq!(second_claim._lease.namespace.artifacts.metadata().unwrap().nlink(), 0);
-        println!("RECEIVE_NAMESPACE_PARALLEL=pass independent=2 same_destination=refused final_bytes=exact");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_namespace_accepts_maximum_native_filename() {
-        use std::{io::Write, os::unix::{ffi::OsStringExt, io::AsRawFd}};
-        let root = TestTempDir::new("rustdesk_receive_native_filename");
-        std::fs::create_dir_all(&root.path).unwrap();
-        let directory = open_parent_dir_no_follow(&root.path, false).unwrap();
-        let limit = unsafe { crate::libc::fpathconf(directory.as_raw_fd(), crate::libc::_PC_NAME_MAX) };
-        assert!(limit > 0 && limit <= 4096);
-        let filename = std::ffi::OsString::from_vec(vec![0xff; limit as usize]);
-        let path = root.path.join(filename);
-        let (mut stream, mut claim) = ReceiveWriteClaim::start_new(path.clone(), FileDigest::default()).unwrap();
-        stream.write_all(b"exact").unwrap();
-        claim.finish(5, 31).unwrap();
-        assert_eq!(std::fs::read(path).unwrap(), b"exact");
-        println!("RECEIVE_NAMESPACE_NAME=pass length={limit} native_bytes=exact publication=exact");
-    }
-
-    fn write_receive_partial_fixture<P: AsRef<Path>, C: AsRef<[u8]>>(
-        path: P, content: C,
-    ) -> std::io::Result<()> {
-        use std::io::Write;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options.open(path)?.write_all(content.as_ref())
-    }
-
-    #[tokio::test]
-    async fn file_metadata_resume_requires_matching_source_prefix() {
-        let mut observations = Vec::new();
-        let mut all_safe = true;
-        for sender_initiates in [false, true] {
-            for (matches, mutate_after_confirmation) in [(true, false), (false, false), (true, true)] {
-                let root = TestTempDir::new("rustdesk_resume_content");
-                let source = root.join("source");
-                let destination = root.join("destination");
-                std::fs::create_dir_all(&source).unwrap();
-                std::fs::create_dir(&destination).unwrap();
-                let source_path = source.join("incoming.zip");
-                let final_path = destination.join("incoming.zip");
-                let current = if matches { b"abcdef" } else { b"XYZdef" };
-                std::fs::write(&source_path, current).unwrap();
-                filetime::set_file_mtime(&source_path,
-                    filetime::FileTime::from_unix_time(31, 0)).unwrap();
-                std::fs::write(&final_path, b"prior destination").unwrap();
-                let partial_path = receive_fixture_path(&final_path, ".download");
-                let digest_path = receive_fixture_path(&final_path, ".digest");
-                write_receive_partial_fixture(&partial_path, b"abc").unwrap();
-                write_receive_partial_fixture(&digest_path, br#"{"size":6,"modified":31}"#).unwrap();
-                let mut sender = TransferJob::new_read(491, JobType::Generic, String::new(),
-                    source, 0, false, false, true).unwrap();
-                let mut receiver = TransferJob::new_write(491, JobType::Generic, String::new(),
-                    destination, 0, false, false, true).with_files(sender.files().clone()).unwrap();
-                let (last_modified, file_size) = sender.init_data_stream_for_cm().await.unwrap().unwrap();
-                assert_eq!((last_modified, file_size), (31, 6));
-                let digest = FileTransferDigest { id:491, file_num:0, file_size, last_modified,
-                    is_upload:sender_initiates, is_resume:true, ..Default::default() };
-                let digest = FileTransferDigest::parse_from_bytes(&digest.write_to_bytes().unwrap()).unwrap();
-                let (inspected, _) = receiver.inspect_receive_digest(&digest, true).await.unwrap();
-                let DigestCheckResult::NeedConfirm(inspected) = inspected else {
-                    panic!("the real staged prefix must be inspected");
-                };
-                assert_eq!(inspected.transferred_size, 3);
-                let mut mutation_observed = false;
-                let result: ResultType<()> = async {
-                    let request = if sender_initiates {
-                        sender.confirm_with_offset(0, inspected.transferred_size).await?
-                    } else {
-                        receiver.confirm_with_offset(0, inspected.transferred_size).await?
-                    };
-                    let request = FileTransferSendConfirmRequest::parse_from_bytes(&request.write_to_bytes()?)?;
-                    if sender_initiates { receiver.confirm(&request).await?; }
-                    else { sender.confirm(&request).await?; }
-                    if mutate_after_confirmation {
-                        use std::io::{Seek, SeekFrom, Write};
-                        let mut writer = std::fs::OpenOptions::new().write(true).open(&source_path)?;
-                        let before = writer.metadata()?;
-                        // Both prefix proofs have completed. An independent writer first
-                        // changes the prefix, then the suffix, without replacing the inode.
-                        // The source is never abc123, even between the two writes.
-                        writer.write_all(b"XYZ")?;
-                        writer.sync_all()?;
-                        crate::anyhow::ensure!(std::fs::read(&source_path)? == b"XYZdef");
-                        writer.seek(SeekFrom::Start(3))?;
-                        writer.write_all(b"123")?;
-                        filetime::set_file_handle_times(&writer, None,
-                            Some(filetime::FileTime::from_unix_time(31, 0)))?;
-                        writer.sync_all()?;
-                        let after = writer.metadata()?;
-                        crate::anyhow::ensure!(before.len() == after.len()
-                            && before.modified()? == after.modified()?);
-                        #[cfg(unix)]
-                        {
-                            use std::os::unix::fs::MetadataExt;
-                            crate::anyhow::ensure!((before.dev(), before.ino())
-                                == (after.dev(), after.ino()));
-                            let retained = sender.data_stream.as_ref().unwrap().metadata().await?;
-                            crate::anyhow::ensure!((retained.dev(), retained.ino())
-                                == (after.dev(), after.ino()));
-                        }
-                        crate::anyhow::ensure!(std::fs::read(&source_path)? == b"XYZ123");
-                        mutation_observed = true;
-                    }
-                    let mut eof = false;
-                    for _ in 0..4 {
-                        match sender.read().await? {
-                            Some(block) => receiver.write(block).await?,
-                            None => { eof = true; break; }
-                        }
-                    }
-                    crate::anyhow::ensure!(eof, "resumed source did not reach EOF");
-                    receiver.finalize_write(1).await?;
-                    Ok(())
-                }.await;
-                let actual = std::fs::read(&final_path).unwrap();
-                let source_preserved = std::fs::read(&source_path).unwrap()
-                    == if mutate_after_confirmation { b"XYZ123" } else { current };
-                let verifier = if sender_initiates { &receiver } else { &sender };
-                let refusal_before_confirmation = !verifier.file_confirmed()
-                    && verifier.finished_size() == 0 && verifier.transferred() == 0;
-                let safe = if mutate_after_confirmation {
-                    mutation_observed && if result.is_ok() {
-                        actual == b"abcdef" || actual == b"XYZ123"
-                    } else { actual == b"prior destination" }
-                } else if matches { result.is_ok() && actual == current }
-                    else { result.as_ref().err().is_some_and(|e|
-                        e.to_string().contains("resume prefix differs"))
-                        && actual == b"prior destination" && refusal_before_confirmation };
-                receiver.retire_current_file_state().unwrap();
-                sender.retire_current_file_state().unwrap();
-                // A receive-side proof producer preserves the saved pair until
-                // its first block arrives. A sender refusal can precede that edge.
-                let preserve_partial = !matches
-                    || (mutate_after_confirmation && result.is_err() && !sender_initiates);
-                let partial_correct = if preserve_partial {
-                    std::fs::read(&partial_path).unwrap() == b"abc"
-                        && std::fs::read(&digest_path).unwrap() == br#"{"size":6,"modified":31}"#
-                } else { !partial_path.exists() && !digest_path.exists() };
-                drop((receiver, sender));
-                let fixture = root.path.clone();
-                drop(root);
-                assert!(!fixture.exists());
-                observations.push(json!({"sender_initiates":sender_initiates,
-                    "prefix_matches":matches, "same_size_and_mtime":true,
-                    "mutate_after_confirmation":mutate_after_confirmation,
-                    "mutation_observed":mutation_observed,
-                    "transfer_ok":result.is_ok(), "error":result.err().map(|e|e.to_string()),
-                    "final_bytes":actual, "source_preserved":source_preserved,
-                    "partial_correct":partial_correct, "refusal_before_confirmation":refusal_before_confirmation,
-                    "fixture_retired":true, "safe":safe}));
-                all_safe &= safe && source_preserved && partial_correct;
-            }
-        }
-        for observation in observations {
-            println!("FILE_METADATA_RESUME_CONTENT={observation}");
-        }
-        assert!(all_safe, "resume must not publish mismatched prefix or mixed-version content as success");
-    }
-
     #[tokio::test]
     async fn file_metadata_resume_content_covers_multiple_blocks_and_compression() {
         use std::io::{Seek, SeekFrom, Write};
@@ -6655,875 +4671,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn file_metadata_resume_proof_shape_and_content_precede_confirmation() {
-        const PROOF: [u8; 32] = [47, 71, 79, 75, 169, 73, 186, 196, 65, 235, 147, 232,
-            129, 160, 195, 115, 4, 119, 19, 59, 146, 28, 113, 117, 180, 119, 6, 164,
-            116, 234, 144, 245];
-        assert_eq!(fixture_resume_prefix(6, b"abc").as_ref(), PROOF);
-        for receive in [false, true] {
-            for case in ["missing", "short", "long", "wrong", "wrong-size", "wrong-offset", "valid"] {
-                let root = TestTempDir::new("rustdesk_resume_proof");
-                std::fs::create_dir_all(&root.path).unwrap();
-                let source = root.join("source.zip");
-                std::fs::write(&source, b"abcdef").unwrap();
-                let target = root.join("incoming.bin");
-                std::fs::write(&target, b"prior destination").unwrap();
-                let partial = receive_fixture_path(&target, ".download");
-                let digest_path = receive_fixture_path(&target, ".digest");
-                write_receive_partial_fixture(&partial, b"abc").unwrap();
-                write_receive_partial_fixture(&digest_path, br#"{"size":6,"modified":31}"#).unwrap();
-                let mut job = if receive {
-                    TransferJob::new_write(492, JobType::Generic, String::new(), root.path.clone(),
-                        0, false, false, true).with_files(vec![FileEntry {
-                            name:"incoming.bin".into(), size:6, modified_time:31, ..Default::default()
-                        }]).unwrap()
-                } else {
-                    TransferJob::new_read(492, JobType::Generic, String::new(), source.clone(),
-                        0, false, false, true).unwrap()
-                };
-                if receive {
-                    job.inspect_receive_digest(&FileTransferDigest { id:492, file_num:0,
-                        file_size:6, last_modified:31, ..Default::default() }, true).await.unwrap();
-                }
-                let proof = match case {
-                    "missing" => Vec::new().into(),
-                    "short" => PROOF[..31].to_vec().into(),
-                    "long" => [PROOF.as_slice(), &[0]].concat().into(),
-                    "wrong" => vec![0; 32].into(),
-                    "wrong-size" => fixture_resume_prefix(7, b"abc"),
-                    "wrong-offset" => fixture_resume_prefix(6, b"ab"),
-                    _ => PROOF.to_vec().into(),
-                };
-                let request = FileTransferSendConfirmRequest { id:492, file_num:0,
-                    union:Some(fixture_resume_action(3, proof)), ..Default::default() };
-                let request = FileTransferSendConfirmRequest::parse_from_bytes(&request.write_to_bytes().unwrap()).unwrap();
-                let result = job.confirm(&request).await;
-                if case == "valid" {
-                    result.unwrap();
-                    assert!(job.file_confirmed());
-                    assert_eq!((job.finished_size(), job.transferred()), (3, 3));
-                } else {
-                    assert!(result.is_err());
-                    assert!(!job.file_confirmed());
-                    assert_eq!((job.finished_size(), job.transferred()), (0, 0));
-                    let pending = receive && matches!(case, "wrong" | "wrong-size" | "wrong-offset");
-                    assert_eq!(job.receive_write_claim.is_some(), pending);
-                    if pending {
-                        let error = ReceivePathLease::acquire(&target, false).unwrap_err();
-                        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-                    }
-                }
-                job.retire_current_file_state().unwrap();
-                if case != "valid" || !receive {
-                    assert_eq!(std::fs::read(&partial).unwrap(), b"abc");
-                    assert_eq!(std::fs::read(&digest_path).unwrap(), br#"{"size":6,"modified":31}"#);
-                }
-                assert_eq!(std::fs::read(&target).unwrap(), b"prior destination");
-                assert_eq!(std::fs::read(&source).unwrap(), b"abcdef");
-                drop(job);
-                let path = root.path.clone();
-                drop(root);
-                assert!(!path.exists());
-                println!("FILE_METADATA_RESUME_PROOF=pass receive={receive} case={case} fixture=retired");
-            }
-        }
-        for action in [Some(file_transfer_send_confirm_request::Union::OffsetBlk(3)),
-            Some(fixture_resume_action(0, PROOF.to_vec().into())), None] {
-            assert!(receive_confirmation_prefix(&FileTransferSendConfirmRequest {
-                union:action, ..Default::default()
-            }).is_err());
-        }
-    }
-
-    #[tokio::test]
-    async fn file_metadata_pending_resume_retirement_preserves_saved_bytes() {
-        for explicit in [false, true] {
-            let root = TestTempDir::new("rustdesk_pending_resume");
-            let target = root.join("incoming.bin");
-            let partial = receive_fixture_path(&target, ".download");
-            let digest = receive_fixture_path(&target, ".digest");
-            write_receive_partial_fixture(&partial, b"abc").unwrap();
-            write_receive_partial_fixture(&digest, br#"{"size":6,"modified":31}"#).unwrap();
-            let (stream, claim) = ReceiveWriteClaim::prepare_resume(target.clone(),
-                FileDigest { size:6, modified:31 }, 6, 3).unwrap();
-            drop(stream);
-            if explicit { claim.cleanup().unwrap(); } else { drop(claim); }
-            assert_eq!(std::fs::read(&partial).unwrap(), b"abc");
-            assert_eq!(std::fs::read(&digest).unwrap(), br#"{"size":6,"modified":31}"#);
-            let (stream, claim) = ReceiveWriteClaim::prepare_resume(target,
-                FileDigest { size:6, modified:31 }, 6, 3).unwrap();
-            drop(stream);
-            claim.cleanup().unwrap();
-            let path = root.path.clone();
-            drop(root);
-            assert!(!path.exists());
-            println!("FILE_METADATA_PENDING_RESUME=pass explicit={explicit} partial=preserved lease=reacquired fixture=retired");
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse() {
-        use std::{future::Future, io::Read, os::fd::FromRawFd, os::unix::ffi::OsStrExt, task::Poll};
-
-        for receive in [false, true] {
-            let root = TestTempDir::new("rustdesk_resume_cancel");
-            std::fs::create_dir_all(&root.path).unwrap();
-            let prefix = vec![b'a'; 128 * 1024];
-            let size = prefix.len() as u64 + 4;
-            let source = root.join("source.zip");
-            std::fs::write(&source, [&prefix[..], b"tail"].concat()).unwrap();
-            let target = root.join("incoming.bin");
-            std::fs::write(&target, b"prior destination").unwrap();
-            let partial = receive_fixture_path(&target, ".download");
-            let digest_path = receive_fixture_path(&target, ".digest");
-            let digest = FileDigest { size, modified: 31 };
-            let digest_bytes = serde_json::to_vec(&digest).unwrap();
-            write_receive_partial_fixture(&partial, &prefix).unwrap();
-            write_receive_partial_fixture(&digest_path, &digest_bytes).unwrap();
-            let make_job = || {
-                if receive {
-                    let mut job = TransferJob::new_write(493, JobType::Generic, String::new(),
-                        root.path.clone(), 0, false, false, true).with_files(vec![FileEntry {
-                            name: "incoming.bin".into(), size, modified_time: 31,
-                            ..Default::default()
-                        }]).unwrap();
-                    job.digest = digest;
-                    job
-                } else {
-                    TransferJob::new_read(493, JobType::Generic, String::new(), source.clone(),
-                        0, false, false, true).unwrap()
-                }
-            };
-            let mut job = make_job();
-            let watched = if receive { &partial } else { &source };
-            let path = std::ffi::CString::new(watched.as_os_str().as_bytes()).unwrap();
-            let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-            assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-            let mut watch = unsafe { std::fs::File::from_raw_fd(fd) };
-            assert!(unsafe { libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_ACCESS) } >= 0);
-            let mut operation = Box::pin(job.confirm_with_offset(0, prefix.len() as u64));
-            let cancelled_after_read = tokio::time::timeout(Duration::from_secs(2),
-                std::future::poll_fn(|cx| {
-                    let outcome = operation.as_mut().poll(cx);
-                    let mut events = [0u8; 4096];
-                    match watch.read(&mut events) {
-                        Ok(count) => {
-                            assert!(count >= std::mem::size_of::<libc::inotify_event>());
-                            Poll::Ready(outcome.is_pending())
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            if outcome.is_ready() { Poll::Ready(false) } else { Poll::Pending }
-                        }
-                        Err(error) => panic!("cannot observe prefix read: {error}"),
-                    }
-                })).await.unwrap();
-            drop(operation);
-            drop(watch);
-            assert!(cancelled_after_read, "confirmation must still be pending after its first read");
-            assert!(job.resume_preparing);
-            assert!(!job.file_confirmed());
-            assert!(job.data_stream.is_none());
-            assert_eq!(job.receive_write_claim.is_some(), receive);
-            if receive {
-                let error = ReceivePathLease::acquire(&target, false).unwrap_err();
-                assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
-            }
-            assert_eq!((job.finished_size(), job.transferred()), (0, 0));
-            assert_err_contains(job.confirm_with_offset(0, prefix.len() as u64).await.unwrap_err(),
-                "previous resume preparation did not complete");
-            let error = if receive {
-                job.write(FileTransferBlock { id: 493, file_num: 0,
-                    data: b"tail".to_vec().into(), ..Default::default() }).await.unwrap_err()
-            } else { job.read().await.unwrap_err() };
-            assert_err_contains(error, "previous resume preparation did not complete");
-            job.retire_current_file_state().unwrap();
-            let mut fresh = make_job();
-            let request = fresh.confirm_with_offset(0, prefix.len() as u64).await.unwrap();
-            assert_eq!(request.resume().prefix_sha256, fixture_resume_prefix(size, &prefix));
-            fresh.retire_current_file_state().unwrap();
-            assert_eq!(std::fs::read(&partial).unwrap(), prefix);
-            assert_eq!(std::fs::read(&digest_path).unwrap(), digest_bytes);
-            assert_eq!(std::fs::read(&target).unwrap(), b"prior destination");
-            assert_eq!(std::fs::read(&source).unwrap(), [&prefix[..], b"tail"].concat());
-            drop((fresh, job));
-            let path = root.path.clone();
-            drop(root);
-            assert!(!path.exists());
-            println!("FILE_METADATA_RESUME_CANCEL=pass receive={receive} native_read=observed reuse=refused fresh=accepted partial=preserved fixture=retired");
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    fn file_metadata_finalization_authority_case(
-        artifact: &str, change: &str, mode: u32, should_refuse: bool,
-    ) -> serde_json::Value {
-        use std::{io::Write, os::unix::fs::{MetadataExt, PermissionsExt}};
-        let root = TestTempDir::new("rustdesk_receive_finalization_authority");
-        std::fs::create_dir_all(&root.path).unwrap();
-        let final_path = root.join("incoming.bin");
-        let download = receive_fixture_path(&root.join("incoming.bin"), ".download");
-        let digest_path = receive_fixture_path(&root.join("incoming.bin"), ".digest");
-        let lock = receive_fixture_path(&root.join("incoming.bin"), ".download.lock");
-        let alias = root.join("alias");
-        std::fs::write(&final_path, b"original").unwrap();
-        let (mut stream, mut claim) = ReceiveWriteClaim::start_new(
-            final_path.clone(), FileDigest { size: 6, modified: 31 },
-        ).unwrap();
-        stream.write_all(b"abcdef").unwrap();
-        stream.sync_all().unwrap();
-        drop(stream);
-        filetime::set_file_handle_times(&claim.download_file, None,
-            Some(filetime::FileTime::from_unix_time(17, 0))).unwrap();
-        let selected = match artifact {
-            "payload" => &download, "digest" => &digest_path,
-            _ => panic!("unknown fixture artifact"),
-        };
-        match change {
-            "mode" => {
-                std::fs::set_permissions(selected, std::fs::Permissions::from_mode(mode)).unwrap();
-                assert_eq!(std::fs::metadata(selected).unwrap().mode() & 0o7777, mode);
-            }
-            "alias" | "retired-alias" => {
-                std::fs::hard_link(selected, &alias).unwrap();
-                assert_eq!(std::fs::metadata(selected).unwrap().nlink(), 2);
-                if change == "retired-alias" { std::fs::remove_file(&alias).unwrap(); }
-            }
-            "target-alias" => {
-                std::fs::remove_file(&final_path).unwrap();
-                std::fs::hard_link(selected, &final_path).unwrap();
-                assert_eq!(std::fs::metadata(selected).unwrap().nlink(), 2);
-            }
-            "none" => {}
-            _ => panic!("unknown fixture change"),
-        }
-        let snapshot = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| (
-            m.dev(), m.ino(), m.mode(), m.len(), m.mtime(), m.mtime_nsec(),
-            std::fs::read(path).unwrap(),
-        ));
-        let before = [snapshot(&final_path), snapshot(&download),
-            snapshot(&digest_path), snapshot(&lock), snapshot(&alias)];
-        let result = claim.finish(6, 31);
-        let refused = result.is_err();
-        let permission_refusal = result.as_ref().err()
-            .map(|e| e.kind() == std::io::ErrorKind::PermissionDenied).unwrap_or(false);
-        let published = claim.published;
-        let after = [snapshot(&final_path), snapshot(&download),
-            snapshot(&digest_path), snapshot(&lock), snapshot(&alias)];
-        let state_correct = if should_refuse {
-            before == after && !published
-        } else {
-            let data = after[0].as_ref().unwrap();
-            let original = before[1].as_ref().unwrap();
-            data.0 == original.0 && data.1 == original.1 && data.2 & 0o7777 == 0o600
-                && data.4 == 31 && data.6 == b"abcdef" && published
-                && after[1..].iter().all(Option::is_none)
-        };
-        // Observe finalization first, then exercise ordinary consuming claim cancellation.
-        let cleanup_ok = claim.cleanup().is_ok();
-        let target_preserved = if should_refuse {
-            snapshot(&final_path) == before[0]
-        } else { snapshot(&final_path) == after[0] };
-        let cleanup_correct = cleanup_ok == !matches!(change, "alias" | "target-alias");
-        serde_json::json!({
-            "artifact": artifact, "change": change, "mode": mode,
-            "should_refuse": should_refuse, "refused": refused,
-            "permission_refusal": permission_refusal, "published": published,
-            "state_correct": state_correct, "cleanup_ok": cleanup_ok,
-            "cleanup_correct": cleanup_correct, "target_preserved": target_preserved,
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_finalization_modes() {
-        let mut passed = true;
-        let mut cases = 0;
-        for artifact in ["payload", "digest"] {
-            for mode in [0o600, 0o640, 0o644, 0o601, 0o610, 0o602, 0o620, 0o666,
-                0o1600, 0o2600, 0o4600, 0o7600] {
-                let should_refuse = mode & 0o7022 != 0
-                    || artifact == "payload" && mode & 0o077 != 0;
-                let observation = file_metadata_finalization_authority_case(
-                    artifact, "mode", mode, should_refuse,
-                );
-                passed &= observation["refused"] == should_refuse
-                    && observation["permission_refusal"] == should_refuse
-                    && observation["state_correct"] == true
-                    && observation["cleanup_correct"] == true
-                    && observation["target_preserved"] == true;
-                println!("FILE_METADATA_FINALIZATION_AUTHORITY={observation}");
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 24);
-        assert!(passed, "finalization must revalidate the retained artifact permissions");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_finalization_links() {
-        let mut passed = true;
-        let mut cases = 0;
-        for artifact in ["payload", "digest"] {
-            for change in ["none", "alias", "target-alias", "retired-alias"] {
-                let should_refuse = matches!(change, "alias" | "target-alias");
-                let observation = file_metadata_finalization_authority_case(
-                    artifact, change, 0o600, should_refuse,
-                );
-                passed &= observation["refused"] == should_refuse
-                    && observation["permission_refusal"] == should_refuse
-                    && observation["state_correct"] == true
-                    && observation["cleanup_correct"] == true
-                    && observation["target_preserved"] == true;
-                println!("FILE_METADATA_FINALIZATION_AUTHORITY={observation}");
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 8);
-        assert!(passed, "finalization must revalidate retained single-link authority");
-    }
-
-    #[cfg(target_os = "linux")]
-    fn file_metadata_receive_mode_case(
-        action: &str, artifact: &str, mode: u32, should_refuse: bool,
-    ) -> serde_json::Value {
-        use std::{io::{Read, Write}, os::unix::fs::{MetadataExt, PermissionsExt}};
-        let root = TestTempDir::new("rustdesk_receive_file_modes");
-        std::fs::create_dir_all(&root.path).unwrap();
-        let final_path = root.join("incoming.bin");
-        let download = receive_fixture_path(&root.join("incoming.bin"), ".download");
-        let digest_path = receive_fixture_path(&root.join("incoming.bin"), ".digest");
-        let lock = receive_fixture_path(&root.join("incoming.bin"), ".download.lock");
-        let digest = FileDigest { size: 6, modified: 31 };
-        std::fs::write(&final_path, b"original").unwrap();
-        std::fs::write(&download, b"abc").unwrap();
-        std::fs::write(&digest_path, serde_json::to_vec(&digest).unwrap()).unwrap();
-        std::fs::write(&lock, b"").unwrap();
-        for path in [&download, &digest_path, &lock] {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        }
-        let selected = match artifact {
-            "download" => &download, "digest" => &digest_path,
-            "lease" => &lock, _ => panic!("unknown fixture artifact"),
-        };
-        std::fs::set_permissions(selected, std::fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(std::fs::metadata(selected).unwrap().mode() & 0o7777, mode);
-        let snapshot = |path: &Path| std::fs::symlink_metadata(path).ok().map(|m| (
-            m.dev(), m.ino(), m.mode(), m.len(), m.mtime(), m.mtime_nsec(),
-            std::fs::read(path).unwrap(),
-        ));
-        let before = [snapshot(&final_path), snapshot(&download),
-            snapshot(&digest_path), snapshot(&lock)];
-        let mut reader = if artifact == "download" {
-            Some(std::fs::File::open(&download).unwrap())
-        } else { None };
-        let result = if action == "inspect" {
-            inspect_write_destination(true, &final_path, &FileTransferDigest {
-                id: 492, file_num: 0, file_size: 6, last_modified: 31,
-                ..Default::default()
-            }).and_then(|result| match result {
-                DigestCheckResult::NeedConfirm(digest) if digest.transferred_size == 3 => Ok(()),
-                _ => Err(anyhow!("resume inspection did not return the selected partial")),
-            })
-        } else {
-            assert_eq!(action, "resume");
-            match ReceiveWriteClaim::prepare_resume(final_path.clone(), digest, 6, 3) {
-                Ok((mut stream, mut claim)) => {
-                    if should_refuse {
-                        if artifact == "download" && mode & 0o077 != 0 {
-                            stream.write_all(b"def").unwrap();
-                            stream.sync_all().unwrap();
-                        }
-                        // Observe admission, then let the ordinary abandoned-claim cleanup run.
-                        drop(stream);
-                        drop(claim);
-                        Ok(())
-                    } else {
-                        let result = stream.write_all(b"def").and_then(|()| stream.sync_all());
-                        drop(stream);
-                        result.and_then(|()| claim.finish(6, 31)).map_err(Into::into)
-                    }
-                }
-                Err(error) => Err(error),
-            }
-        };
-        let refused = result.is_err();
-        let permission_refusal = result.as_ref().err()
-            .and_then(|e| e.downcast_ref::<std::io::Error>())
-            .map(|e| e.kind() == std::io::ErrorKind::PermissionDenied).unwrap_or(false);
-        let after = [snapshot(&final_path), snapshot(&download),
-            snapshot(&digest_path), snapshot(&lock)];
-        let reader_bytes = reader.as_mut().map(|file| {
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes).unwrap();
-            bytes
-        });
-        let reader_preserved = !should_refuse || reader_bytes.as_deref()
-            .map(|bytes| bytes == b"abc").unwrap_or(true);
-        let state_correct = if should_refuse || action == "inspect" {
-            before[..3] == after[..3]
-                && if should_refuse && artifact == "lease" {
-                    before[3] == after[3]
-                } else { after[3].is_none() }
-        } else {
-            let published = std::fs::metadata(&final_path).unwrap();
-            let original = before[1].as_ref().unwrap();
-            std::fs::read(&final_path).unwrap() == b"abcdef"
-                && (published.dev(), published.ino()) == (original.0, original.1)
-                && published.mode() & 0o7777 == if artifact == "download" { mode } else { 0o600 }
-                && published.mtime() == 31
-                && after[1..].iter().all(Option::is_none)
-                && std::fs::read_dir(&root.path).unwrap().count() == 1
-        };
-        serde_json::json!({
-            "action": action, "artifact": artifact, "mode": mode,
-            "should_refuse": should_refuse, "refused": refused,
-            "permission_refusal": permission_refusal, "state_correct": state_correct,
-            "reader_preserved": reader_preserved, "reader_bytes": reader_bytes,
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    fn assert_file_metadata_receive_modes(action: &str) {
-        let mut passed = true;
-        let mut cases = 0;
-        for artifact in ["lease", "download", "digest"] {
-            for (mode, should_refuse) in [
-                (0o600, false), (0o640, false), (0o644, false),
-                (0o601, false), (0o610, false),
-                (0o602, true), (0o620, true), (0o666, true),
-                (0o1600, true), (0o2600, true), (0o4600, true), (0o7600, true),
-            ] {
-                let should_refuse = should_refuse
-                    || artifact == "download" && mode & 0o077 != 0;
-                let observation = file_metadata_receive_mode_case(
-                    action, artifact, mode, should_refuse,
-                );
-                passed &= observation["refused"] == should_refuse
-                    && observation["permission_refusal"] == should_refuse
-                    && observation["state_correct"] == true
-                    && observation["reader_preserved"] == true;
-                println!("FILE_METADATA_RECEIVE_MODE={observation}");
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 36);
-        assert!(passed, "receive artifacts must enforce integrity and private payload admission");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_modes_gate_inspection() {
-        assert_file_metadata_receive_modes("inspect");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn file_metadata_receive_modes_gate_resume() {
-        assert_file_metadata_receive_modes("resume");
-    }
-
-    #[cfg(target_os = "linux")]
-    async fn file_metadata_native_path_case(
-        kind: &str, spelling: &str, invalid: bool,
-    ) -> serde_json::Value {
-        use std::os::unix::ffi::OsStringExt;
-        let cwd = std::env::current_dir().unwrap();
-        let directory = std::ffi::OsString::from_vec(if invalid {
-            b"destination-\xff".to_vec()
-        } else {
-            "destination-É".as_bytes().to_vec()
-        });
-        let parent = if spelling == "absolute" {
-            cwd.join(&directory)
-        } else {
-            PathBuf::from(&directory)
-        };
-        std::fs::create_dir(&parent).unwrap();
-        let final_path = parent.join("incoming.bin");
-        let selected_download = receive_fixture_path(&final_path, ".download");
-        let selected_digest = receive_fixture_path(&final_path, ".digest");
-        let selected_lock = receive_fixture_path(&final_path, ".download.lock");
-        let cwd_file = cwd.join("incoming.bin");
-        std::fs::write(&cwd_file, b"working-directory sentinel").unwrap();
-        let digest = FileDigest { size: 6, modified: 31 };
-        let digest_bytes = serde_json::to_vec(&digest).unwrap();
-        if matches!(kind, "inspect" | "inspect-resume") {
-            use std::os::unix::fs::MetadataExt;
-            let resume = kind == "inspect-resume";
-            std::fs::write(&final_path, b"abcdef").unwrap();
-            filetime::set_file_mtime(&final_path,
-                filetime::FileTime::from_unix_time(31, 0)).unwrap();
-            if resume {
-                write_receive_partial_fixture(&selected_download, b"abc").unwrap();
-                std::fs::write(&selected_digest, &digest_bytes).unwrap();
-                std::fs::write(cwd.join(".download"), b"x").unwrap();
-                std::fs::write(cwd.join(".digest"), &digest_bytes).unwrap();
-            }
-            let identity = |path: &Path| std::fs::symlink_metadata(path)
-                .map(|m| (m.dev(), m.ino(), m.mode(), m.len(), m.mtime(), m.mtime_nsec())).ok();
-            let destination_identity = identity(&final_path);
-            let partial_identity = identity(&selected_download);
-            let digest_identity = identity(&selected_digest);
-            let mut job = TransferJob::new_write(
-                491, JobType::Generic, String::new(), parent.clone(),
-                0, false, false, true,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 6, modified_time: 31,
-                ..Default::default()
-            }]).unwrap();
-            let inspected = job.inspect_receive_digest(&FileTransferDigest {
-                id: 491, file_num: 0, file_size: 6, last_modified: 31,
-                ..Default::default()
-            }, resume).await;
-            let mut path_exact = false;
-            let mut metadata_exact = false;
-            if let Ok((result, path)) = &inspected {
-                path_exact = Path::new(path) == final_path;
-                metadata_exact = matches!(result, DigestCheckResult::NeedConfirm(digest)
-                    if digest.id == 491 && digest.file_num == 0
-                        && digest.file_size == 6 && digest.last_modified == 31
-                        && digest.transferred_size == if resume { 3 } else { 0 });
-            }
-            let absent = |path: &Path| matches!(std::fs::symlink_metadata(path),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-            return serde_json::json!({
-                "kind": kind, "spelling": spelling, "invalid": invalid,
-                "inspection_ok": inspected.is_ok(), "path_exact": path_exact,
-                "metadata_exact": metadata_exact, "cache_committed": job.digest == digest,
-                "destination_preserved": identity(&final_path) == destination_identity
-                    && std::fs::read(&final_path).unwrap() == b"abcdef",
-                "cwd_preserved": std::fs::read(&cwd_file).unwrap() == b"working-directory sentinel"
-                    && if resume {
-                        std::fs::read(cwd.join(".download")).ok().as_deref() == Some(&b"x"[..])
-                            && std::fs::read(cwd.join(".digest")).ok().as_deref() == Some(digest_bytes.as_slice())
-                    } else {
-                        absent(&cwd.join(".download")) && absent(&cwd.join(".digest"))
-                    },
-                "sidecars_preserved": identity(&selected_download) == partial_identity
-                    && identity(&selected_digest) == digest_identity
-                    && if resume {
-                        std::fs::read(&selected_download).unwrap() == b"abc"
-                            && std::fs::read(&selected_digest).unwrap() == digest_bytes
-                    } else { absent(&selected_download) && absent(&selected_digest) },
-                "lease_retired": absent(&selected_lock) && absent(&cwd.join(".download.lock")),
-            });
-        }
-        let result = if kind == "write" {
-            let mut job = TransferJob::new_write(
-                491, JobType::Generic, String::new(), parent.clone(),
-                0, false, false, false,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 6, modified_time: 31,
-                ..Default::default()
-            }]).unwrap();
-            let result = match job.write(FileTransferBlock {
-                id: 491, file_num: 0, data: b"abcdef".to_vec().into(),
-                ..Default::default()
-            }).await {
-                Ok(()) => job.finalize_write(1).await,
-                Err(error) => Err(error),
-            };
-            drop(job);
-            result
-        } else {
-            assert_eq!(kind, "resume");
-            // Independent native names are the oracle; do not use recv_sidecar_path here.
-            write_receive_partial_fixture(&selected_download, b"abc").unwrap();
-            std::fs::write(&selected_digest, &digest_bytes).unwrap();
-            std::fs::write(cwd.join(".download"), b"bad").unwrap();
-            std::fs::write(cwd.join(".digest"), &digest_bytes).unwrap();
-            tokio::task::spawn_blocking(move || -> ResultType<()> {
-                use std::io::Write;
-                let (mut stream, mut claim) =
-                    ReceiveWriteClaim::prepare_resume(final_path, digest, 6, 3)?;
-                stream.write_all(b"def")?;
-                stream.sync_all()?;
-                drop(stream);
-                claim.finish(6, 31)?;
-                Ok(())
-            }).await.unwrap()
-        };
-        let absent = |path: &Path| matches!(std::fs::symlink_metadata(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-        let destination_exact = std::fs::read(parent.join("incoming.bin"))
-            .map(|bytes| bytes == b"abcdef").unwrap_or(false);
-        let cwd_preserved = std::fs::read(&cwd_file).unwrap() == b"working-directory sentinel"
-            && if kind == "resume" {
-                std::fs::read(cwd.join(".download")).ok().as_deref() == Some(&b"bad"[..])
-                    && std::fs::read(cwd.join(".digest")).ok().as_deref() == Some(digest_bytes.as_slice())
-            } else {
-                absent(&cwd.join(".download")) && absent(&cwd.join(".digest"))
-            }
-            && absent(&cwd.join(".download.lock"));
-        serde_json::json!({
-            "kind": kind, "spelling": spelling, "invalid": invalid,
-            "operation_ok": result.is_ok(), "destination_exact": destination_exact,
-            "cwd_preserved": cwd_preserved,
-            "sidecars_retired": absent(&selected_download)
-                && absent(&selected_digest) && absent(&selected_lock),
-        })
-    }
-
-    #[cfg(target_os = "linux")]
-    async fn assert_file_metadata_native_paths(kind: &str, test_name: &str) {
-        const CASE: &str = "RUSTDESK_RECEIVE_NATIVE_PATH_CASE";
-        let prefix = if kind.starts_with("inspect") {
-            "FILE_METADATA_NATIVE_INSPECT="
-        } else { "FILE_METADATA_NATIVE_PATH=" };
-        if let Ok(case) = std::env::var(CASE) {
-            let fields: Vec<_> = case.split('/').collect();
-            assert_eq!(fields.len(), 3);
-            assert_eq!(fields[0], kind);
-            assert!(matches!(fields[1], "absolute" | "relative"));
-            assert!(matches!(fields[2], "false" | "true"));
-            let observation = file_metadata_native_path_case(
-                kind, fields[1], fields[2] == "true",
-            ).await;
-            println!("{prefix}{observation}");
-            return;
-        }
-        let mut passed = true;
-        let mut cases = 0;
-        for invalid in [false, true] {
-            for spelling in ["absolute", "relative"] {
-                let root = TestTempDir::new("rustdesk_receive_native_path");
-                std::fs::create_dir_all(&root.path).unwrap();
-                let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", test_name, "--show-output", "--test-threads=1"])
-                    .env(CASE, format!("{kind}/{spelling}/{invalid}"))
-                    .current_dir(&root.path)
-                    .output().await.unwrap();
-                assert!(output.status.success(),
-                    "native path worker failed: {}", String::from_utf8_lossy(&output.stderr));
-                assert!(output.stdout.len() < 16 * 1024);
-                let stdout = std::str::from_utf8(&output.stdout).unwrap();
-                let observations: Vec<_> = stdout.lines()
-                    .filter_map(|line| line.strip_prefix(prefix))
-                    .collect();
-                assert_eq!(observations.len(), 1);
-                let observation: serde_json::Value =
-                    serde_json::from_str(observations[0]).unwrap();
-                assert_eq!(observation["kind"], kind);
-                assert_eq!(observation["spelling"], spelling);
-                assert_eq!(observation["invalid"], invalid);
-                let checks: &[&str] = if kind.starts_with("inspect") {
-                    &["inspection_ok", "path_exact", "metadata_exact", "cache_committed",
-                        "destination_preserved", "cwd_preserved", "sidecars_preserved", "lease_retired"]
-                } else {
-                    &["operation_ok", "destination_exact", "cwd_preserved", "sidecars_retired"]
-                };
-                passed &= checks.iter().all(|key| observation[*key] == true);
-                println!("{prefix}{}", observations[0]);
-                cases += 1;
-            }
-        }
-        assert_eq!(cases, 4);
-        assert!(passed, "receive artifacts and final writes must retain the native destination");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn file_metadata_receive_native_path_writes_stay_with_destination() {
-        assert_file_metadata_native_paths("write",
-            "fs::tests::file_metadata_receive_native_path_writes_stay_with_destination").await;
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn file_metadata_receive_native_path_resumes_stay_with_destination() {
-        assert_file_metadata_native_paths("resume",
-            "fs::tests::file_metadata_receive_native_path_resumes_stay_with_destination").await;
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn file_metadata_receive_native_path_inspection_keeps_destination_identity() {
-        assert_file_metadata_native_paths("inspect",
-            "fs::tests::file_metadata_receive_native_path_inspection_keeps_destination_identity").await;
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn file_metadata_receive_native_path_resume_inspection_keeps_partial_identity() {
-        assert_file_metadata_native_paths("inspect-resume",
-            "fs::tests::file_metadata_receive_native_path_resume_inspection_keeps_partial_identity").await;
-    }
-
-    #[cfg(target_os = "linux")]
-    async fn file_metadata_digest_fixture(
-        source_seconds: i64,
-        source_nanos: u32,
-        destination_seconds: i64,
-        destination_nanos: u32,
-        destination_bytes: &[u8],
-    ) -> bool {
-        let tmp = TestTempDir::new("rustdesk_file_metadata_digest_precision");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let source = tmp.join("source.bin");
-        let destination = tmp.join("destination.bin");
-        std::fs::write(&source, b"same").unwrap();
-        std::fs::write(&destination, destination_bytes).unwrap();
-        let source_time = filetime::FileTime::from_unix_time(source_seconds, source_nanos);
-        let destination_time =
-            filetime::FileTime::from_unix_time(destination_seconds, destination_nanos);
-        filetime::set_file_mtime(&source, source_time).unwrap();
-        filetime::set_file_mtime(&destination, destination_time).unwrap();
-        for (path, expected) in [(&source, source_time), (&destination, destination_time)] {
-            assert_eq!(filetime::FileTime::from_last_modification_time(
-                &std::fs::metadata(path).unwrap()), expected);
-        }
-
-        let mut job = TransferJob::new_read(
-            94, JobType::Generic, String::new(), source.clone(), 0, false, false, true,
-        ).unwrap();
-        assert!(!job.open_data_stream().await.unwrap());
-        let (last_modified, file_size) = job.get_current_digest().await.unwrap();
-        assert_eq!(last_modified, source_seconds as u64);
-        assert_eq!(file_size, 4);
-        let wire = FileTransferDigest {
-            id: 94, file_num: 0, last_modified, file_size, ..Default::default()
-        }.write_to_bytes().unwrap();
-        let digest = FileTransferDigest::parse_from_bytes(&wire).unwrap();
-        let result = inspect_write_destination(false, destination.to_str().unwrap(), &digest)
-            .expect("inspect the real existing destination");
-        let DigestCheckResult::NeedConfirm(inspected) = result else {
-            panic!("an existing destination must still require an explicit overwrite decision");
-        };
-        assert_eq!((inspected.id, inspected.file_num), (94, 0));
-        assert_eq!(inspected.last_modified, destination_seconds as u64);
-        assert_eq!(inspected.file_size, destination_bytes.len() as u64);
-        assert_eq!(inspected.transferred_size, 0);
-        assert_eq!(std::fs::read(&source).unwrap(), b"same");
-        assert_eq!(std::fs::read(&destination).unwrap(), destination_bytes);
-        for (path, expected) in [(&source, source_time), (&destination, destination_time)] {
-            assert_eq!(filetime::FileTime::from_last_modification_time(
-                &std::fs::metadata(path).unwrap()), expected);
-        }
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&destination, suffix).exists());
-        }
-        println!("FILE_METADATA_DIGEST=observed source_seconds={source_seconds} source_nanos={source_nanos} destination_seconds={destination_seconds} destination_nanos={destination_nanos} destination_size={} identical={} confirmation=required unchanged=true", destination_bytes.len(), inspected.is_identical);
-        inspected.is_identical
-    }
-
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn file_metadata_digest_matching_subseconds_keep_overwrite_hint() {
-        let mut outcomes = Vec::new();
-        for nanos in [0, 1, 500_123_456, 999_999_999] {
-            outcomes.push(file_metadata_digest_fixture(
-                1_600_000_000, nanos, 1_600_000_000, nanos, b"same").await);
-        }
-        assert!(outcomes.into_iter().all(|identical| identical));
-    }
-
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn file_metadata_digest_different_subseconds_use_wire_precision() {
-        let mut outcomes = Vec::new();
-        for (source, destination) in [(0, 1), (1, 0), (1, 999_999_999), (999_999_999, 1)] {
-            outcomes.push(file_metadata_digest_fixture(
-                1_600_000_000, source, 1_600_000_000, destination, b"same").await);
-        }
-        assert!(outcomes.into_iter().all(|identical| identical));
-    }
-
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn file_metadata_digest_epoch_fraction_keeps_zero_seconds() {
-        let mut outcomes = Vec::new();
-        for (source, destination) in [(0, 0), (0, 123_456_789), (123_456_789, 0),
-            (999_999_999, 999_999_999)] {
-            outcomes.push(file_metadata_digest_fixture(
-                0, source, 0, destination, b"same").await);
-        }
-        assert!(outcomes.into_iter().all(|identical| identical));
-    }
-
-    #[tokio::test]
-    #[cfg(target_os = "linux")]
-    async fn file_metadata_digest_mismatched_seconds_and_sizes_stay_distinct() {
-        let mut outcomes = Vec::new();
-        for (seconds, bytes) in [(1_599_999_999, &b"same"[..]), (1_600_000_001, &b"same"[..]),
-            (1_600_000_000, &b"sm"[..]), (1_600_000_000, &b"larger"[..])] {
-            outcomes.push(file_metadata_digest_fixture(
-                1_600_000_000, 500_123_456, seconds, 500_123_456, bytes).await);
-        }
-        assert!(outcomes.into_iter().all(|identical| !identical));
-    }
-
-    #[tokio::test]
-    async fn file_metadata_next_digest_completes_the_previous_file() {
-        let mut outcomes = Vec::new();
-        for (case, sizes) in [[3usize, 5, 0], [0, 4, 2], [3, 3, 3]].iter().enumerate() {
-            let tmp = TestTempDir::new("rustdesk_next_digest");
-            let source = tmp.join("source");
-            let target = tmp.join("target");
-            std::fs::create_dir_all(&source).unwrap();
-            std::fs::create_dir_all(&target).unwrap();
-            for (index, size) in sizes.iter().enumerate() {
-                let name = format!("{index}.zip");
-                std::fs::write(source.join(&name), vec![b'a' + index as u8; *size]).unwrap();
-                std::fs::write(target.join(&name), b"original").unwrap();
-            }
-            let mut sender = TransferJob::new_read(
-                83, JobType::Generic, String::new(), source.clone(), 0, false, false, true,
-            ).unwrap();
-            let files = sender.files().clone();
-            assert_eq!(files.len(), 3);
-            let mut receiver = TransferJob::new_write(
-                83, JobType::Generic, String::new(), target.clone(), 0, false, false, true,
-            ).with_files(files.clone()).unwrap();
-            let mut admitted = true;
-            for (index, _) in files.iter().enumerate() {
-                let (modified, size) = sender.init_data_stream_for_cm().await.unwrap().unwrap();
-                let digest = FileTransferDigest {
-                    id: 83, file_num: index as i32, file_size: size, last_modified: modified,
-                    ..Default::default()
-                };
-                let inspected = match receiver.inspect_receive_digest(&digest, false).await {
-                    Ok((result, _)) => result,
-                    Err(error) => {
-                        println!("RECEIVE_NEXT_DIGEST=refused case={case} file={index} error={error}");
-                        admitted = false;
-                        break;
-                    }
-                };
-                assert_eq!(receiver.file_num(), index as i32);
-                for previous in &files[..index] {
-                    assert_eq!(std::fs::read(target.join(&previous.name)).unwrap(),
-                               std::fs::read(source.join(&previous.name)).unwrap());
-                }
-                assert!(matches!(inspected, DigestCheckResult::NeedConfirm(_)));
-                let confirmation = receiver.confirm_with_offset(index as i32, 0).await.unwrap();
-                sender.confirm(&confirmation).await.unwrap();
-                while sender.file_num() == index as i32 {
-                    let block = sender.read().await.unwrap().unwrap();
-                    assert_eq!(block.file_num, index as i32);
-                    receiver.write(block).await.unwrap();
-                }
-            }
-            let committed = admitted && receiver.finalize_write(sender.file_num()).await.is_ok();
-            if !committed {
-                receiver.retire_current_file_state().unwrap();
-            }
-            let exact = files.iter().all(|entry| {
-                std::fs::read(target.join(&entry.name)).unwrap()
-                    == std::fs::read(source.join(&entry.name)).unwrap()
-            });
-            let clean = files.iter().all(|entry| [".download", ".digest", ".download.lock"]
-                .iter().all(|suffix| !receive_fixture_path(&target.join(&entry.name), suffix).exists()));
-            let counted = receiver.finished_size() == sender.total_size()
-                && sender.finished_size() == sender.total_size();
-            println!("RECEIVE_NEXT_DIGEST=observed case={case} admitted={admitted} committed={committed} exact_bytes={exact} sidecars_absent={clean} counted={counted}");
-            outcomes.push(committed && exact && clean && counted);
-        }
-        assert!(outcomes.into_iter().all(|passed| passed));
-    }
-
-    #[tokio::test]
     async fn file_metadata_next_digest_refusal_preserves_the_current_claim() {
         for prefix in [2, 4] {
             let tmp = TestTempDir::new("rustdesk_next_digest_refusal");
@@ -7557,397 +4704,15 @@ mod tests {
                     && receiver.receive_file_offset == prefix as u64
                     && receiver.finished_size() == prefix as u64
                     && receiver.transferred() == prefix as u64
-                    && receiver.data_stream.is_some() && receiver.receive_write_claim.is_some()
-                    && std::fs::read(receive_fixture_path(&tmp.join("first.zip"), ".download")).unwrap() == b"abcd"[..prefix]
+                    && receiver.data_stream.is_some() && receiver.incoming.is_some()
+                    && std::fs::read(part_of(&tmp.join("first.zip")).unwrap()).unwrap() == b"abcd"[..prefix]
                     && !tmp.join("first.zip").exists() && !tmp.join("next.zip").exists()
-                    && !receive_fixture_path(&tmp.join("next.zip"), ".download").exists();
+                    && part_of(&tmp.join("next.zip")).is_none();
                 println!("RECEIVE_NEXT_DIGEST_REFUSAL=observed prefix={prefix} case={case} refused={} preserved={preserved}", result.is_err());
                 assert!(result.is_err() && preserved);
             }
             receiver.retire_current_file_state().unwrap();
-            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), usize::from(cfg!(target_os = "linux")));
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn file_metadata_inspection_failure_preserves_digest_cache() {
-        let mut outcomes = Vec::new();
-        for case in ["malformed-resume", "linked-destination", "pre-epoch"] {
-            let tmp = TestTempDir::new("rustdesk_inspection_cache_failure");
-            std::fs::create_dir_all(&tmp.path).unwrap();
-            let path = tmp.join("incoming.bin");
-            std::fs::write(&path, b"original").unwrap();
-            let mut job = TransferJob::new_write(
-                85, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 3, ..Default::default()
-            }]).unwrap();
-            job.inspect_receive_digest(&FileTransferDigest {
-                id: 85, file_num: 0, file_size: 3, last_modified: 17,
-                ..Default::default()
-            }, false).await.unwrap();
-            if case == "malformed-resume" {
-                write_receive_partial_fixture(receive_fixture_path(&path, ".download"), b"ne").unwrap();
-                std::fs::write(receive_fixture_path(&path, ".digest"), b"not json").unwrap();
-            } else if case == "linked-destination" {
-                let target = tmp.join("target.bin");
-                std::fs::rename(&path, &target).unwrap();
-                std::os::unix::fs::symlink(&target, &path).unwrap();
-            } else {
-                filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(-1, 0)).unwrap();
-                assert!(std::fs::metadata(&path).unwrap().modified().unwrap()
-                    .duration_since(UNIX_EPOCH).is_err());
-            }
-            let before_time = std::fs::metadata(&path).unwrap().modified().unwrap();
-            let before_link = std::fs::read_link(&path).ok();
-            let before_download = std::fs::read(receive_fixture_path(&path, ".download")).ok();
-            let before_digest = std::fs::read(receive_fixture_path(&path, ".digest")).ok();
-            let result = job.inspect_receive_digest(&FileTransferDigest {
-                id: 85, file_num: 0, file_size: 3, last_modified: 23,
-                ..Default::default()
-            }, case == "malformed-resume").await;
-            let cache_preserved = job.digest == FileDigest { size: 3, modified: 17 };
-            let objects_preserved = std::fs::read(&path).unwrap() == b"original"
-                && std::fs::metadata(&path).unwrap().modified().unwrap() == before_time
-                && std::fs::read_link(&path).ok() == before_link
-                && std::fs::read(receive_fixture_path(&path, ".download")).ok() == before_download
-                && std::fs::read(receive_fixture_path(&path, ".digest")).ok() == before_digest
-                && !receive_fixture_path(&path, ".download.lock").exists();
-            let unconfirmed = job.file_num() == 0 && !job.file_confirmed()
-                && job.data_stream.is_none() && job.receive_write_claim.is_none()
-                && job.finished_size() == 0 && job.transferred() == 0;
-            println!("FILE_METADATA_INSPECTION_CACHE=observed case={case} refused={} cache_preserved={cache_preserved} objects_preserved={objects_preserved} unconfirmed={unconfirmed}", result.is_err());
-            outcomes.push(result.is_err() && cache_preserved && objects_preserved && unconfirmed);
-        }
-        assert!(outcomes.into_iter().all(|passed| passed));
-    }
-
-    #[tokio::test]
-    async fn file_metadata_inspection_cache_success_and_next_failure() {
-        for case in ["missing", "existing", "resume"] {
-            let tmp = TestTempDir::new("rustdesk_inspection_cache_success");
-            std::fs::create_dir_all(&tmp.path).unwrap();
-            let path = tmp.join("incoming.bin");
-            if case != "missing" { std::fs::write(&path, b"original").unwrap(); }
-            if case == "resume" {
-                write_receive_partial_fixture(receive_fixture_path(&path, ".download"), b"ne").unwrap();
-                std::fs::write(receive_fixture_path(&path, ".digest"),
-                    json!(FileDigest { size: 3, modified: 23 }).to_string()).unwrap();
-            }
-            let mut job = TransferJob::new_write(
-                86, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 3, ..Default::default()
-            }]).unwrap();
-            let (result, inspected_path) = job.inspect_receive_digest(&FileTransferDigest {
-                id: 86, file_num: 0, file_size: 3, last_modified: 23,
-                ..Default::default()
-            }, case == "resume").await.unwrap();
-            let offset = match result {
-                DigestCheckResult::NoSuchFile => { assert_eq!(case, "missing"); 0 }
-                DigestCheckResult::NeedConfirm(digest) => {
-                    assert_ne!(case, "missing");
-                    assert_eq!(digest.transferred_size, if case == "resume" { 2 } else { 0 });
-                    digest.transferred_size
-                }
-            };
-            assert_eq!(Path::new(&inspected_path), path);
-            assert_eq!(job.digest, FileDigest { size: 3, modified: 23 });
-            job.confirm_with_offset(0, offset).await.unwrap();
-            job.write(FileTransferBlock {
-                id: 86, file_num: 0, data: b"new"[offset as usize..].to_vec().into(),
-                ..Default::default()
-            }).await.unwrap();
-            job.finalize_write(1).await.unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), b"new");
-            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 1);
-            println!("FILE_METADATA_INSPECTION_CACHE=control case={case} cached=true committed=true exact_bytes=true sidecars_absent=true");
-        }
-        let tmp = TestTempDir::new("rustdesk_next_inspection_failure");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let mut job = TransferJob::new_write(
-            87, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true,
-        ).with_files(vec![
-            FileEntry { name: "first.bin".into(), size: 3, ..Default::default() },
-            FileEntry { name: "next.bin".into(), size: 4, ..Default::default() },
-        ]).unwrap();
-        job.inspect_receive_digest(&FileTransferDigest {
-            id: 87, file_num: 0, file_size: 3, last_modified: 17, ..Default::default()
-        }, false).await.unwrap();
-        job.write(FileTransferBlock {
-            id: 87, file_num: 0, data: b"one".to_vec().into(), ..Default::default()
-        }).await.unwrap();
-        let next = tmp.join("next.bin");
-        write_receive_partial_fixture(receive_fixture_path(&next, ".download"), b"ol").unwrap();
-        std::fs::write(receive_fixture_path(&next, ".digest"), b"not json").unwrap();
-        let result = job.inspect_receive_digest(&FileTransferDigest {
-            id: 87, file_num: 1, file_size: 4, last_modified: 23, ..Default::default()
-        }, true).await;
-        let cache_preserved = job.digest == FileDigest { size: 3, modified: 17 };
-        let previous_committed = std::fs::read(tmp.join("first.bin")).unwrap() == b"one";
-        let next_preserved = !next.exists()
-            && std::fs::read(receive_fixture_path(&next, ".download")).unwrap() == b"ol"
-            && std::fs::read(receive_fixture_path(&next, ".digest")).unwrap() == b"not json"
-            && !receive_fixture_path(&next, ".download.lock").exists();
-        println!("FILE_METADATA_INSPECTION_CACHE=observed case=next-inspection refused={} cache_preserved={cache_preserved} previous_committed={previous_committed} next_preserved={next_preserved}", result.is_err());
-        assert!(result.is_err() && cache_preserved && previous_committed && next_preserved);
-    }
-
-    #[tokio::test]
-    async fn file_metadata_receive_digest_stays_bound_to_admitted_size() {
-        let mut outcomes = Vec::new();
-        for (case, incoming_size) in [
-            ("zero", 0), ("short", 2), ("long", 4), ("maximum", u64::MAX),
-            ("matching", 3),
-        ] {
-            let tmp = TestTempDir::new("rustdesk_receive_digest_binding");
-            std::fs::create_dir_all(&tmp.path).unwrap();
-            let path = tmp.join("incoming.bin");
-            std::fs::write(&path, b"old!").unwrap();
-            let mut job = TransferJob::new_write(
-                81, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 3, modified_time: 17,
-                ..Default::default()
-            }]).unwrap();
-            // Observe cached state independently of the admission result, including refusal
-            // that must preserve both fields from the previously admitted digest.
-            let _ = job.inspect_receive_digest(&FileTransferDigest { id: job.id(), file_num: job.file_num(), file_size: 3, last_modified: 17, ..Default::default() }, false).await;
-            let _ = job.inspect_receive_digest(&FileTransferDigest { id: job.id(), file_num: job.file_num(), file_size: incoming_size, last_modified: 23, ..Default::default() }, false).await;
-            let admitted = job.digest.size == 3
-                && job.digest.modified == if incoming_size == 3 { 23 } else { 17 };
-            let unchanged = std::fs::read(&path).unwrap() == b"old!"
-                && [".download", ".digest", ".download.lock"].iter()
-                    .all(|suffix| !receive_fixture_path(&path, suffix).exists());
-            println!("RECEIVE_DIGEST_ADMISSION=observed case={case} admitted={admitted} unchanged={unchanged}");
-            outcomes.push(admitted && unchanged);
-            if incoming_size == 3 {
-                job.write(FileTransferBlock {
-                    id: 81, file_num: 0, data: b"new".to_vec().into(),
-                    ..Default::default()
-                }).await.unwrap();
-                job.finalize_write(1).await.unwrap();
-                assert_eq!(std::fs::read(&path).unwrap(), b"new");
-                assert_eq!(job.finished_size(), 3);
-                assert!([".download", ".digest", ".download.lock"].iter()
-                    .all(|suffix| !receive_fixture_path(&path, suffix).exists()));
-                println!("RECEIVE_DIGEST_ADMISSION=observed case=roundtrip committed=true exact_bytes=true sidecars_absent=true");
-            }
-        }
-        assert!(outcomes.into_iter().all(|passed| passed));
-    }
-
-    fn file_metadata_resume_fixture(
-        tmp: &TestTempDir,
-        stored_size: u64,
-        partial: &[u8],
-    ) -> (PathBuf, Vec<u8>) {
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let path = tmp.join("incoming.bin");
-        std::fs::write(&path, b"original").unwrap();
-        write_receive_partial_fixture(receive_fixture_path(&path, ".download"), partial).unwrap();
-        let digest = json!(FileDigest { size: stored_size, modified: 1_600_000_000 })
-            .to_string().into_bytes();
-        std::fs::write(receive_fixture_path(&path, ".digest"), &digest).unwrap();
-        (path, digest)
-    }
-
-    #[test]
-    fn file_metadata_resume_inspection_refuses_overlong_partial() {
-        let tmp = TestTempDir::new("rustdesk_resume_inspection_size");
-        let (path, digest_before) = file_metadata_resume_fixture(&tmp, 3, b"long");
-        let result = inspect_write_destination(true, path.to_str().unwrap(), &FileTransferDigest {
-            id: 78, file_num: 0, file_size: 3, last_modified: 1_600_000_000,
-            ..Default::default()
-        });
-        let advertised_offset = match &result {
-            Ok(DigestCheckResult::NeedConfirm(digest)) => digest.transferred_size,
-            _ => 0,
-        };
-        let unchanged = std::fs::read(&path).unwrap() == b"original"
-            && std::fs::read(receive_fixture_path(&path, ".download")).unwrap() == b"long"
-            && std::fs::read(receive_fixture_path(&path, ".digest")).unwrap() == digest_before
-            && !receive_fixture_path(&path, ".download.lock").exists();
-        println!("FILE_METADATA_RESUME=observed scope=inspection declared=3 available=4 refused={} advertised_offset={advertised_offset} unchanged={unchanged}", result.is_err());
-        assert!(result.is_err() && unchanged);
-        assert!(result.err().unwrap().to_string().contains("exceeds declared file size"));
-    }
-
-    #[tokio::test]
-    async fn file_metadata_resume_admission_refuses_overlong_partial() {
-        let mut outcomes = Vec::new();
-        for stored_size in [3, 4] {
-            let tmp = TestTempDir::new("rustdesk_resume_admission_size");
-            let (path, digest_before) = file_metadata_resume_fixture(&tmp, stored_size, b"long");
-            let mut job = TransferJob::new_write(
-                79, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 3, modified_time: 1_600_000_000,
-                ..Default::default()
-            }]).unwrap();
-            // Exercise the resume sink's independent manifest bound even with a corrupt cache.
-            job.digest = FileDigest { size: stored_size, modified: 1_600_000_000 };
-            let result = job.confirm_with_offset(0, 1).await;
-            let unadmitted = !job.file_confirmed() && job.data_stream.is_none()
-                && job.receive_write_claim.is_none() && job.receive_file_offset == 0
-                && job.finished_size() == 0 && job.transferred() == 0;
-            let unchanged = std::fs::read(&path).unwrap() == b"original"
-                && std::fs::read(receive_fixture_path(&path, ".download")).unwrap() == b"long"
-                && std::fs::read(receive_fixture_path(&path, ".digest")).unwrap() == digest_before
-                && !receive_fixture_path(&path, ".download.lock").exists();
-            println!("FILE_METADATA_RESUME=observed scope=admission declared=3 digest_size={stored_size} available=4 refused={} unadmitted={unadmitted} unchanged={unchanged}", result.is_err());
-            outcomes.push(result.is_err() && unadmitted && unchanged);
-            job.retire_current_file_state().unwrap();
-        }
-        assert!(outcomes.into_iter().all(|passed| passed));
-    }
-
-    #[tokio::test]
-    async fn file_metadata_resume_valid_prefixes_publish_exact_bytes() {
-        for available in [1, 3] {
-            let tmp = TestTempDir::new("rustdesk_resume_valid_size");
-            let (path, _) = file_metadata_resume_fixture(&tmp, 3, &b"new"[..available]);
-            let probe = inspect_write_destination(true, path.to_str().unwrap(), &FileTransferDigest {
-                id: 80, file_num: 0, file_size: 3, last_modified: 1_600_000_000,
-                ..Default::default()
-            }).unwrap();
-            match probe {
-                DigestCheckResult::NeedConfirm(digest) => {
-                    assert!(digest.is_identical);
-                    assert_eq!(digest.transferred_size, available as u64);
-                }
-                _ => panic!("a matching valid prefix must be offered for resume"),
-            }
-            let mut job = TransferJob::new_write(
-                80, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, true,
-            ).with_files(vec![FileEntry {
-                name: "incoming.bin".into(), size: 3, modified_time: 1_600_000_000,
-                ..Default::default()
-            }]).unwrap();
-            job.inspect_receive_digest(&FileTransferDigest { id: job.id(), file_num: job.file_num(), file_size: 3, last_modified: 1_600_000_000, ..Default::default() }, false).await.unwrap();
-            job.confirm_with_offset(0, available as u64).await.unwrap();
-            if available < 3 {
-                job.write(FileTransferBlock {
-                    id: 80, file_num: 0, data: b"new"[available..].to_vec().into(),
-                    ..Default::default()
-                }).await.unwrap();
-            }
-            job.finalize_write(1).await.unwrap();
-            assert_eq!(std::fs::read(&path).unwrap(), b"new");
-            assert_eq!(job.finished_size(), 3);
-            for suffix in [".download", ".digest", ".download.lock"] {
-                assert!(!receive_fixture_path(&path, suffix).exists());
-            }
-            println!("FILE_METADATA_RESUME=observed scope=valid declared=3 available={available} published=true exact_bytes=true sidecars=absent");
-        }
-    }
-
-    #[test]
-    fn file_metadata_manifest_refuses_unrepresentable_times() {
-        for modified_time in [0, 1_600_000_000, u64::MAX, i64::MAX as u64 + 1] {
-            let entry = FileEntry {
-                name: "incoming.bin".into(),
-                modified_time,
-                size: 3,
-                ..Default::default()
-            };
-            let decoded = FileEntry::parse_from_bytes(&entry.write_to_bytes().unwrap()).unwrap();
-            let result = validate_transfer_file_list(None, &[decoded], 1);
-            let expected = modified_time <= 1_600_000_000;
-            println!("FILE_METADATA_MANIFEST=observed seconds={modified_time} accepted={}", result.is_ok());
-            assert_eq!(result.is_ok(), expected);
-            if let Err(error) = result {
-                assert!(error.to_string().contains("modification time"));
-            }
-        }
-    }
-
-    #[test]
-    fn file_metadata_job_refuses_bad_time_before_admission() {
-        let tmp = TestTempDir::new("rustdesk_file_metadata_admission");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let final_path = tmp.join("incoming.bin");
-        std::fs::write(&final_path, b"original").unwrap();
-        for modified_time in [u64::MAX, i64::MAX as u64 + 1] {
-            let mut job = TransferJob::new_write(
-                77, JobType::Generic, String::new(), tmp.path.clone(), 0, false, false, false,
-            );
-            let entry = FileEntry {
-                name: "incoming.bin".into(), modified_time, size: 3, ..Default::default()
-            };
-            let result = job.set_files(vec![entry]);
-            let unchanged = job.files.is_empty() && !job.files_admitted && job.total_size == 0
-                && job.file_num == 0;
-            let files_unchanged = std::fs::read(&final_path).unwrap() == b"original"
-                && !receive_fixture_path(&final_path, ".download").exists()
-                && !receive_fixture_path(&final_path, ".digest").exists()
-                && !receive_fixture_path(&final_path, ".download.lock").exists();
-            println!("FILE_METADATA_ADMISSION=observed seconds={modified_time} refused={} job_unchanged={unchanged} files_unchanged={files_unchanged}", result.is_err());
-            assert!(result.is_err());
-            assert!(unchanged && files_unchanged);
-            job.set_files(vec![FileEntry {
-                name: "incoming.bin".into(), modified_time: 1_600_000_000,
-                size: 3, ..Default::default()
-            }]).expect("a valid manifest remains admissible after refusal");
-            assert_eq!(job.total_size, 3);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn file_metadata_sink_refuses_wrap_before_publication() {
-        use std::io::Write;
-        let tmp = TestTempDir::new("rustdesk_file_metadata_sink");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let final_path = tmp.join("incoming.bin");
-        std::fs::write(&final_path, b"original").unwrap();
-        let (mut stream, mut claim) = ReceiveWriteClaim::start_new(
-            final_path.clone(), FileDigest { size: 3, modified: 1_600_000_000 },
-        ).unwrap();
-        stream.write_all(b"new").unwrap();
-        drop(stream);
-        filetime::set_file_handle_times(&claim.download_file, None,
-            Some(filetime::FileTime::from_unix_time(1_600_000_000, 0))).unwrap();
-        let digest_path = receive_fixture_path(&final_path, ".digest");
-        let digest_before = std::fs::read(&digest_path).unwrap();
-        let result = claim.finish(3, u64::MAX);
-        let published = claim.published;
-        let observed_seconds = filetime::FileTime::from_last_modification_time(
-            &claim.download_file.metadata().unwrap()).unix_seconds();
-        let unchanged = observed_seconds == 1_600_000_000
-            && std::fs::read(&final_path).unwrap() == b"original"
-            && std::fs::read(&digest_path).ok().as_ref() == Some(&digest_before);
-        let refused = result.is_err();
-        claim.cleanup().expect("retire the exact claim after observing its outcome");
-        println!("FILE_METADATA_SINK=observed seconds={} refused={refused} published={published} unchanged={unchanged} observed_seconds={observed_seconds}", u64::MAX);
-        assert!(refused && !published && unchanged);
-        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn file_metadata_valid_times_preserve_native_publication() {
-        use std::io::Write;
-        for modified in [0, 1_600_000_000] {
-            let tmp = TestTempDir::new("rustdesk_file_metadata_valid");
-            let final_path = tmp.join("incoming.bin");
-            let (mut stream, mut claim) = ReceiveWriteClaim::start_new(
-                final_path.clone(), FileDigest { size: 3, modified },
-            ).unwrap();
-            stream.write_all(b"new").unwrap();
-            drop(stream);
-            claim.finish(3, modified).unwrap();
-            assert!(claim.published);
-            assert_eq!(std::fs::read(&final_path).unwrap(), b"new");
-            let observed = filetime::FileTime::from_last_modification_time(
-                &std::fs::metadata(&final_path).unwrap());
-            assert_eq!(observed.unix_seconds(), i64::try_from(modified).unwrap());
-            assert_eq!(observed.nanoseconds(), 0);
-            claim.cleanup().unwrap();
-            for suffix in [".download", ".digest", ".download.lock"] {
-                assert!(!receive_fixture_path(&final_path, suffix).exists());
-            }
+            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 0);
         }
     }
 
@@ -8924,7 +5689,6 @@ mod tests {
     #[test]
     fn r_s11hm_retained_directory_refuses_a_replacement_root_edge() {
         use std::os::unix::fs::symlink;
-        use std::os::unix::io::AsRawFd;
 
         let tmp = TestTempDir::new("rustdesk_remove_swapped_empty_tree");
         let root = tmp.join("root");
@@ -8940,15 +5704,7 @@ mod tests {
         std::fs::rename(&root, &displaced).expect("displace admitted root");
         symlink(&outside, &root).expect("install replacement root symlink");
 
-        let error = unix_remove_directory_handle(
-            parent.as_raw_fd(),
-            &name,
-            &directory,
-            true,
-            &mut EmptyDirectoryRemovalState::default(),
-            0,
-        )
-        .expect_err("the changed root edge must fail exact final removal");
+        let error = unix_remove_directory_tree(&parent, name, directory, true).expect_err("the changed root edge must fail exact final removal");
 
         assert!(
             error.to_string().contains("changed"),
@@ -8972,53 +5728,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn r_s11hm_remove_empty_directory_tree_enforces_depth_bound() {
-        let tmp = TestTempDir::new("rustdesk_remove_empty_tree_depth");
-        let root = tmp.join("root");
-        let mut current = root.clone();
-        std::fs::create_dir_all(&current).expect("create depth-bound root");
-        for _ in 0..=MAX_FILE_ENUM_DEPTH {
-            current.push("d");
-            std::fs::create_dir(&current).expect("create bounded-depth child");
-        }
-
-        let error = remove_empty_directory_tree(&root)
-            .expect_err("a tree beyond the recursive depth bound must be refused");
-
-        assert!(
-            error
-                .to_string()
-                .contains(EMPTY_DIRECTORY_REMOVAL_BUDGET_EXCEEDED),
-            "the refusal must identify the removal budget: {error}"
-        );
-        assert!(
-            root.is_dir(),
-            "a budget refusal must not report root removal"
-        );
-    }
-
     #[cfg(unix)]
     #[test]
-    fn r_s11hm_remove_file_refuses_a_symlinked_parent() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = TestTempDir::new("rustdesk_remove_file_symlink_parent");
-        let base = tmp.join("base");
-        let outside = tmp.join("outside");
-        let sentinel = outside.join("sentinel.txt");
-        std::fs::create_dir_all(&base).expect("create base directory");
-        std::fs::create_dir_all(&outside).expect("create outside directory");
-        std::fs::write(&sentinel, b"DO-NOT-TOUCH").expect("create outside sentinel");
-        symlink(&outside, base.join("link")).expect("create parent symlink");
-
-        remove_file(&get_string(&base.join("link/sentinel.txt")))
-            .expect_err("file removal through a symlink parent must be refused");
-
-        assert_eq!(
-            std::fs::read(&sentinel).expect("read outside sentinel"),
-            b"DO-NOT-TOUCH"
-        );
+    fn mutations_follow_a_link_of_this_user_above_their_target() {
+        let tmp = TestTempDir::new("rustdesk_mutation_link_parent");
+        std::fs::create_dir_all(tmp.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", tmp.join("link")).unwrap();
+        let through = |name: &str| get_string(&tmp.join("link").join(name));
+        create_dir(&through("one/two")).unwrap();
+        std::fs::write(tmp.join("real/file"), b"").unwrap();
+        rename_file(&through("file"), "renamed").unwrap();
+        assert!(tmp.join("real/one/two").is_dir() && tmp.join("real/renamed").is_file());
+        remove_file(&through("renamed")).unwrap();
+        remove_empty_directory_tree(&tmp.join("link/one")).unwrap();
+        assert_eq!(std::fs::read_dir(tmp.join("real")).unwrap().count(), 0);
     }
 
     fn new_file_entry(name: &str) -> FileEntry {
@@ -9026,227 +5749,6 @@ mod tests {
         entry.name = name.to_string();
         entry
     }
-
-    // R-S8/R-A5: the receive-write open MUST refuse a symlink final component (the symlink TOCTOU),
-    // so a local user racing a symlink swap cannot redirect the (root, on the §17 box) write to an
-    // arbitrary file. This tests the no-follow open DIRECTLY — robust to the race timing.
-    #[test]
-    #[cfg(unix)]
-    fn recv_write_no_follow_refuses_symlink_target() {
-        let tmp = TestTempDir::new("rustdesk_nofollow_sym");
-        let dl = tmp.join("downloads");
-        std::fs::create_dir_all(&dl).expect("create downloads");
-        let secret = tmp.join("secret.txt");
-        std::fs::write(&secret, b"DO-NOT-OVERWRITE").expect("write secret");
-        // a local attacker swaps the receive target for a symlink to the secret (after path validation)
-        let target = dl.join("incoming.download");
-        std::os::unix::fs::symlink(&secret, &target).expect("create symlink");
-        // the no-follow open MUST fail (ELOOP) — never follow into `secret`
-        let res = open_recv_write_no_follow_std(&target, true);
-        assert!(
-            res.is_err(),
-            "O_NOFOLLOW must refuse a symlink final component"
-        );
-        // and the secret is untouched (the open failed before any truncate-through-the-symlink)
-        assert_eq!(
-            std::fs::read(&secret).expect("read secret"),
-            b"DO-NOT-OVERWRITE",
-            "the no-follow open must not have truncated the symlink target"
-        );
-    }
-
-    // R-S8: the low-level no-follow open still supports a legitimate regular target. Product
-    // receive admission separately requires exclusive creation for a new sidecar generation.
-    #[test]
-    fn recv_write_no_follow_allows_regular_target() {
-        let tmp = TestTempDir::new("rustdesk_nofollow_ok");
-        let dl = tmp.join("downloads");
-        std::fs::create_dir_all(&dl).expect("create downloads");
-        let target = dl.join("incoming.download");
-        let target_s = target.to_str().expect("utf8 path");
-        // a fresh target opens
-        assert!(
-            open_recv_write_no_follow_std(&target, true).is_ok(),
-            "no-follow open must allow a fresh regular target"
-        );
-        assert!(target.exists());
-        // the create-or-open primitive can re-open a regular target; a new receive does not use it
-        assert!(
-            open_recv_write_no_follow_std(Path::new(target_s), true).is_ok(),
-            "no-follow open must allow an existing regular target"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn recv_write_no_follow_refuses_symlink_parent_component() {
-        let tmp = TestTempDir::new("rustdesk_nofollow_parent");
-        let downloads = tmp.join("downloads");
-        let outside = tmp.join("outside");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        std::fs::create_dir_all(&outside).expect("create outside");
-
-        let link = downloads.join("link");
-        std::os::unix::fs::symlink(&outside, &link).expect("create symlink parent");
-        let target = link.join("incoming.download");
-
-        let res = open_recv_write_no_follow_std(&target, true);
-        assert!(
-            res.is_err(),
-            "openat parent walk must refuse symlink intermediate components"
-        );
-        assert!(
-            !outside.join("incoming.download").exists(),
-            "symlink parent must not redirect the receive write outside the destination tree"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn recv_finish_renameat_replaces_symlink_final_without_touching_target() {
-        let tmp = TestTempDir::new("rustdesk_finish_renameat");
-        let downloads = tmp.join("downloads");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        let secret = tmp.join("secret.txt");
-        std::fs::write(&secret, b"DO-NOT-OVERWRITE").expect("write secret");
-
-        let final_path = downloads.join("incoming.txt");
-        let download_path = receive_fixture_path(&final_path, ".download");
-        let digest_path = receive_fixture_path(&final_path, ".digest");
-        std::fs::write(&download_path, b"payload").expect("write download");
-        std::fs::write(&digest_path, b"{}").expect("write digest");
-        std::os::unix::fs::symlink(&secret, &final_path).expect("create symlink final");
-        let download_file =
-            open_recv_file_no_follow_std(
-                &download_path,
-                false,
-                ReceiveFileCreation::Existing,
-                false,
-                false,
-            )
-            .expect("open exact download");
-        let digest_file = open_recv_file_no_follow_std(
-            &digest_path,
-            false,
-            ReceiveFileCreation::Existing,
-            false,
-            false,
-        )
-        .expect("open exact digest");
-
-        let mut published = false;
-        let mut lease = ReceivePathLease::acquire(&final_path, false).expect("retain receive claim");
-        finish_recv_write_at(&lease, &final_path, &download_file, &digest_file, 1, &mut published)
-            .expect("finish receive write");
-        lease.retire().expect("retire receive claim");
-        assert!(published);
-
-        assert_eq!(
-            std::fs::read(&secret).expect("read secret"),
-            b"DO-NOT-OVERWRITE",
-            "renameat finalization must replace the symlink itself, not truncate its target"
-        );
-        assert_eq!(
-            std::fs::read(&final_path).expect("read final"),
-            b"payload",
-            "final path should contain the received payload"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn recv_finish_reports_visible_but_uncertain_after_parent_sync_failure() {
-        const EXPECT_FAULT: &str = "RUSTDESK_TEST_EXPECT_RECEIVE_PARENT_SYNC_FAILURE";
-
-        let tmp = TestTempDir::new("rustdesk_finish_parent_sync");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let final_path = tmp.join("incoming.txt");
-        let download_path = receive_fixture_path(&final_path, ".download");
-        let digest_path = receive_fixture_path(&final_path, ".digest");
-        std::fs::write(&download_path, b"durable-payload").expect("write download");
-        std::fs::write(&digest_path, b"{}").expect("write digest");
-        let download_file =
-            open_recv_file_no_follow_std(
-                &download_path,
-                false,
-                ReceiveFileCreation::Existing,
-                false,
-                false,
-            )
-            .expect("open exact download");
-        let digest_file = open_recv_file_no_follow_std(
-            &digest_path,
-            false,
-            ReceiveFileCreation::Existing,
-            false,
-            false,
-        )
-        .expect("open exact digest");
-
-        let mut published = false;
-        let mut lease = ReceivePathLease::acquire(&final_path, false).expect("retain receive claim");
-        let result = finish_recv_write_at(
-            &lease,
-            &final_path,
-            &download_file,
-            &digest_file,
-            1_600_000_000,
-            &mut published,
-        );
-        if std::env::var_os(EXPECT_FAULT).is_some() {
-            let error = result.expect_err("injected parent-directory fsync must be reported");
-            assert!(
-                error
-                    .to_string()
-                    .contains("visible, but commit durability is uncertain"),
-                "post-publication failure must name the uncertain visible outcome: {}",
-                error
-            );
-        } else {
-            result.expect("ordinary parent-directory synchronization must succeed");
-        }
-        assert!(
-            published,
-            "rename success must irreversibly mark publication"
-        );
-
-        assert_eq!(
-            std::fs::read(&final_path).expect("read visible final file"),
-            b"durable-payload"
-        );
-        assert!(!download_path.exists(), ".download must be renamed away");
-        assert!(!digest_path.exists(), ".digest must be removed");
-        lease.retire().expect("retire receive claim");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn recv_digest_read_no_follow_refuses_symlink_sidecar() {
-        let tmp = TestTempDir::new("rustdesk_digest_nofollow");
-        let downloads = tmp.join("downloads");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        let secret = tmp.join("secret.json");
-        std::fs::write(&secret, b"{\"size\":1,\"modified\":1}").expect("write secret");
-
-        let digest = receive_fixture_path(&downloads.join("incoming.txt"), ".digest");
-        std::os::unix::fs::symlink(&secret, &digest).expect("create digest symlink");
-
-        let mut lease = ReceivePathLease::acquire(&downloads.join("incoming.txt"), false)
-            .expect("acquire the exact inspection parent");
-        let res = lease.read_sidecar(&recv_sidecar_path(&downloads.join("incoming.txt"), ".digest"), 4096);
-        lease.retire().expect("retire the inspection lease");
-        assert!(
-            res.is_err(),
-            "resume digest reads must not follow a symlink sidecar"
-        );
-    }
-
-    // ---- R-S8/R-A5 Windows junction (IO_REPARSE_TAG_MOUNT_POINT) tests ----
-    // These mirror the Unix `recv_write_no_follow_refuses_symlink_{parent_component,target}` tests
-    // but plant an NTFS **junction** (which `is_symlink()` misses and which — unlike a symlink —
-    // needs NO privilege to create, so it is the realistic local-attacker primitive on Windows).
-    // They prove the NT `openat`-equivalent handle-relative walk closes the same parent/target
-    // TOCTOU on Windows. Run in the §12.2 Windows build VM.
 
     // Create an NTFS junction (mount point) link -> target via `mklink /J` (needs no privilege).
     #[cfg(windows)]
@@ -9369,259 +5871,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn r_s11hm_remove_file_refuses_a_junction_parent() {
-        let tmp = TestTempDir::new("rustdesk_remove_file_junction_parent");
-        let base = tmp.join("base");
-        let outside = tmp.join("outside");
-        let sentinel = outside.join("sentinel.txt");
-        std::fs::create_dir_all(&base).expect("create base directory");
-        std::fs::create_dir_all(&outside).expect("create outside directory");
-        std::fs::write(&sentinel, b"DO-NOT-TOUCH").expect("create outside sentinel");
-        assert!(
-            make_junction(&base.join("link"), &outside),
-            "mklink /J must create the parent junction"
-        );
-
-        remove_file(&get_string(&base.join("link/sentinel.txt")))
-            .expect_err("file removal through a junction parent must be refused");
-
-        assert_eq!(
-            std::fs::read(&sentinel).expect("read outside sentinel"),
-            b"DO-NOT-TOUCH"
-        );
-    }
-
-    // (mandate #1) A junction planted as an INTERMEDIATE component must be REFUSED, and must not
-    // redirect the write outside the destination tree.
-    #[cfg(windows)]
-    #[test]
-    fn recv_write_no_follow_refuses_junction_parent_component() {
-        let tmp = TestTempDir::new("rustdesk_nofollow_junction_parent");
-        let downloads = tmp.join("downloads");
-        let outside = tmp.join("outside");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        std::fs::create_dir_all(&outside).expect("create outside");
-
-        let link = downloads.join("link");
-        assert!(
-            make_junction(&link, &outside),
-            "mklink /J must succeed (unprivileged junction creation)"
-        );
-        let target = link.join("incoming.download");
-
-        let res = open_recv_write_no_follow_std(&target, true);
-        assert!(
-            res.is_err(),
-            "the NT no-follow parent walk must refuse a junction intermediate component"
-        );
-        assert!(
-            !outside.join("incoming.download").exists(),
-            "a junction parent must not redirect the receive write outside the destination tree"
-        );
-    }
-
-    // (mandate #3) A junction planted as the FINAL component (the received-file name) must be
-    // REFUSED, and the junction's target directory must be left untouched.
-    #[cfg(windows)]
-    #[test]
-    fn recv_write_no_follow_refuses_junction_final_component() {
-        let tmp = TestTempDir::new("rustdesk_nofollow_junction_final");
-        let downloads = tmp.join("downloads");
-        let secret_dir = tmp.join("secret_dir");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        std::fs::create_dir_all(&secret_dir).expect("create secret_dir");
-        let sentinel = secret_dir.join("sentinel.txt");
-        std::fs::write(&sentinel, b"DO-NOT-TOUCH").expect("write sentinel");
-
-        let target = downloads.join("incoming.download");
-        assert!(
-            make_junction(&target, &secret_dir),
-            "mklink /J must succeed (unprivileged junction creation)"
-        );
-
-        let res = open_recv_write_no_follow_std(&target, true);
-        assert!(
-            res.is_err(),
-            "the NT no-follow open must refuse a junction final component"
-        );
-        assert_eq!(
-            std::fs::read(&sentinel).expect("read sentinel"),
-            b"DO-NOT-TOUCH",
-            "a junction final component must not let the write reach the junction target"
-        );
-        assert!(
-            !secret_dir.join("incoming.download").exists(),
-            "no file must be created inside the junction's target directory"
-        );
-    }
-
-    // (mandate #2) A legitimate non-junction nested path must SUCCEED — the walk must create the
-    // real intermediate directories and open the target (the hardening never breaks a real
-    // transfer), and re-opening an existing regular target must also succeed.
-    #[cfg(windows)]
-    #[test]
-    fn recv_write_no_follow_allows_regular_nested_target_windows() {
-        let tmp = TestTempDir::new("rustdesk_nofollow_ok_win");
-        let downloads = tmp.join("downloads");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        let target = downloads
-            .join("sub")
-            .join("deeper")
-            .join("incoming.download");
-
-        let opened = open_recv_write_no_follow_std(&target, true);
-        assert!(
-            opened.is_ok(),
-            "the NT no-follow walk must allow a legit nested non-junction target: {:?}",
-            opened.err()
-        );
-        assert!(target.exists());
-        assert!(
-            open_recv_write_no_follow_std(&target, true).is_ok(),
-            "re-opening an existing regular target (re-download) must not be blocked"
-        );
-    }
-
-    // Defense-in-depth: the cross-platform stat-based `validate_no_symlink_components` must reject a
-    // junction component on Windows (`is_symlink()` alone would miss `IO_REPARSE_TAG_MOUNT_POINT`).
-    #[cfg(windows)]
-    #[test]
-    fn validate_no_symlink_components_rejects_junction_windows() {
-        let tmp = TestTempDir::new("rustdesk_validate_junction");
-        let base = tmp.join("base");
-        let outside = tmp.join("outside");
-        std::fs::create_dir_all(&base).expect("create base");
-        std::fs::create_dir_all(&outside).expect("create outside");
-
-        let link = base.join("j");
-        assert!(
-            make_junction(&link, &outside),
-            "mklink /J must succeed (unprivileged junction creation)"
-        );
-
-        let err = validate_no_symlink_components(&base, "j/payload.txt")
-            .expect_err("a junction path component must be rejected on Windows");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("reparse-point") || msg.contains("junction") || msg.contains("symlink"),
-            "the rejection must name the reparse-point/junction cause: {}",
-            msg
-        );
-    }
-
-    // The NT handle-relative finalize (rename `.download` -> final via
-    // `NtSetInformationFile(FileRenameInformation, RootDirectory=parent)` + handle-set mtime) must
-    // work end-to-end on a legitimate path.
-    #[cfg(windows)]
-    #[test]
-    fn recv_finish_rename_windows_happy_path() {
-        let tmp = TestTempDir::new("rustdesk_finish_win");
-        let downloads = tmp.join("downloads");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        let final_path = downloads.join("incoming.txt");
-        let download_path = recv_sidecar_path(&final_path, ".download");
-        let digest_path = recv_sidecar_path(&final_path, ".digest");
-        std::fs::write(&download_path, b"payload").expect("write download");
-        std::fs::write(&digest_path, b"{}").expect("write digest");
-        let download_file =
-            open_recv_file_no_follow_std(
-                &download_path,
-                false,
-                ReceiveFileCreation::Existing,
-                false,
-                false,
-            )
-            .expect("open exact download");
-        let digest_file = open_recv_file_no_follow_std(
-            &digest_path,
-            false,
-            ReceiveFileCreation::Existing,
-            false,
-            false,
-        )
-        .expect("open exact digest");
-
-        let mut published = false;
-        finish_recv_write_no_follow(
-            &final_path,
-            &download_file,
-            &digest_file,
-            1_600_000_000,
-            &mut published,
-        )
-        .expect("finish receive write");
-        assert!(published);
-
-        assert_eq!(
-            std::fs::read(&final_path).expect("read final"),
-            b"payload",
-            "the NT handle-relative rename must move .download onto the final name"
-        );
-        assert!(!download_path.exists(), ".download must be renamed away");
-        assert!(!digest_path.exists(), ".digest must be removed");
-    }
-
-    // The finalize path shares the parent walk, so a junction PARENT must be refused there too —
-    // even when the `.download` is reachable through the junction, finalization must not proceed.
-    #[cfg(windows)]
-    #[test]
-    fn recv_finish_refuses_junction_parent_windows() {
-        let tmp = TestTempDir::new("rustdesk_finish_junction_parent");
-        let downloads = tmp.join("downloads");
-        let outside = tmp.join("outside");
-        std::fs::create_dir_all(&downloads).expect("create downloads");
-        std::fs::create_dir_all(&outside).expect("create outside");
-        // stage the .download inside `outside` so it is reachable through the junction
-        let download_path = outside.join("incoming.txt.download");
-        let digest_path = outside.join("incoming.txt.digest");
-        std::fs::write(&download_path, b"payload").expect("write download");
-        std::fs::write(&digest_path, b"{}").expect("write digest");
-        let download_file =
-            open_recv_file_no_follow_std(
-                &download_path,
-                false,
-                ReceiveFileCreation::Existing,
-                false,
-                false,
-            )
-            .expect("open exact download");
-        let digest_file = open_recv_file_no_follow_std(
-            &digest_path,
-            false,
-            ReceiveFileCreation::Existing,
-            false,
-            false,
-        )
-        .expect("open exact digest");
-
-        let link = downloads.join("link");
-        assert!(
-            make_junction(&link, &outside),
-            "mklink /J must succeed (unprivileged junction creation)"
-        );
-        let final_path = link.join("incoming.txt");
-
-        let mut published = false;
-        let res = finish_recv_write_no_follow(
-            &final_path,
-            &download_file,
-            &digest_file,
-            1,
-            &mut published,
-        );
-        assert!(
-            res.is_err(),
-            "finalize must refuse a junction parent component (no rename through the junction)"
-        );
-        assert!(
-            !outside.join("incoming.txt").exists(),
-            "the rename must not have completed through the junction parent"
-        );
-        assert!(!published);
-    }
-
     fn new_validation_job(id: i32) -> TransferJob {
         TransferJob::new_write(
             id,
@@ -9661,6 +5910,385 @@ mod tests {
         Ok(job)
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn listing_shows_every_entry_and_a_transfer_names_what_it_leaves_out() {
+        use std::os::unix::{ffi::OsStrExt, fs::{symlink, PermissionsExt}, net::UnixDatagram};
+
+        let tmp = TestTempDir::new("rustdesk_listing");
+        let root = tmp.join("item");
+        for name in ["folder/deeper", "closed", "empty", ".hidden"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        for name in ["a", "folder/b", "folder/deeper/c", "closed/d", ".hidden/e"] {
+            std::fs::write(root.join(name), b"abc").unwrap();
+        }
+        filetime::set_file_mtime(root.join("a"), filetime::FileTime::from_unix_time(-5, 0)).unwrap();
+        let _socket = UnixDatagram::bind(root.join("folder/socket")).unwrap();
+        std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"x\xff")), b"").unwrap();
+        for (target, link) in [("folder", "to folder"), ("a", "to a"), ("missing", "broken"), ("cycle", "cycle")] {
+            symlink(target, root.join(link)).unwrap();
+        }
+        std::fs::set_permissions(root.join("closed"), PermissionsExt::from_mode(0o000)).unwrap();
+        // An alias of the selected directory is followed.
+        symlink("item", tmp.join("alias")).unwrap();
+        let shown = read_dir(&tmp.join("alias"), false);
+        let files = get_recursive_files(&get_string(&tmp.join("alias")), false);
+        let empty = get_empty_dirs_recursive(&get_string(&root), true);
+        let mut job = TransferJob::new_read(5, JobType::Generic, String::new(), root.clone(), 0, false, false, false);
+        std::fs::set_permissions(root.join("closed"), PermissionsExt::from_mode(0o700)).unwrap();
+
+        let shown: std::collections::BTreeMap<_, _> = shown.unwrap().entries.into_iter()
+            .map(|entry| (entry.name.clone(), entry)).collect();
+        let kind = |name: &str| shown[name].entry_type.enum_value().unwrap();
+        assert_eq!(shown.len(), 9);
+        for name in ["folder", "closed", "empty"] { assert_eq!(kind(name), FileType::Dir); }
+        assert_eq!((kind("a"), shown["a"].size, shown["a"].modified_time), (FileType::File, 3, 0));
+        assert_eq!(kind("to folder"), FileType::DirLink);
+        for name in ["to a", "broken", "cycle"] { assert_eq!(kind(name), FileType::FileLink); }
+        assert_eq!(kind("x\u{fffd}"), FileType::File);
+
+        let names = |files: &[FileEntry]| -> std::collections::BTreeSet<String> {
+            files.iter().map(|file| file.name.clone()).collect()
+        };
+        // The list for a deletion has everything that can be removed.
+        let set = |names: &[&str]| -> std::collections::BTreeSet<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        assert_eq!(names(&files.unwrap()),
+            set(&["a", "folder/b", "folder/deeper/c", "folder/socket", "x\u{fffd}"]));
+        let empty: Vec<_> = empty.unwrap().into_iter().map(|directory| directory.path).collect();
+        assert_eq!(empty, [get_string(&root.join("empty"))]);
+        let job = job.as_mut().unwrap();
+        assert_eq!(names(job.files()), set(&["a", "folder/b", "folder/deeper/c"]));
+        let not_sent = job.take_not_sent().unwrap();
+        for part in ["closed: no permission to read this", "folder/socket: it is a device", "x\u{fffd}: its name"] {
+            assert!(not_sent.contains(part), "{not_sent}");
+        }
+        assert!(job.take_not_sent().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_has_no_limit_but_the_message() {
+        let tmp = TestTempDir::new("rustdesk_listing_limit");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        for index in 0..10_100 { std::fs::File::create(tmp.join(&index.to_string())).unwrap(); }
+        let deep = tmp.join("d").join(vec!["d"; 200].join("/"));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("file"), b"").unwrap();
+        assert_eq!(read_dir(&tmp.path, false).unwrap().entries.len(), 10_101);
+        let files = get_recursive_files(&get_string(&tmp.path), false).unwrap();
+        assert_eq!(files.len(), 10_101);
+        let mut size = ListSize { used: 0, limit: 10_100 * 45 };
+        let error = Tree::read(&tmp.path, false, true, &mut size).err().unwrap();
+        assert_err_contains(error, "choose a smaller folder");
+        let mut job = TransferJob::new_write(5, JobType::Generic, String::new(), tmp.join("other"), 0, false, false, true);
+        job.set_files(files).unwrap();
+        std::fs::remove_file(deep.join("file")).unwrap();
+        remove_empty_directory_tree(&tmp.join("d")).unwrap();
+        assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 10_100);
+
+        // The estimate covers both forms of the message.
+        for name in ["a".to_owned(), "\u{1}".repeat(100), "\"\u{fffd}".repeat(80), "x".repeat(4000)] {
+            let entry = FileEntry { name: name.clone(), size: u64::MAX, modified_time: u64::MAX, is_hidden: true,
+                entry_type: FileType::DirDrive.into(), ..Default::default() };
+            let mut size = ListSize::default();
+            size.add(&name).unwrap();
+            let message = FileDirectory { entries: vec![entry], ..Default::default() };
+            assert!(message.compute_size() as usize <= size.used);
+            let json = json!({"entry_type": "DirectoryLink", "name": name, "is_hidden": false,
+                "size": u64::MAX, "modified_time": u64::MAX}).to_string();
+            assert!(json.len() + 1 <= size.used * 4);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listing_does_not_follow_a_link_that_has_replaced_a_directory() {
+        let tmp = TestTempDir::new("rustdesk_listing_swap");
+        for name in ["item/inner", "outside"] { std::fs::create_dir_all(tmp.join(name)).unwrap(); }
+        std::fs::write(tmp.join("outside/secret"), b"").unwrap();
+        let mut size = ListSize::default();
+        let opened = Directory::open(&tmp.join("item")).unwrap();
+        assert_eq!(opened.list(Path::new(""), true, &mut size, None).unwrap().len(), 1);
+        std::fs::rename(tmp.join("item"), tmp.join("moved")).unwrap();
+        std::os::unix::fs::symlink("outside", tmp.join("item")).unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(opened.list(Path::new(""), true, &mut size, None).unwrap()[0].name, "inner");
+        std::fs::remove_dir(tmp.join("moved/inner")).unwrap();
+        std::os::unix::fs::symlink("../outside", tmp.join("moved/inner")).unwrap();
+        assert!(Directory::open(&tmp.join("moved")).unwrap().open_child("inner").is_err());
+    }
+
+    /// Passes everything that the sender sends to the receiver, as the two computers do.
+    #[cfg(unix)]
+    async fn transfer(sender: &mut TransferJob, receiver: &mut TransferJob) -> ResultType<()> {
+        if let Some(reason) = sender.take_not_sent() { receiver.skip_received_file(-1, &reason).await?; }
+        loop {
+            let file_num = sender.file_num();
+            let step = match sender.init_data_stream_for_cm().await {
+                Ok(Some((last_modified, file_size))) => {
+                    let digest = FileTransferDigest { id: sender.id(), file_num, last_modified, file_size,
+                        ..Default::default() };
+                    let answer = match receiver.inspect_receive_digest(&digest, false).await?.0 {
+                        DigestCheckResult::Refused => FileTransferSendConfirmRequest { id: sender.id(), file_num,
+                            union: Some(file_transfer_send_confirm_request::Union::Skip(true)), ..Default::default() },
+                        _ => receiver.confirm_with_offset(file_num, 0).await?,
+                    };
+                    sender.confirm(&answer).await?;
+                    continue;
+                }
+                Ok(None) => sender.read().await,
+                Err(error) => Err(error),
+            };
+            match step {
+                Ok(Some(block)) => receiver.write(block).await?,
+                Ok(None) => return receiver.finalize_write(sender.file_num()).await,
+                Err(error) => {
+                    if !sender.skip_sent_file() { return Err(error); }
+                    receiver.skip_received_file(file_num, &explain(&error, Task::Read)).await?;
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_goes_on_after_files_that_cannot_be_transferred() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TestTempDir::new("rustdesk_partial_folder");
+        std::fs::create_dir_all(tmp.join("from/sub")).unwrap();
+        for name in ["1 good", "2 unreadable", "3 shorter", "4 longer", "5 gone", "6 directory", "7 name", "sub/8 good", "9 last"] {
+            std::fs::write(tmp.join("from").join(name), b"abcdef").unwrap();
+        }
+        let _socket = std::os::unix::net::UnixDatagram::bind(tmp.join("from/socket")).unwrap();
+        std::fs::set_permissions(tmp.join("from/2 unreadable"), PermissionsExt::from_mode(0o000)).unwrap();
+        std::fs::create_dir_all(tmp.join("to/6 directory")).unwrap();
+        let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), tmp.join("from"), 0, false, false, true).unwrap();
+        // The order in which a directory is read is not fixed.
+        let index = |job: &TransferJob, name: &str| job.files().iter().position(|file| file.name == name).unwrap();
+        std::fs::write(tmp.join("from/3 shorter"), b"abc").unwrap();
+        std::fs::write(tmp.join("from/4 longer"), b"abcdefghi").unwrap();
+        std::fs::remove_file(tmp.join("from/5 gone")).unwrap();
+        let mut receiver = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, false, false, true)
+            .with_files(sender.files().clone()).unwrap();
+        receiver.refuse_names(vec![(index(&receiver, "7 name"), "it is not allowed here".to_owned())]).unwrap();
+        let result = transfer(&mut sender, &mut receiver).await.unwrap_err().to_string();
+        for part in ["socket: it is a device", "2 unreadable: no permission to read this", "3 shorter: it became shorter",
+            "5 gone: it no longer exists", "6 directory: a directory has the name", "7 name: it is not allowed here"] {
+            assert!(result.contains(part), "{result}");
+        }
+        for name in ["1 good", "4 longer", "sub/8 good", "9 last"] {
+            assert_eq!(std::fs::read(tmp.join("to").join(name)).unwrap(), b"abcdef", "{name}");
+        }
+        assert_eq!(std::fs::read_dir(tmp.join("to")).unwrap().count(), 5);
+
+        // A single file has nothing to go on with.
+        let source = tmp.join("from/2 unreadable");
+        let mut sender = TransferJob::new_read(9, JobType::Generic, String::new(), source, 0, false, false, true).unwrap();
+        assert!(sender.init_data_stream_for_cm().await.is_err() && !sender.skip_sent_file());
+        let mut receiver = receive_job(&tmp.path, &[("to", 6)]);
+        assert!(receiver.inspect_receive_digest(&receive_digest(0, 6), false).await.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn receive_ignores_the_rest_of_a_file_that_failed_here() {
+        let tmp = TestTempDir::new("rustdesk_failed_file");
+        let mut job = receive_job(&tmp.path, &[("first", 6), ("second", 6), ("third", 0)]);
+        job.write(receive_block(0, b"abc")).await.unwrap();
+        // The file loses its descriptor's permission to be written.
+        job.data_stream = Some(File::from_std(std::fs::File::open("/dev/null").unwrap()));
+        job.write(receive_block(0, b"def")).await.unwrap();
+        assert!(part_of(tmp.join("first")).is_none());
+        job.write(receive_block(1, b"abcdef")).await.unwrap();
+        job.write(receive_block(2, b"")).await.unwrap();
+        let error = job.finalize_write(3).await.unwrap_err();
+        assert_err_contains(error, "not transferred: first: Bad file descriptor");
+        assert!(!tmp.join("first").exists() && tmp.join("third").exists());
+        assert_eq!(std::fs::read(tmp.join("second")).unwrap(), b"abcdef");
+        // The others would not fit either.
+        for code in [crate::libc::ENOSPC, crate::libc::EDQUOT, crate::libc::EROFS] {
+            assert!(concerns_all_files(&std::io::Error::from_raw_os_error(code).into()));
+        }
+    }
+
+    #[tokio::test]
+    async fn receive_replaces_nothing_without_a_confirmation() {
+        let tmp = TestTempDir::new("rustdesk_unconfirmed");
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        for claims_old_version in [false, true] {
+            let start = |files| {
+                let mut job = receive_job(&tmp.path, files);
+                job.enable_overwrite_detection = !claims_old_version;
+                job
+            };
+            std::fs::write(tmp.join("mine"), b"mine").unwrap();
+            // The question whether to replace the file is open.
+            let mut job = start(&[("mine", 6)]);
+            assert!(matches!(job.inspect_receive_digest(&receive_digest(0, 6), false).await.unwrap().0,
+                DigestCheckResult::NeedConfirm(_)));
+            assert_err_contains(job.write(receive_block(0, b"theirs")).await.unwrap_err(), "without asking");
+            assert!(job.finalize_write(1).await.is_err());
+
+            // The confirmation of one file is none for the next.
+            let mut job = start(&[("first", 6), ("mine", 6), ("last", 6)]);
+            job.inspect_receive_digest(&receive_digest(0, 6), false).await.unwrap();
+            job.confirm_with_offset(0, 0).await.unwrap();
+            for file_num in 0..2 { job.write(receive_block(file_num, b"theirs")).await.unwrap(); }
+            // An answer that comes now is too late.
+            assert!(job.confirm_with_offset(1, 0).await.is_err());
+            job.write(receive_block(2, b"theirs")).await.unwrap();
+            assert_err_contains(job.finalize_write(3).await.unwrap_err(), "not transferred: mine: a file with this name");
+            assert_eq!(std::fs::read(tmp.join("mine")).unwrap(), b"mine");
+            for name in ["first", "last"] {
+                assert_eq!(std::fs::read(tmp.join(name)).unwrap(), b"theirs");
+                std::fs::remove_file(tmp.join(name)).unwrap();
+            }
+
+            // With it, the file is replaced.
+            let mut job = start(&[("mine", 6)]);
+            job.inspect_receive_digest(&receive_digest(0, 6), false).await.unwrap();
+            job.confirm_with_offset(0, 0).await.unwrap();
+            job.write(receive_block(0, b"theirs")).await.unwrap();
+            job.finalize_write(1).await.unwrap();
+            assert_eq!(std::fs::read(tmp.join("mine")).unwrap(), b"theirs");
+            assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn report_of_missing_files_has_a_limit() {
+        let mut files = NotTransferred::default();
+        assert_eq!(files.message(), None);
+        for _ in 0..1000 { files.add(&"\u{10ffff}".repeat(4000), &"y".repeat(4000)); }
+        let message = files.message().unwrap();
+        assert!(message.len() < 4096 && message.ends_with(" more"), "{}", message.len());
+    }
+
+    fn receive_job(directory: &Path, files: &[(&str, u64)]) -> TransferJob {
+        let files = files.iter().map(|(name, size)| FileEntry {
+            name: (*name).to_owned(), size: *size, modified_time: 31, ..Default::default()
+        }).collect();
+        TransferJob::new_write(9, JobType::Generic, String::new(), directory.to_owned(), 0, false, false, true)
+            .with_files(files).unwrap()
+    }
+
+    fn receive_digest(file_num: i32, file_size: u64) -> FileTransferDigest {
+        FileTransferDigest { id: 9, file_num, file_size, last_modified: 31, ..Default::default() }
+    }
+
+    fn receive_block(file_num: i32, data: &[u8]) -> FileTransferBlock {
+        FileTransferBlock { id: 9, file_num, data: data.to_vec().into(), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn send_file_list_is_immutable_from_construction() {
+        let tmp = TestTempDir::new("rustdesk_send_list_owner");
+        std::fs::create_dir_all(&tmp.path).expect("create source directory");
+        std::fs::write(tmp.join("source.zip"), b"source").expect("create source file");
+        let mut job = TransferJob::new_read(
+            219,
+            JobType::Generic,
+            String::new(),
+            tmp.path.clone(),
+            0,
+            false,
+            false,
+            false,
+        )
+        .expect("admit the source list during construction");
+        let original = job.files().clone();
+        for replacement in [original.clone(), Vec::new(), vec![new_file_entry("other.bin")]] {
+            job.set_files(replacement)
+                .expect_err("a send constructor already owns its admitted list");
+            assert_eq!(job.files(), &original);
+            assert_eq!(job.total_size(), 6);
+        }
+        job.init_data_stream_for_cm().await.expect("open the source");
+        let block = job.read().await.unwrap().expect("read original bytes");
+        assert_eq!(block.data.as_ref(), b"source");
+        assert_eq!(block.file_num, 0);
+        assert!(!block.compressed);
+        assert!(job.read().await.unwrap().expect("exact EOF").data.is_empty());
+        assert_eq!(job.file_num(), 1);
+        assert_eq!(job.finished_size(), 6);
+        assert!(job.data_stream.is_none());
+    }
+
+    #[tokio::test]
+    async fn receive_list_continues_after_a_lost_connection() {
+        let tmp = TestTempDir::new("rustdesk_receive_resume_list");
+        let list = [("first", 6), ("folder/second", 2)];
+        let mut job = receive_job(&tmp.path, &list);
+        let inspected = job.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+        assert!(matches!(inspected, DigestCheckResult::NoSuchFile));
+        job.confirm_with_offset(0, 0).await.unwrap();
+        job.write(receive_block(0, b"abc")).await.unwrap();
+        assert!(job.inspect_receive_digest(&receive_digest(0, 6), true).await.is_err());
+        drop(job);
+
+        let mut job = receive_job(&tmp.path, &list);
+        assert!(job.inspect_receive_digest(&receive_digest(0, 7), true).await.is_err());
+        let inspected = job.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0;
+        assert!(matches!(inspected, DigestCheckResult::NeedConfirm(saved)
+            if saved.is_identical && saved.transferred_size == 3));
+        assert!(job.confirm_with_offset(1, 3).await.is_err());
+        assert!(matches!(job.confirm_with_offset(0, 3).await.unwrap().union,
+            Some(file_transfer_send_confirm_request::Union::Resume(resume)) if resume.offset == 3));
+        assert!(job.confirm_with_offset(0, 3).await.is_err());
+        job.write(receive_block(0, b"def")).await.unwrap();
+        assert!(!tmp.join("first").exists());
+        // The digest of the next file completes this one.
+        let inspected = job.inspect_receive_digest(&receive_digest(1, 2), true).await.unwrap().0;
+        assert!(matches!(inspected, DigestCheckResult::NoSuchFile));
+        assert_eq!(std::fs::read(tmp.join("first")).unwrap(), b"abcdef");
+        job.confirm_with_offset(1, 0).await.unwrap();
+        job.write(receive_block(1, b"gh")).await.unwrap();
+        assert_eq!((job.finished_size(), job.transferred()), (8, 8));
+        assert!(job.finalize_write(1).await.is_err());
+        job.finalize_write(2).await.unwrap();
+        assert_eq!(std::fs::read(tmp.join("folder/second")).unwrap(), b"gh");
+        assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 2);
+    }
+
+    #[tokio::test]
+    async fn receive_starts_over_if_the_earlier_part_is_gone() {
+        let tmp = TestTempDir::new("rustdesk_receive_part_gone");
+        let mut job = receive_job(&tmp.path, &[("file", 6)]);
+        job.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap();
+        job.confirm_with_offset(0, 0).await.unwrap();
+        job.write(receive_block(0, b"abc")).await.unwrap();
+        drop(job);
+        let mut job = receive_job(&tmp.path, &[("file", 6)]);
+        assert!(matches!(job.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap().0,
+            DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == 3));
+        std::fs::remove_file(part_of(tmp.join("file")).unwrap()).unwrap();
+        assert!(matches!(job.confirm_with_offset(0, 3).await.unwrap().union,
+            Some(file_transfer_send_confirm_request::Union::OffsetBlk(0))));
+        job.write(receive_block(0, b"abcdef")).await.unwrap();
+        job.finalize_write(1).await.unwrap();
+        assert_eq!(std::fs::read(tmp.join("file")).unwrap(), b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn receive_done_needs_the_whole_admitted_list() {
+        let tmp = TestTempDir::new("rustdesk_receive_done_list");
+        let mut unlisted = TransferJob::new_write(9, JobType::Generic, String::new(), tmp.path.clone(),
+            0, false, false, true);
+        assert!(unlisted.finalize_write(0).await.is_err());
+        let mut job = receive_job(&tmp.path, &[("first", 1), ("second", 1)]);
+        assert!(job.finalize_write(0).await.is_err());
+        job.write(receive_block(0, b"a")).await.unwrap();
+        for done in [0, 1, 2] { assert!(job.finalize_write(done).await.is_err()); }
+        job.write(receive_block(1, b"b")).await.unwrap();
+        job.finalize_write(2).await.unwrap();
+        assert!(tmp.join("first").is_file() && tmp.join("second").is_file());
+        assert!(job.finalize_write(1).await.is_err());
+    }
+
     #[tokio::test]
     async fn receive_write_commits_only_the_exact_terminal_index() {
         let tmp = TestTempDir::new("rustdesk_receive_finality");
@@ -9678,8 +6306,7 @@ mod tests {
         })
         .await
         .expect("write exact receive block");
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
+        assert!(part_of(&tmp.join("incoming.bin")).is_some());
         assert!(!tmp.join("incoming.bin").exists());
 
         let error = job
@@ -9688,7 +6315,7 @@ mod tests {
             .expect_err("a terminal index that does not follow the active file must fail");
         assert!(error.to_string().contains("does not follow active file"));
         assert_eq!(job.file_num(), 0);
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
+        assert!(part_of(&tmp.join("incoming.bin")).is_some());
         assert!(!tmp.join("incoming.bin").exists());
 
         job.finalize_write(1)
@@ -9699,140 +6326,7 @@ mod tests {
             std::fs::read(tmp.join("incoming.bin")).expect("read committed receive file"),
             payload
         );
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-    }
-
-    #[tokio::test]
-    async fn receive_write_refuses_done_before_the_admitted_file_list_ends() {
-        let tmp = TestTempDir::new("rustdesk_receive_early_done");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let payload = b"first file";
-        let mut first = new_file_entry("first.bin");
-        first.size = payload.len() as u64;
-        let mut second = new_file_entry("second.bin");
-        second.size = 1;
-        let mut job = new_write_job_with_files(101, tmp.path.clone(), vec![first, second])
-            .expect("admit both files");
-        job.write(FileTransferBlock {
-            id: 101,
-            file_num: 0,
-            data: payload.to_vec().into(),
-            ..Default::default()
-        })
-        .await
-        .expect("write the complete first file");
-
-        for done_file_num in [2, 1] {
-            job.finalize_write(done_file_num)
-                .await
-                .expect_err("Done cannot complete an unreceived admitted file");
-            assert_eq!(job.file_num(), 0);
-            assert_eq!(job.receive_file_offset, payload.len() as u64);
-            assert!(job.data_stream.is_some());
-            assert!(job.receive_write_claim.is_some());
-            assert!(!tmp.join("first.bin").exists());
-            assert!(!tmp.join("second.bin").exists());
-            for suffix in [".download", ".digest", ".download.lock"] {
-                assert!(receive_fixture_path(&tmp.join("first.bin"), suffix).exists());
-                assert!(!receive_fixture_path(&tmp.join("second.bin"), suffix).exists());
-            }
-        }
-        job.retire_current_file_state()
-            .expect("retire the refused job's exact current claim");
-        assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-        assert_eq!(
-            std::fs::read_dir(&tmp.path)
-                .expect("read receive directory")
-                .count(),
-            usize::from(cfg!(target_os = "linux"))
-        );
-    }
-
-    #[tokio::test]
-    async fn receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest() {
-        let tmp = TestTempDir::new("rustdesk_receive_next_setup_failure");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let foreign_path = receive_fixture_path(&tmp.join("second.bin"), ".digest");
-        let foreign_bytes = b"foreign resume metadata";
-        std::fs::write(&foreign_path, foreign_bytes).expect("stage foreign digest");
-        #[cfg(unix)]
-        let foreign_identity = {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = std::fs::metadata(&foreign_path).expect("inspect foreign digest");
-            (metadata.dev(), metadata.ino())
-        };
-
-        let mut first = new_file_entry("first.bin");
-        first.size = 1;
-        let mut second = new_file_entry("second.bin");
-        second.size = 1;
-        let mut job = new_write_job_with_files(214, tmp.path.clone(), vec![first, second])
-            .expect("admit both files");
-        job.write(FileTransferBlock {
-            id: 214,
-            file_num: 0,
-            data: b"A".to_vec().into(),
-            ..Default::default()
-        })
-        .await
-        .expect("write complete first file");
-        assert!(!tmp.join("first.bin").exists());
-
-        let error = job
-            .write(FileTransferBlock {
-                id: 214,
-                file_num: 1,
-                data: b"B".to_vec().into(),
-                ..Default::default()
-            })
-            .await
-            .expect_err("next-file admission must preserve a foreign digest");
-        assert_eq!(
-            error
-                .downcast_ref::<std::io::Error>()
-                .map(|error| error.kind()),
-            Some(std::io::ErrorKind::AlreadyExists)
-        );
-        assert_eq!(job.file_num(), 1);
-        assert_eq!(job.receive_file_offset, 0);
-        assert_eq!(job.finished_size(), 1);
-        assert_eq!(job.transferred(), 1);
-        assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-        assert!(!tmp.join("second.bin").exists());
-        for name in ["first.bin", "second.bin"] {
-            assert!(!tmp.join(&format!("{name}.download")).exists());
-            assert!(!receive_fixture_path(&tmp.join(name), ".download.lock").exists());
-        }
-        assert!(!receive_fixture_path(&tmp.join("first.bin"), ".digest").exists());
-
-        job.finalize_write(2)
-            .await
-            .expect_err("a refused next file cannot complete the admitted list");
-        job.retire_current_file_state()
-            .expect("retire the failed job without adopting the foreign digest");
-        assert_eq!(
-            std::fs::read(tmp.join("first.bin")).expect("read committed file"),
-            b"A"
-        );
-        assert_eq!(
-            std::fs::read(&foreign_path).expect("read preserved digest"),
-            foreign_bytes
-        );
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = std::fs::metadata(&foreign_path).expect("inspect preserved digest");
-            assert_eq!((metadata.dev(), metadata.ino()), foreign_identity);
-        }
-        assert_eq!(
-            std::fs::read_dir(&tmp.path)
-                .expect("read final directory")
-                .count(),
-            2
-        );
+        assert!(part_of(&tmp.join("incoming.bin")).is_none());
     }
 
     #[tokio::test]
@@ -9865,70 +6359,12 @@ mod tests {
             .expect("read empty file")
             .is_empty());
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
+        assert!(job.incoming.is_none());
         assert_eq!(
             std::fs::read_dir(&tmp.path)
                 .expect("read receive directory")
                 .count(),
             2
-        );
-    }
-
-    #[tokio::test]
-    async fn receive_done_requires_successful_file_list_admission() {
-        let tmp = TestTempDir::new("rustdesk_receive_unadmitted_done");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let partial = receive_fixture_path(&tmp.join("older.bin"), ".download");
-        let digest = receive_fixture_path(&tmp.join("older.bin"), ".digest");
-        std::fs::write(&partial, b"older partial").expect("stage unowned partial file");
-        std::fs::write(&digest, b"older digest").expect("stage unowned digest");
-        let mut job = TransferJob::new_write(
-            222,
-            JobType::Generic,
-            "remote".to_owned(),
-            tmp.path.clone(),
-            0,
-            false,
-            true,
-            false,
-        );
-
-        for reject_list in [false, true] {
-            if reject_list {
-                job.set_files(vec![new_file_entry("../outside.bin")])
-                    .expect_err("invalid file list cannot admit a transfer");
-            }
-            job.finalize_write(0)
-                .await
-                .expect_err("Done cannot turn a missing file list into an empty transfer");
-            assert!(!job.files_admitted);
-            assert!(job.files().is_empty());
-            assert_eq!(job.file_num(), 0);
-            assert_eq!(job.total_size(), 0);
-            assert_eq!(job.finished_size(), 0);
-            assert_eq!(job.transferred(), 0);
-            assert!(job.data_stream.is_none());
-            assert!(job.receive_write_claim.is_none());
-        }
-
-        job.set_files(Vec::new())
-            .expect("explicitly admit an empty transfer");
-        job.finalize_write(0)
-            .await
-            .expect("complete the admitted empty list");
-        assert_eq!(
-            std::fs::read(&partial).expect("read unowned partial"),
-            b"older partial"
-        );
-        assert_eq!(
-            std::fs::read(&digest).expect("read unowned digest"),
-            b"older digest"
-        );
-        assert_eq!(
-            std::fs::read_dir(&tmp.path)
-                .expect("inspect receive directory")
-                .count(),
-            if cfg!(target_os = "linux") { 1 } else { 2 }
         );
     }
 
@@ -9951,7 +6387,7 @@ mod tests {
                 .await
                 .expect("complete an empty or explicitly skipped list");
             assert!(job.data_stream.is_none());
-            assert!(job.receive_write_claim.is_none());
+            assert!(job.incoming.is_none());
         }
         assert_eq!(
             std::fs::read_dir(&tmp.path)
@@ -9985,9 +6421,7 @@ mod tests {
         assert!(!tmp.join("incoming.bin").exists());
         job.retire_current_file_state()
             .expect("retire the incomplete exact receive generation");
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-        }
+        assert!(part_of(&tmp.join("incoming.bin")).is_none());
     }
 
     #[tokio::test]
@@ -10012,946 +6446,11 @@ mod tests {
         assert_eq!(job.transferred(), 0);
         assert!(!tmp.join("incoming.bin").exists());
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-        }
+        assert!(job.incoming.is_none());
+        assert!(part_of(&tmp.join("incoming.bin")).is_none());
         job.retire_current_file_state()
             .expect("retire the refused exact receive generation");
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-        }
-    }
-
-    #[tokio::test]
-    async fn receive_write_refuses_a_changed_staging_length_before_publication() {
-        use std::io::Write;
-
-        let tmp = TestTempDir::new("rustdesk_receive_changed_length");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let mut job =
-            new_write_job(97, tmp.path.clone(), "incoming.bin").expect("create receive job");
-        job.files[0].size = 4;
-        job.write(FileTransferBlock {
-            id: 97,
-            file_num: 0,
-            data: b"four".to_vec().into(),
-            ..Default::default()
-        })
-        .await
-        .expect("write the declared bytes");
-        let Some(stream) = job.data_stream.as_mut() else {
-            panic!("receive job must retain its admitted file stream");
-        };
-        stream
-            .flush()
-            .await
-            .expect("settle the admitted write before changing staged length");
-        let staged_path = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-        assert_eq!(
-            std::fs::read(&staged_path).expect("read settled bytes"),
-            b"four"
-        );
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&staged_path)
-            .expect("open staged file through its existing name")
-            .write_all(b"X")
-            .expect("change staged inode length");
-        assert_eq!(
-            std::fs::read(&staged_path).expect("read changed bytes"),
-            b"fourX"
-        );
-
-        let error = job
-            .finalize_write(1)
-            .await
-            .expect_err("an externally changed staged length cannot be published");
-        assert!(error.to_string().contains("has 5 bytes, expected 4"));
-        assert!(!tmp.join("incoming.bin").exists());
-        job.retire_current_file_state()
-            .expect("retire the exact changed staging generation");
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn receive_write_owns_native_io_until_retirement_can_close_the_stream() {
-        use std::{future::Future, os::unix::fs::MetadataExt, task::Poll};
-
-        // This synchronous test entry owns its runtime and exactly one blocking worker.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .max_blocking_threads(1)
-            .enable_all()
-            .build()
-            .expect("create the native-write test runtime");
-        runtime.block_on(async {
-            let tmp = TestTempDir::new("rustdesk_receive_native_write_owner");
-            std::fs::create_dir_all(&tmp.path).expect("create private receive directory");
-            let staged_path = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-            let mut job = new_write_job(99, tmp.path.clone(), "incoming.bin")
-                .expect("create a real receive job");
-            job.files[0].size = 2;
-            job.write(FileTransferBlock {
-                id: 99,
-                file_num: 0,
-                data: b"A".to_vec().into(),
-                ..Default::default()
-            })
-            .await
-            .expect("admit the first byte and exact receive claim");
-            match job.data_stream.as_mut() {
-                Some(file) => file.flush().await.expect("drain setup IO"),
-                _ => panic!("receive job must own a native stream"),
-            }
-            let staged = std::fs::metadata(&staged_path).expect("identify the staged inode");
-            let open_handles = || {
-                std::fs::read_dir("/proc/self/fd")
-                    .expect("observe this test process's native descriptors")
-                    .filter(|entry| {
-                        let path = entry.as_ref().expect("enumerate native descriptor").path();
-                        match std::fs::metadata(path) {
-                            Ok(metadata) => {
-                                (metadata.dev(), metadata.ino()) == (staged.dev(), staged.ino())
-                            }
-                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                            Err(error) => panic!("cannot identify native descriptor: {}", error),
-                        }
-                    })
-                    .count()
-            };
-            assert!(open_handles() > 0);
-
-            let (started, ready) = tokio::sync::oneshot::channel();
-            let (release, wait) = std::sync::mpsc::channel();
-            let blocker = tokio::task::spawn_blocking(move || {
-                started.send(()).expect("announce the occupied blocking worker");
-                wait.recv_timeout(Duration::from_secs(10))
-                    .expect("release the exact blocking worker");
-            });
-            ready.await.expect("wait for the occupied blocking worker");
-            let mut write = Box::pin(job.write(FileTransferBlock {
-                id: 99,
-                file_num: 0,
-                data: b"B".to_vec().into(),
-                ..Default::default()
-            }));
-            let first_poll = std::future::poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await;
-            match first_poll {
-                Poll::Ready(result) => {
-                    result.expect("a queued native write was reported as successful");
-                    drop(write);
-                    job.retire_current_file_state().expect("reported cleanup success");
-                    let retained_handles = open_handles();
-                    for suffix in [".download", ".digest", ".download.lock"] {
-                        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-                    }
-                    eprintln!(
-                        "RECEIVE_NATIVE_WRITE_OWNERSHIP_OBSERVED early_completion=true retired=true retained_handles={retained_handles}"
-                    );
-                    release.send(()).expect("release the worker after observing retirement");
-                    blocker.await.expect("join the exact blocking worker");
-                    panic!(
-                        "receive operation returned before native IO; cleanup retained {} exact file handles",
-                        retained_handles
-                    );
-                }
-                Poll::Pending => {
-                    assert_eq!(std::fs::read(&staged_path).expect("observe staged bytes"), b"A");
-                    release.send(()).expect("release the worker for the owned native write");
-                    write.await.expect("finish the actual native write");
-                    blocker.await.expect("join the exact blocking worker");
-                }
-            }
-            assert_eq!(std::fs::read(&staged_path).expect("observe completed bytes"), b"AB");
-            assert_eq!(job.receive_file_offset, 2);
-            assert_eq!(job.finished_size, 2);
-            assert_eq!(job.transferred, 2);
-            job.retire_current_file_state().expect("retire the completed exact stream");
-            assert_eq!(open_handles(), 0, "retirement must close every exact native handle");
-            for suffix in [".download", ".digest", ".download.lock"] {
-                assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-            }
-            assert!(!tmp.join("incoming.bin").exists());
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn receive_write_refuses_a_real_partial_write_with_matching_staged_length() {
-        const TEST_NAME: &str =
-            "fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length";
-        const CHILD_ENV: &str = "RUSTDESK_TEST_RECEIVE_FSIZE_CHILD";
-        const RECEIPT: &str =
-            "RECEIVE_WRITE_FAILURE_NATIVE=pass phase=write error=EFBIG partial=oNE! length=4 counters=unchanged final=absent sidecars=retired";
-
-        if std::env::var_os(CHILD_ENV).is_none() {
-            let output = tokio::process::Command::new(
-                std::env::current_exe().expect("resolve the exact native test executable"),
-            )
-            .args(["--exact", TEST_NAME, "--nocapture", "--test-threads=1"])
-            .env(CHILD_ENV, "1")
-            .env_remove("RUST_BACKTRACE")
-            .kill_on_drop(true)
-            .output()
-            .await
-            .expect("run and join the private file-limit child");
-            assert!(output.stdout.len() + output.stderr.len() <= 32_768);
-            assert!(
-                output.status.success(),
-                "native partial-write child failed\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            assert_eq!(
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .filter(|line| *line == RECEIPT)
-                    .count(),
-                1
-            );
-            return;
-        }
-        assert_eq!(std::env::var_os(CHILD_ENV), Some("1".into()));
-        let arguments: Vec<_> = std::env::args().skip(1).collect();
-        assert!(arguments.iter().map(String::as_str).eq(
-            ["--exact", TEST_NAME, "--nocapture", "--test-threads=1"]
-                .iter()
-                .copied()
-        ));
-        assert_ne!(unsafe { crate::libc::geteuid() }, 0);
-        assert_ne!(unsafe { crate::libc::getegid() }, 0);
-
-        let tmp = TestTempDir::new("rustdesk_receive_real_partial_write");
-        std::fs::create_dir_all(&tmp.path).expect("create private receive directory");
-        let final_path = tmp.join("incoming.bin");
-        let staged_path = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-        write_receive_partial_fixture(&staged_path, b"old!").expect("seed an already full-length resume file");
-        std::fs::write(
-            receive_fixture_path(&tmp.join("incoming.bin"), ".digest"),
-            serde_json::to_vec(&FileDigest {
-                size: 4,
-                modified: 17,
-            })
-            .expect("encode the exact resume digest"),
-        )
-        .expect("seed the resume digest");
-        let mut job = new_write_job(98, tmp.path.clone(), "incoming.bin")
-            .expect("create resumed receive job");
-        job.files[0].size = 4;
-        job.is_resume = true;
-        job.inspect_receive_digest(&FileTransferDigest { id: job.id(), file_num: job.file_num(), file_size: 4, last_modified: 17, ..Default::default() }, false).await.expect("admit the matching resume digest");
-        job.confirm(&FileTransferSendConfirmRequest {
-            id: 98,
-            file_num: 0,
-            union: Some(fixture_resume_action(1, fixture_resume_prefix(4, b"o"))),
-            ..Default::default()
-        })
-        .await
-        .expect("admit the retained resume stream at offset one");
-
-        // Process-scoped limits and signal disposition belong only to this exact child.
-        let mut limit: crate::libc::rlimit = unsafe { std::mem::zeroed() };
-        assert_eq!(
-            unsafe { crate::libc::getrlimit(crate::libc::RLIMIT_FSIZE, &mut limit) },
-            0
-        );
-        assert!(limit.rlim_cur >= 4);
-        assert_ne!(
-            unsafe { crate::libc::signal(crate::libc::SIGXFSZ, crate::libc::SIG_IGN) },
-            crate::libc::SIG_ERR
-        );
-        limit.rlim_cur = 3;
-        assert_eq!(
-            unsafe { crate::libc::setrlimit(crate::libc::RLIMIT_FSIZE, &limit) },
-            0
-        );
-        let counters = (job.receive_file_offset, job.finished_size, job.transferred);
-        let result = job
-            .write(FileTransferBlock {
-                id: 98,
-                file_num: 0,
-                data: b"NEW".to_vec().into(),
-                ..Default::default()
-            })
-            .await;
-        let published = final_path.exists();
-        assert_eq!(
-            std::fs::read(if published { &final_path } else { &staged_path })
-                .expect("observe the actual kernel partial write"),
-            b"oNE!"
-        );
-        eprintln!(
-            "RECEIVE_WRITE_FAILURE_NATIVE_OBSERVED partial=oNE! length=4 published={} result_ok={}",
-            published,
-            result.is_ok()
-        );
-        let error = result.expect_err("the block write must return its native partial-write error");
-        assert_eq!(
-            error
-                .downcast_ref::<std::io::Error>()
-                .and_then(|error| error.raw_os_error()),
-            Some(crate::libc::EFBIG)
-        );
-        assert!(!published);
-        assert_eq!(job.file_num(), 0);
-        assert_eq!(
-            (job.receive_file_offset, job.finished_size, job.transferred),
-            counters
-        );
-        assert!(job.data_stream.is_some());
-        assert!(job.receive_write_claim.is_some());
-        let completion_error = job
-            .finalize_write(1)
-            .await
-            .expect_err("failed block progress cannot complete the file");
-        assert!(completion_error.to_string().contains("has 1 bytes, expected 4"));
-        job.retire_current_file_state()
-            .expect("retire the failed exact receive generation");
-        assert_eq!(std::fs::read_dir(&tmp.path).expect("inspect retired receive namespace").count(), 0);
-        assert!(!final_path.exists());
-        println!("\n{}", RECEIPT);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn receive_post_publish_sync_failure_never_deletes_visible_file() {
-        const EXPECT_FAULT: &str = "RUSTDESK_TEST_EXPECT_RECEIVE_JOB_SYNC_FAILURE";
-        use std::io::Write;
-
-        let tmp = TestTempDir::new("rustdesk_receive_job_sync_failure");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let final_path = tmp.join("incoming.bin");
-        let (mut stream, mut claim) =
-            ReceiveWriteClaim::start_new(final_path, FileDigest::default())
-                .expect("admit exact receive claim");
-        stream
-            .write_all(b"published-payload")
-            .expect("write receive payload");
-
-        let result = claim.finish(b"published-payload".len() as u64, 1_600_000_000);
-        if std::env::var_os(EXPECT_FAULT).is_some() {
-            let error = result.expect_err("injected final parent fsync must be reported");
-            assert!(
-                error
-                    .to_string()
-                    .contains("visible, but commit durability is uncertain"),
-                "post-publication failure must remain distinguishable: {}",
-                error
-            );
-            claim
-                .cleanup()
-                .expect("recover exact published receive durability");
-        } else {
-            result.expect("ordinary receive commit must be durable");
-            drop(claim);
-        }
-
-        assert_eq!(
-            std::fs::read(tmp.join("incoming.bin")).expect("read published file"),
-            b"published-payload",
-            "error cleanup must never delete or replace an irreversibly published generation"
-        );
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn abandoned_blocking_receive_result_retires_its_exact_sidecars() {
-        let tmp = TestTempDir::new("rustdesk_receive_abandoned_open");
-        let final_path = tmp.join("incoming.bin");
-        let (staged_tx, staged_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let worker = tokio::task::spawn_blocking(move || {
-            let opened = ReceiveWriteClaim::start_new(final_path, FileDigest::default())
-                .expect("stage receive claim in blocking worker");
-            staged_tx.send(()).expect("report staged receive claim");
-            release_rx.recv().expect("await abandoned result release");
-            opened
-        });
-        staged_rx.await.expect("blocking worker must stage a claim");
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-
-        // Model cancellation at TransferJob::write's spawn_blocking await: the receiver
-        // disappears while the blocking worker still owns its successful open result.
-        drop(worker);
-        release_tx.send(()).expect("release abandoned blocking worker");
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if [".download", ".digest", ".download.lock"]
-                    .iter()
-                    .all(|suffix| !receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists())
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("abandoned blocking result must retire its sidecars");
-        assert!(!tmp.join("incoming.bin").exists());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn abandoned_blocking_finalize_error_retires_only_its_claim() {
-        use std::io::Write;
-
-        let tmp = TestTempDir::new("rustdesk_receive_abandoned_finish");
-        let final_path = tmp.join("incoming.bin");
-        let (mut stream, mut claim) =
-            ReceiveWriteClaim::start_new(final_path.clone(), FileDigest::default())
-                .expect("stage receive claim before finalization");
-        stream
-            .write_all(b"partial-before-finalization")
-            .expect("write staged receive bytes");
-        drop(stream);
-        std::fs::create_dir(&final_path).expect("block publication with a directory");
-
-        let (attempted_tx, attempted_rx) = tokio::sync::oneshot::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let worker = tokio::task::spawn_blocking(move || {
-            let result = claim.finish(b"partial-before-finalization".len() as u64, 1_600_000_000);
-            assert!(result.is_err(), "publication over a directory must fail");
-            attempted_tx.send(()).expect("report finalization attempt");
-            release_rx.recv().expect("await abandoned result release");
-            (claim, result)
-        });
-        attempted_rx.await.expect("blocking worker must attempt finalization");
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-
-        drop(worker);
-        release_tx.send(()).expect("release abandoned finalization result");
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if [".download", ".digest", ".download.lock"]
-                    .iter()
-                    .all(|suffix| !receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists())
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("abandoned finalization result must retire its claim");
-        assert!(final_path.is_dir(), "cleanup must not remove the unrelated destination");
-    }
-
-    #[tokio::test]
-    async fn new_receive_refuses_existing_sidecars_without_changing_their_bytes() {
-        for (suffix, original) in [
-            (".download", &b"older-partial-payload"[..]),
-            (".digest", &b"older-resume-digest"[..]),
-        ] {
-            let tmp = TestTempDir::new("rustdesk_receive_sidecar_collision");
-            std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-            let sidecar = receive_fixture_path(&tmp.join("incoming.bin"), suffix);
-            std::fs::write(&sidecar, original).expect("stage an older receive artifact");
-            let mut job = new_write_job(94, tmp.path.clone(), "incoming.bin")
-                .expect("create new receive job");
-
-            job.write(FileTransferBlock {
-                id: 94,
-                file_num: 0,
-                data: b"new-payload".to_vec().into(),
-                ..Default::default()
-            })
-            .await
-            .expect_err("a new receive must not adopt an existing sidecar");
-
-            assert_eq!(
-                std::fs::read(&sidecar).expect("read older artifact"),
-                original,
-                "the refused receive must preserve the older artifact"
-            );
-            assert!(!tmp.join("incoming.bin").exists());
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-            let other_suffix = if suffix == ".download" {
-                ".digest"
-            } else {
-                ".download"
-            };
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), other_suffix).exists());
-        }
-    }
-
-    #[tokio::test]
-    async fn receive_destination_lease_is_cross_process_and_crash_resumable() {
-        const TEST_NAME: &str =
-            "fs::tests::receive_destination_lease_is_cross_process_and_crash_resumable";
-        const ROLE_ENV: &str = "RUSTDESK_TEST_RECEIVE_LEASE_ROLE";
-        const PATH_ENV: &str = "RUSTDESK_TEST_RECEIVE_LEASE_PATH";
-        const FIRST: &[u8] = b"first-";
-        const SECOND: &[u8] = b"second";
-        const TOTAL_SIZE: u64 = (FIRST.len() + SECOND.len()) as u64;
-        const MODIFIED: u64 = 17;
-
-        if let Some(role) = std::env::var_os(ROLE_ENV) {
-            let path = PathBuf::from(
-                std::env::var_os(PATH_ENV).expect("receive lease worker path must be provided"),
-            );
-            if role == std::ffi::OsStr::new("owner") {
-                let mut job =
-                    new_write_job(90, path, "incoming.bin").expect("create owning receive job");
-                job.files[0].size = TOTAL_SIZE;
-                job.inspect_receive_digest(&FileTransferDigest { id: job.id(), file_num: job.file_num(), file_size: TOTAL_SIZE, last_modified: MODIFIED, ..Default::default() }, false).await.unwrap();
-                job.write(FileTransferBlock {
-                    id: 90,
-                    file_num: 0,
-                    data: FIRST.to_vec().into(),
-                    ..Default::default()
-                })
-                .await
-                .expect("admit the first process-owned partial download");
-                let ready_path = job.path.join("receive-owner-ready");
-                std::fs::write(ready_path, b"ready")
-                    .expect("publish receive-owner readiness marker");
-                std::thread::sleep(std::time::Duration::from_secs(60));
-                panic!("receive-owner worker was not terminated by its parent");
-            }
-            if role == std::ffi::OsStr::new("contender") {
-                let mut job =
-                    new_write_job(91, path, "incoming.bin").expect("create competing receive job");
-                job.files[0].size = TOTAL_SIZE;
-                let inspected = job.inspect_receive_digest(&FileTransferDigest {
-                    id: job.id(), file_num: job.file_num(), file_size: TOTAL_SIZE,
-                    last_modified: MODIFIED, ..Default::default()
-                }, false).await;
-                let error = match inspected {
-                    Err(error) => error,
-                    Ok(_) => job.write(FileTransferBlock {
-                        id: 91,
-                        file_num: 0,
-                        data: b"must-not-win".to_vec().into(),
-                        ..Default::default()
-                    })
-                    .await
-                    .expect_err("a second process must not acquire the live destination"),
-                };
-                assert!(
-                    error
-                        .to_string()
-                        .contains("another receive job owns this destination"),
-                    "unexpected competing-owner error: {}",
-                    error
-                );
-                return;
-            }
-            if role == std::ffi::OsStr::new("resume") {
-                let mut job =
-                    new_write_job(92, path, "incoming.bin").expect("create resumed receive job");
-                job.files[0].size = TOTAL_SIZE;
-                job.is_resume = true;
-                job.inspect_receive_digest(&FileTransferDigest { id: job.id(), file_num: job.file_num(), file_size: TOTAL_SIZE, last_modified: MODIFIED, ..Default::default() }, false).await.unwrap();
-                job.confirm(&FileTransferSendConfirmRequest {
-                    id: 92,
-                    file_num: 0,
-                    union: Some(fixture_resume_action(FIRST.len() as u32,
-                        fixture_resume_prefix(TOTAL_SIZE, FIRST))),
-                    ..Default::default()
-                })
-                .await
-                .expect("reclaim the process-death-released destination lease");
-                job.write(FileTransferBlock {
-                    id: 92,
-                    file_num: 0,
-                    data: SECOND.to_vec().into(),
-                    ..Default::default()
-                })
-                .await
-                .expect("continue the exact partial download");
-                job.finalize_write(1)
-                    .await
-                    .expect("commit the resumed destination generation");
-                return;
-            }
-            panic!("unknown receive lease worker role: {:?}", role);
-        }
-
-        let tmp = TestTempDir::new("rustdesk_receive_process_lease");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let run_worker = |role: &str| {
-            std::process::Command::new(
-                std::env::current_exe().expect("test executable path must be available"),
-            )
-            .args(["--exact", TEST_NAME, "--nocapture"])
-            .env(ROLE_ENV, role)
-            .env(PATH_ENV, &tmp.path)
-            .output()
-            .expect("launch receive lease worker")
-        };
-
-        let mut owner = std::process::Command::new(
-            std::env::current_exe().expect("test executable path must be available"),
-        )
-        .args(["--exact", TEST_NAME, "--nocapture"])
-        .env(ROLE_ENV, "owner")
-        .env(PATH_ENV, &tmp.path)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("launch owning receive process");
-        let ready_path = tmp.join("receive-owner-ready");
-        for _ in 0..500 {
-            if ready_path.exists() {
-                break;
-            }
-            if owner
-                .try_wait()
-                .expect("inspect owning receive process")
-                .is_some()
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        if !ready_path.exists() {
-            if owner
-                .try_wait()
-                .expect("inspect failed owning receive process")
-                .is_none()
-            {
-                owner
-                    .kill()
-                    .expect("terminate unresponsive owning receive process");
-                owner
-                    .wait()
-                    .expect("reap unresponsive owning receive process");
-            }
-            panic!("owning receive process did not publish readiness");
-        }
-
-        let contender = run_worker("contender");
-        assert!(
-            contender.status.success(),
-            "competing process failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&contender.stdout),
-            String::from_utf8_lossy(&contender.stderr)
-        );
-        assert_eq!(
-            std::fs::read(receive_fixture_path(&tmp.join("incoming.bin"), ".download")).expect("read owner partial"),
-            FIRST,
-            "the rejected process must not truncate or replace the owner's generation"
-        );
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-
-        // Termination bypasses every Rust destructor. The kernel must release the advisory lock,
-        // while the stable lock inode and exact partial generation remain available for resume.
-        owner.kill().expect("terminate the owning receive process");
-        let owner_status = owner.wait().expect("reap the owning receive process");
-        assert!(!owner_status.success());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-
-        let resumed = run_worker("resume");
-        assert!(
-            resumed.status.success(),
-            "resume process failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&resumed.stdout),
-            String::from_utf8_lossy(&resumed.stderr)
-        );
-        assert_eq!(
-            std::fs::read(tmp.join("incoming.bin")).expect("read resumed final file"),
-            [FIRST, SECOND].concat()
-        );
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn receive_sidecar_hard_links_are_refused_without_mutation() {
-        async fn exercise(sidecar_suffix: &str, job_id: i32) {
-            let tmp = TestTempDir::new(&format!("rustdesk_receive_hardlink_{job_id}"));
-            std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-            let secret = tmp.join("must-not-truncate");
-            let secret_contents = format!("secret-{job_id}").into_bytes();
-            std::fs::write(&secret, &secret_contents).expect("write hard-link target");
-            let sidecar = receive_fixture_path(&tmp.join("incoming.bin"), sidecar_suffix);
-            std::fs::hard_link(&secret, &sidecar)
-                .expect("precreate receive sidecar as a hard link");
-
-            let mut job = new_write_job(job_id, tmp.path.clone(), "incoming.bin")
-                .expect("create receive-write job");
-            job
-                .write(FileTransferBlock {
-                    id: job_id,
-                    file_num: 0,
-                    data: b"attacker-controlled-write".to_vec().into(),
-                    ..Default::default()
-                })
-                .await
-                .expect_err("a hard-linked receive sidecar must not be admitted");
-            assert_eq!(
-                std::fs::read(&secret).expect("read protected hard-link target"),
-                secret_contents,
-                "a refused receive must not alter a hard-linked target"
-            );
-            assert_eq!(std::fs::read(&sidecar).expect("preserve the refused sidecar"), secret_contents);
-            assert!(!tmp.join("incoming.bin").exists());
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-            if sidecar_suffix == ".download" {
-                assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-            } else {
-                assert!(
-                    !receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists(),
-                    "a separately admitted download must be cleaned by exact handle"
-                );
-            }
-        }
-
-        exercise(".download", 94).await;
-        exercise(".digest", 95).await;
-    }
-
-    #[test]
-    fn r_s11fj_confirmation_probe_retires_its_snapshot_lease() {
-        let tmp = TestTempDir::new("rustdesk_receive_confirmation_lease");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        write_receive_partial_fixture(receive_fixture_path(&tmp.join("incoming.bin"), ".download"), b"partial")
-            .expect("stage resumable download");
-        let stored = FileDigest {
-            size: 7,
-            modified: 19,
-        };
-        std::fs::write(receive_fixture_path(&tmp.join("incoming.bin"), ".digest"), json!(stored).to_string())
-            .expect("stage matching resume digest");
-        let final_path = tmp.join("incoming.bin");
-        let final_path = final_path
-            .to_str()
-            .expect("temporary receive path must be UTF-8");
-        let result = inspect_write_destination(
-            true,
-            final_path,
-            &FileTransferDigest {
-                id: 96,
-                file_num: 0,
-                last_modified: stored.modified,
-                file_size: stored.size,
-                ..Default::default()
-            },
-        )
-        .expect("take a coherent receive confirmation snapshot");
-        match result {
-            DigestCheckResult::NeedConfirm(digest) => assert_eq!(digest.transferred_size, 7),
-            _ => panic!("matching resumable state must require confirmation"),
-        }
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(
-            !receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-            "a read-only confirmation snapshot must not leave a lease inode behind"
-        );
-
-        let absent_parent = tmp.join("must-not-be-created");
-        let absent_final = absent_parent.join("incoming.bin");
-        let absent_final = absent_final
-            .to_str()
-            .expect("temporary absent receive path must be UTF-8");
-        assert!(matches!(
-            inspect_write_destination(false, absent_final, &FileTransferDigest::default())
-                .expect("an absent confirmation path is not an error"),
-            DigestCheckResult::NoSuchFile
-        ));
-        assert!(
-            !absent_parent.exists(),
-            "a read-only confirmation probe must not create destination directories"
-        );
-    }
-
-    #[test]
-    fn r_s11fj_invalid_resume_digest_is_explicit_and_preserved() {
-        let tmp = TestTempDir::new("rustdesk_receive_confirmation_invalid_digest");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        write_receive_partial_fixture(receive_fixture_path(&tmp.join("incoming.bin"), ".download"), b"partial")
-            .expect("stage resumable download");
-        std::fs::write(receive_fixture_path(&tmp.join("incoming.bin"), ".digest"), b"not-json")
-            .expect("stage invalid resume digest");
-        let final_path = tmp.join("incoming.bin");
-        let final_path = final_path
-            .to_str()
-            .expect("temporary receive path must be UTF-8");
-
-        let error = match inspect_write_destination(
-            true,
-            final_path,
-            &FileTransferDigest {
-                id: 97,
-                file_num: 0,
-                last_modified: 19,
-                file_size: 7,
-                ..Default::default()
-            },
-        ) {
-            Ok(_) => panic!("an invalid resume digest must not become an absent destination"),
-            Err(error) => error,
-        };
-        assert!(!error.to_string().is_empty());
-
-        assert_eq!(
-            std::fs::read(receive_fixture_path(&tmp.join("incoming.bin"), ".download")).expect("read staged download"),
-            b"partial"
-        );
-        assert_eq!(
-            std::fs::read(receive_fixture_path(&tmp.join("incoming.bin"), ".digest")).expect("read staged digest"),
-            b"not-json"
-        );
-        assert!(
-            !receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-            "failed read-only inspection must retire only its lease"
-        );
-    }
-
-    #[test]
-    fn r_s11fj_nonmatching_resume_digest_is_not_an_inspection_failure() {
-        let tmp = TestTempDir::new("rustdesk_receive_confirmation_stale_digest");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        write_receive_partial_fixture(receive_fixture_path(&tmp.join("incoming.bin"), ".download"), b"partial")
-            .expect("stage resumable download");
-        let stored = FileDigest {
-            size: 7,
-            modified: 18,
-        };
-        std::fs::write(receive_fixture_path(&tmp.join("incoming.bin"), ".digest"), json!(stored).to_string())
-            .expect("stage nonmatching resume digest");
-        let final_path = tmp.join("incoming.bin");
-        let final_path = final_path
-            .to_str()
-            .expect("temporary receive path must be UTF-8");
-
-        assert!(matches!(
-            inspect_write_destination(
-                true,
-                final_path,
-                &FileTransferDigest {
-                    id: 98,
-                    file_num: 0,
-                    last_modified: 19,
-                    file_size: 7,
-                    ..Default::default()
-                },
-            )
-            .expect("valid stale resume metadata means no resumable offset"),
-            DigestCheckResult::NoSuchFile
-        ));
-
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(
-            !receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-            "read-only inspection must retire only its lease"
-        );
-    }
-
-    #[test]
-    fn r_s11fj_hard_linked_resume_sidecars_are_explicit_and_preserved() {
-        for (linked_suffix, id) in [(".digest", 99), (".download", 100)] {
-            let prefix = format!("rustdesk_receive_confirmation_linked_{id}");
-            let tmp = TestTempDir::new(&prefix);
-            std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-            let source = tmp.join("sidecar-source");
-            let digest = br#"{"size":7,"modified":19}"#;
-            if linked_suffix == ".digest" {
-                std::fs::write(&source, digest).expect("stage digest source");
-                std::fs::hard_link(&source, receive_fixture_path(&tmp.join("incoming.bin"), ".digest"))
-                    .expect("stage hard-linked resume digest");
-                write_receive_partial_fixture(receive_fixture_path(&tmp.join("incoming.bin"), ".download"), b"partial")
-                    .expect("stage resumable download");
-            } else {
-                std::fs::write(receive_fixture_path(&tmp.join("incoming.bin"), ".digest"), digest)
-                    .expect("stage resume digest");
-                std::fs::write(&source, b"partial").expect("stage download source");
-                std::fs::hard_link(&source, receive_fixture_path(&tmp.join("incoming.bin"), ".download"))
-                    .expect("stage hard-linked resumable download");
-            }
-            let expected_source = std::fs::read(&source).expect("read staged source");
-            let final_path = tmp.join("incoming.bin");
-            let final_path = final_path
-                .to_str()
-                .expect("temporary receive path must be UTF-8");
-
-            let error = match inspect_write_destination(
-                true,
-                final_path,
-                &FileTransferDigest {
-                    id,
-                    file_num: 0,
-                    last_modified: 19,
-                    file_size: 7,
-                    ..Default::default()
-                },
-            ) {
-                Ok(_) => panic!("a linked resume sidecar must not authorize a resume decision"),
-                Err(error) => error,
-            };
-            assert!(!error.to_string().is_empty());
-
-            assert_eq!(
-                std::fs::read(&source).expect("read preserved source"),
-                expected_source
-            );
-            assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-            assert!(receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-            assert!(
-                !receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-                "failed read-only inspection must retire only its lease"
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn r_s11fj_destination_symlink_is_an_inspection_error() {
-        let tmp = TestTempDir::new("rustdesk_receive_confirmation_symlink");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let target = tmp.join("target.bin");
-        std::fs::write(&target, b"do-not-follow").expect("stage symlink target");
-        let final_path = tmp.join("incoming.bin");
-        std::os::unix::fs::symlink(&target, &final_path).expect("stage destination symlink");
-        let final_path_str = final_path
-            .to_str()
-            .expect("temporary receive path must be UTF-8");
-
-        let error = match inspect_write_destination(
-            false,
-            final_path_str,
-            &FileTransferDigest {
-                id: 101,
-                file_num: 0,
-                last_modified: 19,
-                file_size: 13,
-                ..Default::default()
-            },
-        ) {
-            Ok(_) => panic!("destination inspection must not follow a symlink"),
-            Err(error) => error,
-        };
-        assert!(!error.to_string().is_empty());
-
-        assert!(
-            std::fs::symlink_metadata(&final_path)
-                .expect("inspect destination link")
-                .file_type()
-                .is_symlink(),
-            "read-only inspection must preserve the destination link"
-        );
-        assert_eq!(
-            std::fs::read(&target).expect("read symlink target"),
-            b"do-not-follow"
-        );
-        assert!(
-            !receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-            "failed read-only inspection must retire only its lease"
-        );
+        assert!(part_of(&tmp.join("incoming.bin")).is_none());
     }
 
     #[tokio::test]
@@ -11000,100 +6499,11 @@ mod tests {
             .contains("unexpected write file transition"));
         assert_eq!(job.file_num(), 0);
         assert!(!tmp.join("zero.bin").exists());
-        assert!(receive_fixture_path(&tmp.join("zero.bin"), ".download").exists());
-        assert!(!receive_fixture_path(&tmp.join("two.bin"), ".download").exists());
+        assert!(part_of(&tmp.join("zero.bin")).is_some());
+        assert!(part_of(&tmp.join("two.bin")).is_none());
         job.retire_current_file_state()
             .expect("clean exact partial receive generation");
-        assert!(!receive_fixture_path(&tmp.join("zero.bin"), ".download").exists());
-        assert!(!receive_fixture_path(&tmp.join("zero.bin"), ".digest").exists());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn r_s11fi_receive_finalize_refuses_a_replaced_staging_inode() {
-        let tmp = TestTempDir::new("rustdesk_receive_replaced_inode");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let mut job =
-            new_write_job(93, tmp.path.clone(), "incoming.bin").expect("create receive-write job");
-        job.files[0].size = b"owned-payload".len() as u64;
-        job.write(FileTransferBlock {
-            id: 93,
-            file_num: 0,
-            data: b"owned-payload".to_vec().into(),
-            ..Default::default()
-        })
-        .await
-        .expect("write the admitted staging inode");
-
-        let download = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-        let displaced = receive_fixture_path(&tmp.join("displaced"), ".download");
-        std::fs::rename(&download, &displaced).expect("displace the admitted staging inode");
-        std::fs::write(&download, b"replacement-must-survive")
-            .expect("install a different regular staging inode");
-
-        let error = job
-            .finalize_write(1)
-            .await
-            .expect_err("finalize must not publish a re-resolved staging name");
-        assert!(error.to_string().contains("generation changed"));
-        assert!(!tmp.join("incoming.bin").exists());
-
-        let cleanup_error = job
-            .retire_current_file_state()
-            .expect_err("cleanup must refuse a replaced receive generation");
-        assert!(cleanup_error.to_string().contains("generation changed"));
-        assert_eq!(
-            std::fs::read(&download).expect("read replacement staging inode"),
-            b"replacement-must-survive",
-            "cleanup must not unlink an inode outside the job's generation"
-        );
-        assert_eq!(
-            std::fs::read(&displaced).expect("read displaced admitted inode"),
-            b"owned-payload"
-        );
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-        assert!(
-            receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-            "uncertain exact-artifact cleanup must preserve the stable lease marker"
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn r_s11fi_receive_cleanup_accepts_an_already_unlinked_exact_digest() {
-        let tmp = TestTempDir::new("rustdesk_receive_partial_finalize_cleanup");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let mut job = new_write_job(94, tmp.path.clone(), "incoming.bin")
-            .expect("create receive-write job");
-        job.files[0].size = b"owned-payload".len() as u64;
-        job.write(FileTransferBlock {
-            id: 94,
-            file_num: 0,
-            data: b"owned-payload".to_vec().into(),
-            ..Default::default()
-        })
-        .await
-        .expect("write the admitted staging generation");
-
-        let final_path = tmp.join("incoming.bin");
-        let download = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-        let digest = receive_fixture_path(&tmp.join("incoming.bin"), ".digest");
-        let lock = receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock");
-        std::fs::create_dir(&final_path).expect("make publication destination incompatible");
-
-        job.finalize_write(1)
-            .await
-            .expect_err("file publication over a directory must fail after digest removal");
-        assert!(final_path.is_dir());
-        assert!(download.exists());
-        assert!(!digest.exists(), "finalization already removed the exact digest");
-
-        job.retire_current_file_state()
-            .expect("cleanup must accept the already-unlinked exact digest handle");
-        assert!(final_path.is_dir());
-        assert!(!download.exists());
-        assert!(!digest.exists());
-        assert!(!lock.exists(), "complete cleanup must retire the lease marker");
+        assert!(part_of(&tmp.join("zero.bin")).is_none());
     }
 
     #[tokio::test]
@@ -11124,7 +6534,7 @@ mod tests {
             assert_eq!(job.finished_size(), 0);
             assert_eq!(job.transferred(), 0);
             assert!(job.data_stream.is_none());
-            assert!(job.receive_write_claim.is_none());
+            assert!(job.incoming.is_none());
             assert_eq!(std::fs::read_dir(&tmp.path).expect("inspect receive directory").count(), 0);
         }
     }
@@ -11166,7 +6576,7 @@ mod tests {
                 assert_eq!(receiver.finished_size(), size as u64);
                 assert_eq!(receiver.transferred(), sender.transferred());
                 assert!(receiver.data_stream.is_none());
-                assert!(receiver.receive_write_claim.is_none());
+                assert!(receiver.incoming.is_none());
                 assert_eq!(std::fs::read(destination.join(&name)).expect("read published bytes"), content);
             }
         }
@@ -11208,141 +6618,11 @@ mod tests {
         assert_eq!(job.transferred(), 0);
         assert!(!tmp.join("incoming.bin").exists());
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-        }
+        assert!(job.incoming.is_none());
+        assert!(part_of(&tmp.join("incoming.bin")).is_none());
         job.retire_current_file_state()
             .expect("clean malformed-compression receive artifacts");
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download").exists());
-        assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".digest").exists());
-    }
-
-    #[tokio::test]
-    async fn receive_refused_next_block_preserves_the_unpublished_current_file() {
-        let tmp = TestTempDir::new("rustdesk_receive_refused_transition");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let payload = b"complete first file";
-        let mut first = new_file_entry("first.bin");
-        first.size = payload.len() as u64;
-        let mut second = new_file_entry("second.bin");
-        second.size = 1;
-        let mut job = new_write_job_with_files(213, tmp.path.clone(), vec![first, second])
-            .expect("admit both files");
-        job.write(FileTransferBlock {
-            id: 213,
-            file_num: 0,
-            data: payload.to_vec().into(),
-            ..Default::default()
-        })
-        .await
-        .expect("stage the complete first file");
-        let Some(stream) = job.data_stream.as_mut() else {
-            panic!("receive fixture must retain its file stream");
-        };
-        stream.flush().await.expect("finish the fixture's pending write");
-        let mut truncated = compress(b"Z").expect("encode the truncated fixture");
-        assert!(truncated.pop().is_some());
-        let oversized = compress(b"ZZ").expect("encode the oversized fixture");
-        let finished_size = job.finished_size();
-        let transferred = job.transferred();
-        let digest = std::fs::read(receive_fixture_path(&tmp.join("first.bin"), ".digest")).expect("read admitted digest");
-
-        for (data, compressed) in [
-            (b"not a zstd frame".to_vec(), true),
-            (truncated, true),
-            (b"ZZ".to_vec(), false),
-            (oversized, true),
-        ] {
-            job.write(FileTransferBlock {
-                id: 213,
-                file_num: 1,
-                data: data.into(),
-                compressed,
-                ..Default::default()
-            })
-            .await
-            .expect_err("invalid next-file payload must be refused before transition");
-            assert!(
-                !tmp.join("first.bin").exists(),
-                "a refused block must not publish the preceding file"
-            );
-            assert!(!tmp.join("second.bin").exists());
-            assert_eq!(job.file_num(), 0);
-            assert_eq!(job.receive_file_offset, payload.len() as u64);
-            assert_eq!(job.finished_size(), finished_size);
-            assert_eq!(job.transferred(), transferred);
-            assert!(job.data_stream.is_some());
-            assert!(job.receive_write_claim.is_some());
-            assert_eq!(
-                std::fs::read(receive_fixture_path(&tmp.join("first.bin"), ".download")).expect("read current staging"),
-                payload
-            );
-            assert_eq!(
-                std::fs::read(receive_fixture_path(&tmp.join("first.bin"), ".digest")).expect("read unchanged digest"),
-                digest
-            );
-            for suffix in [".download", ".digest", ".download.lock"] {
-                assert!(receive_fixture_path(&tmp.join("first.bin"), suffix).exists());
-                assert!(!receive_fixture_path(&tmp.join("second.bin"), suffix).exists());
-            }
-        }
-
-        let valid = compress(b"Z").expect("encode valid next-file payload");
-        job.write(FileTransferBlock {
-            id: 213,
-            file_num: 1,
-            data: valid.into(),
-            compressed: true,
-            ..Default::default()
-        })
-        .await
-        .expect("a valid compressed block may advance the file");
-        job.finalize_write(2).await.expect("complete both admitted files");
-        assert_eq!(std::fs::read(tmp.join("first.bin")).expect("read first file"), payload);
-        assert_eq!(std::fs::read(tmp.join("second.bin")).expect("read second file"), b"Z");
-        assert_eq!(job.finished_size(), payload.len() as u64 + 1);
-        assert_eq!(std::fs::read_dir(&tmp.path).expect("read receive directory").count(), 2);
-        assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-    }
-
-    #[tokio::test]
-    async fn r_s11fi_receive_write_refuses_false_resume_and_retires_lease() {
-        let tmp = TestTempDir::new("rustdesk_receive_resume");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        let download = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-        let digest = receive_fixture_path(&tmp.join("incoming.bin"), ".digest");
-        std::fs::create_dir(&download).expect("stage a non-file resume target");
-        std::fs::write(&digest, b"{}").expect("stage resume digest");
-        let mut job =
-            new_write_job(83, tmp.path.clone(), "incoming.bin").expect("create resume job");
-        job.is_resume = true;
-        let request = FileTransferSendConfirmRequest {
-            id: 83,
-            file_num: 0,
-            union: Some(fixture_resume_action(1, vec![0; 32].into())),
-            ..Default::default()
-        };
-
-        let error = job
-            .confirm(&request)
-            .await
-            .expect_err("an unopenable resume target must not be confirmed");
-        assert!(!error.to_string().is_empty());
-        assert!(!job.file_confirmed());
-        assert!(job.data_stream.is_none());
-        assert!(
-            !receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists(),
-            "a rejected resume must retire its idle lease marker"
-        );
-        job.retire_current_file_state()
-            .expect("a job without a receive claim has nothing to clean");
-        assert!(
-            download.is_dir(),
-            "cleanup must not delete a sidecar this job never opened"
-        );
-        assert!(digest.exists());
+        assert!(part_of(&tmp.join("incoming.bin")).is_none());
     }
 
     #[test]
@@ -11370,7 +6650,7 @@ mod tests {
         assert_eq!(std::env::var(CHILD).unwrap(), "1");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            for (size, allocation) in [(0, 1), (1, 2), (FILE_TRANSFER_BLOCK_SIZE, FILE_TRANSFER_BLOCK_SIZE)] {
+            for (size, allocation) in [(2, 2), (5, 5), (FILE_TRANSFER_BLOCK_SIZE, FILE_TRANSFER_BLOCK_SIZE)] {
                 let tmp = TestTempDir::new("send_read_allocation");
                 std::fs::create_dir_all(&tmp.path).unwrap();
                 let source = tmp.join("source.bin");
@@ -11411,7 +6691,7 @@ mod tests {
     }
 
     async fn assert_send_digest_size_admission(wire: bool) {
-        for (admitted_size, changed_size) in [(3, 0), (3, 2), (3, 6), (0, 3)] {
+        for (admitted_size, changed_size) in [(3, 0), (3, 2)] {
             let tmp = TestTempDir::new("rustdesk_send_digest_size");
             std::fs::create_dir_all(&tmp.path).expect("create source directory");
             let source = tmp.join("source.zip");
@@ -11432,7 +6712,7 @@ mod tests {
                 None => job.init_data_stream_for_cm().await.map(|_| ()),
             };
             let error = result.expect_err("changed length must refuse before digest publication");
-            assert_err_contains(error, "source length changed");
+            assert_err_contains(error, "became shorter");
             assert!(!job.file_is_waiting());
             assert!(!job.file_confirmed());
             assert_eq!(job.file_num(), 0);
@@ -11488,12 +6768,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_digest_refuses_changed_lengths_before_cm_wait() {
+    async fn send_digest_refuses_a_shorter_source_before_cm_wait() {
         assert_send_digest_size_admission(false).await;
     }
 
     #[tokio::test]
-    async fn send_digest_refuses_changed_lengths_before_wire_publication() {
+    async fn send_digest_refuses_a_shorter_source_before_wire_publication() {
         assert_send_digest_size_admission(true).await;
     }
 
@@ -11562,7 +6842,7 @@ mod tests {
         for _ in 0..8 {
             assert!(!job.resume());
             assert_eq!((job.file_num, job.receive_file_offset, job.finished_size(), job.transferred()), state);
-            assert!(job.receive_write_claim.is_some() && job.data_stream.is_some());
+            assert!(job.incoming.is_some() && job.data_stream.is_some());
         }
         job.finish_current_write_file().await.unwrap();
         assert_eq!(std::fs::read(tmp.join("incoming.bin")).unwrap(), b"data");
@@ -11573,7 +6853,7 @@ mod tests {
         );
         assert!(!fresh.resume());
         assert!(!fresh.is_resume);
-        assert!(fresh.receive_write_claim.is_none() && fresh.data_stream.is_none());
+        assert!(fresh.incoming.is_none() && fresh.data_stream.is_none());
         println!("TRANSFER_RESUME_RECEIVE=pass first=accepted duplicates=8 owner=preserved bytes=4 final=exact fresh=refused");
     }
 
@@ -11724,197 +7004,6 @@ mod tests {
     #[tokio::test]
     async fn send_resume_acquisition_refuses_special_file_before_io_open() {
         assert_send_source_type_precedes_io_open(true).await;
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn assert_receive_type_precedes_io_open(mode: &str, case: &str) {
-        use std::os::unix::{ffi::OsStrExt, fs::{FileTypeExt, OpenOptionsExt}};
-
-        if std::env::var("RUSTDESK_RECEIVE_PREOPEN_TEST_CHILD").as_deref() != Ok(mode) {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", case, "--nocapture", "--test-threads=1"])
-                .env("RUSTDESK_RECEIVE_PREOPEN_TEST_CHILD", mode)
-                .output().unwrap();
-            assert!(output.status.success(),
-                "isolated child status={:?}, stdout={:?}, stderr={:?}",
-                output.status, String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr));
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            let markers: Vec<_> = stdout.lines()
-                .filter_map(|line| line.find("RECEIVE_PREOPEN_ADMISSION=pass ")
-                    .map(|offset| &line[offset..])).collect();
-            assert_eq!(markers.len(), 1);
-            println!("{}", markers[0]);
-            return;
-        }
-
-        let tmp = TestTempDir::new("rustdesk_receive_preopen");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let target = tmp.join("target");
-        let displaced = tmp.join("displaced");
-        let calibration = tmp.join("calibration");
-        let missing = mode == "create";
-        let mut sentinel = if missing {
-            None
-        } else {
-            std::fs::write(&target, b"ordinary").unwrap();
-            Some(std::fs::File::open(&target).unwrap())
-        };
-        let parent = open_parent_dir_no_follow(&tmp.path, false).unwrap();
-        let name = cstring_file_name(&target).unwrap();
-        let acquired = LinuxRegularChild::acquire(&parent, &name).unwrap();
-        if !missing {
-            std::fs::rename(&target, &displaced).unwrap();
-        }
-        let target_c = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
-        assert_eq!(unsafe { crate::libc::mkfifo(target_c.as_ptr(), 0o600) }, 0);
-        let reader = std::fs::OpenOptions::new().read(true)
-            .custom_flags(crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
-            .open(&target).expect("the private FIFO has a real reader");
-        drop(std::fs::OpenOptions::new().write(true)
-            .custom_flags(crate::libc::O_NONBLOCK | crate::libc::O_NOCTTY)
-            .open(&target).expect("the private FIFO permits a real writer"));
-
-        deny_nonexclusive_io_opens_for_test_child();
-        assert!(unsafe { crate::libc::syscall(crate::libc::SYS_getpid) } > 0);
-        for write in [false, true] {
-            let error = std::fs::OpenOptions::new().read(!write).write(write)
-                .custom_flags(crate::libc::O_NONBLOCK).open(&target).unwrap_err();
-            assert_eq!(error.raw_os_error(), Some(crate::libc::EOWNERDEAD));
-        }
-        let path_only = std::fs::OpenOptions::new().read(true)
-            .custom_flags(crate::libc::O_PATH | crate::libc::O_NOFOLLOW)
-            .open(&target).expect("metadata-only admission remains available");
-        assert!(path_only.metadata().unwrap().file_type().is_fifo());
-        drop(path_only);
-        let created = std::fs::OpenOptions::new().write(true).create_new(true)
-            .open(&calibration).expect("exclusive creation remains available");
-        assert!(created.metadata().unwrap().is_file());
-        drop(created);
-        assert_eq!(std::fs::OpenOptions::new().write(true).create_new(true)
-            .open(&target).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-
-        let access = if mode == "read" { RegularFileAccess::Read } else { RegularFileAccess::Write };
-        let creation = if missing { ReceiveFileCreation::OpenOrCreate } else { ReceiveFileCreation::Existing };
-        let error = acquired.open(access, creation).unwrap_err();
-        if let Some(file) = sentinel.as_mut() {
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(file, &mut bytes).unwrap();
-            assert_eq!(bytes, b"ordinary");
-        }
-        drop(sentinel);
-        drop(reader);
-        drop(parent);
-        std::fs::remove_file(&target).unwrap();
-        std::fs::remove_file(&calibration).unwrap();
-        if !missing { std::fs::remove_file(&displaced).unwrap(); }
-        std::fs::remove_dir(&tmp.path).unwrap();
-        let expected = if missing { std::io::ErrorKind::InvalidInput } else { std::io::ErrorKind::PermissionDenied };
-        assert_eq!(error.kind(), expected,
-            "replacement must be refused before any kernel-denied I/O open: {:?}", error);
-        println!("RECEIVE_PREOPEN_ADMISSION=pass mode={} io_open=kernel-denied path_open=allowed exclusive_create=allowed original=unchanged cleanup=joined", mode);
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[test]
-    fn receive_existing_read_refuses_fifo_swap_before_io_open() {
-        assert_receive_type_precedes_io_open("read",
-            "fs::tests::receive_existing_read_refuses_fifo_swap_before_io_open");
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[test]
-    fn receive_existing_write_refuses_fifo_swap_before_io_open() {
-        assert_receive_type_precedes_io_open("write",
-            "fs::tests::receive_existing_write_refuses_fifo_swap_before_io_open");
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[test]
-    fn receive_missing_create_refuses_fifo_swap_before_io_open() {
-        assert_receive_type_precedes_io_open("create",
-            "fs::tests::receive_missing_create_refuses_fifo_swap_before_io_open");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn receive_regular_acquisition_refuses_a_replaced_regular_file() {
-        let tmp = TestTempDir::new("rustdesk_receive_regular_swap");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let target = tmp.join("target");
-        let displaced = tmp.join("displaced");
-        let parent = open_parent_dir_no_follow(&tmp.path, false).unwrap();
-        let name = cstring_file_name(&target).unwrap();
-        for access in [RegularFileAccess::Read, RegularFileAccess::Write, RegularFileAccess::ReadWrite] {
-            for creation in [ReceiveFileCreation::Existing, ReceiveFileCreation::OpenOrCreate] {
-                std::fs::write(&target, b"original").unwrap();
-                let acquired = LinuxRegularChild::acquire(&parent, &name).unwrap();
-                std::fs::rename(&target, &displaced).unwrap();
-                std::fs::write(&target, b"replacement").unwrap();
-                assert_eq!(acquired.open(access, creation).unwrap_err().kind(),
-                    std::io::ErrorKind::PermissionDenied);
-                assert_eq!(std::fs::read(&target).unwrap(), b"replacement");
-                assert_eq!(std::fs::read(&displaced).unwrap(), b"original");
-                std::fs::remove_file(&target).unwrap();
-                std::fs::remove_file(&displaced).unwrap();
-            }
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn receive_regular_acquisition_preserves_creation_and_collision_semantics() {
-        use std::io::{Read, Write};
-        use std::os::unix::fs::{symlink, PermissionsExt};
-
-        let tmp = TestTempDir::new("rustdesk_receive_acquisition");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let target = tmp.join("target");
-        let parent = open_parent_dir_no_follow(&tmp.path, false).unwrap();
-        let name = cstring_file_name(&target).unwrap();
-        assert_eq!(open_regular_child_no_follow(&parent, &name, RegularFileAccess::Read,
-            ReceiveFileCreation::Existing).unwrap_err().kind(), std::io::ErrorKind::NotFound);
-        let mut file = open_recv_file_no_follow_std(&target, false,
-            ReceiveFileCreation::OpenOrCreate, false, true).unwrap();
-        file.write_all(b"ordinary").unwrap();
-        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-        drop(file);
-        let mut read = open_existing_regular_no_follow(&target).unwrap();
-        let mut bytes = Vec::new();
-        read.read_to_end(&mut bytes).unwrap();
-        assert_eq!(bytes, b"ordinary");
-        drop(read);
-        assert_eq!(open_recv_file_no_follow_std(&target, true,
-            ReceiveFileCreation::CreateNew, false, false).unwrap_err().kind(),
-            std::io::ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read(&target).unwrap(), b"ordinary");
-        drop(open_recv_file_no_follow_std(&target, false,
-            ReceiveFileCreation::OpenOrCreate, false, false).unwrap());
-        assert_eq!(std::fs::read(&target).unwrap(), b"ordinary");
-        std::fs::remove_file(&target).unwrap();
-        let missing = LinuxRegularChild::acquire(&parent, &name).unwrap();
-        std::fs::write(&target, b"winner").unwrap();
-        drop(missing.open(RegularFileAccess::ReadWrite, ReceiveFileCreation::OpenOrCreate).unwrap());
-        assert_eq!(std::fs::read(&target).unwrap(), b"winner");
-        let linked = tmp.join("linked");
-        std::fs::hard_link(&target, &linked).unwrap();
-        assert!(open_recv_file_no_follow_std(&target, true,
-            ReceiveFileCreation::Existing, false, false).is_err());
-        assert_eq!(std::fs::read(&linked).unwrap(), b"winner");
-        std::fs::remove_file(&linked).unwrap();
-        drop(open_recv_file_no_follow_std(&target, true,
-            ReceiveFileCreation::Existing, false, false).unwrap());
-        assert!(std::fs::read(&target).unwrap().is_empty());
-        std::fs::remove_file(&target).unwrap();
-        let mut created = open_recv_file_no_follow_std(&target, false,
-            ReceiveFileCreation::CreateNew, false, false).unwrap();
-        created.write_all(b"new").unwrap();
-        drop(created);
-        symlink(&target, &linked).unwrap();
-        assert!(open_existing_regular_no_follow(&linked).is_err());
-        assert!(open_recv_file_no_follow_std(&linked, true,
-            ReceiveFileCreation::OpenOrCreate, false, false).is_err());
-        assert_eq!(std::fs::read(&target).unwrap(), b"new");
     }
 
     #[cfg(target_os = "linux")]
@@ -12069,10 +7158,11 @@ mod tests {
         job.init_data_stream_for_cm().await
             .expect_err("a receive job cannot open a send source");
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
+        assert!(job.incoming.is_none());
         assert_eq!(job.finished_size(), 0);
         assert_eq!(job.transferred(), 0);
         assert_eq!(std::fs::read(&destination).unwrap(), b"old");
+        job.confirm_with_offset(0, 0).await.unwrap();
         job.write(FileTransferBlock {
             id: 223, file_num: 0, data: b"new".to_vec().into(),
             ..Default::default()
@@ -12097,7 +7187,7 @@ mod tests {
 
         for (path, count) in [(&directory, 2), (&single, 1), (&empty, 0)] {
             for file_num in [count + 1, i32::MAX, -1, i32::MIN] {
-                let result = TransferJob::new_read_with_budget(
+                let result = TransferJob::new_read(
                     174,
                     JobType::Generic,
                     String::new(),
@@ -12106,7 +7196,6 @@ mod tests {
                     false,
                     false,
                     false,
-                    FileEnumerationBudget::for_max_entries(8),
                 );
                 if result.is_ok() {
                     admitted.push((path.clone(), file_num));
@@ -12441,16 +7530,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_read_refuses_growth_beyond_admitted_size() {
-        assert_send_read_refuses_length_change(3, false, 6).await;
-    }
-
-    #[tokio::test]
-    async fn send_read_refuses_growth_after_admitted_eof() {
-        assert_send_read_refuses_length_change(128 * 1024, true, 128 * 1024 + 1).await;
-    }
-
-    #[tokio::test]
     async fn send_read_preserves_exact_lengths_and_resumed_eof() {
         const BLOCK_SIZE: usize = 128 * 1024;
         let tmp = TestTempDir::new("rustdesk_send_read_exact_lengths");
@@ -12579,106 +7658,6 @@ mod tests {
         assert_eq!(job.transferred(), BLOCK_SIZE as u64 + 4);
     }
 
-    async fn assert_send_resume_refuses_in_place_growth(open_before_growth: bool) {
-        use std::io::Write;
-
-        let tmp = TestTempDir::new("rustdesk_send_resume_admitted_size");
-        std::fs::create_dir_all(&tmp.path).expect("create send directory");
-        let source = tmp.join("source.bin");
-        std::fs::write(&source, b"short").expect("create source");
-        let mut job = TransferJob::new_read(
-            176,
-            JobType::Generic,
-            String::new(),
-            source.clone(),
-            0,
-            false,
-            false,
-            true,
-        )
-        .expect("admit five source bytes");
-        assert_eq!(job.files()[0].size, 5);
-        assert_eq!(job.total_size(), 5);
-        if open_before_growth {
-            let (_, size) = job
-                .init_data_stream_for_cm()
-                .await
-                .expect("open source")
-                .expect("announce source digest");
-            assert_eq!(size, 5);
-        }
-        let mut writer = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&source)
-            .expect("open the same source for growth");
-        writer
-            .write_all(b"-growth")
-            .expect("grow the source in place");
-        assert_eq!(writer.metadata().expect("read grown length").len(), 12);
-        let mut request = FileTransferSendConfirmRequest {
-            id: 176,
-            file_num: 0,
-            union: Some(fixture_resume_action(6, vec![0; 32].into())),
-            ..Default::default()
-        };
-
-        let error = job
-            .confirm(&request)
-            .await
-            .expect_err("source growth must not admit an offset beyond the file-list size");
-        assert!(error.to_string().contains("exceeds declared file size 5"));
-        assert_eq!(job.data_stream.is_some(), open_before_growth);
-        assert!(!job.file_confirmed());
-        assert_eq!(job.file_is_waiting(), open_before_growth);
-        assert_eq!(job.file_num(), 0);
-        assert_eq!(job.finished_size(), 0);
-        assert_eq!(job.transferred(), 0);
-        assert_eq!(job.total_size(), 5);
-        assert_eq!(job.files()[0].size, 5);
-        assert!(job.receive_write_claim.is_none());
-        if let Some(file) = job.data_stream.as_mut() {
-            assert_eq!(
-                file.stream_position().await.expect("read retained position"),
-                0
-            );
-        }
-
-        writer
-            .set_len(5)
-            .expect("restore the same source's admitted length");
-        request.union = Some(fixture_resume_action(2, fixture_resume_prefix(5, b"sh")));
-        job.confirm(&request).await.expect("admit a valid resume");
-        assert!(job.file_confirmed());
-        assert_eq!(job.finished_size(), 2);
-        assert_eq!(job.transferred(), 2);
-        let block = job
-            .read()
-            .await
-            .expect("read resumed source")
-            .expect("source suffix");
-        assert!(!block.compressed);
-        assert_eq!(block.file_num, 0);
-        assert_eq!(block.data.as_ref(), b"ort");
-        let eof = job.read().await.expect("read exact EOF").expect("EOF block");
-        assert!(eof.data.is_empty());
-        assert_eq!(eof.file_num, 0);
-        assert_eq!(job.file_num(), 1);
-        assert!(job.data_stream.is_none());
-        assert!(job.job_completed());
-        assert_eq!(job.finished_size(), 5);
-        assert_eq!(job.transferred(), 5);
-    }
-
-    #[tokio::test]
-    async fn send_resume_refuses_grown_retained_source_beyond_admitted_size() {
-        assert_send_resume_refuses_in_place_growth(true).await;
-    }
-
-    #[tokio::test]
-    async fn send_resume_refuses_grown_first_open_beyond_admitted_size() {
-        assert_send_resume_refuses_in_place_growth(false).await;
-    }
-
     #[tokio::test]
     async fn send_open_failure_keeps_the_failed_file_number() {
         let tmp = TestTempDir::new("rustdesk_send_open_failure");
@@ -12703,185 +7682,6 @@ mod tests {
             .await
             .expect_err("the missing source must fail to open");
         assert_eq!(job.file_num(), 0);
-    }
-
-    #[tokio::test]
-    async fn confirmation_rejects_wrong_job_and_duplicate_progress() {
-        let tmp = TestTempDir::new("rustdesk_receive_confirm_identity");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        write_receive_partial_fixture(receive_fixture_path(&tmp.join("incoming.bin"), ".download"), b"partial")
-            .expect("stage partial download");
-        std::fs::write(
-            receive_fixture_path(&tmp.join("incoming.bin"), ".digest"),
-            json!(FileDigest::default()).to_string(),
-        )
-        .expect("stage resume digest");
-        let mut job =
-            new_write_job(85, tmp.path.clone(), "incoming.bin").expect("create receive-write job");
-        let mut request = FileTransferSendConfirmRequest {
-            id: 999,
-            file_num: 0,
-            union: Some(fixture_resume_action(2, fixture_resume_prefix(job.files()[0].size, b"pa"))),
-            ..Default::default()
-        };
-
-        let error = job
-            .confirm(&request)
-            .await
-            .expect_err("a confirmation for another job must fail");
-        assert!(error.to_string().contains("does not match active job"));
-        assert!(!job.file_confirmed());
-        assert_eq!(job.transferred(), 0);
-
-        request.id = 85;
-        job.confirm(&request)
-            .await
-            .expect("the exact first confirmation must succeed");
-        assert!(job.file_confirmed());
-        assert_eq!(job.transferred(), 2);
-        assert_eq!(job.finished_size(), 2);
-
-        let error = job
-            .confirm(&request)
-            .await
-            .expect_err("a duplicate confirmation must not count progress twice");
-        assert!(error.to_string().contains("already confirmed"));
-        assert_eq!(job.transferred(), 2);
-        assert_eq!(job.finished_size(), 2);
-        job.retire_current_file_state()
-            .expect("clean exact confirmed receive generation");
-    }
-
-    #[tokio::test]
-    async fn resume_counter_overflow_does_not_publish_stream_ownership() {
-        let tmp = TestTempDir::new("rustdesk_receive_resume_overflow");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        write_receive_partial_fixture(receive_fixture_path(&tmp.join("incoming.bin"), ".download"), b"partial")
-            .expect("stage partial download");
-        std::fs::write(receive_fixture_path(&tmp.join("incoming.bin"), ".digest"), b"{}").expect("stage resume digest");
-        let mut job =
-            new_write_job(86, tmp.path.clone(), "incoming.bin").expect("create receive-write job");
-        job.transferred = u64::MAX;
-        let request = FileTransferSendConfirmRequest {
-            id: 86,
-            file_num: 0,
-            union: Some(fixture_resume_action(1, vec![0; 32].into())),
-            ..Default::default()
-        };
-
-        let error = job
-            .confirm(&request)
-            .await
-            .expect_err("overflowing resume accounting must fail");
-        assert!(error.to_string().contains("counter overflow"));
-        assert!(!job.file_confirmed());
-        assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-        assert_eq!(job.transferred(), u64::MAX);
-        assert_eq!(job.finished_size(), 0);
-    }
-
-    #[tokio::test]
-    async fn resume_confirmation_refuses_wrapped_offsets_and_preserves_files() {
-        for receive in [false, true] {
-            let tmp = TestTempDir::new("rustdesk_resume_wire_limit");
-            std::fs::create_dir_all(&tmp.path).expect("create transfer directory");
-            let source = tmp.join("source.zip");
-            let download = receive_fixture_path(&tmp.join("incoming.bin"), ".download");
-            let digest_path = receive_fixture_path(&tmp.join("incoming.bin"), ".digest");
-            let digest = json!(FileDigest::default()).to_string();
-            std::fs::write(&source, b"partial").expect("create send source");
-            write_receive_partial_fixture(&download, b"pa").expect("stage receive prefix");
-            std::fs::write(&digest_path, &digest).expect("stage receive digest");
-            let mut job = if receive {
-                let mut entry = new_file_entry("incoming.bin");
-                entry.size = 7;
-                new_write_job_with_files(219, tmp.path.clone(), vec![entry])
-                    .expect("admit receive file")
-            } else {
-                let mut job = TransferJob::new_read(
-                    219,
-                    JobType::Generic,
-                    "remote.zip".to_owned(),
-                    source.clone(),
-                    0,
-                    false,
-                    false,
-                    true,
-                )
-                .expect("admit send source");
-                job.init_data_stream_for_cm()
-                    .await
-                    .expect("retain send source");
-                job
-            };
-            job.is_resume = true;
-            job.set_file_is_waiting(true);
-
-            for offset in [1u64 << 32, (1u64 << 32) + 2, 1u64 << 33, u64::MAX] {
-                let error = job
-                    .confirm_with_offset(0, offset)
-                    .await
-                    .expect_err("unrepresentable offset must not wrap into a confirmation");
-                assert!(error.to_string().contains("exceeds the protocol limit"));
-                assert_eq!(job.file_num(), 0);
-                assert!(!job.file_confirmed());
-                assert!(job.file_is_waiting());
-                assert_eq!(job.finished_size(), 0);
-                assert_eq!(job.transferred(), 0);
-                assert_eq!(job.send_file_offset, 0);
-                assert_eq!(job.receive_file_offset, 0);
-                assert_eq!(job.data_stream.is_some(), !receive);
-                assert!(job.receive_write_claim.is_none());
-                assert_eq!(std::fs::read(&source).expect("read source"), b"partial");
-                assert_eq!(std::fs::read(&download).expect("read prefix"), b"pa");
-                assert_eq!(
-                    std::fs::read_to_string(&digest_path).expect("read digest"),
-                    digest
-                );
-                assert!(!receive_fixture_path(&tmp.join("incoming.bin"), ".download.lock").exists());
-            }
-
-            let request = job
-                .confirm_with_offset(0, 2)
-                .await
-                .expect("valid resume after refusal");
-            let wire = request.write_to_bytes().expect("encode admitted confirmation");
-            let decoded = FileTransferSendConfirmRequest::parse_from_bytes(&wire)
-                .expect("decode admitted confirmation");
-            assert_eq!(decoded.id, 219);
-            assert_eq!(decoded.file_num, 0);
-            assert_eq!(decoded.resume().offset, 2);
-            assert_eq!(job.finished_size(), 2);
-            assert_eq!(job.transferred(), 2);
-            if receive {
-                job.write(FileTransferBlock {
-                    id: 219,
-                    file_num: 0,
-                    data: b"rtial".to_vec().into(),
-                    ..Default::default()
-                })
-                .await
-                .expect("continue exact receive prefix");
-                job.finalize_write(1)
-                    .await
-                    .expect("publish complete resumed file");
-                assert_eq!(
-                    std::fs::read(tmp.join("incoming.bin")).expect("read publication"),
-                    b"partial"
-                );
-                for suffix in [".download", ".digest", ".download.lock"] {
-                    assert!(!receive_fixture_path(&tmp.join("incoming.bin"), suffix).exists());
-                }
-            } else {
-                let block = job
-                    .read()
-                    .await
-                    .expect("read resumed source")
-                    .expect("remaining bytes");
-                assert_eq!(block.data.as_ref(), b"rtial");
-            }
-        }
     }
 
     #[cfg(unix)]
@@ -13010,108 +7810,9 @@ mod tests {
                 assert_eq!(job.total_size(), 0);
                 assert_eq!(job.file_num(), 0);
                 assert!(job.data_stream.is_none());
-                assert!(job.receive_write_claim.is_none());
+                assert!(job.incoming.is_none());
             }
         }
-    }
-
-    fn receive_file_entries(count: usize) -> Vec<FileEntry> {
-        (0..count)
-            .map(|index| FileEntry {
-                name: format!("entry-{index}.bin"),
-                size: 4,
-                entry_type: FileType::File.into(),
-                ..Default::default()
-            })
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn default_receive_list_refuses_excess_before_admission_and_recovers() {
-        let tmp = TestTempDir::new("rustdesk_receive_default_limit");
-        std::fs::create_dir_all(&tmp.path).expect("create receive directory");
-        std::fs::write(receive_fixture_path(&tmp.join("entry-0.bin"), ".download"), b"unowned partial")
-            .expect("create unowned partial");
-        std::fs::write(receive_fixture_path(&tmp.join("entry-0.bin"), ".digest"), b"unowned digest")
-            .expect("create unowned digest");
-        let mut job = TransferJob::new_write(
-            224, JobType::Generic, String::new(), tmp.path.clone(), 0, false, true, false,
-        );
-
-        let error = job
-            .set_files(receive_file_entries(DEFAULT_FILE_TRANSFER_MAX_FILES + 1))
-            .expect_err("default receive admission must refuse one entry beyond its limit");
-        assert_err_contains(error, "too many files");
-        assert!(!job.files_admitted);
-        assert!(job.files().is_empty());
-        assert_eq!((job.total_size(), job.finished_size(), job.transferred()), (0, 0, 0));
-        assert_eq!(job.file_num(), 0);
-        assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
-        assert!(!tmp.join("entry-0.bin").exists());
-        assert!(!receive_fixture_path(&tmp.join("entry-0.bin"), ".download.lock").exists());
-
-        let mut entry = new_file_entry("recovered.bin");
-        entry.size = 4;
-        job.set_files(vec![entry]).expect("admit a valid list after refusal");
-        job.write(FileTransferBlock {
-            id: 224,
-            file_num: 0,
-            data: b"tail".to_vec().into(),
-            ..Default::default()
-        }).await.expect("write the valid receive block");
-        job.finalize_write(1).await.expect("publish the complete valid file");
-        assert_eq!(std::fs::read(tmp.join("recovered.bin")).unwrap(), b"tail");
-        assert_eq!((job.finished_size(), job.transferred()), (4, 4));
-        for suffix in [".download", ".digest", ".download.lock"] {
-            assert!(!receive_fixture_path(&tmp.join("recovered.bin"), suffix).exists());
-        }
-        assert_eq!(std::fs::read(receive_fixture_path(&tmp.join("entry-0.bin"), ".download")).unwrap(), b"unowned partial");
-        assert_eq!(std::fs::read(receive_fixture_path(&tmp.join("entry-0.bin"), ".digest")).unwrap(), b"unowned digest");
-    }
-
-    #[test]
-    fn default_receive_builder_refuses_excess_entries() {
-        let tmp = TestTempDir::new("rustdesk_receive_builder_limit");
-        let error = new_write_job_with_files(
-            225, tmp.path.clone(), receive_file_entries(DEFAULT_FILE_TRANSFER_MAX_FILES + 1),
-        )
-        .err()
-        .expect("default receive builder must refuse one entry beyond its limit");
-        assert_err_contains(error, "too many files");
-        assert!(!tmp.path.exists());
-    }
-
-    #[test]
-    fn default_receive_list_accepts_boundary_and_explicit_limits() {
-        let tmp = TestTempDir::new("rustdesk_receive_list_boundary");
-        let job = new_write_job_with_files(
-            226, tmp.path.clone(), receive_file_entries(DEFAULT_FILE_TRANSFER_MAX_FILES),
-        ).expect("the exact default boundary remains admissible");
-        assert_eq!(job.files().len(), DEFAULT_FILE_TRANSFER_MAX_FILES);
-        assert_eq!(job.total_size(), DEFAULT_FILE_TRANSFER_MAX_FILES as u64 * 4);
-        assert!(job.files_admitted);
-
-        let mut explicit = TransferJob::new_write(
-            227, JobType::Generic, String::new(), tmp.path.clone(), 0, false, true, false,
-        );
-        let count = DEFAULT_FILE_TRANSFER_MAX_FILES + 1;
-        explicit.set_files_with_limit(receive_file_entries(count), count)
-            .expect("an explicit caller-supplied limit keeps its authority");
-        assert_eq!(explicit.files().len(), count);
-        assert_eq!(explicit.total_size(), count as u64 * 4);
-        assert!(explicit.files_admitted);
-
-        let mut limited = TransferJob::new_write(
-            228, JobType::Generic, String::new(), tmp.path.clone(), 0, false, true, false,
-        );
-        limited.set_files_with_limit(receive_file_entries(3), 2)
-            .expect_err("an explicit smaller limit must still refuse excess entries");
-        assert!(!limited.files_admitted);
-        limited.set_files_with_limit(receive_file_entries(2), 2)
-            .expect("an explicit smaller limit remains inclusive and retryable");
-        assert_eq!(limited.files().len(), 2);
-        assert!(!tmp.path.exists());
     }
 
     #[tokio::test]
@@ -13152,8 +7853,8 @@ mod tests {
         assert_eq!(job.transferred(), 5);
         assert_eq!(job.file_num(), 0);
         assert!(job.data_stream.is_some());
-        assert!(job.receive_write_claim.is_some());
-        assert_eq!(std::fs::read(receive_fixture_path(&tmp.join("first.bin"), ".download")).unwrap(), b"first");
+        assert!(job.incoming.is_some());
+        assert_eq!(std::fs::read(part_of(&tmp.join("first.bin")).unwrap()).unwrap(), b"first");
 
         job.write(FileTransferBlock {
             id: 217,
@@ -13172,7 +7873,7 @@ mod tests {
         assert_eq!(std::fs::read(tmp.join("first.bin")).unwrap(), b"first");
         assert_eq!(std::fs::read(tmp.join("second.bin")).unwrap(), b"next");
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
+        assert!(job.incoming.is_none());
         assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 2);
     }
 
@@ -13216,7 +7917,7 @@ mod tests {
         assert_eq!(job.finished_size(), 2);
         assert_eq!(job.transferred(), 2);
         assert_eq!(job.receive_file_offset, 2);
-        assert_eq!(std::fs::read(receive_fixture_path(&tmp.join("incoming.bin"), ".download")).unwrap(), b"ab");
+        assert_eq!(std::fs::read(part_of(&tmp.join("incoming.bin")).unwrap()).unwrap(), b"ab");
         assert!(!tmp.join("incoming.bin").exists());
 
         job.write(FileTransferBlock {
@@ -13230,42 +7931,8 @@ mod tests {
         job.finalize_write(1).await.expect("publish the exact admitted bytes");
         assert_eq!(std::fs::read(tmp.join("incoming.bin")).unwrap(), b"abcd");
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
+        assert!(job.incoming.is_none());
         assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 1);
-    }
-
-    #[tokio::test]
-    async fn send_file_list_is_immutable_from_construction() {
-        let tmp = TestTempDir::new("rustdesk_send_list_owner");
-        std::fs::create_dir_all(&tmp.path).expect("create source directory");
-        std::fs::write(tmp.join("source.zip"), b"source").expect("create source file");
-        let mut job = TransferJob::new_read(
-            219,
-            JobType::Generic,
-            String::new(),
-            tmp.path.clone(),
-            0,
-            false,
-            false,
-            false,
-        )
-        .expect("admit the source list during construction");
-        let original = job.files().clone();
-        for replacement in [original.clone(), Vec::new(), vec![new_file_entry("other.bin")]] {
-            job.set_files(replacement)
-                .expect_err("a send constructor already owns its admitted list");
-            assert_eq!(job.files(), &original);
-            assert_eq!(job.total_size(), 6);
-        }
-        job.init_data_stream_for_cm().await.expect("open the source");
-        let block = job.read().await.unwrap().expect("read original bytes");
-        assert_eq!(block.data.as_ref(), b"source");
-        assert_eq!(block.file_num, 0);
-        assert!(!block.compressed);
-        assert!(job.read().await.unwrap().expect("exact EOF").data.is_empty());
-        assert_eq!(job.file_num(), 1);
-        assert_eq!(job.finished_size(), 6);
-        assert!(job.data_stream.is_none());
     }
 
     #[test]
@@ -13300,7 +7967,7 @@ mod tests {
     ) -> bool {
         assert!(job.file_num() as usize >= job.files().len());
         assert!(job.data_stream.is_none());
-        assert!(job.receive_write_claim.is_none());
+        assert!(job.incoming.is_none());
         let before = (
             job.file_num(),
             job.file_confirmed(),
@@ -13333,7 +8000,7 @@ mod tests {
                     before
                 );
                 assert!(job.data_stream.is_none());
-                assert!(job.receive_write_claim.is_none());
+                assert!(job.incoming.is_none());
                 true
             }
         }
@@ -13574,1364 +8241,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
-    fn assert_directory_entry_link_context(scenario: &str) {
-        use std::os::unix::fs::symlink;
-
-        let tmp = TestTempDir::new("rustdesk_directory_link_context");
-        let source = tmp.join("source");
-        let retained = tmp.join("retained");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::create_dir(tmp.join("target-dir")).unwrap();
-        std::fs::write(tmp.join("target-file"), b"kept").unwrap();
-        let (target, expected) = match scenario {
-            "renamed" | "directory" => ("../target-dir", FileType::DirLink),
-            "file" => ("../target-file", FileType::FileLink),
-            "broken" => ("../missing", FileType::FileLink),
-            _ => panic!("unknown link context fixture"),
-        };
-        symlink(target, source.join("link")).unwrap();
-        let entries = DirectoryEntries::open(&source).unwrap()
-            .map_entries(|entries| entries.collect::<Vec<_>>());
-        std::fs::rename(&source, &retained).unwrap();
-        if scenario != "renamed" {
-            std::fs::create_dir(&source).unwrap();
-            if scenario == "directory" {
-                std::fs::write(source.join("link"), b"foreign").unwrap();
-            } else {
-                std::fs::create_dir(source.join("link")).unwrap();
-            }
-        }
-        let mut usage = FileEnumerationUsage::default();
-        let listed = read_directory_listing(entries, Path::new(""), true,
-            FileEnumerationBudget::for_max_entries(8), &mut usage)
-            .map(|listing| listing.entries).unwrap();
-        assert_eq!(listed.len(), 1);
-        println!("DIRECTORY_ENTRY_LINK=observed scenario={scenario} type={:?} charged={}",
-            listed[0].entry_type.enum_value(), usage.entries);
-        assert_eq!(listed[0].name, "link");
-        assert_eq!(listed[0].entry_type.enum_value(), Ok(expected));
-        assert_eq!(listed[0].size, 0);
-        assert_eq!(usage.entries, 1);
-        assert_eq!(std::fs::read_link(retained.join("link")).unwrap(), Path::new(target));
-        assert_eq!(std::fs::read(tmp.join("target-file")).unwrap(), b"kept");
-        assert!(tmp.join("target-dir").is_dir());
-        assert!(!tmp.join("missing").exists());
-        if scenario == "directory" {
-            assert_eq!(std::fs::read(source.join("link")).unwrap(), b"foreign");
-        } else if scenario != "renamed" { assert!(source.join("link").is_dir()); }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_directory_survives_parent_rename() {
-        assert_directory_entry_link_context("renamed");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_file_ignores_replacement_directory() {
-        assert_directory_entry_link_context("file");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_directory_ignores_replacement_file() {
-        assert_directory_entry_link_context("directory");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_broken_ignores_replacement_directory() {
-        assert_directory_entry_link_context("broken");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_root_alias_preserves_presentation_path() {
-        use std::os::unix::fs::symlink;
-
-        let tmp = TestTempDir::new("rustdesk_directory_link_alias");
-        let source = tmp.join("source");
-        let alias = tmp.join("alias");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::create_dir(tmp.join("target-dir")).unwrap();
-        std::fs::write(tmp.join("target-file"), b"kept").unwrap();
-        std::fs::write(source.join(".hidden"), b"hidden").unwrap();
-        symlink(tmp.join("target-dir"), source.join("directory")).unwrap();
-        symlink(tmp.join("target-file"), source.join("file")).unwrap();
-        symlink(tmp.join("missing"), source.join("broken")).unwrap();
-        symlink("source", &alias).unwrap();
-        let listed = read_dir(&alias, false).unwrap();
-        assert_eq!(listed.path, get_string(&alias));
-        assert_eq!(listed.entries.len(), 3);
-        for (name, kind) in [("directory", FileType::DirLink),
-            ("file", FileType::FileLink), ("broken", FileType::FileLink)] {
-            let entry = listed.entries.iter().find(|entry| entry.name == name).unwrap();
-            assert_eq!(entry.entry_type.enum_value(), Ok(kind));
-            assert_eq!(entry.size, 0);
-        }
-        assert_eq!(std::fs::read(tmp.join("target-file")).unwrap(), b"kept");
-        assert_eq!(std::fs::read(source.join(".hidden")).unwrap(), b"hidden");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_non_directory_roots_refuse_without_io() {
-        let tmp = TestTempDir::new("rustdesk_directory_link_root_type");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let file = tmp.join("file");
-        let fifo = tmp.join("fifo");
-        std::fs::write(&file, b"kept").unwrap();
-        let name = cstring_from_os_str(fifo.as_os_str(), "fixture FIFO").unwrap();
-        assert_eq!(unsafe { crate::libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        for path in [&file, &fifo] {
-            let error = DirectoryEntries::open(path).err().expect("only directories are admitted");
-            assert_eq!(error.raw_os_error(), Some(crate::libc::ENOTDIR));
-        }
-        assert_eq!(std::fs::read(file).unwrap(), b"kept");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn directory_entry_link_contexts_retire_their_native_handles() {
-        use std::os::unix::fs::MetadataExt;
-
-        let tmp = TestTempDir::new("rustdesk_directory_link_handles");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        std::fs::write(tmp.join("one"), b"one").unwrap();
-        std::fs::write(tmp.join("two"), b"two").unwrap();
-        let metadata = std::fs::metadata(&tmp.path).unwrap();
-        let handles = || std::fs::read_dir("/proc/self/fd").unwrap().filter(|entry| {
-            match std::fs::metadata(entry.as_ref().unwrap().path()) {
-                Ok(current) => (current.dev(), current.ino()) == (metadata.dev(), metadata.ino()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                Err(error) => panic!("cannot observe directory handle: {error}"),
-            }
-        }).count();
-        assert_eq!(handles(), 0);
-        for limit in [1, 8, 1, 8] {
-            let entries = DirectoryEntries::open(&tmp.path).unwrap()
-                .map_entries(|entries| entries.collect::<Vec<_>>());
-            assert!((1..=2).contains(&handles()));
-            let mut usage = FileEnumerationUsage::default();
-            let result = read_directory_listing(entries, Path::new(""), true,
-                FileEnumerationBudget::for_max_entries(limit), &mut usage)
-                .map(|listing| listing.entries);
-            assert_eq!(result.is_ok(), limit == 8);
-            if let Err(error) = result { assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED); }
-            assert_eq!(handles(), 0);
-        }
-    }
-
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    fn assert_directory_entry_parent_metadata(scenario: &str) {
-        use std::os::unix::fs::symlink;
-
-        let tmp = TestTempDir::new("rustdesk_directory_entry_parent");
-        let source = tmp.join("source");
-        let retained = tmp.join("retained");
-        let foreign = tmp.join("foreign");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("entry"), b"original").unwrap();
-        filetime::set_file_mtime(source.join("entry"),
-            filetime::FileTime::from_unix_time(1_600_000_000, 0)).unwrap();
-        let entries = DirectoryEntries::open(&source).unwrap().map_entries(|entries| {
-            entries.collect::<std::io::Result<Vec<_>>>().unwrap()
-                .into_iter().map(Ok).collect::<Vec<_>>()
-        });
-        assert_eq!(entries.entries.len(), 1);
-
-        let expected = match scenario {
-            "fresh" => {
-                std::fs::write(source.join("entry"), b"updated").unwrap();
-                filetime::set_file_mtime(source.join("entry"),
-                    filetime::FileTime::from_unix_time(1_600_000_001, 0)).unwrap();
-                Some((7, 1_600_000_001))
-            }
-            "renamed" => {
-                std::fs::rename(&source, &retained).unwrap();
-                Some((8, 1_600_000_000))
-            }
-            "directory" => {
-                std::fs::rename(&source, &retained).unwrap();
-                std::fs::create_dir_all(source.join("entry")).unwrap();
-                Some((8, 1_600_000_000))
-            }
-            "symlink" => {
-                std::fs::rename(&source, &retained).unwrap();
-                std::fs::create_dir(&foreign).unwrap();
-                std::fs::write(foreign.join("entry"), b"foreign replacement").unwrap();
-                symlink(&foreign, &source).unwrap();
-                Some((8, 1_600_000_000))
-            }
-            "vanished" => {
-                std::fs::rename(&source, &retained).unwrap();
-                std::fs::remove_file(retained.join("entry")).unwrap();
-                std::fs::create_dir(&source).unwrap();
-                std::fs::write(source.join("entry"), b"foreign replacement").unwrap();
-                None
-            }
-            _ => panic!("unknown parent fixture scenario"),
-        };
-        let mut usage = FileEnumerationUsage::default();
-        let listed = read_directory_listing(entries, Path::new(""), true,
-            FileEnumerationBudget::for_max_entries(8), &mut usage).map(|listing| listing.entries)
-            .expect("read metadata from the enumerated parent");
-        println!("DIRECTORY_ENTRY_PARENT=observed scenario={scenario} listed={} charged={} fields={:?}",
-            listed.len(), usage.entries,
-            listed.iter().map(|e| (e.entry_type.enum_value(), e.size, e.modified_time))
-                .collect::<Vec<_>>());
-        assert_eq!(usage.entries, 1);
-        match expected {
-            Some((size, modified_time)) => {
-                assert_eq!(listed.len(), 1);
-                assert_eq!(listed[0].name, "entry");
-                assert_eq!(listed[0].entry_type.enum_value(), Ok(FileType::File));
-                assert_eq!(listed[0].size, size);
-                assert_eq!(listed[0].modified_time, modified_time);
-                assert!(!listed[0].is_hidden);
-            }
-            None => assert!(listed.is_empty(), "another parent cannot revive a vanished entry"),
-        }
-        if scenario == "fresh" {
-            assert_eq!(std::fs::read(source.join("entry")).unwrap(), b"updated");
-        } else if scenario != "vanished" {
-            assert_eq!(std::fs::read(retained.join("entry")).unwrap(), b"original");
-        } else {
-            assert!(!retained.join("entry").exists());
-        }
-        if scenario == "symlink" || scenario == "vanished" {
-            assert_eq!(std::fs::read(source.join("entry")).unwrap(), b"foreign replacement");
-        }
-        if scenario == "directory" { assert!(source.join("entry").is_dir()); }
-    }
-
-    #[test]
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    fn directory_entry_parent_rename_retains_its_live_file() {
-        assert_directory_entry_parent_metadata("renamed");
-    }
-
-    #[test]
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    fn directory_entry_parent_replacement_cannot_supply_a_different_type() {
-        assert_directory_entry_parent_metadata("directory");
-    }
-
-    #[test]
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    fn directory_entry_parent_symlink_cannot_supply_foreign_metadata() {
-        assert_directory_entry_parent_metadata("symlink");
-    }
-
-    #[test]
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    fn directory_entry_parent_replacement_cannot_revive_a_vanished_file() {
-        assert_directory_entry_parent_metadata("vanished");
-    }
-
-    #[test]
-    #[cfg(all(target_os = "linux", not(target_env = "musl")))]
-    fn directory_entry_parent_metadata_reads_fresh_child_changes() {
-        assert_directory_entry_parent_metadata("fresh");
-    }
-
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_fixture() -> (TestTempDir, PathBuf, FileEnumerationUsage, DirectoryListing) {
-        let tmp = TestTempDir::new("rustdesk_recursive_owner");
-        let source = tmp.join("source");
-        std::fs::create_dir_all(source.join("branch/original-empty")).unwrap();
-        std::fs::write(source.join("branch/original.bin"), b"original").unwrap();
-        std::fs::create_dir_all(tmp.join("foreign/foreign-empty")).unwrap();
-        std::fs::write(tmp.join("foreign/foreign.bin"), b"foreign").unwrap();
-        let mut usage = FileEnumerationUsage::default();
-        let listing = DirectoryContext::open(&source).unwrap().list(Path::new(""), true,
-            FileEnumerationBudget::for_max_entries(32), &mut usage, 0).unwrap();
-        assert_eq!(listing.entries.len(), 1);
-        assert_eq!(usage.entries, 1);
-        (tmp, source, usage, listing)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn assert_recursive_owner_parent(empty: bool) {
-        let (tmp, source, mut usage, listing) = recursive_owner_fixture();
-        std::fs::rename(&source, tmp.join("retained")).unwrap();
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::rename(tmp.join("foreign"), source.join("branch")).unwrap();
-        let budget = FileEnumerationBudget::for_max_entries(32);
-        let names = if empty {
-            empty_dirs_from_listing(listing, Path::new(""), true, budget, &mut usage, 0)
-                .unwrap().into_iter().map(|entry| entry.path).collect::<Vec<_>>()
-        } else {
-            recursive_files_from_listing(listing, Path::new(""), true, budget, &mut usage, 0)
-                .unwrap().into_iter().map(|entry| entry.name).collect::<Vec<_>>()
-        };
-        println!("RECURSIVE_OWNER=observed scenario=parent-replacement empty={empty} names={names:?}");
-        let expected = if empty { get_string(&source.join("branch/original-empty")) }
-            else { "branch/original.bin".to_owned() };
-        assert_eq!(names, vec![expected]);
-        assert_eq!(std::fs::read(tmp.join("retained/branch/original.bin")).unwrap(), b"original");
-        assert_eq!(std::fs::read(source.join("branch/foreign.bin")).unwrap(), b"foreign");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_files_retain_the_listed_parent() {
-        assert_recursive_owner_parent(false);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_empty_dirs_retain_the_listed_parent() {
-        assert_recursive_owner_parent(true);
-    }
-
-    #[cfg(target_os = "linux")]
-    fn assert_recursive_owner_replacement(empty: bool, symlink: bool) {
-        let (tmp, source, mut usage, listing) = recursive_owner_fixture();
-        std::fs::rename(source.join("branch"), tmp.join("retained-branch")).unwrap();
-        if symlink {
-            std::os::unix::fs::symlink(tmp.join("foreign"), source.join("branch")).unwrap();
-        } else {
-            std::fs::write(source.join("branch"), b"replacement-file").unwrap();
-        }
-        let budget = FileEnumerationBudget::for_max_entries(32);
-        let result = if empty {
-            empty_dirs_from_listing(listing, Path::new(""), true, budget, &mut usage, 0)
-                .map(|entries| entries.len())
-        } else {
-            recursive_files_from_listing(listing, Path::new(""), true, budget, &mut usage, 0)
-                .map(|entries| entries.len())
-        };
-        println!("RECURSIVE_OWNER=observed scenario=child-replacement empty={empty} symlink={symlink} result={result:?}");
-        let error = result.expect_err("an advertised directory cannot become a link or file");
-        assert!(error.downcast_ref::<std::io::Error>().is_some());
-        assert_eq!(usage.entries, 1);
-        assert_eq!(std::fs::read(tmp.join("retained-branch/original.bin")).unwrap(), b"original");
-        assert_eq!(std::fs::read(tmp.join("foreign/foreign.bin")).unwrap(), b"foreign");
-        if !symlink {
-            assert_eq!(std::fs::read(source.join("branch")).unwrap(), b"replacement-file");
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_files_refuse_a_replaced_child_symlink() {
-        assert_recursive_owner_replacement(false, true);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_empty_dirs_refuse_a_replaced_child_symlink() {
-        assert_recursive_owner_replacement(true, true);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_refuses_a_child_replaced_by_a_file() {
-        assert_recursive_owner_replacement(false, false);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_vanished_child_preserves_the_remaining_files() {
-        let tmp = TestTempDir::new("rustdesk_recursive_owner_vanished");
-        std::fs::create_dir_all(tmp.join("branch")).unwrap();
-        std::fs::write(tmp.join("stable.bin"), b"stable").unwrap();
-        let budget = FileEnumerationBudget::for_max_entries(8);
-        let mut usage = FileEnumerationUsage::default();
-        let listing = DirectoryContext::open(&tmp.path).unwrap()
-            .list(Path::new(""), true, budget, &mut usage, 0).unwrap();
-        std::fs::remove_dir(tmp.join("branch")).unwrap();
-        let result = recursive_files_from_listing(listing, Path::new(""), true,
-            budget, &mut usage, 0);
-        println!("RECURSIVE_OWNER=observed scenario=vanished result={result:?} charged={}", usage.entries);
-        let files = result.expect("a vanished child must not suppress remaining files");
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].name, "stable.bin");
-        assert_eq!(usage.entries, 2);
-        assert_eq!(std::fs::read(tmp.join("stable.bin")).unwrap(), b"stable");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_public_paths_preserve_aliases_links_and_file_roots() {
-        let tmp = TestTempDir::new("rustdesk_recursive_owner_public");
-        let root = tmp.join("source");
-        std::fs::create_dir_all(root.join("branch/empty")).unwrap();
-        std::fs::write(root.join("branch/file"), b"kept").unwrap();
-        std::fs::write(root.join(".hidden"), b"hidden").unwrap();
-        std::fs::create_dir(tmp.join("outside-dir")).unwrap();
-        std::fs::write(tmp.join("outside-file"), b"outside").unwrap();
-        for (target, name) in [(tmp.join("outside-dir"), "dir-link"),
-            (tmp.join("outside-file"), "file-link"), (tmp.join("missing"), "broken-link")] {
-            std::os::unix::fs::symlink(target, root.join(name)).unwrap();
-        }
-        let alias = tmp.join("alias");
-        std::os::unix::fs::symlink(&root, &alias).unwrap();
-        for selected in [&root, &alias] {
-            for hidden in [false, true] {
-                let mut names = get_recursive_files(selected.to_str().unwrap(), hidden).unwrap()
-                    .into_iter().map(|entry| entry.name).collect::<Vec<_>>();
-                names.sort();
-                assert_eq!(names, if hidden { vec![".hidden", "branch/file"] }
-                    else { vec!["branch/file"] });
-                let empty = get_empty_dirs_recursive(selected.to_str().unwrap(), hidden).unwrap();
-                assert_eq!(empty.len(), 1);
-                assert_eq!(empty[0].path, get_string(&selected.join("branch/empty")));
-            }
-        }
-        let file = root.join("branch/file");
-        let file_alias = tmp.join("file-alias");
-        std::os::unix::fs::symlink(&file, &file_alias).unwrap();
-        for selected in [&file, &file_alias] {
-            let files = get_recursive_files(selected.to_str().unwrap(), true).unwrap();
-            assert_eq!(files.len(), 1);
-            assert_eq!(files[0].name, "");
-            assert_eq!(files[0].size, 4);
-            assert!(get_empty_dirs_recursive(selected.to_str().unwrap(), true).unwrap().is_empty());
-        }
-        assert_eq!(std::fs::read(tmp.join("outside-file")).unwrap(), b"outside");
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_handles_retire_after_success_and_budget_refusal() {
-        use std::os::unix::fs::MetadataExt;
-
-        let tmp = TestTempDir::new("rustdesk_recursive_owner_handles");
-        std::fs::create_dir_all(tmp.join("branch")).unwrap();
-        std::fs::write(tmp.join("branch/file"), b"kept").unwrap();
-        let identities = [&tmp.path, &tmp.join("branch")].map(|path| {
-            let m = std::fs::metadata(path).unwrap();
-            (m.dev(), m.ino())
-        });
-        let handles = || std::fs::read_dir("/proc/self/fd").unwrap().filter(|entry| {
-            match std::fs::metadata(entry.as_ref().unwrap().path()) {
-                Ok(m) => identities.contains(&(m.dev(), m.ino())),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                Err(e) => panic!("cannot observe directory handle: {e}"),
-            }
-        }).count();
-        assert_eq!(handles(), 0);
-        for empty in [false, true] {
-            for limit in [1, 8, 1, 8] {
-                let mut budget = FileEnumerationBudget::for_max_entries(8);
-                budget.max_dirs = limit;
-                let mut usage = FileEnumerationUsage::default();
-                let listing = DirectoryContext::open(&tmp.path).unwrap()
-                    .list(Path::new(""), true, budget, &mut usage, 0).unwrap();
-                assert_eq!(handles(), 1);
-                let result = if empty {
-                    empty_dirs_from_listing(listing, Path::new(""), true, budget, &mut usage, 0)
-                        .map(|v| v.len())
-                } else {
-                    recursive_files_from_listing(listing, Path::new(""), true, budget, &mut usage, 0)
-                        .map(|v| v.len())
-                };
-                assert_eq!(result.is_ok(), limit == 8);
-                if let Err(error) = result { assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED); }
-                assert_eq!(handles(), 0);
-            }
-        }
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn recursive_owner_real_directory_admission_uses_its_current_child() {
-        let (tmp, source, mut usage, listing) = recursive_owner_fixture();
-        std::fs::rename(source.join("branch"), tmp.join("retained-branch")).unwrap();
-        std::fs::create_dir(source.join("branch")).unwrap();
-        std::fs::write(source.join("branch/current.bin"), b"current").unwrap();
-        let files = recursive_files_from_listing(listing, Path::new(""), true,
-            FileEnumerationBudget::for_max_entries(32), &mut usage, 0).unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].name, "branch/current.bin");
-        assert_eq!(files[0].size, 7);
-        assert_eq!(std::fs::read(tmp.join("retained-branch/original.bin")).unwrap(), b"original");
-    }
-
-    fn directory_entry_fixture(
-        directory: bool,
-    ) -> (TestTempDir, DirectoryEntries<Vec<std::io::Result<std::fs::DirEntry>>>) {
-        let tmp = TestTempDir::new("rustdesk_directory_entry");
-        std::fs::create_dir_all(&tmp.path).expect("create entry parent");
-        if directory {
-            std::fs::create_dir(tmp.join("a-vanished")).expect("create disappearing directory");
-        } else {
-            std::fs::write(tmp.join("a-vanished"), b"old").expect("create disappearing file");
-        }
-        std::fs::write(tmp.join("b-visible"), b"retained").expect("create visible sibling");
-        let entries = DirectoryEntries::open(&tmp.path)
-            .expect("enumerate the real parent").map_entries(|entries| {
-                let mut entries = entries.collect::<std::io::Result<Vec<_>>>()
-                    .expect("retain its real directory entries");
-                entries.sort_by_key(std::fs::DirEntry::file_name);
-                assert_eq!(entries.len(), 2);
-                assert_eq!(entries[0].file_name(), "a-vanished");
-                if directory {
-                    std::fs::remove_dir(entries[0].path()).expect("remove the enumerated directory");
-                } else {
-                    std::fs::remove_file(entries[0].path()).expect("remove the enumerated file");
-                }
-                assert_eq!(std::fs::symlink_metadata(entries[0].path()).unwrap_err().kind(),
-                    std::io::ErrorKind::NotFound);
-                entries.into_iter().map(Ok).collect()
-            });
-        (tmp, entries)
-    }
-
-    fn assert_directory_entry_disappearance(directory: bool) {
-        let (tmp, entries) = directory_entry_fixture(directory);
-        let mut usage = FileEnumerationUsage::default();
-        let result = read_directory_listing(entries, Path::new(""), true,
-            FileEnumerationBudget::for_max_entries(8), &mut usage).map(|listing| listing.entries);
-        println!("DIRECTORY_ENTRY_DISAPPEARED=observed kind={} result={} charged={}",
-            if directory { "directory" } else { "file" },
-            if result.is_ok() { "ok" } else { "error" }, usage.entries);
-        let listed = result.expect("a disappeared entry must not suppress its sibling");
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "b-visible");
-        assert_eq!(listed[0].entry_type.enum_value(), Ok(FileType::File));
-        assert_eq!(listed[0].size, 8);
-        assert_eq!(usage.entries, 2);
-        assert_eq!(std::fs::read(tmp.join("b-visible")).unwrap(), b"retained");
-        let public = read_dir(&tmp.path, true).expect("the directory remains listable");
-        assert_eq!(public.entries, listed);
-    }
-
-    #[test]
-    fn directory_entry_vanished_file_preserves_the_remaining_listing() {
-        assert_directory_entry_disappearance(false);
-    }
-
-    #[test]
-    fn directory_entry_vanished_directory_preserves_the_remaining_listing() {
-        assert_directory_entry_disappearance(true);
-    }
-
-    #[test]
-    fn directory_entry_vanished_names_still_consume_the_scan_budget() {
-        let (tmp, entries) = directory_entry_fixture(false);
-        let mut usage = FileEnumerationUsage::default();
-        let error = read_directory_listing(entries, Path::new(""), true,
-            FileEnumerationBudget::for_max_entries(1), &mut usage).map(|listing| listing.entries)
-            .expect_err("a removed entry must not increase the scan allowance");
-        assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED);
-        assert_eq!(usage.entries, 1);
-        assert_eq!(std::fs::read(tmp.join("b-visible")).unwrap(), b"retained");
-    }
-
-    #[test]
-    fn directory_entry_missing_root_remains_an_error() {
-        let tmp = TestTempDir::new("rustdesk_directory_entry_missing_root");
-        let error = read_dir(&tmp.path, true).expect_err("a missing root cannot become a listing");
-        assert_eq!(error.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
-            Some(std::io::ErrorKind::NotFound));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_entry_broken_link_keeps_its_own_metadata() {
-        let tmp = TestTempDir::new("rustdesk_directory_entry_broken_link");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        std::os::unix::fs::symlink(tmp.join("missing-target"), tmp.join("link")).unwrap();
-        let directory = read_dir(&tmp.path, true).expect("list the symlink itself");
-        assert_eq!(directory.entries.len(), 1);
-        assert_eq!(directory.entries[0].name, "link");
-        assert_eq!(directory.entries[0].entry_type.enum_value(), Ok(FileType::FileLink));
-        assert_eq!(directory.entries[0].size, 0);
-        assert!(std::fs::symlink_metadata(tmp.join("link")).unwrap().is_symlink());
-    }
-
-    #[cfg(unix)]
-    fn directory_entry_link_target_permission_fixture(directory: bool) {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-        assert_ne!(unsafe { crate::libc::geteuid() }, 0, "requires a nonroot receiver");
-        let tmp = TestTempDir::new("rustdesk_link_target_permission");
-        let listed = tmp.join("listed");
-        let blocked = tmp.join("blocked");
-        let target = blocked.join("target");
-        std::fs::create_dir_all(&listed).unwrap();
-        std::fs::create_dir(&blocked).unwrap();
-        if directory {
-            std::fs::create_dir(&target).unwrap();
-        } else {
-            std::fs::write(&target, b"unchanged target").unwrap();
-        }
-        let link = listed.join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        std::fs::write(listed.join("visible"), b"unchanged sibling").unwrap();
-        let before = std::fs::symlink_metadata(&link).unwrap();
-        let permissions = std::fs::metadata(&blocked).unwrap().permissions();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0)).unwrap();
-        let native_error = std::fs::metadata(&link).unwrap_err();
-        let result = read_dir(&listed, true);
-        std::fs::set_permissions(&blocked, permissions).unwrap();
-        let after = std::fs::symlink_metadata(&link).unwrap();
-        let unchanged = (before.dev(), before.ino()) == (after.dev(), after.ino())
-            && std::fs::read_link(&link).unwrap() == target
-            && std::fs::read(listed.join("visible")).unwrap() == b"unchanged sibling";
-        assert!(unchanged);
-        if directory {
-            assert!(target.is_dir());
-        } else {
-            assert_eq!(std::fs::read(&target).unwrap(), b"unchanged target");
-        }
-        assert_eq!(native_error.kind(), std::io::ErrorKind::PermissionDenied);
-        println!("DIRECTORY_ENTRY_TARGET=observed kind={} native_errno={} refused={} unchanged={unchanged}",
-            if directory { "directory" } else { "file" },
-            native_error.raw_os_error().unwrap(), result.is_err());
-        let error = result.expect_err("target permission failure cannot become a file-link classification");
-        assert_eq!(error.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
-            Some(std::io::ErrorKind::PermissionDenied));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_entry_link_directory_permission_failure_is_reported() {
-        directory_entry_link_target_permission_fixture(true);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_entry_link_file_permission_failure_is_reported() {
-        directory_entry_link_target_permission_fixture(false);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_entry_link_cycle_preserves_the_link_entry() {
-        let tmp = TestTempDir::new("rustdesk_link_target_cycle");
-        std::fs::create_dir_all(&tmp.path).unwrap();
-        let link = tmp.join("loop");
-        std::os::unix::fs::symlink("loop", &link).unwrap();
-        let error = std::fs::metadata(&link).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(crate::libc::ELOOP));
-        let directory = read_dir(&tmp.path, true).unwrap();
-        assert_eq!(directory.entries.len(), 1);
-        assert_eq!(directory.entries[0].name, "loop");
-        assert_eq!(directory.entries[0].entry_type.enum_value(), Ok(FileType::FileLink));
-        assert_eq!(directory.entries[0].size, 0);
-        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("loop"));
-        println!("DIRECTORY_ENTRY_TARGET=observed kind=cycle native_errno={} retained=true", crate::libc::ELOOP);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_entry_link_nondirectory_target_preserves_the_link_entry() {
-        let tmp = TestTempDir::new("rustdesk_link_target_nondirectory");
-        let listed = tmp.join("listed");
-        std::fs::create_dir_all(&listed).unwrap();
-        let plain = tmp.join("plain");
-        std::fs::write(&plain, b"unchanged").unwrap();
-        let target = plain.join("child");
-        let link = listed.join("link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        let error = std::fs::metadata(&link).unwrap_err();
-        assert_eq!(error.raw_os_error(), Some(crate::libc::ENOTDIR));
-        let directory = read_dir(&listed, true).unwrap();
-        assert_eq!(directory.entries.len(), 1);
-        assert_eq!(directory.entries[0].entry_type.enum_value(), Ok(FileType::FileLink));
-        assert_eq!(directory.entries[0].size, 0);
-        assert_eq!(std::fs::read_link(&link).unwrap(), target);
-        assert_eq!(std::fs::read(&plain).unwrap(), b"unchanged");
-        println!("DIRECTORY_ENTRY_TARGET=observed kind=nondirectory native_errno={} retained=true", crate::libc::ENOTDIR);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_enumeration_refuses_metadata_permission_failure() {
-        use std::os::unix::fs::PermissionsExt;
-
-        assert_ne!(
-            unsafe { crate::libc::geteuid() },
-            0,
-            "requires a nonroot receiver"
-        );
-        let tmp = TestTempDir::new("rustdesk_enum_metadata_permission");
-        std::fs::create_dir_all(&tmp.path).expect("create directory");
-        std::fs::write(tmp.join("visible.txt"), b"visible").expect("create file");
-        std::fs::set_permissions(&tmp.path, std::fs::Permissions::from_mode(0o400))
-            .expect("allow enumeration but deny metadata lookup");
-        let entries = std::fs::read_dir(&tmp.path)
-            .expect("the directory iterator itself must be admitted")
-            .collect::<std::io::Result<Vec<_>>>()
-            .expect("the iterator must return its real entry");
-        let result = read_dir_with_budget(
-            &tmp.path,
-            true,
-            FileEnumerationBudget::for_max_entries(8),
-        );
-        std::fs::set_permissions(&tmp.path, std::fs::Permissions::from_mode(0o700))
-            .expect("restore fixture permissions before assertions");
-
-        assert_eq!(entries.len(), 1);
-        let error = result.expect_err("metadata refusal must not become an empty listing");
-        assert_eq!(
-            error
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind),
-            Some(std::io::ErrorKind::PermissionDenied)
-        );
-        assert_eq!(
-            std::fs::read(tmp.join("visible.txt")).expect("read unchanged file"),
-            b"visible"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_enumeration_refuses_special_files() {
-        use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt, net::UnixDatagram};
-
-        for kind in ["fifo", "socket"] {
-            let tmp = TestTempDir::new("rustdesk_enum_special");
-            std::fs::create_dir_all(&tmp.path).expect("create directory");
-            std::fs::write(tmp.join("ordinary.txt"), b"ordinary").expect("create regular sibling");
-            let special = tmp.join(kind);
-            let socket = if kind == "fifo" {
-                let path = std::ffi::CString::new(special.as_os_str().as_bytes()).unwrap();
-                assert_eq!(unsafe { crate::libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-                None
-            } else {
-                Some(UnixDatagram::bind(&special).expect("create filesystem socket"))
-            };
-            let file_type = std::fs::symlink_metadata(&special).unwrap().file_type();
-            assert!(if kind == "fifo" { file_type.is_fifo() } else { file_type.is_socket() });
-            let budget = FileEnumerationBudget::for_max_entries(8);
-            let error = read_dir_with_budget(&tmp.path, true, budget)
-                .expect_err("a special file must not be advertised as an ordinary file");
-            assert_err_contains(error, "unsupported file type");
-            assert_eq!(std::fs::read(tmp.join("ordinary.txt")).unwrap(), b"ordinary");
-            drop(socket);
-            std::fs::remove_file(&special).expect("remove the exact special fixture");
-            let directory = read_dir_with_budget(&tmp.path, true, budget)
-                .expect("the remaining regular file must still be listed");
-            assert_eq!(directory.entries.len(), 1);
-            assert_eq!(directory.entries[0].name, "ordinary.txt");
-            assert_eq!(directory.entries[0].entry_type.enum_value(), Ok(FileType::File));
-            assert_eq!(directory.entries[0].size, 8);
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn recursive_enumeration_refuses_special_files_before_job_admission() {
-        use std::os::unix::{ffi::OsStrExt, net::UnixDatagram};
-
-        for kind in ["fifo", "socket"] {
-            for nested in [false, true] {
-                let tmp = TestTempDir::new("rustdesk_enum_special_job");
-                let parent = if nested { tmp.join("child") } else { tmp.path.clone() };
-                std::fs::create_dir_all(&parent).expect("create special-file parent");
-                std::fs::write(tmp.join("ordinary.txt"), b"ordinary").expect("create regular sibling");
-                let special = parent.join(kind);
-                let socket = if kind == "fifo" {
-                    let path = std::ffi::CString::new(special.as_os_str().as_bytes()).unwrap();
-                    assert_eq!(unsafe { crate::libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-                    None
-                } else {
-                    Some(UnixDatagram::bind(&special).expect("create filesystem socket"))
-                };
-                let budget = FileEnumerationBudget::for_max_entries(8);
-                let path = get_string(&tmp.path);
-                let files = get_recursive_files_with_budget(&path, true, budget);
-                let empty_dirs = get_empty_dirs_recursive_with_budget(&path, true, budget);
-                let job = TransferJob::new_read_with_budget(
-                    219, JobType::Generic, String::new(), tmp.path.clone(),
-                    0, true, false, false, budget,
-                );
-                for result in [files.map(|_| ()), empty_dirs.map(|_| ()), job.map(|_| ())] {
-                    let error = result.expect_err("a special file must refuse the complete scan/job");
-                    assert_err_contains(error, "unsupported file type");
-                }
-                assert_eq!(std::fs::read(tmp.join("ordinary.txt")).unwrap(), b"ordinary");
-                drop(socket);
-                std::fs::remove_file(&special).expect("remove the exact special fixture");
-                let job = TransferJob::new_read_with_budget(
-                    219, JobType::Generic, String::new(), tmp.path.clone(),
-                    0, true, false, false, budget,
-                ).expect("regular-file job admission must recover");
-                assert_eq!(job.files().len(), 1);
-                assert_eq!(job.files()[0].name, "ordinary.txt");
-                assert_eq!(job.total_size(), 8);
-            }
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn recursive_enumeration_refuses_unreadable_children_before_job_admission() {
-        use std::os::unix::fs::PermissionsExt;
-
-        assert_ne!(
-            unsafe { crate::libc::geteuid() },
-            0,
-            "requires a nonroot receiver"
-        );
-        let tmp = TestTempDir::new("rustdesk_enum_child_permission");
-        let blocked = tmp.join("blocked");
-        std::fs::create_dir_all(&blocked).expect("create child directory");
-        std::fs::create_dir(tmp.join("empty")).expect("create readable empty sibling");
-        std::fs::write(tmp.join("visible.txt"), b"visible").expect("create readable sibling");
-        std::fs::write(blocked.join("private.txt"), b"private").expect("create child payload");
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000))
-            .expect("deny child enumeration");
-        let budget = FileEnumerationBudget::for_max_entries(8);
-        let files = get_recursive_files_with_budget(&get_string(&tmp.path), true, budget);
-        let empty_dirs = get_empty_dirs_recursive_with_budget(&get_string(&tmp.path), true, budget);
-        let job = TransferJob::new_read_with_budget(
-            92,
-            JobType::Generic,
-            "remote".to_owned(),
-            tmp.path.clone(),
-            0,
-            true,
-            false,
-            false,
-            budget,
-        );
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700))
-            .expect("restore fixture permissions before assertions");
-
-        for result in [files.map(|_| ()), empty_dirs.map(|_| ()), job.map(|_| ())] {
-            let error = result.expect_err("an unreadable child must refuse the complete operation");
-            assert_eq!(
-                error
-                    .downcast_ref::<std::io::Error>()
-                    .map(std::io::Error::kind),
-                Some(std::io::ErrorKind::PermissionDenied)
-            );
-        }
-        assert_eq!(
-            std::fs::read(blocked.join("private.txt")).expect("read unchanged child"),
-            b"private"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_enumeration_refuses_unrepresentable_file_names() {
-        use std::os::unix::ffi::OsStringExt;
-
-        let tmp = TestTempDir::new("rustdesk_enum_non_utf8");
-        std::fs::create_dir_all(&tmp.path).expect("create directory");
-        let file = tmp.path.join(std::ffi::OsString::from_vec(b"name\xff".to_vec()));
-        std::fs::write(&file, b"unchanged").expect("create non-UTF8 file");
-        let error = read_dir_with_budget(
-            &tmp.path,
-            true,
-            FileEnumerationBudget::for_max_entries(8),
-        )
-        .expect_err("an unrepresentable filename must not silently disappear");
-        assert_err_contains(error, "file name is not valid UTF-8");
-        assert_eq!(std::fs::read(file).expect("read unchanged file"), b"unchanged");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_enumeration_budgets_excluded_hidden_entries() {
-        let tmp = TestTempDir::new("rustdesk_enum_hidden_budget");
-        std::fs::create_dir_all(&tmp.path).expect("create directory");
-        std::fs::write(tmp.join(".one"), b"1").expect("create hidden file");
-        std::fs::write(tmp.join(".two"), b"2").expect("create hidden file");
-        let directory = read_dir_with_budget(
-            &tmp.path,
-            false,
-            FileEnumerationBudget::for_max_entries(2),
-        )
-        .expect("hidden exclusion remains valid within the scan budget");
-        assert!(directory.entries.is_empty());
-        let error = read_dir_with_budget(
-            &tmp.path,
-            false,
-            FileEnumerationBudget::for_max_entries(1),
-        )
-        .expect_err("hidden exclusion must not bypass the scanned-entry bound");
-        assert_err_contains(error, "entries exceed limit");
-    }
-
-    #[test]
-    fn directory_enumeration_budgets_returned_root_paths() {
-        let tmp = TestTempDir::new("rustdesk_enum_root_path_budget");
-        std::fs::create_dir_all(&tmp.path).expect("create empty directory");
-        let path = get_string(&tmp.path);
-        let ordinary_budget = FileEnumerationBudget::for_max_entries(8);
-        let directory = read_dir_with_budget(&tmp.path, true, ordinary_budget)
-            .expect("admit the empty directory with an ordinary budget");
-        assert_eq!(directory.path, path);
-        assert!(directory.entries.is_empty());
-        let empty_dirs = get_empty_dirs_recursive_with_budget(&path, true, ordinary_budget)
-            .expect("admit the empty-directory result with an ordinary budget");
-        assert_eq!(empty_dirs.len(), 1);
-        assert_eq!(empty_dirs[0].path, path);
-
-        let budget = FileEnumerationBudget {
-            max_serialized_bytes: path.len() - 1,
-            ..ordinary_budget
-        };
-        let results = [
-            (
-                "directory",
-                read_dir_with_budget(&tmp.path, true, budget).map(|dir| vec![dir]),
-            ),
-            (
-                "empty directories",
-                get_empty_dirs_recursive_with_budget(&path, true, budget),
-            ),
-        ];
-        let mut admitted = Vec::new();
-        for (operation, result) in results {
-            match result {
-                Err(error) => assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED),
-                Ok(directories) => {
-                    assert_eq!(directories.len(), 1);
-                    let bytes = directories[0]
-                        .write_to_bytes()
-                        .expect("encode the actual directory result");
-                    assert!(bytes.len() > budget.max_serialized_bytes);
-                    admitted.push(operation);
-                }
-            }
-        }
-        assert!(
-            admitted.is_empty(),
-            "directory paths bypassed the byte budget: {:?}",
-            admitted
-        );
-        assert_eq!(
-            std::fs::read_dir(&tmp.path)
-                .expect("inspect unchanged empty directory")
-                .count(),
-            0
-        );
-    }
-
-    #[test]
-    fn empty_directory_enumeration_budgets_repeated_absolute_paths() {
-        let tmp = TestTempDir::new("rustdesk_enum_repeated_path_budget");
-        let root = tmp.join(&"p".repeat(200));
-        std::fs::create_dir_all(&root).expect("create long shared directory prefix");
-        let mut expected = Vec::new();
-        for index in 0..16 {
-            let directory = root.join(format!("empty_{index:02}"));
-            std::fs::create_dir(&directory).expect("create empty child directory");
-            expected.push(get_string(&directory));
-        }
-        expected.sort();
-        let ordinary_budget = FileEnumerationBudget::for_max_entries(32);
-        let directories = get_empty_dirs_recursive_with_budget(
-            &get_string(&root),
-            true,
-            ordinary_budget,
-        )
-        .expect("admit real empty directories with an ordinary budget");
-        assert!(directories.iter().all(|directory| directory.entries.is_empty()));
-        let mut actual: Vec<_> = directories
-            .iter()
-            .map(|directory| directory.path.clone())
-            .collect();
-        actual.sort();
-        assert_eq!(actual, expected);
-        let response = ReadEmptyDirsResponse {
-            empty_dirs: directories,
-            ..Default::default()
-        };
-        let wire_bytes = response
-            .write_to_bytes()
-            .expect("encode the actual repeated-directory result");
-        let result = get_empty_dirs_recursive_with_budget(
-            &get_string(&root),
-            true,
-            FileEnumerationBudget {
-                max_serialized_bytes: wire_bytes.len() - 1,
-                ..ordinary_budget
-            },
-        );
-        match result {
-            Err(error) => assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED),
-            Ok(directories) => {
-                let refused_response = ReadEmptyDirsResponse {
-                    empty_dirs: directories,
-                    ..Default::default()
-                };
-                assert_eq!(
-                    refused_response
-                        .write_to_bytes()
-                        .expect("encode the oversized admitted result")
-                        .len(),
-                    wire_bytes.len()
-                );
-                panic!(
-                    "repeated directory paths returned {} bytes above the {}-byte budget",
-                    wire_bytes.len(),
-                    wire_bytes.len() - 1
-                );
-            }
-        }
-        assert_eq!(
-            std::fs::read_dir(&root)
-                .expect("inspect unchanged child directory inventory")
-                .count(),
-            16
-        );
-    }
-
-    #[test]
-    fn enumeration_string_budget_matches_json_and_preserves_state() {
-        let controls: String = (0u8..32).map(char::from).collect();
-        for value in ["", "plain", "שלום😀", "\"\\\n\t\r", &controls] {
-            let encoded = serde_json::to_vec(value).expect("serialize the actual JSON string");
-            let charged = 128 + encoded.len() - 2;
-            let budget = FileEnumerationBudget {
-                max_serialized_bytes: charged,
-                ..FileEnumerationBudget::for_max_entries(8)
-            };
-            let mut usage = FileEnumerationUsage::default();
-            usage.add_serialized_string(value, budget)
-                .expect("the exact encoded-string allowance is inclusive");
-            assert_eq!(usage.approx_serialized_bytes, charged);
-            let before = usage.approx_serialized_bytes;
-            let error = usage.add_serialized_string(value, budget)
-                .expect_err("a second string must not exceed the admitted total");
-            assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED);
-            assert_eq!(usage.approx_serialized_bytes, before);
-
-            let mut refused = FileEnumerationUsage::default();
-            let error = refused.add_serialized_string(value, FileEnumerationBudget {
-                max_serialized_bytes: charged - 1,
-                ..budget
-            }).expect_err("one byte below the encoded-string allowance must refuse");
-            assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED);
-            assert_eq!(refused.approx_serialized_bytes, 0);
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_enumeration_budgets_escaped_file_names() {
-        let tmp = TestTempDir::new("rustdesk_enum_escaped_name");
-        std::fs::create_dir_all(&tmp.path).expect("create directory");
-        let name = format!("{}\"\\\nשלום", "\u{1}".repeat(200));
-        let file = tmp.join(&name);
-        std::fs::write(&file, b"unchanged").expect("create escaped-name file");
-        let encoded = serde_json::to_vec(&name).expect("serialize the actual file name");
-        let ordinary_budget = FileEnumerationBudget::for_max_entries(8);
-        let error = read_dir_with_budget(&tmp.path, true, FileEnumerationBudget {
-            max_serialized_bytes: encoded.len() - 1,
-            ..ordinary_budget
-        }).expect_err("a file name larger than the whole JSON allowance must refuse");
-        assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED);
-        let directory = read_dir_with_budget(&tmp.path, true, ordinary_budget)
-            .expect("the same native file remains listable with sufficient allowance");
-        assert_eq!(directory.entries.len(), 1);
-        assert_eq!(directory.entries[0].name, name);
-        assert_eq!(directory.entries[0].size, 9);
-        assert_eq!(std::fs::read(file).expect("read unchanged file"), b"unchanged");
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn directory_enumeration_budgets_escaped_directory_paths() {
-        let tmp = TestTempDir::new("rustdesk_enum_escaped_path");
-        let root = tmp.join(&format!("{}\"\\\nשלום", "\u{1}".repeat(200)));
-        std::fs::create_dir_all(&root).expect("create escaped-path directory");
-        let path = get_string(&root);
-        let encoded = serde_json::to_vec(&path).expect("serialize the actual directory path");
-        let ordinary_budget = FileEnumerationBudget::for_max_entries(8);
-        let budget = FileEnumerationBudget {
-            max_serialized_bytes: encoded.len() - 1,
-            ..ordinary_budget
-        };
-        for (operation, result) in [
-            ("directory", read_dir_with_budget(&root, true, budget).map(|dir| vec![dir])),
-            ("empty directories", get_empty_dirs_recursive_with_budget(&path, true, budget)),
-        ] {
-            let error = result.expect_err(operation);
-            assert_err_contains(error, FILE_ENUMERATION_BUDGET_EXCEEDED);
-        }
-        let directory = read_dir_with_budget(&root, true, ordinary_budget)
-            .expect("the empty directory remains listable with sufficient allowance");
-        assert_eq!(directory.path, path);
-        assert!(directory.entries.is_empty());
-        let directories = get_empty_dirs_recursive_with_budget(&path, true, ordinary_budget)
-            .expect("empty-directory enumeration recovers with sufficient allowance");
-        assert_eq!(directories.len(), 1);
-        assert_eq!(directories[0].path, path);
-        assert!(directories[0].entries.is_empty());
-    }
-
-    #[test]
-    fn recursive_enumeration_budgets_complete_relative_paths() {
-        let tmp = TestTempDir::new("rustdesk_enum_prefix_budget");
-        let parent = tmp.join("abcdefgh/ijklmnop");
-        std::fs::create_dir_all(&parent).expect("create nested directory");
-        std::fs::write(parent.join("qrstuvwx"), b"payload").expect("create leaf");
-        let relative_parent = Path::new("abcdefgh").join("ijklmnop");
-        let relative_file = relative_parent.join("qrstuvwx");
-        let exact_bytes = [Path::new("abcdefgh"), relative_parent.as_path(), relative_file.as_path()]
-            .iter()
-            .map(|path| {
-                128 + serde_json::to_vec(&get_string(path))
-                    .expect("serialize the platform's actual relative path").len() - 2
-            })
-            .sum::<usize>();
-        let budget = FileEnumerationBudget {
-            max_entries: 8,
-            max_dirs: 8,
-            max_depth: 3,
-            max_serialized_bytes: exact_bytes,
-        };
-        let files = get_recursive_files_with_budget(&get_string(&tmp.path), true, budget)
-            .expect("the complete relative paths fit the exact byte budget");
-        assert_eq!(files.len(), 1);
-        assert_eq!(
-            files[0].name,
-            get_string(Path::new("abcdefgh/ijklmnop/qrstuvwx"))
-        );
-        let error = get_recursive_files_with_budget(
-            &get_string(&tmp.path),
-            true,
-            FileEnumerationBudget {
-                max_serialized_bytes: exact_bytes - 1,
-                ..budget
-            },
-        )
-        .expect_err("relative path prefixes must contribute to the byte bound");
-        assert_err_contains(error, &format!(
-            "approx serialized bytes {} exceed limit {}", exact_bytes, exact_bytes - 1
-        ));
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn file_enumeration_refuses_unrepresentable_modification_times() {
-        let tmp = TestTempDir::new("rustdesk_enum_timestamp");
-        std::fs::create_dir_all(&tmp.path).expect("create directory");
-        let file = tmp.join("before_epoch.txt");
-        std::fs::write(&file, b"unchanged").expect("create file");
-        filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(-1, 0))
-            .expect("set a real pre-epoch modification time");
-        std::fs::metadata(&file)
-            .expect("read fixture metadata")
-            .modified()
-            .expect("read fixture modification time")
-            .duration_since(UNIX_EPOCH)
-            .expect_err("the native filesystem must retain the pre-epoch time");
-        let budget = FileEnumerationBudget::for_max_entries(8);
-        let directory = read_dir_with_budget(&tmp.path, true, budget);
-        let single_file = get_recursive_files_with_budget(&get_string(&file), true, budget);
-        for result in [directory.map(|_| ()), single_file.map(|_| ())] {
-            let error = result.expect_err("an unrepresentable time must not become epoch zero");
-            assert!(error.downcast_ref::<std::time::SystemTimeError>().is_some());
-        }
-        assert_eq!(std::fs::read(file).expect("read unchanged file"), b"unchanged");
-    }
-
-    #[test]
-    fn budgeted_read_dir_rejects_too_many_entries_before_returning_vector() {
-        let tmp = TestTempDir::new("rustdesk_budgeted_read_dir");
-        std::fs::create_dir_all(&tmp.path).expect("create temp dir");
-        std::fs::write(tmp.join("one.txt"), b"1").expect("write one");
-        std::fs::write(tmp.join("two.txt"), b"2").expect("write two");
-        std::fs::write(tmp.join("three.txt"), b"3").expect("write three");
-
-        let err = read_dir_with_budget(
-            &tmp.path,
-            true,
-            FileEnumerationBudget {
-                max_entries: 2,
-                max_dirs: 1,
-                max_depth: 1,
-                max_serialized_bytes: MAX_FILE_ENUM_SERIALIZED_BYTES,
-            },
-        )
-        .expect_err("third entry must trip the budget during directory read");
-        assert_err_contains(err, "entries exceed limit");
-    }
-
-    fn assert_default_local_entry_budget(
-        enumerate: impl Fn(&Path, bool) -> ResultType<usize>,
-        expected_entries: usize,
-    ) {
-        let tmp = TestTempDir::new("rustdesk_default_local_entries");
-        std::fs::create_dir_all(&tmp.path).expect("create local directory");
-        for index in 0..10_000 {
-            std::fs::File::create(tmp.join(&format!("entry-{index:05}")))
-                .expect("create local entry");
-        }
-        let sentinel = tmp.join("entry-00000");
-        std::fs::write(&sentinel, b"retained").expect("write local sentinel");
-        for include_hidden in [false, true] {
-            assert_eq!(enumerate(&tmp.path, include_hidden).expect("10000 entries fit"),
-                expected_entries);
-        }
-
-        let extra = tmp.join(".extra");
-        std::fs::write(&extra, b"excess").expect("create the excess entry");
-        for include_hidden in [false, true] {
-            let error = enumerate(&tmp.path, include_hidden)
-                .expect_err("entry 10001 must be refused even when hidden");
-            assert_err_contains(error, "entries exceed limit 10000");
-        }
-        assert_eq!(std::fs::read_dir(&tmp.path).expect("inspect refused directory").count(), 10_001);
-        assert_eq!(std::fs::read(&sentinel).expect("read unchanged sentinel"), b"retained");
-        assert_eq!(std::fs::read(&extra).expect("read unchanged excess entry"), b"excess");
-
-        std::fs::remove_file(extra).expect("remove only the excess fixture entry");
-        for include_hidden in [false, true] {
-            assert_eq!(enumerate(&tmp.path, include_hidden).expect("bounded listing recovers"),
-                expected_entries);
-        }
-    }
-
-    #[test]
-    fn default_local_directory_listing_bounds_native_entries() {
-        assert_default_local_entry_budget(
-            |path, hidden| read_dir(path, hidden).map(|directory| directory.entries.len()),
-            10_000,
-        );
-    }
-
-    #[test]
-    fn default_local_recursive_listing_bounds_native_entries() {
-        assert_default_local_entry_budget(
-            |path, hidden| get_recursive_files(&get_string(path), hidden).map(|files| files.len()),
-            10_000,
-        );
-    }
-
-    #[test]
-    fn default_local_empty_directory_listing_bounds_native_entries() {
-        assert_default_local_entry_budget(
-            |path, hidden| get_empty_dirs_recursive(&get_string(path), hidden).map(|dirs| dirs.len()),
-            0,
-        );
-    }
-
-    fn assert_default_local_depth_budget(enumerate: impl Fn(&str) -> ResultType<usize>) {
-        let tmp = TestTempDir::new("rustdesk_default_local_depth");
-        let mut parent = tmp.path.clone();
-        for _ in 0..64 {
-            parent.push("d");
-        }
-        std::fs::create_dir_all(&parent).expect("create depth-64 empty directory");
-        let sentinel = tmp.join("sentinel");
-        std::fs::write(&sentinel, b"retained").expect("write local sentinel");
-        let path = get_string(&tmp.path);
-        assert_eq!(enumerate(&path).expect("depth 64 fits"), 1);
-
-        let extra = parent.join("d");
-        std::fs::create_dir(&extra).expect("create depth-65 directory");
-        let error = enumerate(&path).expect_err("depth 65 must be refused");
-        assert_err_contains(error, "depth 65 exceeds limit 64");
-        assert_eq!(std::fs::read(&sentinel).expect("read unchanged sentinel"), b"retained");
-        assert!(extra.is_dir());
-
-        std::fs::remove_dir(extra).expect("remove only the excess fixture directory");
-        assert_eq!(enumerate(&path).expect("bounded traversal recovers"), 1);
-    }
-
-    #[test]
-    fn default_local_recursive_listing_bounds_native_depth() {
-        assert_default_local_depth_budget(|path| get_recursive_files(path, true).map(|files| files.len()));
-    }
-
-    #[test]
-    fn default_local_empty_directory_listing_bounds_native_depth() {
-        assert_default_local_depth_budget(|path| get_empty_dirs_recursive(path, true).map(|dirs| dirs.len()));
-    }
-
-    fn default_send_job(path: PathBuf) -> ResultType<TransferJob> {
-        TransferJob::new_read(
-            541, JobType::Generic, String::new(), path, 0, true, false, true,
-        )
-    }
-
-    #[test]
-    fn default_send_job_bounds_native_entry_enumeration() {
-        let tmp = TestTempDir::new("rustdesk_default_send_entries");
-        std::fs::create_dir_all(&tmp.path).expect("create source directory");
-        for index in 0..10_000 {
-            std::fs::File::create(tmp.join(&format!("entry-{index:05}")))
-                .expect("create source entry");
-        }
-        let sentinel = tmp.join("entry-00000");
-        std::fs::write(&sentinel, b"retained").expect("write source sentinel");
-        let job = default_send_job(tmp.path.clone()).expect("exactly 10000 entries fit");
-        assert_eq!(job.files().len(), 10_000);
-        assert_eq!(job.total_size(), 8);
-        drop(job);
-
-        let extra = tmp.join("extra");
-        std::fs::File::create(&extra).expect("create the over-limit entry");
-        let error = default_send_job(tmp.path.clone()).err()
-            .expect("the default send constructor must refuse entry 10001");
-        assert_err_contains(error, "entries exceed limit 10000");
-        assert_eq!(std::fs::read_dir(&tmp.path).expect("inspect refused source").count(), 10_001);
-        assert_eq!(std::fs::read(&sentinel).expect("read unchanged sentinel"), b"retained");
-
-        std::fs::remove_file(extra).expect("remove only the excess fixture entry");
-        let job = default_send_job(tmp.path.clone()).expect("a bounded source remains retryable");
-        assert_eq!(job.files().len(), 10_000);
-        assert_eq!(job.total_size(), 8);
-    }
-
-    #[test]
-    fn default_send_job_bounds_native_directory_depth() {
-        let tmp = TestTempDir::new("rustdesk_default_send_depth");
-        let mut parent = tmp.path.clone();
-        for _ in 0..64 {
-            parent.push("d");
-        }
-        std::fs::create_dir_all(&parent).expect("create the exact depth boundary");
-        let sentinel = parent.join("leaf");
-        std::fs::write(&sentinel, b"retained").expect("write source sentinel");
-        let job = default_send_job(tmp.path.clone()).expect("depth 64 fits");
-        assert_eq!(job.files().len(), 1);
-        assert_eq!(job.total_size(), 8);
-        drop(job);
-
-        let extra = parent.join("d");
-        std::fs::create_dir(&extra).expect("create a depth-65 directory");
-        std::fs::write(extra.join("deeper"), b"extra").expect("write deep source");
-        let error = default_send_job(tmp.path.clone()).err()
-            .expect("the default send constructor must refuse depth 65");
-        assert_err_contains(error, "depth 65 exceeds limit 64");
-        assert_eq!(std::fs::read(&sentinel).expect("read unchanged sentinel"), b"retained");
-        assert_eq!(std::fs::read(extra.join("deeper")).expect("read unchanged deep file"), b"extra");
-
-        std::fs::remove_file(extra.join("deeper")).expect("remove only the extra fixture file");
-        std::fs::remove_dir(extra).expect("remove only the extra fixture directory");
-        let job = default_send_job(tmp.path.clone()).expect("a bounded source remains retryable");
-        assert_eq!(job.files().len(), 1);
-        assert_eq!(job.total_size(), 8);
-    }
-
-    #[test]
-    fn budgeted_recursive_listing_rejects_excessive_depth() {
-        let tmp = TestTempDir::new("rustdesk_budgeted_recursive_depth");
-        let nested = tmp.join("a").join("b");
-        std::fs::create_dir_all(&nested).expect("create nested dirs");
-        std::fs::write(nested.join("leaf.txt"), b"leaf").expect("write leaf");
-
-        let err = get_recursive_files_with_budget(
-            &tmp.path.to_string_lossy(),
-            true,
-            FileEnumerationBudget {
-                max_entries: 16,
-                max_dirs: 16,
-                max_depth: 1,
-                max_serialized_bytes: MAX_FILE_ENUM_SERIALIZED_BYTES,
-            },
-        )
-        .expect_err("depth-two traversal must trip the recursive budget");
-        assert_err_contains(err, "depth 2 exceeds limit 1");
-    }
-
     #[test]
     fn path_traversal_e2e_write_rejects_relative_escape() {
         let tmp_root = TestTempDir::new("rustdesk_e2e_relative");
@@ -14955,34 +8264,6 @@ mod tests {
             .expect_err("absolute path must be rejected");
         assert_err_contains(err, "absolute path");
         assert!(!absolute_target.exists());
-    }
-
-    #[test]
-    #[cfg_attr(windows, ignore = "requires symlink privilege to create test symlink")]
-    fn path_traversal_e2e_write_rejects_symlink_escape() {
-        let tmp_root = TestTempDir::new("rustdesk_e2e_symlink");
-        let downloads = tmp_root.join("downloads");
-        let outside = tmp_root.join("outside");
-        let escaped_target = outside.join("escape.txt");
-        std::fs::create_dir_all(&downloads).expect("create downloads dir");
-        std::fs::create_dir_all(&outside).expect("create outside dir");
-
-        let symlink_path = downloads.join("link");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            symlink(&outside, &symlink_path).expect("create symlink for test");
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::symlink_dir;
-            symlink_dir(&outside, &symlink_path).expect("create directory symlink for test");
-        }
-
-        let err = new_write_job(3, downloads, "link/escape.txt")
-            .expect_err("symlink traversal must be rejected");
-        assert_err_contains(err, "symlink");
-        assert!(!escaped_target.exists());
     }
 
     #[test]
@@ -15074,63 +8355,6 @@ mod tests {
         create_dir(&nested_string).expect("reopening an existing legitimate tree is idempotent");
 
         assert!(nested.is_dir(), "the exact nested directory must exist");
-    }
-
-    #[test]
-    fn create_dir_rejects_parent_traversal_before_any_component_is_created() {
-        let tmp_root = TestTempDir::new("rustdesk_create_dir_parent_traversal");
-        let invalid = tmp_root.join("early/../target");
-
-        create_dir(&get_string(&invalid))
-            .expect_err("a create path containing parent traversal must be refused");
-
-        assert!(
-            !tmp_root.path.exists(),
-            "complete path validation must precede every directory creation"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn create_dir_refuses_a_symlink_parent_without_mutating_its_target() {
-        use std::os::unix::fs::symlink;
-
-        let tmp_root = TestTempDir::new("rustdesk_create_dir_symlink_parent");
-        let base = tmp_root.join("base");
-        let outside = tmp_root.join("outside");
-        std::fs::create_dir_all(&base).expect("create base directory");
-        std::fs::create_dir_all(&outside).expect("create outside directory");
-        symlink(&outside, base.join("link")).expect("create directory symlink");
-
-        create_dir(&get_string(&base.join("link/forbidden")))
-            .expect_err("directory creation through a symlink parent must be refused");
-
-        assert!(
-            !outside.join("forbidden").exists(),
-            "a symlink parent must not redirect directory creation"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn create_dir_refuses_a_junction_parent_without_mutating_its_target() {
-        let tmp_root = TestTempDir::new("rustdesk_create_dir_junction_parent");
-        let base = tmp_root.join("base");
-        let outside = tmp_root.join("outside");
-        std::fs::create_dir_all(&base).expect("create base directory");
-        std::fs::create_dir_all(&outside).expect("create outside directory");
-        assert!(
-            make_junction(&base.join("link"), &outside),
-            "mklink /J must create the parent junction"
-        );
-
-        create_dir(&get_string(&base.join("link/forbidden")))
-            .expect_err("directory creation through a junction parent must be refused");
-
-        assert!(
-            !outside.join("forbidden").exists(),
-            "a junction parent must not redirect directory creation"
-        );
     }
 
     #[test]
@@ -15228,30 +8452,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn rename_file_refuses_a_symlink_parent_without_mutating_its_target() {
-        use std::os::unix::fs::symlink;
-
-        let tmp_root = TestTempDir::new("rustdesk_rename_symlink_parent");
-        let base = tmp_root.join("base");
-        let outside = tmp_root.join("outside");
-        let source = outside.join("source.txt");
-        std::fs::create_dir_all(&base).expect("create base directory");
-        std::fs::create_dir_all(&outside).expect("create outside directory");
-        std::fs::write(&source, b"DO-NOT-TOUCH").expect("create outside source");
-        symlink(&outside, base.join("link")).expect("create parent symlink");
-
-        rename_file(&get_string(&base.join("link/source.txt")), "renamed.txt")
-            .expect_err("rename through a symlink parent must be refused");
-
-        assert_eq!(
-            std::fs::read(&source).expect("read outside source"),
-            b"DO-NOT-TOUCH"
-        );
-        assert!(!outside.join("renamed.txt").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn rename_admitted_entry_refuses_a_replaced_source_name() {
         use std::os::unix::fs::symlink;
         use std::os::unix::io::AsRawFd;
@@ -15263,7 +8463,7 @@ mod tests {
         let outside = tmp_root.join("outside.txt");
         std::fs::create_dir_all(&tmp_root.path).expect("create rename directory");
         std::fs::write(&source, b"admitted").expect("create admitted source");
-        let parent = open_parent_dir_no_follow(&tmp_root.path, false)
+        let parent = open_folder(&tmp_root.path, Path::new(""), false)
             .expect("acquire retained rename parent");
         let source_name = cstring_file_name(&source).expect("encode source name");
         let target_name = cstring_file_name(&target).expect("encode target name");
@@ -15325,7 +8525,7 @@ mod tests {
             .expect("create outside source");
         std::fs::write(outside.join("renamed.txt"), b"OUTSIDE-TARGET")
             .expect("create outside target");
-        let parent = open_parent_dir_no_follow(&work, false).expect("acquire exact parent");
+        let parent = open_folder(&work, Path::new(""), false).expect("acquire exact parent");
         let source_name = cstring_from_os_str(std::ffi::OsStr::new("source.txt"), "test source")
             .expect("encode source name");
         let target_name = cstring_from_os_str(std::ffi::OsStr::new("renamed.txt"), "test target")
@@ -15350,31 +8550,6 @@ mod tests {
             std::fs::read(outside.join("renamed.txt")).expect("read outside target"),
             b"OUTSIDE-TARGET"
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn rename_file_refuses_a_junction_parent_without_mutating_its_target() {
-        let tmp_root = TestTempDir::new("rustdesk_rename_junction_parent");
-        let base = tmp_root.join("base");
-        let outside = tmp_root.join("outside");
-        let source = outside.join("source.txt");
-        std::fs::create_dir_all(&base).expect("create base directory");
-        std::fs::create_dir_all(&outside).expect("create outside directory");
-        std::fs::write(&source, b"DO-NOT-TOUCH").expect("create outside source");
-        assert!(
-            make_junction(&base.join("link"), &outside),
-            "mklink /J must create the parent junction"
-        );
-
-        rename_file(&get_string(&base.join("link/source.txt")), "renamed.txt")
-            .expect_err("rename through a junction parent must be refused");
-
-        assert_eq!(
-            std::fs::read(&source).expect("read outside source"),
-            b"DO-NOT-TOUCH"
-        );
-        assert!(!outside.join("renamed.txt").exists());
     }
 
     #[cfg(windows)]

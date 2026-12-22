@@ -161,6 +161,10 @@ class CmFileModel {
       final client = ffi.serverModel.clients.firstWhereOrNull((client) =>
           client.id == owner.connectionId &&
           client.registryGeneration == owner.registryGeneration);
+      if (_onFailure(ffi, owner, table, CmFileAction.remove, data.id, data.path,
+          data.error)) {
+        return;
+      }
       int removeUnreadCount = 0;
       if (data.dir) {
         bool isChild(String parent, String child) {
@@ -171,13 +175,14 @@ class CmFileModel {
           return false;
         }
 
-        removeUnreadCount = table.jobs
-            .where((e) =>
-                e.action == CmFileAction.remove &&
-                isChild(data.path, e.fileName))
-            .length;
-        table.jobs.removeWhere((e) =>
-            e.action == CmFileAction.remove && isChild(data.path, e.fileName));
+        // The row of the folder stands for what was deleted in it, not for what was refused.
+        bool isCovered(CmFileLog job) =>
+            job.action == CmFileAction.remove &&
+            job.state == JobState.done &&
+            isChild(data.path, job.fileName);
+
+        removeUnreadCount = table.jobs.where(isCovered).length;
+        table.jobs.removeWhere(isCovered);
       }
       table.jobs.add(CmFileLog()
         ..id = data.id
@@ -212,6 +217,10 @@ class CmFileModel {
             'Rejected CM create-directory log without an exact owner table');
         return;
       }
+      if (_onFailure(ffi, owner, table, CmFileAction.createDir, data.id,
+          data.path, data.error)) {
+        return;
+      }
       table.jobs.add(CmFileLog()
         ..id = data.id
         ..fileName = data.path
@@ -233,6 +242,10 @@ class CmFileModel {
         return;
       }
       final fileName = '${data.path} -> ${data.newName}';
+      if (_onFailure(ffi, owner, table, CmFileAction.rename, 0, fileName,
+          data.error)) {
+        return;
+      }
       table.jobs.add(CmFileLog()
         ..id = 0
         ..fileName = fileName
@@ -243,6 +256,30 @@ class CmFileModel {
     } catch (e) {
       debugPrint('$e');
     }
+  }
+
+  /// An operation is listed when it is requested. If it fails, its row says so.
+  bool _onFailure(FFI ffi, CmFileOwner owner, _CmFileJobTable table,
+      CmFileAction action, int id, String fileName, String error) {
+    if (error.isEmpty) return false;
+    var index = table.jobs.lastIndexWhere((job) =>
+        job.action == action &&
+        job.id == id &&
+        job.fileName == fileName &&
+        job.state == JobState.done);
+    if (index < 0) {
+      index = table.jobs.length;
+      table.jobs.add(CmFileLog()
+        ..id = id
+        ..fileName = fileName
+        ..action = action);
+      _addUnread(ffi, owner);
+    }
+    table.jobs[index]
+      ..state = JobState.error
+      ..err = error;
+    _publishSelected(owner, table);
+    return true;
   }
 
   void _addUnread(FFI ffi, CmFileOwner owner) {
@@ -289,6 +326,9 @@ class CmFileLog {
   String display() {
     if (state == JobState.done && err == "skipped") {
       return translate("Skipped");
+    }
+    if (state == JobState.error && err.isNotEmpty) {
+      return '${state.display()}: $err';
     }
     return state.display();
   }
@@ -344,12 +384,14 @@ class FileActionLog {
   int connId = 0;
   String path = '';
   bool dir = false;
+  String error = '';
 
   FileActionLog({
     required this.connId,
     required this.id,
     required this.path,
     required this.dir,
+    required this.error,
   });
 
   FileActionLog.fromJson(dynamic d)
@@ -358,6 +400,7 @@ class FileActionLog {
           id: d['id'] ?? 0,
           path: d['path'] ?? '',
           dir: d['dir'] ?? false,
+          error: d['error'] ?? '',
         );
 }
 
@@ -365,11 +408,13 @@ class FileRenamenLog {
   int connId = 0;
   String path = '';
   String newName = '';
+  String error = '';
 
   FileRenamenLog({
     required this.connId,
     required this.path,
     required this.newName,
+    required this.error,
   });
 
   FileRenamenLog.fromJson(dynamic d)
@@ -377,5 +422,6 @@ class FileRenamenLog {
           connId: d['connId'] ?? 0,
           path: d['path'] ?? '',
           newName: d['newName'] ?? '',
+          error: d['error'] ?? '',
         );
 }

@@ -326,7 +326,7 @@ def validate(repo: pathlib.Path) -> None:
         forbid(online, retired, f"retired inner operation {retired}")
         forbid(outer, retired, f"retired outer operation {retired}")
         forbid(guest, retired, f"retired guest operation {retired}")
-    require(library, 'ONLINE_STATE_ROOT="$REPO_ROOT/online"', "online state root")
+    require(library, 'ONLINE_STATE_ROOT="$PROJECT_STORAGE/online"', "online state root")
     require(
         library,
         'ONLINE_DIR="${ONLINE_DIR:-$ONLINE_STATE_ROOT/inputs}"',

@@ -53,8 +53,7 @@ acquire_verifier_vm_inputs() {
         [ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$tool")" = "0:0:755:1" ] \
             || die "verifier-VM acquisition tool metadata changed: $tool"
     done
-    state_root="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)/.harness-state" \
-        || die "the SSD with the harness state is unavailable"
+    state_root="$PROJECT_STORAGE/.harness-state"
     vm_root="$state_root/verifier-vm"
     if [ -e "$vm_root" ] || [ -L "$vm_root" ]; then
         [ -d "$vm_root" ] && [ ! -L "$vm_root" ] \
@@ -3087,7 +3086,7 @@ maintenance_discover_gradle_dependencies() {
     online_docker run --rm --pull=never --network=bridge --read-only \
         --user "$ONLINE_FETCH_UID:$ONLINE_FETCH_GID" \
         --cap-drop=ALL --security-opt=no-new-privileges \
-        --pids-limit=2048 --memory=5g --memory-swap=5g --cpus=4 \
+        --pids-limit=2048 --memory=7g --memory-swap=7g --cpus=4 \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=512m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
         --mount "type=bind,source=$pub,target=/online/pub-cache,bind-recursive=disabled" \

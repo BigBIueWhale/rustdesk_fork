@@ -15,7 +15,6 @@ readonly SCRIPT_DIR="$(cd "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")" && /usr/b
 source "$SCRIPT_DIR/lib.sh"
 load_pins
 # Acquisitions write online/ and .harness-state/ on the SSD, whatever checkout they run from.
-PROJECT_STORAGE="$(/usr/bin/python3 -I -S "$SCRIPT_DIR/vm-transient-storage.py" inputs)" || exit 1
 readonly PROJECT_STORAGE
 
 REQUEST=__full__
@@ -161,10 +160,10 @@ elif [ "$REQUEST" = --windows-golden-inputs ]; then
     ONLINE_GROWTH_GIB=3
 elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
     # Toolchains, SDK, Gradle home and outputs are on the guest's disk. The build container is
-    # limited to 5 GiB: a 1 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
+    # limited to 7 GiB: a 3 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
     readonly VM_TIMEOUT_SECONDS=3600
     readonly OVERLAY_SIZE=24G
-    readonly VM_MEMORY=6144
+    readonly VM_MEMORY=8192
 elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
     # The five stages run one after another; the graph stage sets the memory and the disk.
     readonly VM_TIMEOUT_SECONDS=7200

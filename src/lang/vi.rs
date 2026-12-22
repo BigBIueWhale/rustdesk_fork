@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Khởi động lại máy từ xa"),
         ("Are you sure you want to restart", "Bạn có chắc chắn muốn khởi động lại?"),
         ("Restarting remote device", "Đang khởi động lại máy từ xa..."),
-        ("remote_restarting_tip", "Máy từ xa đang khởi động lại, vui lòng kết nối lại sau ít phút."),
         ("Copied", "Đã sao chép"),
         ("Exit Fullscreen", "Thoát toàn màn hình"),
         ("Fullscreen", "Toàn màn hình"),

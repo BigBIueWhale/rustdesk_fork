@@ -4,6 +4,7 @@ mod descriptors;
 mod native_context;
 mod public_port;
 mod service_child;
+mod gnome_displays;
 mod monitor;
 mod service_child_account;
 mod screen;
@@ -15,12 +16,14 @@ mod window_focus;
 mod x11_context;
 mod x11_cursor;
 pub(crate) mod wayland;
+mod wishes;
 use desktop::Desktop;
 use public_port::PublicPort;
 use service_child::ServiceChild;
 pub(crate) use connections::Passed;
-pub use screen::{inherited_screen_links, take_screen_links};
+pub use screen::{inherited_links, take_links};
 pub use systemd::stored_port;
+pub use wishes::{ask_restart, forget_restart};
 pub use service_child::take_supervisor_link;
 pub(crate) use service_child::{follow_supervisor, update_service_child, ServiceChildState};
 pub use wallpaper::WallPaperRemover;
@@ -826,6 +829,8 @@ fn try_start_server_(
         .env("TERM", service_child_terminal_type());
     service_child_account::pass(&mut command, parent_pid, credentials.as_ref(), &of_the_user);
     configure_service_child_pre_exec(&mut command, parent_pid)?;
+    let own_ends = wishes::begin()?;
+    own_ends.pass(&mut command);
     let screen = if desktop.is_wayland() {
         let links = screen::begin(&desktop.sid)?;
         links.pass(&mut command);
@@ -840,10 +845,13 @@ fn try_start_server_(
         public_port.door.state(),
         crate::ipc::read_linux_service_child_state,
     );
-    drop(screen);
+    drop((own_ends, screen));
     match &child {
         Ok(child) => public_port.serve_with(child),
-        Err(_) => screen::end(),
+        Err(_) => {
+            wishes::end();
+            screen::end();
+        }
     }
     child
 }
@@ -922,6 +930,7 @@ fn stop_server_within(
         }
     }
     *server = None;
+    wishes::end();
     screen::end();
     Ok(())
 }
@@ -1001,6 +1010,7 @@ fn should_start_server(
         };
         log::info!("--server child {} exited with {status}", child.id());
         *server = None;
+        wishes::end();
         screen::end();
     }
     Ok(true)
@@ -1232,7 +1242,10 @@ pub fn start_os_service() -> ResultType<()> {
             }
 
             screen::keep();
-            monitor.keep_one(desktop.is_wayland() && screen::is_watched());
+            monitor.keep_one(desktop.is_wayland() && wishes::is_watched());
+            if wishes::takes_restart() {
+                std::thread::spawn(wishes::restart);
+            }
 
             let keeps_headless = sid.is_empty() && desktop.is_headless();
             let keeps_session = sid == desktop.sid;
@@ -2550,6 +2563,12 @@ fn xrandr_query() -> ResultType<String> {
 }
 
 pub fn resolutions(name: &str) -> Vec<Resolution> {
+    if !is_x11() {
+        return gnome_displays::resolutions(name).unwrap_or_else(|err| {
+            log::warn!("The resolutions of {name} are unknown: {err}");
+            Vec::new()
+        });
+    }
     let resolutions_pat = r"(?P<resolutions>(\s*\d+x\d+\s+\d+.*\n)+)";
     let connected_pat = xrandr_query::connected_output_pattern(name);
     let mut v = vec![];
@@ -2618,6 +2637,9 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
 }
 
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
+    if !is_x11() {
+        return gnome_displays::current_resolution(name);
+    }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
     if let Some(caps) = re.captures(&xrandr_output) {
@@ -2633,6 +2655,9 @@ pub fn current_resolution(name: &str) -> ResultType<Resolution> {
 }
 
 pub fn change_resolution_directly(name: &str, width: usize, height: usize) -> ResultType<()> {
+    if !is_x11() {
+        return gnome_displays::change_resolution(name, width, height);
+    }
     let xrandr_output = xrandr_query()?;
     let re = Regex::new(&xrandr_query::connected_output_pattern(name))?;
     let Some(output) = re.captures(&xrandr_output) else {

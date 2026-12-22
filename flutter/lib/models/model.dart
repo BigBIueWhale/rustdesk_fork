@@ -1239,7 +1239,7 @@ class FfiModel with ChangeNotifier {
           reason: text,
           onCancel: parent.target!.viewCloseCallback(sessionId));
     } else if (type == 'restarting') {
-      showMsgBox(sessionId, type, title, text, link, false, dialogManager,
+      showMsgBox(sessionId, type, title, text, link, true, dialogManager,
           hasCancel: false);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);

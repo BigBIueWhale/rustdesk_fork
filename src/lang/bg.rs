@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Рестартиране на отдалечено устройство"),
         ("Are you sure you want to restart", "Сигурни ли сте, че искате да рестартирате"),
         ("Restarting remote device", "Рестартиране на отдалечено устройство"),
-        ("remote_restarting_tip", "Отдалеченото устройство се рестартира, моля, затворете това съобщение и се свържете отново с постоянна парола след известно време"),
         ("Copied", "Преписано"),
         ("Exit Fullscreen", "Изход от цял екран"),
         ("Fullscreen", "Цял екран"),

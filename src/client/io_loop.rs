@@ -17,7 +17,7 @@ use crate::{
     },
     clipboard::wire,
     common::get_default_sound_input,
-    ui_session_interface::{InvokeUiSession, Session},
+    ui_session_interface::{Again, InvokeUiSession, Session},
 };
 #[cfg(feature = "unix-file-copy-paste")]
 use crate::{clipboard::try_empty_clipboard_files, clipboard_file::unix_file_clip};
@@ -28,6 +28,7 @@ use crate::{clipboard::try_empty_clipboard_files, clipboard_file::unix_file_clip
 use clipboard::ContextSend;
 use hbb_common::futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
 use super::recording::{RecordingAttempt, RecordingStatus};
+use super::network_return::{kind_of, Keeper, Next};
 use super::silence::{self, Silence};
 use hbb_common::ResultType;
 use hbb_common::{
@@ -1240,6 +1241,24 @@ fn read_initial_clipboard(
     false
 }
 
+/// A session that has ended sooner than this has not lost the network.
+const SHORT_SESSION: Duration = Duration::from_secs(10);
+
+/// A viewer logs in again by itself after the network was away for longer than the host has waited.
+/// A window with files says that its transfers were interrupted, and goes on with them its own way.
+fn goes_on_by_itself(conn_type: ConnType) -> bool {
+    matches!(
+        conn_type,
+        ConnType::DEFAULT_CONN | ConnType::VIEW_CAMERA | ConnType::TERMINAL
+    )
+}
+
+fn is_network_error(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    error.raw_os_error().is_some()
+        || matches!(error.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | TimedOut)
+}
+
 /// A clip that takes longer than this is worth a hint.
 const SLOW_CLIP: Duration = Duration::from_secs(1);
 
@@ -1540,6 +1559,9 @@ impl<T: InvokeUiSession> Remote<T> {
             .then(Client::acquire_clipboard_session);
 
         let mut last_recv_time = Instant::now();
+        // The network is gone, and the session with it. The viewer logs in again by itself.
+        let mut lost = None;
+        let again = self.handler.again.lock().unwrap().take();
         let terminal_output = self.handler.terminal_output.clone();
         terminal_output.restart();
         let conn_type = if self.handler.is_file_transfer() {
@@ -1563,7 +1585,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 round,
                 &self.handler.close_requested,
                 &self.handler.close_notify,
-                Client::start(&peer_id, conn_type, self.handler.clone()),
+                Self::start(&peer_id, conn_type, self.handler.clone(), again),
             )
             .await;
 
@@ -1616,12 +1638,22 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 };
 
+                let mut keeper = Keeper::new(conn_type);
+                let mut signals = peer.signals();
+                let mut connected_at = None;
                 let mut silence_timer = crate::rustdesk_interval(time::interval(silence::PERIOD));
                 let mut status_timer =
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
 
                 loop {
+                    if self.is_connected && connected_at.is_none() {
+                        connected_at = Some(Instant::now());
+                        signals = peer.signals();
+                    }
+                    // A computer that ends every session at once gets the usual pauses.
+                    let is_lost = connected_at.map_or(false, |at| at.elapsed() > SHORT_SESSION)
+                        && goes_on_by_itself(conn_type);
                     #[cfg(all(
                         not(any(target_os = "android", target_os = "ios")),
                         any(target_os = "windows", feature = "unix-file-copy-paste")
@@ -1637,9 +1669,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::error!("Failed to refuse a list of files to the peer: {err}");
                         break;
                     }
+                    let handler = &self.handler;
+                    let last = peer.remote_addr();
+                    let find = || Client::find_again(handler.clone(), last).boxed();
 
                     tokio::select! {
-                        message = self.clips_out.next(), if !self.clips_out.is_empty() => {
+                        message = async {
+                            signals.room().await;
+                            self.clips_out.next().await
+                        }, if !self.clips_out.is_empty() => {
                             if let Some(message) = message {
                                 if let Err(err) = self.clips_out.send(&message, &mut peer).await {
                                     log::error!("Failed to send a clip to the peer: {err}");
@@ -1657,9 +1695,33 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
-                        res = peer.next(), if terminal_output.may_read() => {
+                        next = keeper.next(&mut peer, true, find), if terminal_output.may_read() => {
+                            let res = match next {
+                                Next::Read(res) => res,
+                                Next::LogIn => {
+                                    if goes_on_by_itself(conn_type) {
+                                        lost = Some(last);
+                                    } else {
+                                        self.handler.connection_error("Timeout", true);
+                                    }
+                                    break;
+                                }
+                                Next::Ended => {
+                                    self.handler.connection_error(client::CLOSED_BY_HOST, false);
+                                    break;
+                                }
+                                Next::Failed(err) => {
+                                    self.report_failed_start(round, &err);
+                                    break;
+                                }
+                            };
                             if let Some(res) = res {
                                 match res {
+                                    Err(err) if is_lost && is_network_error(&err) => {
+                                        log::info!("The connection has broken: {err}");
+                                        lost = Some(last);
+                                        break;
+                                    }
                                     Err(err) => {
                                         let err = hbb_common::anyhow::Error::new(err);
                                         let requires_credential_replacement =
@@ -1706,7 +1768,10 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 if self.handler.is_restarting_remote_device() {
                                     log::info!("Restart remote device");
-                                    self.handler.msgbox("restarting", "Restarting remote device", "remote_restarting_tip", "");
+                                    self.handler.msgbox("restarting", "Restarting remote device", "The remote computer is restarting. This window connects again as soon as it is back.", "");
+                                } else if is_lost {
+                                    log::info!("The remote computer has closed the connection");
+                                    lost = Some(last);
                                 } else {
                                     log::info!("Reset by the peer");
                                     self.handler.connection_error("Reset by the peer", true);
@@ -1837,8 +1902,17 @@ impl<T: InvokeUiSession> Remote<T> {
                                 unreachable!("inactive viewer file-clipboard future resolved");
                             }
                         }
-                        _ = self.timer.tick(), if !self.file_writes.has_transfer_data() => {
-                            if last_recv_time.elapsed() >= SEC30 {
+                        // A file waits while the session keeps enough of it for the next connection.
+                        _ = async {
+                            signals.room().await;
+                            self.timer.tick().await
+                        }, if !self.file_writes.has_transfer_data() => {
+                            // Otherwise the keeper decides.
+                            if last_recv_time.elapsed() >= SEC30 && !peer.can_move() {
+                                if is_lost {
+                                    lost = Some(last);
+                                    break;
+                                }
                                 self.handler.connection_error("Timeout", true);
                                 break;
                             }
@@ -1959,24 +2033,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
             }
-            Some(Err(err)) => {
-                let requires_credential_replacement =
-                    classify_connection_error(&err)
-                        == ConnectionErrorPresentation::CredentialPrompt;
-                let _ = self
-                    .handler
-                    .connection_round_owner
-                    .with_current_establish_error(
-                        round,
-                        requires_credential_replacement,
-                        |credential_prompt_round| {
-                            self.handler.on_establish_connection_error(
-                                &err,
-                                credential_prompt_round,
-                            )
-                        },
-                    );
-            }
+            Some(Err(err)) => self.report_failed_start(round, &err),
         }
         self.read_confirmation_checkpoint.extend(self.read_confirmations.metas().cloned());
         self.write_confirmation_checkpoint.extend(self.write_confirmations.metas().cloned());
@@ -2006,6 +2063,9 @@ impl<T: InvokeUiSession> Remote<T> {
         self.shutdown_workers().await;
         // set_disconnected_ok is used to check if new connection round is started.
         let _set_disconnected_ok = self.handler.connection_round_owner.finish(round);
+        if let Some(last) = lost {
+            self.handler.go_on_after(round, last);
+        }
 
         #[cfg(not(target_os = "ios"))]
         drop(clipboard_session.take());
@@ -2208,6 +2268,64 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         // Whatever happens to this program now, a transfer that has ended does not start again.
         if is_transfer { self.transfers_changed(); }
+    }
+
+    /// Begins a round. After a loss of the network that takes as long as it is away, and the window says so.
+    async fn start(
+        peer: &str,
+        conn_type: ConnType,
+        handler: Session<T>,
+        again: Option<Again>,
+    ) -> ResultType<(Stream, &'static str)> {
+        let Some(Again { last, since }) = again else {
+            return Client::start(peer, conn_type, handler).await;
+        };
+        let started = Client::start_again(handler.clone(), last);
+        tokio::pin!(started);
+        let mut second = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
+        let result = loop {
+            tokio::select! {
+                result = &mut started => break result,
+                _ = second.tick() => {
+                    handler.show_silence(Some(since.elapsed().as_secs().max(1) as u32));
+                }
+            }
+        };
+        handler.show_silence(None);
+        result
+    }
+
+    /// If the login has succeeded and the host can do that too, the session goes on from here when its
+    /// connection is gone.
+    fn begin_moving(
+        &self,
+        response: LoginResponse,
+        peer: &mut Stream,
+    ) -> Option<login_response::Union> {
+        if response.can_move && response.has_peer_info() && !peer.can_move() {
+            let kind = kind_of(self.handler.lc.read().unwrap().conn_type);
+            if let Err(err) = peer.tcp().move_as_viewer(kind) {
+                log::error!("This session cannot move: {err}");
+                return Some(login_response::Union::Error(err.to_string()));
+            }
+        }
+        response.union
+    }
+
+    fn report_failed_start(&self, round: u64, err: &hbb_common::anyhow::Error) {
+        let requires_credential_replacement =
+            classify_connection_error(err) == ConnectionErrorPresentation::CredentialPrompt;
+        let _ = self
+            .handler
+            .connection_round_owner
+            .with_current_establish_error(
+                round,
+                requires_credential_replacement,
+                |credential_prompt_round| {
+                    self.handler
+                        .on_establish_connection_error(err, credential_prompt_round)
+                },
+            );
     }
 
     async fn join_workers(workers: Vec<(&'static str, std::thread::JoinHandle<()>)>) {
@@ -3844,7 +3962,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 // R-T15c: the server no longer sends `Hash` (CPace is the sole authenticator); the
                 // viewer logs in PROACTIVELY in Client::start, so there is no reactive Hash arm.
-                Some(message::Union::LoginResponse(lr)) => match lr.union {
+                Some(message::Union::LoginResponse(lr)) => match self.begin_moving(lr, peer) {
                     Some(login_response::Union::Error(err)) => {
                         let err = crate::peer_text::bound_peer_login_error(err);
                         if !self.handler.handle_login_error(&err) {

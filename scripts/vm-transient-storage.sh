@@ -7,6 +7,12 @@ VM_WORKSPACE_ROOT=
 VM_RUN_ROOT=
 VM_HEAVY_SLOT=
 VM_HEAVY_SLOT_FD=
+VM_QUEUE_ROOT=
+VM_TICKET=
+VM_TICKET_FD=
+VM_RUN_NAME=
+# The caller sets this to 1 when the run changes the shared inputs, so that it runs alone.
+VM_WRITES_INPUTS=0
 VM_ARTIFACT_ROOT=
 VM_RESULT_ROOT=
 VM_STORAGE_SECONDS=
@@ -196,8 +202,8 @@ else
     esac
 fi
 
-# The caller holds the shared run lock through publication and retirement.
-# The cache is shared by every worktree. Retire classified obsolete artifacts before
+# The cache is shared by every worktree. Two overlapping builds may both be admitted as the
+# last generation; the next one is refused. Retire classified obsolete artifacts before
 # admitting a seventeenth generation. Never silently archive or discard a replay input.
 vm_artifact_cache_admit() {
     /usr/bin/python3 -B -I -S - "$1" "$2" <<'PY'
@@ -234,7 +240,7 @@ vm_storage_locate() {
     located=$(/usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" locate) \
         || fail 'VM storage is unavailable'
     { read -r VM_WORKSPACE_ROOT && read -r VM_RUN_ROOT \
-        && read -r VM_ARTIFACT_ROOT && read -r VM_HEAVY_SLOT; } <<<"$located" \
+        && read -r VM_ARTIFACT_ROOT && read -r VM_QUEUE_ROOT && read -r VM_HEAVY_SLOT; } <<<"$located" \
         || fail 'VM storage location receipt differs'
 }
 
@@ -253,17 +259,34 @@ vm_refuse() {
     fail "$2"
 }
 
-# The launcher takes the RAM-heavy slot itself. It waits a bounded time for another job, but
-# refuses at once when one of its own callers holds the slot, so it cannot deadlock. The wait
-# is a background job because the shell handles signals during `wait` only.
+# Queue for a turn. The ticket is this run's place in the queue and then its reservation; the
+# slot is held in shared mode, so an exclusive job outside the queue never overlaps. Every child
+# inherits both, so they last exactly as long as the last process of the run. The wait is a
+# background job because the shell handles signals during `wait` only.
 vm_storage_preflight() {
     local status=0
+    local -a writer=()
     [ -n "$VM_WORKSPACE_ROOT" ] || vm_storage_locate
+    VM_TICKET=$(/usr/bin/mktemp "$VM_QUEUE_ROOT/ticket.XXXXXXXXXX") || fail 'cannot create a queue ticket'
+    VM_RUN_NAME="run.${VM_TICKET##*.}"
+    exec {VM_TICKET_FD}<>"$VM_TICKET" || fail 'cannot open the queue ticket'
     exec {VM_HEAVY_SLOT_FD}<"$VM_HEAVY_SLOT" || fail 'cannot open the RAM-heavy slot'
+    [ "$VM_WRITES_INPUTS" -eq 0 ] || writer=(--writer)
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" preflight --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE" --slot-fd "$VM_HEAVY_SLOT_FD" --parent "$$" &
+        --storage-profile "$VM_STORAGE_PROFILE" --ticket "$VM_TICKET" --ticket-fd "$VM_TICKET_FD" \
+        --slot-fd "$VM_HEAVY_SLOT_FD" --parent "$$" "${writer[@]}" \
+        --label "${REQUEST:-$MODE}/$VM_STORAGE_PROFILE" --checkout "$REPO_ROOT" &
     wait "$!" || status=$?
     [ "$status" -eq 0 ] || vm_refuse "$status" 'VM admission failed'
+}
+
+# A run's workspace, diagnostics and marker carry the name of its ticket, so another run can
+# tell them from leftovers: they are live while that ticket is locked.
+vm_run_is_live() {
+    local ticket="$VM_QUEUE_ROOT/ticket.${1#run.}" status=0
+    [ -f "$ticket" ] || return 1
+    /usr/bin/flock --shared --nonblock --conflict-exit-code 100 "$ticket" /usr/bin/true || status=$?
+    [ "$status" -eq 100 ]
 }
 
 reserve_vm_storage() {
@@ -271,7 +294,7 @@ reserve_vm_storage() {
     exec {VM_TRANSIENT_ROOT_FD}<"$VM_WORKSPACE_ROOT" \
         || fail 'cannot open the VM workspace root'
     reserved=$(/usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" reserve --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE" --root-fd "$VM_TRANSIENT_ROOT_FD") \
+        --storage-profile "$VM_STORAGE_PROFILE" --ticket "$VM_TICKET" --root-fd "$VM_TRANSIENT_ROOT_FD") \
         || vm_refuse "$?" 'cannot reserve a bounded VM workspace'
     { read -r VM_TRANSIENT && read -r VM_TRANSIENT_ID && read -r VM_STORAGE_SECONDS; } <<<"$reserved" \
         || fail 'VM workspace reservation receipt is incomplete'
@@ -282,7 +305,7 @@ reserve_vm_storage() {
     printf '%s\n%s\n' "$VM_TRANSIENT" "$VM_TRANSIENT_ID" >"$RUN/storage.workspace"
     export TMPDIR="$VM_TRANSIENT"
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" watch --memory-mib "$VM_MEMORY" \
-        --storage-profile "$VM_STORAGE_PROFILE" \
+        --storage-profile "$VM_STORAGE_PROFILE" --ticket "$VM_TICKET" \
         --workspace "$VM_TRANSIENT" --identity "$VM_TRANSIENT_ID" --parent "$$" \
         --run "$RUN" --ready "$RUN/storage.ready" --stop "$RUN/storage.stop" \
         --receipt "$RUN_ROOT/$MODE-${RUN##*/}.storage.json" --results "$VM_RESULT_ROOT" &
@@ -321,8 +344,9 @@ vm_seed_command() (
     "$@"
 )
 
-# Return 0 when everything retired, 2 when it did but the monitor refused the run, and 1
-# when an owner or the workspace is uncertain.
+# Return 0 when everything retired; 2 when it did but the monitor refused the run, or 75 when
+# the monitor stopped it because memory or disk ran short; and 1 when an owner or the workspace
+# is uncertain.
 retire_vm_storage() {
     local joined=$1 monitor_failed=0
     if [ -n "$VM_STORAGE_MONITOR_PID" ]; then
@@ -330,11 +354,11 @@ retire_vm_storage() {
             && [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a' -- "$RUN")" = \
                  "$RUN_ID:$HOST_UID:$HOST_GID:700" ] || return 1
         (set -o noclobber; printf 'stop\n' >"$RUN/storage.stop") || return 1
-        wait "$VM_STORAGE_MONITOR_PID" || monitor_failed=1
+        wait "$VM_STORAGE_MONITOR_PID" || monitor_failed=$?
         VM_STORAGE_MONITOR_PID=
     fi
     if [ "$joined" -eq 0 ] && [ -n "$VM_TRANSIENT" ]; then
-        /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" joined || return 1
+        /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" joined --ticket "$VM_TICKET" || return 1
         /usr/bin/python3 -I -S "$CLEANUP_HELPER" --remove-private-root "$VM_TRANSIENT" \
             --expected-identity "$VM_TRANSIENT_ID" || return 1
         VM_TRANSIENT=
@@ -345,16 +369,19 @@ retire_vm_storage() {
         VM_TRANSIENT_ROOT_FD=
     fi
     [ "$joined" -eq 0 ] || return 1
+    [ "$monitor_failed" -ne 75 ] || return 75
     [ "$monitor_failed" -eq 0 ] || return 2
 }
 
 # After a complete cleanup only the diagnostics are left. Keep them under a name that does
 # not block the next run, and keep the newest sixteen.
 vm_keep_failed_run() {
-    local failed_run="$RUN_ROOT/failed.${RUN##*/run.}" name
+    local failed_run="$RUN_ROOT/failed.${RUN##*/run.}" name lock
     /usr/bin/mv -T --no-clobber -- "$RUN" "$failed_run" && [ ! -e "$RUN" ] \
         && [ "$(/usr/bin/stat -c '%d:%i' -- "$failed_run")" = "$RUN_ID" ] || return 1
     printf 'the run failed after a complete cleanup; diagnostics: %s\n' "$failed_run" >&2
+    # One run at a time retires old diagnostics.
+    exec {lock}<"$RUN_ROOT" && /usr/bin/flock --exclusive "$lock" || return 1
     /usr/bin/find "$RUN_ROOT" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended \
         -regex '.*/failed\.[A-Za-z0-9]{10}' -printf '%T@ %f\n' \
         | LC_ALL=C /usr/bin/sort -rn | /usr/bin/tail -n +17 \
@@ -363,4 +390,5 @@ vm_keep_failed_run() {
                 --expected-identity "$(/usr/bin/stat -c '%d:%i' -- "$RUN_ROOT/$name")" \
                 || printf 'cannot retire old diagnostics %s\n' "$RUN_ROOT/$name" >&2
         done
+    exec {lock}<&-
 }

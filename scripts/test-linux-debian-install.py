@@ -107,6 +107,14 @@ def runtime_inputs(source, kind='debian-runtime'):
     return destination, records, metadata['control']
 
 
+def without_version(control):
+    # The dependency closure is pinned across releases, and each release has its own version.
+    lines = control.splitlines()
+    kept = [line for line in lines if not line.startswith(b'Version: ')]
+    require(len(kept) == len(lines) - 1, 'package control must have exactly one version')
+    return kept
+
+
 def desktop_runtime(settings, prepared):
     # Only X11 fixture processes see these libraries. The package keeps the
     # dependency set APT installed, with no loader configuration changes.
@@ -471,13 +479,16 @@ def main(source, prepared, app_input, manifest_sha, commit, probe_sha, agent_arc
         print('LINUX_INSTALLED_HEAPTRACK_INPUT=verified version=1.4.0-2 acceptance=diagnostic-only', flush=True)
     controls = WORK / 'debian-control'
     command(['/usr/bin/dpkg-deb', '--control', str(archive), str(controls)], 'control')
-    require((controls / 'control').read_bytes() == control, 'package and resolved dependency metadata differ')
+    package_control = (controls / 'control').read_bytes()
+    require(without_version(package_control) == without_version(control),
+            'package and resolved dependency metadata differ')
+    version, = re.findall(r'^Version: (.+)$', package_control.decode(), re.M)
+    require(version == (source / 'FORK_VERSION').read_text().strip(), 'package version differs from FORK_VERSION')
     if upgrade:
         previous_controls = WORK / 'previous-debian-control'
         command(['/usr/bin/dpkg-deb', '--control', str(initial_archive), str(previous_controls)], 'previous-control')
-        require((previous_controls / 'control').read_bytes() == control
+        require((previous_controls / 'control').read_bytes() == package_control
                 and digest(initial_archive) != digest(archive), 'upgrade package identity or control differs')
-    version, = re.findall(r'^Version: (.+)$', control.decode(), re.M)
     cache = runtime / 'packages'
     cached_application = cache / f'rustdesk_{version}_amd64.deb'
     require(not cached_application.exists(), 'application cache slot is occupied')

@@ -8,8 +8,6 @@
 
 		<SummaryInformation Keywords="Installer" Description="$(var.Description)" Codepage="!(loc.SummaryCodepage)" />
 
-		<!--<PropertyRef Id="UpgradesFile" />-->
-
 		<PropertyRef Id="AddRemovePropertiesFile" />
 
 		<Media Id="1" Cabinet="cab1.cab" EmbedCab="yes" CompressionLevel="high" />
@@ -21,10 +19,6 @@
 		<ui:WixUI Id="UI_MyInstallDialog" InstallDirectory="App.InstallFolder" />
 		<UIRef Id="WixUI_ErrorProgressText" />
 
-		<InstallUISequence>
-			<Show Dialog="UI_AnotherAppDialog" Before="WelcomeDlg" Condition="Not installed AND APP_WINDOWS_INSTALLER=&quot;#0&quot;"/>
-		</InstallUISequence>
-
 		<InstallExecuteSequence>
 			<InstallExecute After="RemoveExistingProducts" />
 
@@ -35,7 +29,16 @@
 
 		</InstallExecuteSequence>
 
-		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" />
+		<!--
+			This package and the original RustDesk own the same folder, service and registry keys, so only one of
+			them may be installed. Windows Installer finds another product only by its UpgradeCode. This package
+			therefore keeps the UpgradeCode of the original, and its own component codes. It replaces only releases
+			of this fork: the product that recorded its code in the registry, or hardened.1 to .6, which all have the
+			same product code. AllowSameVersionUpgrades makes an original of the same version visible as well.
+		-->
+		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" />
+		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE OR WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.NotThisFork)" />
+		<Launch Condition="Installed OR NOT APP_WINDOWS_INSTALLER = &quot;#0&quot;" Message="!(loc.SelfInstalled)" />
 
 		<Feature Id="App" Level="1" AllowAdvertise="no" Display="expand" Title="!(loc.F_App)" Description="!(loc.F_App_Desc)" AllowAbsent="no">
 			<ComponentGroupRef Id="Components" />

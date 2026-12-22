@@ -53,6 +53,8 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
   happened: `Get-WinEvent -ProviderName "RustDesk Update" -MaxEvents 1 | Format-List Message`. Shortcuts of the old release can be missing then. Run
   setup again when the reason is gone.
 - **If the power fails** during the update, it goes on by itself as soon as Windows starts again.
+- *With hardened.5,* the service of the Windows firewall has to run, as it usually does. Otherwise Windows cannot remove that release. Setup then
+  names the code 1603, and the old release goes on running.
 
 The files have no signature, because a certificate costs money every year. So Windows warns you:
 

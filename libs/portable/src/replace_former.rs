@@ -396,8 +396,13 @@ impl Update {
         remove_note();
         self.log(result);
         // For the case that setup has ended with the terminal.
-        let kind = if result.starts_with(REPLACED) { "INFORMATION" } else { "ERROR" };
-        let text = result.replace(['"', '\r', '\n'], " ");
+        let (kind, text) = match result.strip_prefix(REPLACED) {
+            Some(code) if code == crate::RESTART_REQUIRED.to_string() => {
+                ("INFORMATION", "RustDesk was updated. Restart Windows to finish the installation.".to_owned())
+            }
+            Some(_) => ("INFORMATION", "RustDesk was updated.".to_owned()),
+            None => ("ERROR", result.replace(['"', '\r', '\n'], " ")),
+        };
         let event = format!("/L APPLICATION /SO \"RustDesk Update\" /ID 1 /T {kind} /D \"{text}\"");
         self.attempt(run_system_program("eventcreate.exe", &event));
         self.attempt(write_file(&self.folder.join(RESULT), result.as_bytes()));

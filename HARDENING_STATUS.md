@@ -297,6 +297,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
+  synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
@@ -310,8 +312,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - The service leaves a record of its child in `/run/rustdesk/service-child.record`. If another process gets the same number in
   the same boot, the service refuses to start until a restart or until the file is deleted.
-- **First.** The settings are not found when `/home` or `~/.config` is a link (`libs/hbb_common/src/config.rs`), and the program
-  ends when the folder cannot be synchronized.
+- A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - When a slow computer does not answer `loginctl` within a second, the server process and with it the connection end.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has

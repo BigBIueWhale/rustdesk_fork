@@ -25,40 +25,86 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use sodiumoxide::{crypto::auth::hmacsha256, utils::memcmp};
 use std::collections::VecDeque;
 
-/// Names a session. Both sides derive it from the keys of the first connection, and nobody else can.
-/// It travels only inside of the encryption of another connection that has proved the password.
+fn derive(viewer_to_host: &[u8; 32], host_to_viewer: &[u8; 32], purpose: &[u8]) -> [u8; 32] {
+    let mut keys = [0; 64];
+    keys[..32].copy_from_slice(viewer_to_host);
+    keys[32..].copy_from_slice(host_to_viewer);
+    let key = hmacsha256::Key(hmacsha256::authenticate(&keys, &hmacsha256::Key([0; 32])).0);
+    hmacsha256::authenticate(purpose, &key).0
+}
+
+/// What only the two sides of a session know. It comes from the keys of its first connection, and it
+/// never travels, not even encrypted: another computer may have the address by now, and it may know
+/// the same password.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct Name([u8; 32]);
+pub struct Secret([u8; 32]);
 
-impl Name {
+/// Stands for one connection in the proofs. So a proof is worth nothing on another connection.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Channel([u8; 32]);
+
+/// Tells the host which session is meant. It opens nothing.
+pub type Id = [u8; 16];
+type Proof = [u8; 32];
+
+impl Secret {
+    /// From the keys of the first connection of a session, in the order of their directions.
     pub fn of(viewer_to_host: &[u8; 32], host_to_viewer: &[u8; 32]) -> Self {
-        let mut keys = [0; 64];
-        keys[..32].copy_from_slice(viewer_to_host);
-        keys[32..].copy_from_slice(host_to_viewer);
-        let key = hmacsha256::Key(hmacsha256::authenticate(&keys, &hmacsha256::Key([0; 32])).0);
-        Self(hmacsha256::authenticate(b"rustdesk moving session", &key).0)
+        Self(derive(viewer_to_host, host_to_viewer, b"rustdesk moving session"))
     }
 
-    fn is(&self, other: &Self) -> bool {
-        memcmp(&self.0, &other.0)
+    pub fn id(&self) -> Id {
+        let mut id = [0; 16];
+        id.copy_from_slice(&self.mac(b"id")[..16]);
+        id
+    }
+
+    fn mac(&self, text: &[u8]) -> Proof {
+        hmacsha256::authenticate(text, &hmacsha256::Key(self.0)).0
+    }
+
+    fn proof(&self, role: Role, channel: Channel, generation: u32, kind: u8, received: u64) -> Proof {
+        let mut text = BytesMut::with_capacity(48);
+        text.put_u8(match role {
+            Role::Viewer => b'v',
+            Role::Host => b'h',
+        });
+        text.put_slice(&channel.0);
+        text.put_u32(generation);
+        text.put_u8(kind);
+        text.put_u64(received);
+        self.mac(&text)
     }
 }
 
-impl std::fmt::Debug for Name {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Name")
+impl Channel {
+    pub fn of(viewer_to_host: &[u8; 32], host_to_viewer: &[u8; 32]) -> Self {
+        Self(derive(viewer_to_host, host_to_viewer, b"rustdesk channel"))
     }
 }
+
+macro_rules! hide {
+    ($($secret:ident),*) => {$(
+        impl std::fmt::Debug for $secret {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str(stringify!($secret))
+            }
+        }
+    )*};
+}
+hide!(Secret, Channel);
 
 /// The first message of a viewer on a new connection, if it continues a session there.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ask {
-    pub name: Name,
+    pub id: Id,
     pub generation: u32,
     /// The type of the session (R-S19). It stays the same.
     pub kind: u8,
     /// How many messages of the host the viewer has received.
     pub received: u64,
+    /// That the viewer knows the secret of the session, on this connection.
+    pub proof: Proof,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -69,8 +115,8 @@ pub enum Frame {
     /// How many messages the sender of this has received, with the skipped ones.
     Received(u64),
     Ask(Ask),
-    /// The host agrees, and has received so many messages of the viewer.
-    Agreed(u64),
+    /// The host agrees, and has received so many messages of the viewer. It proves the same.
+    Agreed(u64, Proof),
     /// The host does not know the session, or it cannot go on like this.
     Refused,
 }
@@ -86,29 +132,38 @@ const ASK: u8 = 3;
 const AGREED: u8 = 4;
 const REFUSED: u8 = 5;
 
+const AGREED_LENGTH: usize = 8 + 32;
+const ASK_LENGTH: usize = 16 + 4 + 1 + 8 + 32;
+
 impl Frame {
     pub fn to_bytes(&self) -> Bytes {
-        let mut bytes = BytesMut::with_capacity(46);
+        let mut bytes = BytesMut::with_capacity(1 + ASK_LENGTH);
         match self {
             Self::Message(message) => {
                 bytes.reserve(1 + message.len());
                 bytes.put_u8(MESSAGE);
                 bytes.put_slice(message);
             }
-            Self::Skip(count) | Self::Received(count) | Self::Agreed(count) => {
-                bytes.put_u8(match self {
-                    Self::Skip(_) => SKIP,
-                    Self::Received(_) => RECEIVED,
-                    _ => AGREED,
-                });
+            Self::Skip(count) => {
+                bytes.put_u8(SKIP);
                 bytes.put_u64(*count);
+            }
+            Self::Received(count) => {
+                bytes.put_u8(RECEIVED);
+                bytes.put_u64(*count);
+            }
+            Self::Agreed(count, proof) => {
+                bytes.put_u8(AGREED);
+                bytes.put_u64(*count);
+                bytes.put_slice(proof);
             }
             Self::Ask(ask) => {
                 bytes.put_u8(ASK);
-                bytes.put_slice(&ask.name.0);
+                bytes.put_slice(&ask.id);
                 bytes.put_u32(ask.generation);
                 bytes.put_u8(ask.kind);
                 bytes.put_u64(ask.received);
+                bytes.put_slice(&ask.proof);
             }
             Self::Refused => bytes.put_u8(REFUSED),
         }
@@ -121,22 +176,24 @@ impl Frame {
             return Err(Broken);
         }
         let form = bytes.get_u8();
+        fn array<const LENGTH: usize>(bytes: &mut Bytes) -> [u8; LENGTH] {
+            let mut array = [0; LENGTH];
+            bytes.copy_to_slice(&mut array);
+            array
+        }
         Ok(match (form, bytes.len()) {
             (MESSAGE, _) => Self::Message(bytes),
             (SKIP, 8) => Self::Skip(bytes.get_u64()),
             (RECEIVED, 8) => Self::Received(bytes.get_u64()),
-            (AGREED, 8) => Self::Agreed(bytes.get_u64()),
+            (AGREED, AGREED_LENGTH) => Self::Agreed(bytes.get_u64(), array(&mut bytes)),
             (REFUSED, 0) => Self::Refused,
-            (ASK, 45) => {
-                let mut name = [0; 32];
-                bytes.copy_to_slice(&mut name);
-                Self::Ask(Ask {
-                    name: Name(name),
-                    generation: bytes.get_u32(),
-                    kind: bytes.get_u8(),
-                    received: bytes.get_u64(),
-                })
-            }
+            (ASK, ASK_LENGTH) => Self::Ask(Ask {
+                id: array(&mut bytes),
+                generation: bytes.get_u32(),
+                kind: bytes.get_u8(),
+                received: bytes.get_u64(),
+                proof: array(&mut bytes),
+            }),
             _ => return Err(Broken),
         })
     }
@@ -254,14 +311,14 @@ pub enum Role {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Half {
     role: Role,
-    name: Name,
+    secret: Secret,
     /// The type of the session, once the host has agreed to the login. Before that nothing can be
     /// continued.
     kind: Option<u8>,
     /// The connection that this side listens to.
     link: Option<u32>,
     /// The viewer has asked to continue there, and has no answer yet.
-    asked: Option<u32>,
+    asked: Option<(u32, Channel)>,
     /// The highest number that a connection of this session has had.
     newest: u32,
     is_over: bool,
@@ -273,10 +330,10 @@ pub struct Half {
 
 impl Half {
     /// The side of a session that begins on its first connection, generation 0.
-    pub fn new(role: Role, name: Name) -> Self {
+    pub fn new(role: Role, secret: Secret) -> Self {
         Self {
             role,
-            name,
+            secret,
             kind: None,
             link: Some(0),
             asked: None,
@@ -286,6 +343,11 @@ impl Half {
             received: 0,
             reported: 0,
         }
+    }
+
+    /// Under which the host finds the session.
+    pub fn id(&self) -> Id {
+        self.secret.id()
     }
 
     /// The login has succeeded as this type. It happens once.
@@ -341,8 +403,10 @@ impl Half {
     /// Takes a frame from the connection `generation`, and returns the message in it. After an error the
     /// caller closes that connection and calls `lost`.
     pub fn receive(&mut self, generation: u32, frame: Frame) -> Result<Option<Bytes>, Broken> {
-        if self.asked == Some(generation) {
-            return self.answered(generation, frame).map(|()| None);
+        if let Some((asked, channel)) = self.asked {
+            if asked == generation {
+                return self.answered(generation, channel, frame).map(|()| None);
+            }
         }
         if self.link != Some(generation) {
             return Ok(None);
@@ -363,34 +427,43 @@ impl Half {
 
     /// The connection `generation` has ended, or nothing comes from it any more.
     pub fn lost(&mut self, generation: u32) {
-        for connection in [&mut self.link, &mut self.asked] {
-            if *connection == Some(generation) {
-                *connection = None;
-            }
+        if self.link == Some(generation) {
+            self.link = None;
+        }
+        if self.asked.map_or(false, |(asked, _)| asked == generation) {
+            self.asked = None;
         }
     }
 
     /// The viewer continues on a new connection, whose first frame this is. It never listens to an
     /// earlier one again, because the host may agree, and nobody may learn that.
-    pub fn ask(&mut self) -> Option<Ask> {
+    pub fn ask(&mut self, channel: Channel) -> Option<Ask> {
         if self.role != Role::Viewer || self.is_over {
             return None;
         }
         let kind = self.kind?;
         self.newest = self.newest.checked_add(1)?;
         self.link = None;
-        self.asked = Some(self.newest);
+        self.asked = Some((self.newest, channel));
+        let received = self.received;
+        let proof = self.secret.proof(Role::Viewer, channel, self.newest, kind, received);
         Some(Ask {
-            name: self.name.clone(),
+            id: self.id(),
             generation: self.newest,
             kind,
-            received: self.received,
+            received,
+            proof,
         })
     }
 
-    fn answered(&mut self, generation: u32, answer: Frame) -> Result<(), Broken> {
+    fn answered(&mut self, generation: u32, channel: Channel, answer: Frame) -> Result<(), Broken> {
         match answer {
-            Frame::Agreed(received) => {
+            Frame::Agreed(received, proof) => {
+                let kind = self.kind.ok_or(Broken)?;
+                let right = self.secret.proof(Role::Host, channel, generation, kind, received);
+                if !memcmp(&proof, &right) {
+                    return Err(Broken);
+                }
                 self.outbox.restart(received)?;
                 self.reported = self.received;
                 self.asked = None;
@@ -405,21 +478,24 @@ impl Half {
         Ok(())
     }
 
-    /// The host continues on the connection that has brought `ask`. That connection is then `link`, and
-    /// the returned frame is its first one. After an error everything is as before.
-    pub fn agree(&mut self, ask: &Ask) -> Result<Frame, Broken> {
-        let is_mine = self.role == Role::Host
-            && self.name.is(&ask.name)
-            && self.kind == Some(ask.kind)
-            && ask.generation > self.newest;
-        if !is_mine {
+    /// The host continues on the connection `channel`, which has brought `ask`. That connection is then
+    /// `link`, and the returned frame is its first one. After an error everything is as before.
+    pub fn agree(&mut self, ask: &Ask, channel: Channel) -> Result<Frame, Broken> {
+        let Ask { generation, kind, received, .. } = *ask;
+        let right = self.secret.proof(Role::Viewer, channel, generation, kind, received);
+        let may_go_on = self.role == Role::Host
+            && memcmp(&ask.proof, &right)
+            && self.kind == Some(kind)
+            && generation > self.newest;
+        if !may_go_on {
             return Err(Broken);
         }
-        self.outbox.restart(ask.received)?;
-        self.newest = ask.generation;
-        self.link = Some(ask.generation);
+        self.outbox.restart(received)?;
+        self.newest = generation;
+        self.link = Some(generation);
         self.reported = self.received;
-        Ok(Frame::Agreed(self.received))
+        let proof = self.secret.proof(Role::Host, channel, generation, kind, self.received);
+        Ok(Frame::Agreed(self.received, proof))
     }
 }
 

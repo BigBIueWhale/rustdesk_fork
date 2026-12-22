@@ -1,12 +1,28 @@
 use super::*;
 use std::collections::HashSet;
 
-fn name() -> Name {
-    Name::of(&[1; 32], &[2; 32])
+fn secret() -> Secret {
+    Secret::of(&[1; 32], &[2; 32])
+}
+
+/// The connection with this number, whose keys are its own.
+fn channel(generation: u32) -> Channel {
+    Channel::of(&[generation as u8; 32], &[!generation as u8; 32])
+}
+
+/// What a viewer that knows `secret` sends on that connection.
+fn ask(secret: &Secret, generation: u32, kind: u8, received: u64) -> Ask {
+    let proof = secret.proof(Role::Viewer, channel(generation), generation, kind, received);
+    Ask { id: secret.id(), generation, kind, received, proof }
+}
+
+fn agreed(generation: u32, received: u64) -> Frame {
+    let proof = secret().proof(Role::Host, channel(generation), generation, 1, received);
+    Frame::Agreed(received, proof)
 }
 
 fn half(role: Role) -> Half {
-    let mut half = Half::new(role, name());
+    let mut half = Half::new(role, secret());
     half.settle(1);
     half
 }
@@ -128,12 +144,13 @@ impl World {
             return false;
         };
         if let (Role::Host, Frame::Ask(ask)) = (role, &frame) {
-            let answer = self.host.agree(ask).unwrap_or(Frame::Refused);
+            let answer = self.host.agree(ask, channel(generation)).unwrap_or(Frame::Refused);
             self.put(Role::Host, generation, answer);
             return true;
         }
         let before = self.half(role).clone();
-        let listens = [before.link, before.asked].contains(&Some(generation));
+        let asked = before.asked.map(|(asked, _)| asked);
+        let listens = [before.link, asked].contains(&Some(generation));
         let message = self.half(role).receive(generation, frame).unwrap();
         if !listens {
             assert!(message.is_none() && *self.half(role) == before, "it is dead");
@@ -148,8 +165,9 @@ impl World {
     }
 
     fn ask(&mut self) {
-        let ask = self.viewer.ask().unwrap();
-        assert_eq!(ask.generation as usize, self.connections.len());
+        let generation = self.connections.len() as u32;
+        let ask = self.viewer.ask(channel(generation)).unwrap();
+        assert_eq!(ask.generation, generation);
         self.connections.push(Connection::default());
         self.put(Role::Viewer, ask.generation, Frame::Ask(ask.clone()));
         self.asks.push(ask);
@@ -214,12 +232,14 @@ impl World {
             assert_eq!(viewer, host);
         }
         assert!(!self.viewer.is_over, "the host still has the session");
-        // An ask that comes again changes nothing, and neither does one with another count.
+        // An ask that comes again, there or on another connection, changes nothing.
         for ask in &self.asks {
-            let mut host = self.host.clone();
-            if ask.generation <= self.host.newest {
-                assert_eq!(host.agree(ask), Err(Broken));
-                assert!(host == self.host);
+            for elsewhere in 0..=self.connections.len() as u32 {
+                if elsewhere != ask.generation || ask.generation <= self.host.newest {
+                    let mut host = self.host.clone();
+                    assert_eq!(host.agree(ask, channel(elsewhere)), Err(Broken));
+                    assert!(host == self.host);
+                }
             }
         }
     }
@@ -302,6 +322,7 @@ fn every_order_of_loss_delay_repetition_and_takeover_delivers_everything_once() 
     play("a", "1b", 2);
     play("1a2", "", 2);
     play("", "a1b", 2);
+    play("", "12a", 2);
     play("a", "", 3);
     play("", "1", 3);
 }
@@ -326,17 +347,19 @@ fn a_peer_gets_whole_messages_that_it_was_given_or_nothing() {
     }
     assert_eq!(host.receive(0, Frame::Received(2)), Ok(None));
 
-    let ask = |received| Ask { name: name(), generation: 1, kind: 1, received };
     for received in (0..10).chain([u64::MAX - 1, u64::MAX]) {
         let mut asked = host.clone();
         let mut confirmed = host.clone();
-        let answers = (asked.agree(&ask(received)), confirmed.receive(0, Frame::Received(received)));
+        let answers = (
+            asked.agree(&ask(&secret(), 1, 1, received), channel(1)),
+            confirmed.receive(0, Frame::Received(received)),
+        );
         if !(2..=5).contains(&received) {
             assert_eq!(answers, (Err(Broken), Err(Broken)), "{received}");
             assert!(asked == host && confirmed == host, "nothing has changed");
             continue;
         }
-        assert_eq!(answers, (Ok(Frame::Agreed(0)), Ok(None)), "{received}");
+        assert_eq!(answers, (Ok(agreed(1, 0)), Ok(None)), "{received}");
         let rest: Vec<_> = std::iter::from_fn(|| asked.next_frame()).collect();
         let expected = (b'a'..=b'g').skip(received as usize);
         let expected: Vec<_> = expected
@@ -349,46 +372,76 @@ fn a_peer_gets_whole_messages_that_it_was_given_or_nothing() {
 #[test]
 fn only_the_same_session_of_the_same_kind_goes_on_and_only_forward() {
     let mut host = half(Role::Host);
-    let right = Ask { name: name(), generation: 3, kind: 1, received: 0 };
-    let other_name = Name::of(&[2; 32], &[1; 32]);
+    let right = ask(&secret(), 3, 1, 0);
+    // The two directions belong to the secret, so the roles cannot be exchanged.
+    let other = Secret::of(&[2; 32], &[1; 32]);
+    assert_ne!(other.id(), secret().id());
+    let of_the_host = secret().proof(Role::Host, channel(3), 3, 1, 0);
     for wrong in [
-        Ask { name: other_name, ..right.clone() },
+        ask(&other, 3, 1, 0),
         Ask { kind: 2, ..right.clone() },
-        Ask { generation: 0, ..right.clone() },
+        Ask { generation: 4, ..right.clone() },
+        Ask { received: 1, ..right.clone() },
+        Ask { proof: of_the_host, ..right.clone() },
+        ask(&secret(), 3, 2, 0),
+        ask(&secret(), 0, 1, 0),
     ] {
-        assert_eq!(host.agree(&wrong), Err(Broken), "{wrong:?}");
+        assert_eq!(host.agree(&wrong, channel(3)), Err(Broken), "{wrong:?}");
     }
-    assert_eq!(half(Role::Viewer).agree(&right), Err(Broken));
-    assert_eq!(Half::new(Role::Host, name()).agree(&right), Err(Broken), "no login yet");
+    assert_eq!(host.agree(&right, channel(4)), Err(Broken), "another connection");
+    assert_eq!(half(Role::Viewer).agree(&right, channel(3)), Err(Broken));
+    let mut before_login = Half::new(Role::Host, secret());
+    assert_eq!(before_login.agree(&right, channel(3)), Err(Broken));
     assert_eq!(host.link(), Some(0));
-    assert_eq!(host.agree(&right), Ok(Frame::Agreed(0)));
+
+    assert_eq!(host.agree(&right, channel(3)), Ok(agreed(3, 0)));
     for generation in 0..=3 {
-        let old = Ask { generation, ..right.clone() };
-        assert_eq!(host.agree(&old), Err(Broken));
+        let old = ask(&secret(), generation, 1, 0);
+        assert_eq!(host.agree(&old, channel(generation)), Err(Broken));
     }
     assert_eq!(host.link(), Some(3));
 
-    assert_eq!(half(Role::Host).ask(), None);
-    assert_eq!(Half::new(Role::Viewer, name()).ask(), None, "no login yet");
-    // The answer to an earlier ask comes too late. The refusal of the newest one is final.
+    assert_eq!(half(Role::Host).ask(channel(1)), None);
+    assert_eq!(Half::new(Role::Viewer, secret()).ask(channel(1)), None, "no login yet");
+}
+
+#[test]
+fn the_viewer_believes_only_the_host_of_the_session_and_only_its_newest_question() {
     let mut viewer = half(Role::Viewer);
-    let (first, second) = (viewer.ask().unwrap(), viewer.ask().unwrap());
-    assert_eq!((first.generation, second.generation), (1, 2));
-    for late in [Frame::Agreed(0), Frame::Refused] {
+    viewer.send(Bytes::from_static(b"typed"));
+    for generation in 1..=2 {
+        let expected = ask(&secret(), generation, 1, 0);
+        assert_eq!(viewer.ask(channel(generation)), Some(expected));
+        assert_eq!(viewer.next_frame(), None, "nothing leaves before the answer");
+    }
+    for late in [agreed(1, 0), Frame::Refused] {
         assert_eq!(viewer.receive(1, late), Ok(None));
     }
     assert_eq!((viewer.link(), viewer.is_over()), (None, false));
-    assert_eq!(viewer.clone().receive(2, Frame::Agreed(1)), Err(Broken), "nothing was sent");
-    assert_eq!(viewer.receive(2, Frame::Refused), Ok(None));
-    assert!(viewer.is_over() && viewer.ask().is_none());
+
+    // Another computer with the same password, and the host itself with a wrong count.
+    let Frame::Agreed(_, of_another_connection) = agreed(1, 0) else {
+        unreachable!();
+    };
+    for wrong in [Frame::Agreed(0, [0; 32]), Frame::Agreed(0, of_another_connection), agreed(2, 1)] {
+        let mut asked = viewer.clone();
+        assert_eq!(asked.receive(2, wrong), Err(Broken));
+        assert!(asked == viewer && asked.next_frame().is_none());
+    }
+    let mut refused = viewer.clone();
+    assert_eq!(refused.receive(2, Frame::Refused), Ok(None));
+    assert!(refused.is_over() && refused.ask(channel(3)).is_none());
+
+    assert_eq!(viewer.receive(2, agreed(2, 0)), Ok(None));
+    assert_eq!(viewer.next_frame(), Some(Frame::Message(Bytes::from_static(b"typed"))));
 }
 
 /// Those belong to the beginning of a connection.
 #[test]
 fn a_running_connection_takes_no_answer_and_no_question() {
     for role in [Role::Viewer, Role::Host] {
-        let ask = Ask { name: name(), generation: 1, kind: 1, received: 0 };
-        for frame in [Frame::Ask(ask), Frame::Agreed(0), Frame::Refused, Frame::Skip(0)] {
+        let ask = Frame::Ask(ask(&secret(), 1, 1, 0));
+        for frame in [ask, agreed(0, 0), Frame::Refused, Frame::Skip(0)] {
             assert_eq!(half(role).receive(0, frame.clone()), Err(Broken), "{frame:?}");
         }
         let mut full = half(role);
@@ -400,26 +453,26 @@ fn a_running_connection_takes_no_answer_and_no_question() {
 
 #[test]
 fn every_form_of_a_frame_has_one_length() {
-    let ask = Ask { name: name(), generation: 7, kind: 3, received: 1 << 40 };
     let frames = [
         Frame::Message(Bytes::new()),
         Frame::Message(Bytes::from_static(b"\x03text")),
         Frame::Skip(u64::MAX),
         Frame::Received(5),
-        Frame::Agreed(6),
-        Frame::Ask(ask),
+        agreed(6, 7),
+        Frame::Ask(ask(&secret(), 7, 3, 1 << 40)),
         Frame::Refused,
     ];
     for frame in &frames {
         assert_eq!(Frame::parse(frame.to_bytes()).as_ref(), Ok(frame));
     }
     for form in SKIP..=u8::MAX {
-        for length in 0..64 {
+        for length in 0..80 {
             let mut bytes = vec![form];
             bytes.resize(1 + length, 0);
             let right = match form {
-                SKIP | RECEIVED | AGREED => Some(8),
-                ASK => Some(45),
+                SKIP | RECEIVED => Some(8),
+                AGREED => Some(40),
+                ASK => Some(61),
                 REFUSED => Some(0),
                 _ => None,
             };

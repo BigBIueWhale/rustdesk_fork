@@ -6,7 +6,8 @@
 # its advisory is withdrawn or its crate leaves Cargo.lock.
 #
 # Both scanners check only crates.io packages. Git dependencies and the crates under libs/ that replace
-# upstream ones (arboard, protobuf, nokhwa-bindings-linux) need their upstream projects watched instead.
+# upstream ones (arboard, enigo, nokhwa-bindings-linux, portable_pty, protobuf) need their upstream projects
+# watched instead.
 
 [advisories]
 db-urls = ["https://github.com/RustSec/advisory-db"]
@@ -29,7 +30,7 @@ ignore = [
   { id = "RUSTSEC-2026-0441", reason = "pin-utils provides pinning macros to futures-util and nix 0.25." },
   { id = "RUSTSEC-2026-0370", reason = "zvariant 3 is the wire format of zbus 3, which keepawake, system_shutdown and tao use on Linux to call the local D-Bus services. It was merged into zbus 6, which needs Rust 1.89." },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names: the names of zbus 3; see zvariant, RUSTSEC-2026-0370." },
-  { id = "RUSTSEC-2024-0384", reason = "instant is std::time::Instant on every target that we build. fastrand 1 (under zbus 3) and tao use it." },
+  { id = "RUSTSEC-2024-0384", reason = "instant is std::time::Instant on every target that we build. tao uses it; fastrand 1 (under zbus 3) does so only on wasm32." },
   { id = "RUSTSEC-2026-0192", reason = "ttf-parser reads the system's own fonts, for the whiteboard and for window titles on Wayland. No font comes from a peer." },
   { id = "RUSTSEC-2025-0075", reason = "unic-char-range: Unicode tables for piet, which only the macOS whiteboard uses." },
   { id = "RUSTSEC-2025-0080", reason = "unic-common: Unicode tables for piet, which only the macOS whiteboard uses." },

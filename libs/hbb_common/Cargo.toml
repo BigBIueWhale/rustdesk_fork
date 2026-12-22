@@ -41,8 +41,8 @@ futures = "0.3"
 bytes = { version = "1.10", features = ["serde"] }
 log = "0.4"
 env_logger = "0.11"
-# No default features: `legacy` compiles in decoders for zstd v0.1 to v0.7 frames, which allocate the window
-# that the frame asks for without consulting the limit set in src/compress.rs (R-S7).
+# No default features: with `legacy`, a stream may also hold zstd v0.4 to v0.7 frames, whose decoders allocate
+# the window that the frame asks for without consulting the limit set in src/compress.rs (R-S7).
 zstd = { version = "0.13", default-features = false }
 anyhow = "1.0"
 futures-util = "0.3"

@@ -16583,10 +16583,13 @@ sandbox implementation and checker-repair history remain in Git.
 
   | Defect | Reach | State |
   | --- | --- | --- |
-  | zstd decodes v0.1 to v0.7 frames before it checks the window limit; v0.7 allocates up to 128 MiB | An authenticated peer, through every decoder | Fixed: the legacy decoders are not compiled |
-  | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | A peer that sends files and can read them back | Needs zstd 1.6.0: follow-up commit |
+  | zstd decodes v0.4 to v0.7 frames before it checks the window limit; v0.7 allocates up to 128 MiB | An authenticated peer, through every decoder | Fixed: the legacy decoders are not compiled |
+  | zstd 1.5.6 can output up to 64 KiB of stale heap (CVE-2026-124851) | An authenticated peer: the bytes land in a file or clipboard content that it sent (`src/clipboard/limits.rs:61`), and it can read a received file back | Needs zstd 1.6.0: follow-up commit |
   | arboard passed CF_DIBV5 data to GDI at the offset and size that its header claims | Any program that can set the Windows clipboard; the pixels go to the peer | Fixed: decoded in safe Rust in `libs/arboard/src/dib.rs`, at most 64 MiB |
-  | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the text goes to the peer | Needs clipboard-win 5.4.3: follow-up commit |
+  | clipboard-win 5.4.0 copies an HTML fragment from an unchecked start offset (upstream issue 42) | The same programs; the reader crashes or its heap goes to the peer | Fixed: `libs/arboard/src/item.rs` cuts the fragment out within the data |
+  | arboard copied an item of any size before a limit applied, and aborted when memory was short | The same programs | Fixed: more than 65 MiB (text: 65 Mi UTF-16 units) is refused before the copy |
+  | Colours or a colour profile before the pixels were decoded as pixels | A wrong image, no memory fault | Fixed in `dib.rs`; profiles before and after the pixels are read |
+  | Reading CF_DIBV5 first after PrtSc makes Windows shift what other programs paste later by three pixels | The user's other programs, while a session shares the clipboard | Fix taken from rustdesk-org/arboard (`c4e55f0`, `e993c4d`, `cb51d0e`), not run on Windows |
 
   Tests in the networkless verifier VM at `9882ef7b`: twelve decoder tests of hbb_common and the sixteen tests of the
   separate file-block crate pass. With the legacy decoders compiled in again (`f9fdedbc`, not landed), the same test
@@ -16601,13 +16604,32 @@ sandbox implementation and checker-repair history remain in Git.
   On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
   `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not
   started. The LocalSystem `--server` asks it over IPC and would read the clipboard itself only if
-  `is_local_system()` failed on its own token. The viewer reads in the user's own process.
+  `is_local_system()` failed on its own token. When the app runs without the service, `--cm` inherits the token
+  of the app, and the viewer reads in the app itself. If the user started the app as administrator, both are
+  elevated and read what the user's ordinary programs put on the clipboard.
 
   The rustls verifier, which only an Android start-up call used, is gone with twelve other crates and its
-  prebuilt AAR. 52 more packages that no build enabled are gone too. `deny.toml` was rewritten against the
-  RustSec database of 2026-12-21 (`068bac9e`): matched against the follow-up's lockfile, its 38 accepts are
-  exactly the advisories that remain. Neither scanner checks Git dependencies or the crates in `libs/` that
-  replace upstream ones, so `arboard`, `protobuf` and `nokhwa-bindings-linux` need their upstreams watched.
+  prebuilt AAR. 52 more packages that no code used are gone too. Most were optional and never enabled, but the
+  `serial` crates were compiled on Linux and Windows, and `cacao` with its dependencies on macOS.
+
+  `deny.toml` was rewritten against the RustSec database of 2026-12-21 (`068bac9e`): matched against the
+  follow-up's lockfile, its 38 accepts are exactly the advisories that remain. Neither scanner checks Git
+  dependencies or the crates in `libs/` that replace upstream ones, so `arboard`, `enigo`, `nokhwa-bindings-linux`,
+  `portable_pty` and `protobuf` need their upstreams watched.
+
+  Until the follow-up updates their crates, 14 more advisories match the lockfile and have no accept. None reaches us:
+
+  | Crate | Advisory | Why it does not reach us |
+  | --- | --- | --- |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0395, 0399, 0402, 0404 | Need its `experimental` feature, which is off |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0401, 0403, 0406 | Need `zdict_builder`, `legacy` and `zstdmt`, which are off |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0397 | Needs `OutBuffer::around_pos`, which neither we nor the zstd crate call |
+  | zstd-safe 7.1.0 | RUSTSEC-2026-0400 | Needs one context for streaming and one-shot calls; ours do one or the other |
+  | zstd-sys 2.0.11 | RUSTSEC-2026-0410 | Only on wasm32 |
+  | event-listener 5.3.1 | RUSTSEC-2026-0221 | Needs a tag that must not change threads; async-lock and event-listener-strategy set no tag |
+  | libz-sys 1.1.18 | RUSTSEC-2026-0418 | Its build script prints the environment only with cc 1.6.0 or later; cc 1.2.13 is locked |
+  | serde_json 1.0.118 | RUSTSEC-2026-0650 | Needs `raw_value`, which is off on every target |
+  | serde_json 1.0.118 | RUSTSEC-2026-0659 | Needs a map with `bool` keys read from JSON text; there is none |
 
   Remaining, in this order, after the source commits land: (1) make the follow-up commit against the lockfile of
   that moment and compute its closure pins; (2) move `online/inputs/cargo-vendor` and `cargo-vendor-config.toml`

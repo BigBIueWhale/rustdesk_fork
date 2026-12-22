@@ -108,7 +108,7 @@ pub(crate) fn windows_ipc_postfix_uses_restricted_dacl(postfix: &str) -> bool {
         || postfix == super::WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX
         || postfix == super::WINDOWS_SERVICE_SAS_IPC_POSTFIX
         || postfix == WINDOWS_URL_IPC_POSTFIX
-        || postfix == "_cm"
+        || super::is_windows_cm_endpoint(postfix)
         || windows_whiteboard_ipc_postfix_is_valid(postfix)
 }
 
@@ -5406,7 +5406,12 @@ mod tests {
             super::super::WINDOWS_SERVICE_SAS_IPC_POSTFIX
         ));
         assert!(super::windows_ipc_postfix_uses_restricted_dacl("_url"));
-        assert!(super::windows_ipc_postfix_uses_restricted_dacl("_cm"));
+        let manager = crate::ipc::new_windows_cm_endpoint();
+        assert!(super::windows_ipc_postfix_uses_restricted_dacl(&manager));
+        assert_ne!(manager, crate::ipc::new_windows_cm_endpoint());
+        for fixed in ["_cm", "_cm_", &manager[..manager.len() - 1]] {
+            assert!(!super::windows_ipc_postfix_uses_restricted_dacl(fixed), "{fixed}");
+        }
         assert!(super::windows_ipc_postfix_uses_restricted_dacl(
             "_whiteboard_0123456789abcdef0123456789abcdef"
         ));

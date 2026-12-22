@@ -1020,9 +1020,10 @@ fn ends_its_own_update(pi: &PeerInfo) -> bool {
 fn update_hint(terminal_id: i32) -> hbb_common::message_proto::TerminalResponse {
     use hbb_common::message_proto::TerminalData;
 
-    const HINT: &str = "\x1b[1;33mThis computer has an older version of RustDesk. Update it with \
-        `sudo apt install ./FILE.deb` only. In this terminal, `dpkg -i` ends itself halfway, and then nobody \
-        can connect until a restart.\x1b[0m\r\n";
+    // In lines that fit, because a terminal breaks a longer one in the middle of a word.
+    const HINT: &str = "\x1b[1;33mThis computer has an older version of RustDesk. Update it only with\r\n\
+        `sudo apt install ./FILE.deb`. In this terminal, `dpkg -i` ends itself halfway,\r\n\
+        and then nobody can connect until a restart.\x1b[0m\r\n";
     let mut response = hbb_common::message_proto::TerminalResponse::new();
     response.set_data(TerminalData {
         terminal_id,

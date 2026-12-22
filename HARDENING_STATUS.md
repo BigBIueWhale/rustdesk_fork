@@ -244,6 +244,9 @@ control only. (tested on Linux; read elsewhere)
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
   monitors)
+- When the connection manager itself ends during sessions, for example because the system is out of memory, all of them end. (read)
+- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
+  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message

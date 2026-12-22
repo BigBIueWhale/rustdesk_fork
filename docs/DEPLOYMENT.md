@@ -55,7 +55,8 @@ and removal.
 **Updates.** Install the new `.deb` in the same way, also in the RustDesk terminal: `apt install` and
 `dpkg -i` both work there. The old version serves until `apt` or `dpkg` has ended. A few seconds later
 the service restarts with the new version, and the viewer connects again. If the update dies on the
-way, for example with the connection, the service goes on; repeat the command.
+way, for example with the connection, the service goes on; repeat the command. After a power cut, `apt`
+may ask for `sudo dpkg --configure -a` first.
 
 The versions up to 1.4.7-hardened.6 still stop the service first and with it everything that was
 started in their terminal. Update them once outside of it, with the full path of the file:

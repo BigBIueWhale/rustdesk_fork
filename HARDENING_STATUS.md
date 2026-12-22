@@ -16595,11 +16595,11 @@ sandbox implementation and checker-repair history remain in Git.
   separate file-block crate pass. With the legacy decoders compiled in again (`f9fdedbc`, not landed), the same test
   fails because a v0.7 frame that declares a 128 MiB window decodes. Peers of earlier fork versions stay compatible
   by reasoning only: the frame format is unchanged, and for a file block both compressors declare at most 128 KiB.
-  At `1867397b` the six tests of the clipboard image decoder pass: documented layouts, truncation at every length, and
-  every value of every header byte. The main crate compiles for Linux with the smaller lockfile, without the
-  `flutter` feature, and libtest records 39 clipboard and `common` tests as passed and 8 as ignored, which need an X11
-  display. `run-named-tests.py` still ended that run as failed: it expects one summary line, and two of the tests start
-  the test binary again, which prints its own.
+  At `24281d0b` those twelve tests pass again, and eleven of `libs/arboard`: image layouts, truncation at every
+  length, every value of every header byte, every pair of HTML offsets, and the size limit. The main crate compiles
+  for Linux with the smaller lockfile, without the `flutter` feature; 30 clipboard and `common` tests pass, and 8
+  that need an X11 display are ignored. The code that calls Windows in `libs/arboard/src/platform/windows.rs` has
+  been read only, not compiled. The Linux and macOS readers of that crate still copy an item of any size.
 
   On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
   `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not

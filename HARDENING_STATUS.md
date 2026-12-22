@@ -74,6 +74,7 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
 - a restart, the login screen, logging in over the connection, the lock screen, another user, Ctrl+Alt+Del, and the question for
   administrator rights, answered from the other computer
 - a server process that was killed while new connections came every 50 ms: none was refused
+- the sound and the camera of the Windows computer, seen and heard from Linux
 - setting the password: in the window that asks for administrator rights, with these rights refused, with a weak password, and as a standard
   user who enters the name of an administrator
 - a standard user who tries to read the settings, to replace files of the program, to stop or change the service, to end its processes, to set
@@ -209,6 +210,10 @@ control only. (tested on Linux; read elsewhere)
   the key that was pressed last repeats: an older one, such as W while Space is held too, stays up until it is pressed again.
   (tested on Linux with the parts, not in the finished program)
 - When the sound server hangs, a session has no sound but begins, ends and reconnects as usual. (tested)
+- When the sound device of either computer goes away or another one takes its place, the sound goes on there within a few
+  seconds. (compiled; the rule is tested)
+- While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
+  has logged in. (tested; on Windows the version before ended every session at the login screen of a viewer that had copied files)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
@@ -551,6 +556,9 @@ about the network that were corrected and have not run again. The rest of this l
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a
   version that already has it, so it works from the second update on.
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
+- The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
+  sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window cannot do it yet. (compiled)
+- With Remote Desktop in use, the viewer chooses which Windows session it sees. (compiled)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
   computer has worked. Ctrl+P at the computer ends it.
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
@@ -560,7 +568,7 @@ about the network that were corrected and have not run again. The rest of this l
 **Open.** In this order:
 
 1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
-2. Not tried yet: sound, the file manager, tunnels, camera, recording, several monitors and unplugging the last one, two Windows
+2. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
    computers with each other, Windows 10, and a real graphics card.
 3. Two builds from the same source, to compare them.
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the

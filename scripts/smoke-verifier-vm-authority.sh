@@ -474,12 +474,6 @@ case "$#:${1:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=windows-pointer
         ;;
-    1:--linux-resource-limit-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'resource-limit input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=linux-resource-limits
-        ;;
     1:--linux-xrandr-query-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'xrandr-query input/run overrides are forbidden' >&2; exit 2; }
@@ -1386,7 +1380,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
     elif [[ "$RUST_TEST_PROFILE" = installer-package || "$RUST_TEST_PROFILE" = pake-timing || "$RUST_TEST_PROFILE" = pake-allocation \
         || "$RUST_TEST_PROFILE" = pake-backend-default || "$RUST_TEST_PROFILE" = pake-backend-serial ]]; then
         readonly VM_MEMORY=4096
-    elif [[ "$RUST_TEST_PROFILE" = windows-service-protocol || "$RUST_TEST_PROFILE" = main-config-key || "$RUST_TEST_PROFILE" = language-selection || "$RUST_TEST_PROFILE" = windows-pointer || "$RUST_TEST_PROFILE" = linux-resource-limits || "$RUST_TEST_PROFILE" = linux-xrandr-query || "$RUST_TEST_PROFILE" = resolution-restoration \
+    elif [[ "$RUST_TEST_PROFILE" = windows-service-protocol || "$RUST_TEST_PROFILE" = main-config-key || "$RUST_TEST_PROFILE" = language-selection || "$RUST_TEST_PROFILE" = windows-pointer || "$RUST_TEST_PROFILE" = linux-xrandr-query || "$RUST_TEST_PROFILE" = resolution-restoration \
         || "$RUST_TEST_PROFILE" = linux-resolution-lifetime || "$RUST_TEST_PROFILE" = audio-mailbox \
         || "$RUST_TEST_PROFILE" = audio-buffer || "$RUST_TEST_PROFILE" = fusermount-fd \
         || "$RUST_TEST_PROFILE" = fusermount-process || "$RUST_TEST_PROFILE" = file-block \
@@ -9109,17 +9103,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = wind
         "WINDOWS_POINTER_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=5 target=linux-x86_64 scope=production-normalization windows=unexecuted rust=1.75.0 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined" \
         'Windows pointer component result'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Windows pointer component completion'
-elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-    mapfile -t resource_artifacts < <(
-        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'LINUX_RESOURCE_LIMITS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 unchanged=before-after$'
-    )
-    [ "${#resource_artifacts[@]}" -eq 1 ] \
-        && [ "$(/usr/bin/grep -Fc 'LINUX_RESOURCE_LIMITS_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
-        || fail 'resource-limit artifact receipt differs'
-    require_exact_fixed_receipt \
-        "LINUX_RESOURCE_LIMITS_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 target=linux-x86_64 scope=production-linux-fd-initializer app=unexecuted rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" 'focused Linux resource-limit receipt'
-    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'resource-limit cloud-init completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
     mapfile -t xrandr_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -11148,9 +11131,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = windows-pointer ]; then
         printf 'WINDOWS_POINTER_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=5 scope=production-normalization windows=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
-    elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        printf 'LINUX_RESOURCE_LIMITS_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=1 cases=16 scope=production-linux-fd-initializer app=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         printf 'LINUX_XRANDR_QUERY_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=21 scope=production-query-result-and-output-identity network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \

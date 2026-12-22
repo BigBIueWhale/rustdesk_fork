@@ -24,10 +24,11 @@ User=root
 RuntimeDirectory=rustdesk
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# R-T1: launcher limits supplement in-process fd/session and pre-key bounds.
+# R-T1: launcher limits supplement in-process fd/session and pre-key bounds. The descriptors
+# are for thousands of connections that strangers may hold open without the password.
 # Percentage memory ceilings supplement finite application admission.
 # Failure recovery may repeat while failures persist; a deliberate stop stays stopped.
-LimitNOFILE=8192
+LimitNOFILE=16384
 TasksMax=512
 MemoryAccounting=yes
 MemoryHigh=50%

@@ -12816,27 +12816,27 @@ sandbox implementation and checker-repair history remain in Git.
     enforces the end wherever a credential is read or an authorization is committed. The root service
     reports a password change one lease after storing it. Other local accounts are refused before they
     occupy the credential budget.
-  - *Slots* (`src/direct_service/prekey_admission.rs`). There are 256. One source can hold at most 128;
-    while 128 or fewer are free, a source that holds 8 is refused. The whole handshake ends within
-    10 seconds, and a failed one keeps its slot for at least 1 second. Loopback counts as one source.
-  - *Accept loop.* Guess-limited sources are refused before they get a slot. Refusals, and accept errors
-    that peers can cause, draw on a budget of 4,000 per second instead of pausing the loop each time;
-    only a lack of resources backs off. The macOS server raises its 256-descriptor soft limit.
+  - *Strangers* (`src/direct_service/prekey_admission.rs`). Nobody is refused for lack of room before the
+    password. The oldest connection of the source that takes the most gives way. There are up to 2,048 places
+    for connections that have said nothing, 2,048 for those that wait for their answer and 4,096 for those that
+    have to prove the password, and fewer if the process gets fewer than 16,384 file descriptors. The answers
+    are limited to 2,000 per second, and the sources take turns. Until its first message a connection costs a
+    socket and a task of a few kilobytes. The former 256 slots could be filled by 17 addresses, and the owner
+    was refused then.
+  - *Accept loop.* It empties the kernel's queue, now 4,096 long, without pauses. Only a lack of resources and a
+    listener that fails for good make it wait, at most 0.8 seconds. A connection that ends before the password is
+    reset, so that the kernel keeps nothing of it. The server raises its soft limit of file descriptors within
+    the hard limit on every Unix.
   - *Viewer.* It waits for step 4 no longer than the server's deadline, and only a prompt close after
-    step 3 still suggests a wrong password. Silence is a transport failure without a password prompt, but
-    it still needs a manual reconnect.
+    step 3 still suggests a wrong password. Silence, and a connection that ends before that, is a transport
+    failure without a password prompt, after which the viewer tries again by itself.
 
   **Specification changes made with this item.** R-S9 required a live read of the stored PRS and effect on
   the next connection. A service-owned macOS server cannot do that without privileged IPC for every
   unauthenticated connection, so R-S9 now fixes the outcome: a change is reported only when no older
   credential can authenticate. A leased replica ends within 5 seconds of its request. The owner of any other
   replica delivers the new credential, or stops the process that holds the old one, within 5 seconds of
-  storing the change. R-T1(a) allowed only
-  lowering the soft descriptor limit; macOS starts below what the bounded slots need, so raising it within
-  the hard limit is now allowed there. R-T1(b) now lets a failed handshake keep its permit briefly, because
-  that is what bounds the handshake rate; lets a per-source cap act once half of the permits are taken,
-  because a cap that acts only on a full table protects nobody; and requires the token bucket for refused
-  connections instead of preferring one for all.
+  storing the change.
 
   **Still open.**
   - *Linux does not meet the new R-S9 bound.* Its replica is not a lease. If the service child does not

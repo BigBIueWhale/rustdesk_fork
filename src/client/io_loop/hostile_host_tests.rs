@@ -56,14 +56,13 @@ async fn keyed_pair() -> (Stream, Stream) {
     let address = listener.local_addr().unwrap();
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut viewer = Stream::from(client.unwrap(), address);
-    let mut host = Stream::from(accepted.unwrap().0, address);
+    let (mut host, _) = accepted.unwrap();
     let (initiator, responder) = tokio::join!(
         run_initiator(viewer.as_framed_tcp_mut().unwrap(), "hostile-host-test"),
-        run_responder(host.as_framed_tcp_mut().unwrap(), "hostile-host-test")
+        run_responder(&mut host, "hostile-host-test")
     );
     viewer.set_session_keys(initiator.unwrap());
-    host.set_session_keys(responder.unwrap());
-    (viewer, host)
+    (viewer, Stream::keyed(host, address, responder.unwrap()))
 }
 
 /// Delivers `message` from the host and returns everything the viewer sent back.

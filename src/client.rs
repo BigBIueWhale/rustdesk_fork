@@ -191,7 +191,9 @@ impl std::fmt::Display for ViewerKeyingError {
             Self::Handshake(hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable) => "The peer did not provide CPace key confirmation after this viewer sent its confirmation. The peer may have rejected a stale or wrong password, or the connection may have ended. Re-enter the box's password if it changed; otherwise retry the connection. No session was authorized.",
             Self::Handshake(hbb_common::cpace::HandshakeError::Protocol) => "CPace handshake aborted because the peer sent an invalid or out-of-order handshake message. The connection was refused before login.",
             Self::Handshake(hbb_common::cpace::HandshakeError::Pake) => "CPace cryptographic processing failed. The connection was refused before login.",
-            Self::Handshake(hbb_common::cpace::HandshakeError::Io) => "CPace handshake transport ended, timed out, or violated the handshake frame bound. The connection was refused before login.",
+            // `check_if_retry` lets the viewer try again after this. A weak link can cause it, and a
+            // flood of strangers at the other computer.
+            Self::Handshake(hbb_common::cpace::HandshakeError::Io) => "The connection ended before the password could be checked.",
         };
         formatter.write_str(message)
     }
@@ -4952,6 +4954,12 @@ mod tests {
         ] {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
+            let transport = hbb_common::cpace::HandshakeError::Io;
+            assert_eq!(
+                check_if_retry("error", "Connection Error", &error.to_string(), true),
+                error == ViewerKeyingError::Handshake(transport),
+                "{error:?}"
+            );
         }
 
         let attacker_text = hbb_common::anyhow::anyhow!(

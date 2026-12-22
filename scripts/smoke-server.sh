@@ -587,13 +587,6 @@ grep -q 'keying ok=false (expected=fail)' <<<"$out3" \
 grep -qE 'security summary .* key_confirmation_failures=[1-9]' <<<"$out3" \
   || { echo "  FAIL R-T12/R-P14c: the key-confirmation-failure was not counted in the flood-safe summary"; rc=1; }
 
-echo "== (4) R-T1: a one-source connection flood past its half of the 256 pre-key slots MUST be capacity-shed =="
-run_stage out4 "${RUN[@]}" bash --noprofile --norc /work/scripts/smoke-server-stage.sh flood
-echo "$out4"
-record_stage_status R-T1
-grep -qE 'security summary .* shed=[1-9]' <<<"$out4" \
-  || { echo "  FAIL R-T1: the connection-flood capacity shed did not fire (one source may hold 128 of 256 slots; flooded 300)"; rc=1; }
-
 echo "== (6) FULL SESSION (R-S6/R-S2/R-S18 + R-D8/R-X8): a keyed credential-free LoginRequest is ADMITTED and the FULL-ACCESS policy denies NOTHING =="
 run_stage out6 "${RUN[@]}" bash --noprofile --norc /work/scripts/smoke-server-stage.sh full-session
 echo "$out6"

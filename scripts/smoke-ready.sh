@@ -297,11 +297,6 @@ key_failure_observed() {
   grep -Eq 'security summary .* key_confirmation_failures=[1-9][0-9]*' "$log"
 }
 
-capacity_shed_observed() {
-  local _pid=$1 _expected_start=$2 log=$3 _deadline=$4
-  grep -Eq 'security summary .* shed=[1-9][0-9]*' "$log"
-}
-
 tcp_listener_ready() {
   local pid=$1 _expected_start=$2 _log=$3 _deadline=$4 listen_hex=$5
   pid_owns_listener "$pid" "$listen_hex"
@@ -767,7 +762,6 @@ PY
   wait_for_condition 5 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test server readiness' server_ready "$PINNED_PROBE" user-server "$SELF_TEST_UID"
   printf 'security summary source=127.0.0.1 key_confirmation_failures=1 shed=1\n' >> "$log"
   wait_for_condition 5 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test key-failure event' key_failure_observed
-  wait_for_condition 5 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test capacity-shed event' capacity_shed_observed
   wait_for_duration 1 "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" "$log" 'self-test monitored interval'
   signal_and_wait 5 TERM "$SELF_TEST_SERVER_PID" "$SELF_TEST_SERVER_START" - - 'self-test server stop'
   wait "$SELF_TEST_SERVER_PID" 2>/dev/null || true
@@ -899,10 +893,6 @@ case "${1:-}" in
   --wait-key-failure)
     [ "$#" -eq 4 ] || fail 'usage: --wait-key-failure PID START_IDENTITY LOG'
     wait_for_condition "$READY_WAIT_SECONDS" "$2" "$3" "$4" 'key-confirmation failure observation' key_failure_observed
-    ;;
-  --wait-capacity-shed)
-    [ "$#" -eq 4 ] || fail 'usage: --wait-capacity-shed PID START_IDENTITY LOG'
-    wait_for_condition "$READY_WAIT_SECONDS" "$2" "$3" "$4" 'capacity-shed observation' capacity_shed_observed
     ;;
   --wait-log)
     [ "$#" -eq 6 ] || fail 'usage: --wait-log PID START_IDENTITY LOG LITERAL LABEL'

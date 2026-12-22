@@ -2,12 +2,12 @@
 use hbb_common::anyhow::anyhow;
 use hbb_common::{
     config::{self, Config, PermanentPasswordPrsRead},
+    futures::FutureExt,
     log, sleep, tokio, ResultType,
 };
 mod prekey_admission;
-pub use prekey_admission::{PrekeyPermit, PrekeySlots};
-use prekey_admission::{RefusalBudget, PREKEY_HANDSHAKE_SLOTS};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use prekey_admission::{Room, Stranger, Strangers};
+#[cfg(unix)]
 mod resource_limits;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "android")]
@@ -854,17 +854,6 @@ pub async fn start_direct_only(
         }
         return;
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    match resource_limits::enforce_fd_ceiling() {
-        Ok(limits) => log::info!(
-            "R-T1(a): file-descriptor soft limit {} (hard ceiling {} preserved)",
-            limits.rlim_cur, limits.rlim_max
-        ),
-        Err(err) => {
-            log::error!("Controlled-server resource initialization failed closed: {err}");
-            std::process::exit(1);
-        }
-    }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let server = if config::is_outgoing_only() {
@@ -1035,37 +1024,108 @@ async fn drain_direct_connection_tasks(
     drained
 }
 
-/// Decide about a just accepted connection before anything is spent on its socket, on a task or on
-/// a lock that sessions use (R-T0 rule 2).
+/// The room for strangers that the file descriptors of this process allow.
+fn room_for_strangers() -> Room {
+    #[cfg(unix)]
+    let descriptors = resource_limits::raise_descriptor_limit().unwrap_or_else(|err| {
+        log::warn!("The limit of file descriptors is unknown: {err}");
+        1024
+    });
+    // Windows has no such limit.
+    #[cfg(not(unix))]
+    let descriptors = usize::MAX;
+    let room = Room::within(descriptors);
+    log::info!("Room for connections before the password: {room:?}");
+    room
+}
+
+/// Decide about a just accepted connection before a task is spent on it.
 fn admit_connection(
-    slots: &'static PrekeySlots,
+    strangers: &std::sync::Arc<Strangers>,
+    stream: &tokio::net::TcpStream,
     source: std::net::IpAddr,
-) -> Result<PrekeyPermit, SecurityEvent> {
+) -> Option<Stranger> {
+    // Until it has proved the password, a connection ends with a reset. The kernel would otherwise
+    // keep what is left of each one for up to minutes.
+    stream.set_linger(Some(std::time::Duration::ZERO)).ok();
     if !hbb_common::cpace::guess_limiter_allows(source) {
-        return Err(SecurityEvent::RateLimited);
+        crate::server::note_security_event(SecurityEvent::RateLimited, source);
+        return None;
     }
-    slots.try_acquire_owned(source).ok_or(SecurityEvent::Shed)
+    Some(strangers.admit(source))
+}
+
+/// Set up the socket of a connection that has proved the password.
+pub fn set_up_session_socket(stream: &tokio::net::TcpStream, source: std::net::IpAddr) {
+    stream.set_linger(None).ok();
+    if let Err(e) = stream.set_nodelay(true) {
+        crate::server::note_accept_setup_error(
+            crate::server::AcceptSetupEvent::NodelayFailed,
+            source,
+            &e,
+        );
+    }
+    // R-T10 (§20): enable TCP keepalive — the kernel-level backstop the NAT'd-client reality
+    // demands. UDP is off precisely BECAUSE the client is behind NAT (R-S13(d)), so
+    // idle/rebinding/sleeping NAT mappings that vanish WITHOUT a FIN/RST are the
+    // common case; without keepalive a dead peer would hold an fd + task + capture
+    // subscription + CM IPC until the ~30 s app deadline (test_delay_timer), and any
+    // future read path that failed to arm that timer would hang forever. The app
+    // 30 s deadline stays the portable PRIMARY guarantee; this is the kernel backstop.
+    // OS-aware (the knobs differ): with_time → TCP_KEEPIDLE (Linux/Android) /
+    // TCP_KEEPALIVE (macOS) / keepalivetime (Windows); with_interval → TCP_KEEPINTVL;
+    // with_retries → TCP_KEEPCNT, COMPILED OUT on Windows (SIO_KEEPALIVE_VALS has no
+    // retry field — the probe count is OS-chosen there).
+    let keepalive = socket2::TcpKeepalive::new()
+        .with_time(std::time::Duration::from_secs(30))
+        .with_interval(std::time::Duration::from_secs(10));
+    #[cfg(not(target_os = "windows"))]
+    let keepalive = keepalive.with_retries(3);
+    if let Err(e) = socket2::SockRef::from(stream).set_tcp_keepalive(&keepalive) {
+        crate::server::note_accept_setup_error(
+            crate::server::AcceptSetupEvent::KeepaliveFailed,
+            source,
+            &e,
+        );
+    }
 }
 
 /// How long to stop accepting after accept() failed (R-T12).
 ///
-/// Only a lack of resources waits, 50 ms doubling to 5 s, because the listener stays readable until
+/// A lack of resources waits, 50 ms doubling to 800 ms, because the listener stays readable until
 /// something is freed. Every other error used up one pending connection that its peer had already
-/// ended. Peers cause those at will, so waiting for them would let one host stall the loop; they
-/// are charged like refusals, which also keeps a listener that fails for good from spinning.
+/// ended. Peers cause those at will, so waiting for them would let strangers keep the owner out. Only
+/// a thousand of them without a connection in between show a listener that fails for good.
 fn pause_after_accept_error(
     err: &std::io::Error,
     streak: &mut u32,
-    refusals: &mut RefusalBudget,
-    now: tokio::time::Instant,
 ) -> Option<std::time::Duration> {
-    if !crate::server::accept_error_is_exhaustion(err) {
-        return refusals.charge(now);
+    let failed_before = *streak;
+    *streak = failed_before.saturating_add(1);
+    let doublings = if crate::server::accept_error_is_exhaustion(err) {
+        failed_before.min(4)
+    } else if *streak % 1000 == 0 {
+        0
+    } else {
+        return None;
+    };
+    Some(std::time::Duration::from_millis(50 << doublings))
+}
+
+/// Serves `accepted` and what else waits in the kernel's queue. When that queue is full, the kernel
+/// drops new connections, the owner's too, so it is emptied before the loop looks at anything else.
+fn take_connections(
+    listener: &tokio::net::TcpListener,
+    accepted: (tokio::net::TcpStream, std::net::SocketAddr),
+    strangers: &std::sync::Arc<Strangers>,
+    mut serve: impl FnMut(tokio::net::TcpStream, std::net::SocketAddr, Stranger),
+) {
+    let waiting = std::iter::from_fn(|| listener.accept().now_or_never()?.ok());
+    for (stream, addr) in std::iter::once(accepted).chain(waiting.take(64)) {
+        if let Some(stranger) = admit_connection(strangers, &stream, addr.ip()) {
+            serve(stream, addr, stranger);
+        }
     }
-    let accept_err_streak = *streak;
-    *streak = accept_err_streak.saturating_add(1);
-    let backoff_ms = (50u64 << accept_err_streak.min(7)).min(5000);
-    Some(std::time::Duration::from_millis(backoff_ms))
 }
 
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
@@ -1108,7 +1168,11 @@ async fn direct_server(
     // R-T12: the consecutive resource-exhaustion streak, driving the escalating bounded back-off in
     // the error arm below; reset on any successful accept or the benign 1s poll-timeout.
     let mut accept_err_streak: u32 = 0;
-    let mut refusals = RefusalBudget::new(tokio::time::Instant::now());
+    let strangers = Strangers::new(room_for_strangers());
+    let turns = tokio::spawn({
+        let strangers = std::sync::Arc::clone(&strangers);
+        async move { strangers.grant_turns().await }
+    });
     // The consecutive bind()-error streak, driving the escalating bounded back-off in the bind arm
     // below before RE-attempting the bind. The port is a pinned compile-time constant (R-F4
     // get_direct_port), so the listener always rebinds the same v4 address; a transient bind failure
@@ -1303,101 +1367,30 @@ async fn direct_server(
             }
         }
         if let Some((l, _)) = listener.as_mut() {
+            // The loop reaps finished connections at its top, at least once a second.
             let accepted = tokio::select! {
                 biased;
                 _ = connection_cancellation.cancelled() => break 'admission,
-                completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
-                    if let Some(completed) = completed {
-                        report_direct_connection_task(completed);
-                    }
-                    continue 'admission;
-                }
                 accepted = hbb_common::timeout(1000, l.accept()) => accepted,
             };
             match accepted {
-                Ok(Ok((stream, addr))) => {
+                Ok(Ok(accepted)) => {
                     accept_err_streak = 0; // R-T12: a successful accept resets the error back-off
-                    let permit = match admit_connection(&PREKEY_HANDSHAKE_SLOTS, addr.ip()) {
-                        Ok(permit) => permit,
-                        Err(refusal) => {
-                            drop(stream);
-                            crate::server::note_security_event(refusal, addr.ip());
-                            // This loop also serves the owner, so it pauses only once a flood has
-                            // used up the refusal budget, not for every refusal.
-                            if let Some(pause) = refusals.charge(tokio::time::Instant::now()) {
-                                tokio::time::sleep(pause).await;
-                            }
-                            continue;
-                        }
-                    };
-                    // Permit held — this connection WILL be handled, so set up its socket now (a
-                    // shed connection skipped all of the below).
-                    if let Err(e) = stream.set_nodelay(true) {
-                        crate::server::note_accept_setup_error(
-                            crate::server::AcceptSetupEvent::NodelayFailed,
-                            addr.ip(),
-                            &e,
-                        );
-                    }
-                    // R-T10 (§20): enable TCP keepalive on the accepted peer socket immediately
-                    // after set_nodelay — the kernel-level backstop the NAT'd-client reality
-                    // demands. UDP is off precisely BECAUSE the client is behind NAT (R-S13(d)), so
-                    // idle/rebinding/sleeping NAT mappings that vanish WITHOUT a FIN/RST are the
-                    // common case; without keepalive a dead peer would hold an fd + task + capture
-                    // subscription + CM IPC until the ~30 s app deadline (test_delay_timer), and any
-                    // future read path that failed to arm that timer would hang forever. The app
-                    // 30 s deadline stays the portable PRIMARY guarantee; this is the kernel backstop.
-                    // OS-aware (the knobs differ): with_time → TCP_KEEPIDLE (Linux/Android) /
-                    // TCP_KEEPALIVE (macOS) / keepalivetime (Windows); with_interval → TCP_KEEPINTVL;
-                    // with_retries → TCP_KEEPCNT, COMPILED OUT on Windows (SIO_KEEPALIVE_VALS has no
-                    // retry field — the probe count is OS-chosen there).
-                    {
-                        let keepalive = socket2::TcpKeepalive::new()
-                            .with_time(std::time::Duration::from_secs(30))
-                            .with_interval(std::time::Duration::from_secs(10));
-                        #[cfg(not(target_os = "windows"))]
-                        let keepalive = keepalive.with_retries(3);
-                        if let Err(e) =
-                            socket2::SockRef::from(&stream).set_tcp_keepalive(&keepalive)
-                        {
-                            crate::server::note_accept_setup_error(
-                                crate::server::AcceptSetupEvent::KeepaliveFailed,
-                                addr.ip(),
-                                &e,
-                            );
-                        }
-                    }
-                    let local_addr = stream
-                        .local_addr()
-                        .unwrap_or(Config::get_any_listen_addr(true));
-                    let server = server.clone();
-                    // Each connection receives a child lifetime: listener cancellation propagates
-                    // down to every accepted task, while no connection can cancel its listener or
-                    // a sibling if a future path needs to cancel its own scoped lifetime.
-                    let task_cancellation = connection_cancellation.child_token();
-                    connection_tasks.spawn(async move {
-                        let result = crate::server::create_tcp_connection(
-                            server,
-                            hbb_common::Stream::from(stream, local_addr),
+                    take_connections(l, accepted, &strangers, |stream, addr, stranger| {
+                        let connection = crate::server::create_tcp_connection(
+                            server.clone(),
+                            stream,
                             addr,
-                            None, // Direct connections don't have control_permissions
-                            permit,
+                            stranger,
                             android_generation,
-                            task_cancellation,
-                        )
-                        .await;
-                        (addr, result)
+                            connection_cancellation.clone(),
+                        );
+                        connection_tasks.spawn(async move { (addr, connection.await) });
                     });
                 }
                 Ok(Err(e)) => {
                     crate::server::note_accept_error(port as u16, &e);
-                    let pause = pause_after_accept_error(
-                        &e,
-                        &mut accept_err_streak,
-                        &mut refusals,
-                        tokio::time::Instant::now(),
-                    );
-                    if let Some(pause) = pause {
+                    if let Some(pause) = pause_after_accept_error(&e, &mut accept_err_streak) {
                         tokio::select! {
                             biased;
                             _ = connection_cancellation.cancelled() => break 'admission,
@@ -1435,6 +1428,7 @@ async fn direct_server(
     // can report completion.
     drop(listener);
     connection_cancellation.cancel();
+    turns.abort();
     let drained = drain_direct_connection_tasks(&mut connection_tasks).await;
     log::info!("direct listener drained {drained} accepted connection task(s)");
 }
@@ -1442,68 +1436,30 @@ async fn direct_server(
 #[cfg(test)]
 mod accept_policy_tests {
     use super::*;
-    use hbb_common::cpace::HandshakeError;
-    use std::net::{IpAddr, Ipv4Addr};
-
-    fn source(last: u8) -> IpAddr {
-        IpAddr::V4(Ipv4Addr::new(203, 0, 113, last))
-    }
-
-    #[test]
-    fn a_guess_limited_source_is_refused_without_taking_a_slot() {
-        let slots = PrekeySlots::leaked();
-        for _ in 0..10 {
-            hbb_common::cpace::record_handshake_failure(source(1), HandshakeError::Confirmation);
-        }
-        assert_eq!(
-            admit_connection(slots, source(1)).err(),
-            Some(SecurityEvent::RateLimited)
-        );
-        assert_eq!(slots.held(), 0);
-
-        let mut held = Vec::new();
-        let refusal = loop {
-            match admit_connection(slots, source(2)) {
-                Ok(permit) => held.push(permit),
-                Err(refusal) => break refusal,
-            }
-        };
-        assert_eq!(refusal, SecurityEvent::Shed);
-        assert!(admit_connection(slots, source(3)).is_ok());
-        assert_eq!(slots.held(), held.len());
-    }
+    use std::time::Duration;
 
     #[cfg(unix)]
     #[test]
-    fn only_resource_exhaustion_stops_the_accept_loop() {
+    fn only_exhaustion_and_a_dead_listener_stop_the_accept_loop() {
         use hbb_common::libc;
-        use std::time::Duration;
 
-        let now = tokio::time::Instant::now();
-        let mut refusals = RefusalBudget::new(now);
-        let mut streak = 0;
-        let mut pause = |code, now| {
-            let err = std::io::Error::from_raw_os_error(code);
-            pause_after_accept_error(&err, &mut streak, &mut refusals, now)
+        let pause = |code, streak: &mut u32| {
+            pause_after_accept_error(&std::io::Error::from_raw_os_error(code), streak)
         };
-
-        // A peer that resets before the accept costs a refusal, never a back-off.
-        for _ in 0..100 {
-            assert_eq!(pause(libc::ECONNABORTED, now), None);
+        let mut streak = 0;
+        // A peer that resets before the accept costs nobody else any time.
+        for _ in 0..999 {
+            assert_eq!(pause(libc::ECONNABORTED, &mut streak), None);
         }
-        let mut expected = 50;
-        for code in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM]
-            .into_iter()
-            .cycle()
-            .take(10)
-        {
-            assert_eq!(pause(code, now), Some(Duration::from_millis(expected)));
-            expected = (expected * 2).min(5000);
-        }
+        // Without a single connection in between, the listener itself has failed.
+        assert!(pause(libc::EBADF, &mut streak).is_some());
 
-        // Errors without end are paced by milliseconds, so they neither spin nor stall.
-        let paced = (0..100).find_map(|_| pause(libc::ECONNABORTED, now));
-        assert!(paced.is_some_and(|pause| pause < Duration::from_millis(50)));
+        streak = 0;
+        let exhaustion = [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM];
+        for (code, expected) in exhaustion.into_iter().cycle().zip([50, 100, 200, 400, 800, 800]) {
+            let expected = Duration::from_millis(expected);
+            assert_eq!(pause(code, &mut streak), Some(expected));
+        }
     }
 }
 

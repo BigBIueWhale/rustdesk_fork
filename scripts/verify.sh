@@ -11115,10 +11115,10 @@ echo "== Pre-key admission, accept-error policy and the credential replica lease
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
   direct_service::accept_policy_tests:: -- --test-threads=1
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
-  server::prekey_slot_tests:: -- --test-threads=1
+  server::stranger_tests:: -- --test-threads=1
 "${RUN[@]}" cargo test --lib --features linux-pkg-config \
   ipc::credential_replica::tests:: -- --test-threads=1
-echo "  ok  R-T1/R-T12/R-S9 slot, refusal, accept-error and lease rules (Linux unit behavior; flood, Windows and macOS native evidence remain separate)"
+echo "  ok  R-T1/R-T12/R-S9 stranger, flood, accept-error and lease rules (Linux; Windows and macOS native evidence remain separate)"
 # R-T13 supplementary wiring checks. The listener-state tests above execute generation
 # admission; these patterns do not prove network callbacks, listener rebinding or power behavior.
 # A partial wake lock does not bypass Doze. Device network-change/Doze recovery remains required.
@@ -11696,17 +11696,13 @@ if [ -n "$r_clip_file" ]; then
 else
   echo "  ok  R-A2 inbound clipboard-file (Cliprdr) arm gated on can_sub_file_clipboard_service (not version-only)"
 fi
-# R-T1 / R-T12 (§20 CRITICAL): the DMZ connection-flood bound + flood-safe observability MUST be
-# present — the pre-key slot table (PREKEY_HANDSHAKE_SLOTS, claimed in the accept loop before the
-# task is spawned, direct_service/prekey_admission.rs) and the rate-limited AGGREGATED security log
-# (note_security_event), so an unauthenticated flood is shed before it can exhaust the host
-# WITHOUT the shed itself becoming a log-amplification DoS (R-T0 rule 1). The systemd cgroup caps
+# R-T1 / R-T12 (§20 CRITICAL): the rate-limited AGGREGATED security log (note_security_event), so
+# that a flood does not become a log-amplification DoS (R-T0 rule 1). The bound on connections before
+# the password is tested by direct_service::prekey_admission. The systemd cgroup caps
 # (res/rustdesk.service MemoryMax/TasksMax) bound the blast radius to the service, never the host.
 r_t1_missing=
-grep -q 'static PREKEY_HANDSHAKE_SLOTS' src/direct_service/prekey_admission.rs || r_t1_missing="$r_t1_missing prekey_admission.rs:slot-table"
 grep -q 'fn note_security_event' src/server.rs                  || r_t1_missing="$r_t1_missing server.rs:agg-log"
 grep -q 'fn note_accept_setup_error' src/server.rs              || r_t1_missing="$r_t1_missing server.rs:accept-setup-agg-log"
-grep -q 'try_acquire_owned' src/direct_service.rs          || r_t1_missing="$r_t1_missing mediator:acquire-before-spawn"
 grep -q 'note_accept_setup_error' src/direct_service.rs    || r_t1_missing="$r_t1_missing accept-setup-errors-not-aggregated"
 if grep -q 'direct access from' src/direct_service.rs; then
   r_t1_missing="$r_t1_missing per-accept-info-log"
@@ -11730,20 +11726,9 @@ grep -qE 'timeout\(HANDSHAKE_STEP_TIMEOUT_MS,[[:space:]]*stream\.send' libs/hbb_
 grep -qE '^MemoryMax=[0-9]+%$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:MemoryMax-not-percent"
 grep -qE '^MemoryHigh=[0-9]+%$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:MemoryHigh-not-percent"
 grep -qE '^TasksMax=[0-9]+$'    res/rustdesk.service            || r_t1_missing="$r_t1_missing service:TasksMax"
-# The fd bound + the auto-restart the R-T1 comment claims but did not check (gap-analysis-3). LimitNOFILE
-# is SECURITY-relevant: upstream's 100000 only serves an fd-exhaustion attacker; the fork pins the bounded
-# 8192 (single-user headroom). Restart=on-failure keeps the headless box up after a crash; RestartSec the delay.
-grep -qE '^LimitNOFILE=8192$'   res/rustdesk.service            || r_t1_missing="$r_t1_missing service:LimitNOFILE(bounded-8192-not-100000)"
+# Restart=on-failure keeps the headless box up after a crash; RestartSec the delay.
 grep -qE '^Restart=on-failure$' res/rustdesk.service            || r_t1_missing="$r_t1_missing service:Restart"
 grep -qE '^RestartSec=[0-9]+$'  res/rustdesk.service            || r_t1_missing="$r_t1_missing service:RestartSec"
-# R-T1(a) self-enforced in the BINARY (launcher-independent — the new MUST; the unit ceilings above are
-# now the REDUNDANT outer RSS/task bound): the --server self-applies RLIMIT_NOFILE at startup, so the §20
-# fd bound holds under supervisord / a bare container too, not only the cgroup.
-# These structural checks supplement the real kernel resource-limit cohort.
-grep -qF 'fn enforce_fd_ceiling() -> io::Result<libc::rlimit>' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:fallible-rlimit"
-grep -qF 'getrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-query"
-grep -qF 'setrlimit(libc::RLIMIT_NOFILE' src/direct_service/resource_limits.rs || r_t1_missing="$r_t1_missing self:rlimit-apply"
-grep -qF 'match resource_limits::enforce_fd_ceiling()' src/direct_service.rs || r_t1_missing="$r_t1_missing self:rlimit-checked-at-entry"
 # R-D3a: the unit MUST NOT actively set NoNewPrivileges — it would break the owner's sudo in the
 # pinned-ON full-access terminal (R-F1) and the --service sudo -u drop. The launcher provides the
 # privilege sandbox WITHOUT this owner-breaking knob; the binary never self-applies one. (A comment
@@ -11756,13 +11741,10 @@ else
 fi
 # R-T12 (§20): the accept-error arm MUST (a) MAP the fd/resource-exhaustion errnos (EMFILE/ENFILE/
 # ENOBUFS / WSAEMFILE/WSAENOBUFS) via raw_os_error() so the operator sees the cause, not a bare int,
-# and (b) apply an ESCALATING bounded back-off (a per-streak-counter min(50ms·2^n, 5s)), not a flat
-# sleep — under an fd-exhaustion flood the kernel keeps signalling the socket readable while accept()
-# returns EMFILE, so a fixed sleep still busy-spins. (The 3-way outcome split + rate-limited
-# aggregation are gated by R-T1/R-T12 above.)
+# and (b) back off, which direct_service::accept_policy_tests runs. (The 3-way outcome split +
+# rate-limited aggregation are gated by R-T1/R-T12 above.)
 r_t12_eb=
 grep -qE 'accept_err_streak'              src/direct_service.rs || r_t12_eb="$r_t12_eb no-streak-counter"
-grep -qE '\(50u64 << accept_err_streak\.min\(7\)\)\.min\(5000\)' src/direct_service.rs || r_t12_eb="$r_t12_eb no-escalating-bounded-backoff(50<<streak.min7-cap5000)"
 grep -qE 'fn accept_error_class'          src/server.rs              || r_t12_eb="$r_t12_eb no-errno-mapper"
 grep -qE 'libc::EMFILE|libc::ENFILE'      src/server.rs              || r_t12_eb="$r_t12_eb no-EMFILE-map"
 grep -qE 'ACCEPT_ERR_COUNT'               src/server.rs              || r_t12_eb="$r_t12_eb no-accept-error-counter"
@@ -12243,7 +12225,7 @@ fi
 r_s1_stage=
 grep -q 'secure: bool' src/server.rs && r_s1_stage="$r_s1_stage server-secure-bool"
 grep -q 'let _ = secure' src/server.rs && r_s1_stage="$r_s1_stage server-discarded-secure"
-direct_tcp_call=$(awk '/create_tcp_connection\(/,/permit,/' src/direct_service.rs)
+direct_tcp_call=$(awk '/create_tcp_connection\(/,/stranger,/' src/direct_service.rs)
 echo "$direct_tcp_call" | grep -qE 'false,|secure' && r_s1_stage="$r_s1_stage direct-service-plaintext-arg"
 viewer_start_body=$(awk '/pub async fn start\(/,/async fn _start\(/' src/client.rs)
 echo "$viewer_start_body" | grep -q 'key_initiator' && r_s1_stage="$r_s1_stage start-fallback-keying"

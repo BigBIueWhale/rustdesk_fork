@@ -267,3 +267,10 @@ rpath = false
 
 [profile.dev]
 debug = 1
+
+# Without optimization one key exchange takes milliseconds, and a test of a flood tests only that.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

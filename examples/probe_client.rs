@@ -2804,12 +2804,12 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let (client, accepted) = hbb_common::tokio::join!(TcpStream::connect(address), listener.accept());
         let mut client = FramedStream::from(client.unwrap(), address);
-        let mut server = FramedStream::from(accepted.unwrap().0, address);
+        let (mut server, _) = accepted.unwrap();
         let (initiator, responder) = hbb_common::tokio::join!(
             run_initiator(&mut client, "source-probe-fixture"),
             run_responder(&mut server, "source-probe-fixture"));
         client.set_session_keys(initiator.unwrap());
-        server.set_session_keys(responder.unwrap());
+        let mut server = FramedStream::keyed(server, address, responder.unwrap());
         let root = &fixture.0;
         let producer = async {
             let request = Message::parse_from_bytes(&server.next_timeout(2000).await.unwrap().unwrap()).unwrap();

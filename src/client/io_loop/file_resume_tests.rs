@@ -60,14 +60,13 @@ async fn keyed_pair() -> (Stream, Stream) {
     let address = listener.local_addr().unwrap();
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut viewer = Stream::from(client.unwrap(), address);
-    let mut peer = Stream::from(accepted.unwrap().0, address);
+    let (mut peer, _) = accepted.unwrap();
     let (initiator, responder) = tokio::join!(
         run_initiator(viewer.as_framed_tcp_mut().unwrap(), "viewer-resume-test"),
-        run_responder(peer.as_framed_tcp_mut().unwrap(), "viewer-resume-test")
+        run_responder(&mut peer, "viewer-resume-test")
     );
     viewer.set_session_keys(initiator.unwrap());
-    peer.set_session_keys(responder.unwrap());
-    (viewer, peer)
+    (viewer, Stream::keyed(peer, address, responder.unwrap()))
 }
 
 async fn digest(remote: &mut TestRemote, viewer: &mut Stream, peer: &mut Stream,
@@ -453,10 +452,9 @@ async fn start_live_resume(
     let (socket, remote_address) = time::timeout(Duration::from_secs(5), listener.accept())
         .await.unwrap().unwrap();
     drop(listener);
-    let mut peer = Stream::from(socket, remote_address);
-    let keys = run_responder(peer.as_framed_tcp_mut().unwrap(), "viewer-resume-test")
-        .await.unwrap();
-    peer.set_session_keys(keys);
+    let mut socket = socket;
+    let keys = run_responder(&mut socket, "viewer-resume-test").await.unwrap();
+    let mut peer = Stream::keyed(socket, remote_address, keys);
     assert!(matches!(live_message(&mut peer).await.union,
         Some(message::Union::LoginRequest(LoginRequest {
             union: Some(login_request::Union::FileTransfer(_)), ..

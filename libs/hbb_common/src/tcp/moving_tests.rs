@@ -315,6 +315,46 @@ async fn a_small_message_can_follow_the_longest_one() {
     assert_eq!(next(&mut viewer, &mut host).await, "small");
 }
 
+/// The program of the host has files enough and still takes everything. The viewer keeps its next files, and can cancel.
+#[tokio::test]
+async fn a_peer_that_hears_of_no_arrival_sends_only_what_cannot_wait() {
+    set_password(7);
+    let (mut viewer, mut host) = session(FILES).await;
+    let has_room = |viewer: &FramedStream| viewer.signals().0.has_room.load(Ordering::Acquire);
+    host.withhold_reports(true);
+    let block = "x".repeat(64 * 1024);
+    for wait in [REPORT_DELAY * 3, Duration::ZERO] {
+        let mut sent = 0;
+        while has_room(&viewer) {
+            viewer.send(&text(&block)).await.unwrap();
+            sent += 1;
+        }
+        // An outage tells the viewer what has arrived, and then there is room once more.
+        assert!(sent * block.len() <= MOST_UNCONFIRMED + block.len(), "{sent}");
+        for _ in 0..sent {
+            assert_eq!(next(&mut host, &mut viewer).await.len(), block.len());
+        }
+        // Neither the time nor the sign of life says it.
+        host.report();
+        let both = async { tokio::join!(viewer.keep_up(), host.keep_up()) };
+        assert!(tokio::time::timeout(wait, both).await.is_err());
+        assert!(!has_room(&viewer));
+        viewer.send(&text("cancel")).await.unwrap();
+        assert_eq!(next(&mut host, &mut viewer).await, "cancel");
+        if !wait.is_zero() {
+            viewer.lose();
+            assert!(matches!(ask(&mut viewer, &mut host).await, Ok(Answer::Moved)));
+        } else {
+            host.withhold_reports(false);
+        }
+        let signals = viewer.signals();
+        tokio::select! {
+            room = tokio::time::timeout(Duration::from_secs(3), signals.room()) => room.expect("no room"),
+            _ = async { tokio::join!(viewer.keep_up(), host.keep_up()) } => unreachable!("the session has ended"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
     set_password(7);

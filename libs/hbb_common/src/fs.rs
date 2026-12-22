@@ -7991,7 +7991,8 @@ mod tests {
             // Nothing that is not saved yet lies before it.
             let first_missing = (0..1000).find(|index| !tmp.join("to").join(format!("{index:04}")).exists()).unwrap_or(1000);
             assert!(meta.file_num as usize <= first_missing, "{} {first_missing}", meta.file_num);
-            if first_missing == 700 { furthest = furthest.max(meta.file_num); }
+            // Before the content of this one is here.
+            if first_missing == 700 && wire.receiver.unsaved.is_empty() { furthest = furthest.max(meta.file_num); }
         }
         assert_eq!((wire.end, furthest), (Some(None), 700));
     }
@@ -8033,7 +8034,8 @@ mod tests {
     async fn a_job_has_few_open_files() {
         let tmp = TestTempDir::new("rustdesk_few_open");
         std::fs::create_dir_all(tmp.join("from")).unwrap();
-        for index in 0..500 { std::fs::write(tmp.join("from").join(format!("{index:03}")), vec![1; index % 7]).unwrap(); }
+        // So large that a message has fewer than it may have.
+        for index in 0..500 { std::fs::write(tmp.join("from").join(format!("{index:03}")), vec![1; 9000 + index]).unwrap(); }
         let mut wire = wire_that_asks_ahead(&tmp).await;
         let mut most = 0;
         while wire.end.is_none() {
@@ -8048,7 +8050,8 @@ mod tests {
                 .filter(|entry| std::fs::read_link(entry.path()).map_or(false, |path| path.starts_with(tmp.join("to")))).count();
             assert!(open <= 2 * receive::Group::FILES, "{open}");
         }
-        assert_eq!((wire.end, most), (Some(None), receive::Group::FILES));
+        assert_eq!(wire.end, Some(None));
+        assert!((20..=receive::Group::FILES).contains(&most), "{most}");
     }
 
     #[cfg(unix)]
@@ -8205,6 +8208,7 @@ mod tests {
 
             let (mut meta, mut dead, mut attempts) = (TransferJobMeta::default(), Vec::new(), 0);
             let mut unheard = Vec::new();
+            let mut abandoned: Vec<String> = Vec::new();
             let end = loop {
                 attempts += 1;
                 assert!(attempts < 1000, "round {round} does not end");
@@ -8264,6 +8268,10 @@ mod tests {
                     // The receiving computer is killed, with all jobs on it.
                     1 => {
                         if upload { meta = wire.viewer().gen_meta(); }
+                        // A later attempt may have got these files already, under other names of their parts.
+                        for job in &dead {
+                            abandoned.extend(job.unsaved.parts().into_iter().chain(job.incoming.as_ref().map(Incoming::part_name)));
+                        }
                         for mut job in std::mem::take(&mut dead).into_iter().chain([wire.receiver]) {
                             std::mem::take(&mut job.unsaved).crash();
                             if let Some(incoming) = job.incoming.take() { incoming.crash(); }
@@ -8284,11 +8292,13 @@ mod tests {
             for entry in get_recursive_files(&get_string(&to), true).unwrap() {
                 if let Some(part) = entry.name.strip_suffix(".rustdesk.part") {
                     // Nothing continues the part of a file that is gone or another one now. It is removed later.
-                    let plain = |name: &str| name.replace(['?', ':', '_'], "_");
+                    // Its folder can have got a number, because another one has the same name in Windows.
+                    let plain = |name: &str| name.replace(['?', ':', '_'], "_").replace(" (2)", "");
                     let owner = plain(part.rsplit_once('.').unwrap().0);
                     let is_changed = paths.iter().any(|path| (!stable.contains(path) || versions[path].len() > 1)
                         && owner.starts_with(&plain(path)));
-                    assert!(is_changed, "round {round}, {attempts} attempts, upload {upload}: {} is left", entry.name);
+                    let is_abandoned = abandoned.iter().any(|name| entry.name.ends_with(name.as_str()));
+                    assert!(is_changed || is_abandoned, "round {round}, {attempts} attempts, upload {upload}: {} is left", entry.name);
                     continue;
                 }
                 *arrived.entry(std::fs::read(to.join(&entry.name)).unwrap()).or_default() += 1;

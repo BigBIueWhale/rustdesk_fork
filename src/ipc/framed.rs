@@ -1,10 +1,15 @@
 use bytes::{Bytes, BytesMut};
 use hbb_common::{
     bytes_codec::BytesCodec,
-    tokio::io::{AsyncRead, AsyncReadExt},
+    tokio::io::{AsyncRead, ReadBuf},
     tokio_util::codec::Decoder,
 };
-use std::io;
+use std::{
+    future::poll_fn,
+    io,
+    pin::Pin,
+    task::{ready, Context, Poll},
+};
 
 pub(super) struct IpcFrameReader<T> {
     inner: T,
@@ -35,30 +40,35 @@ impl<T: AsyncRead + Unpin> IpcFrameReader<T> {
     }
 
     pub(super) async fn next(&mut self) -> Option<io::Result<BytesMut>> {
+        poll_fn(|context| self.poll_next(context)).await
+    }
+
+    pub(super) fn poll_next(&mut self, context: &mut Context) -> Poll<Option<io::Result<BytesMut>>> {
         if self.terminal {
-            return None;
+            return Poll::Ready(None);
         }
-        match self.read_frame().await {
+        Poll::Ready(match ready!(self.poll_frame(context)) {
             Ok(Some(frame)) => Some(Ok(frame)),
             result => {
                 self.terminal = true;
                 self.buffer = BytesMut::new();
                 result.err().map(Err)
             }
-        }
+        })
     }
 
-    async fn read_frame(&mut self) -> io::Result<Option<BytesMut>> {
+    fn poll_frame(&mut self, context: &mut Context) -> Poll<io::Result<Option<BytesMut>>> {
         loop {
             if let Some(frame) = self.codec.decode(&mut self.buffer)? {
-                return Ok(Some(frame));
+                return Poll::Ready(Ok(Some(frame)));
             }
-            // read() is cancellation-safe. Persist every received byte before
-            // awaiting again; decoding state and partial input belong to self.
+            // Persist every received byte before the next read; decoding state and partial input belong to self.
             let mut chunk = [0; 8192];
-            let received = self.inner.read(&mut chunk).await?;
+            let mut read = ReadBuf::new(&mut chunk);
+            ready!(Pin::new(&mut self.inner).poll_read(context, &mut read))?;
+            let received = read.filled().len();
             if received == 0 {
-                return self.codec.decode_eof(&mut self.buffer);
+                return Poll::Ready(self.codec.decode_eof(&mut self.buffer));
             }
             if !self.buffer.try_reclaim(received) {
                 let required = self.buffer.len().checked_add(received).ok_or_else(|| {
@@ -69,7 +79,7 @@ impl<T: AsyncRead + Unpin> IpcFrameReader<T> {
                 let capacity = self.buffer.capacity().saturating_mul(2).max(required)
                     .min(self.codec.max_packet_length().saturating_add(chunk.len()));
                 if capacity < required {
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, "Too big packet"));
+                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, "Too big packet")));
                 }
                 let mut buffer = Vec::new();
                 buffer.try_reserve_exact(capacity).map_err(|_| {

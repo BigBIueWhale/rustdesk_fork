@@ -50,6 +50,11 @@ use crate::common::is_service_owned_server_process;
 use crate::password_mutation::PasswordMutationOutcome;
 use bytes::Bytes;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::{
+    pin::Pin,
+    task::{ready, Poll},
+};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use clipboard::ClipboardFile;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use hbb_common::anyhow;
@@ -229,6 +234,9 @@ pub(crate) const WHITEBOARD_IPC_MAX_ACTIVE_CONNECTIONS: usize = 16;
 pub(crate) const CM_IPC_MAX_FRAME_BYTES: usize = 128 * 1024 * 1024;
 pub(crate) const CM_FILE_BLOCK_MAX_FRAME_BYTES: usize = 256 * 1024;
 pub(crate) const CM_FILE_BLOCK_READ_TIMEOUT_MS: u64 = 5_000;
+/// So often a connection manager says that it still works on a file.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) const CM_IS_BUSY_PERIOD_MS: u64 = 1_000;
 pub(crate) const SERVICE_IPC_REQUEST_TIMEOUT_MS: u64 = 1_000;
 #[cfg(target_os = "linux")]
 pub(crate) const PULSE_AUDIO_IPC_IO_TIMEOUT_MS: u64 = 1_000;
@@ -2306,6 +2314,8 @@ pub enum Data {
     CmErr(String),
     /// The connection manager is gone, and the session waits for another one.
     CmLost,
+    /// The connection manager still works on the last message, for example because its drive is slow.
+    CmIsBusy,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -6749,6 +6759,17 @@ pub use self::pulse_audio::start_pa;
 pub struct ConnectionTmpl<T> {
     inner: IpcFrameReader<T>,
     write_incomplete: bool,
+    /// What `exchange` still has to write.
+    outgoing: std::collections::VecDeque<Bytes>,
+    reads_first: bool,
+}
+
+/// What `ConnectionTmpl::exchange` has done.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) enum Exchange {
+    Written,
+    /// As `ConnectionTmpl::next` returns it.
+    Received(Option<Data>),
 }
 
 pub type Connection = ConnectionTmpl<Conn>;
@@ -6766,6 +6787,8 @@ where
         Self {
             inner: IpcFrameReader::new(conn, BytesCodec::new()),
             write_incomplete: false,
+            outgoing: Default::default(),
+            reads_first: false,
         }
     }
 
@@ -6775,6 +6798,8 @@ where
         Self {
             inner: IpcFrameReader::new(conn, codec),
             write_incomplete: false,
+            outgoing: Default::default(),
+            reads_first: false,
         }
     }
 
@@ -6802,6 +6827,11 @@ where
     }
 
     async fn send_json<S: serde::Serialize>(&mut self, value: &S) -> ResultType<()> {
+        let bytes = self.json(value)?;
+        self.send_raw(bytes).await
+    }
+
+    fn json<S: serde::Serialize>(&self, value: &S) -> ResultType<Bytes> {
         struct FrameWriter {
             bytes: Vec<u8>,
             limit: usize,
@@ -6838,7 +6868,77 @@ where
             limit: self.inner.decoder().max_packet_length(),
         };
         serde_json::to_writer(&mut frame, value)?;
-        self.send_raw(bytes::Bytes::from(frame.bytes)).await
+        Ok(Bytes::from(frame.bytes))
+    }
+
+    /// Takes a message for `exchange`, and the content that follows it in a frame of its own.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn enqueue(&mut self, data: &Data, content: Option<Bytes>) -> ResultType<()> {
+        if self.write_incomplete && self.outgoing.is_empty() {
+            bail!("previous IPC frame write did not complete");
+        }
+        let message = self.json(data)?;
+        if let Some(content) = content.as_ref().filter(|content| content.len() > CM_FILE_BLOCK_MAX_FRAME_BYTES) {
+            bail!("the content of an IPC message has {} bytes", content.len());
+        }
+        for frame in std::iter::once(message).chain(content) {
+            let (header, width) = BytesCodec::encode_header(frame.len())?;
+            self.outgoing.push_back(Bytes::copy_from_slice(&header[..width]));
+            self.outgoing.push_back(frame);
+        }
+        // Nothing else may be written until `exchange` is through.
+        self.write_incomplete = true;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn is_writing(&self) -> bool {
+        self.write_incomplete
+    }
+
+    /// Writes what was enqueued and reads meanwhile, because the other side may take nothing for a long time and still have
+    /// something to say. It can be cancelled at any time: the rest stays here.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pub(crate) async fn exchange(&mut self) -> ResultType<Exchange> {
+        // Neither side waits for the other one for ever.
+        self.reads_first = !self.reads_first;
+        std::future::poll_fn(|context| {
+            if self.reads_first {
+                if let Poll::Ready(bytes) = self.inner.poll_next(context) {
+                    return Poll::Ready(Self::parse_json(bytes).map(Exchange::Received));
+                }
+            }
+            if !self.outgoing.is_empty() || self.write_incomplete {
+                if let Poll::Ready(result) = self.poll_outgoing(context) {
+                    return Poll::Ready(result.map(|()| Exchange::Written).map_err(Into::into));
+                }
+            }
+            if self.reads_first {
+                return Poll::Pending;
+            }
+            self.inner.poll_next(context).map(|bytes| Self::parse_json(bytes).map(Exchange::Received))
+        })
+        .await
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn poll_outgoing(&mut self, context: &mut std::task::Context) -> Poll<std::io::Result<()>> {
+        use bytes::Buf;
+        while let Some(first) = self.outgoing.front_mut() {
+            if !first.is_empty() {
+                let written = ready!(Pin::new(self.inner.get_mut()).poll_write(context, first))?;
+                if written == 0 {
+                    return Poll::Ready(Err(std::io::ErrorKind::WriteZero.into()));
+                }
+                first.advance(written);
+            }
+            if first.is_empty() {
+                self.outgoing.pop_front();
+            }
+        }
+        ready!(Pin::new(self.inner.get_mut()).poll_flush(context))?;
+        self.write_incomplete = false;
+        Poll::Ready(Ok(()))
     }
 
     pub(crate) async fn send_json_timeout<S: serde::Serialize>(
@@ -6851,7 +6951,14 @@ where
     }
 
     async fn next_json<D: serde::de::DeserializeOwned>(&mut self) -> ResultType<Option<D>> {
-        let Some(bytes) = self.inner.next().await else {
+        let bytes = self.inner.next().await;
+        Self::parse_json(bytes)
+    }
+
+    fn parse_json<D: serde::de::DeserializeOwned>(
+        bytes: Option<std::io::Result<bytes::BytesMut>>,
+    ) -> ResultType<Option<D>> {
+        let Some(bytes) = bytes else {
             bail!("reset by the peer");
         };
         let bytes = bytes?;

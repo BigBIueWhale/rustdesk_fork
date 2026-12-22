@@ -443,3 +443,94 @@ async fn the_manager_hears_that_a_job_is_refused() {
     conn.handle_cm_file_response(ipc::CmFileResponse { conn_id, cm_auth_token, response: Box::new(block(0, 5)) }).await;
     assert!(commands.try_recv().is_err() && next_file_response(&mut peer).await.is_none());
 }
+
+/// The manager takes nothing, because its drive is slower than the line. The viewer uploads job 17.
+#[tokio::test]
+async fn a_manager_that_saves_does_not_hold_up_its_session() {
+    const BLOCK: usize = 100_000;
+    let _turn = CREDENTIAL_TEST.lock().unwrap();
+    let block = |number: i32| {
+        let mut data = vec![7; BLOCK];
+        data[..4].copy_from_slice(&number.to_le_bytes());
+        let mut response = FileResponse::new();
+        response.set_block(FileTransferBlock { id: 17, data: data.into(), ..Default::default() });
+        let mut message = Message::new();
+        message.set_file_response(response);
+        message
+    };
+    // An older viewer does not wait for confirmations. At last such a one is not read any more, but nothing is lost.
+    for (moves, most, cancels, id) in [(true, 400, true, 5_000_080), (false, 120, true, 5_000_081), (false, 160, false, 5_000_082)] {
+        let (mut conn, mailboxes, mut peer) =
+            if moves { moving_file_session(id).await } else { file_session(id).await };
+        conn.cm_file_login_published = true;
+        conn.cm_write_jobs.insert(17, CmWriteAuthority { generation: 4, phase: CmWritePhase::Active });
+        let mut commands = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+        let session = serve_files(conn, mailboxes);
+        let signals = peer.signals();
+        // Longer than a message to the manager may take in other sessions.
+        let end = Instant::now() + CM_COMMAND_QUEUE_SEND_TIMEOUT + Duration::from_secs(2);
+        let (mut sent, mut probes) = (0, 0);
+        loop {
+            tokio::select! {
+                biased;
+                _ = time::sleep_until(end) => break,
+                bytes = peer.next() => {
+                    let message = Message::parse_from_bytes(&bytes.unwrap().unwrap()).unwrap();
+                    if matches!(message.union, Some(message::Union::TestDelay(_))) {
+                        probes += 1;
+                        peer.send(&message).await.unwrap();
+                    }
+                }
+                _ = signals.room(), if sent < most => {
+                    peer.send(&block(sent)).await.unwrap();
+                    if !moves { peer.flush_writer().await.unwrap(); }
+                    sent += 1;
+                }
+            }
+        }
+        assert!(!session.is_finished(), "moves: {moves}");
+        // The host hears the answers, although it has more files than it wants.
+        assert!(probes >= 5 || !cancels, "{probes} probes, moves: {moves}");
+        if moves {
+            assert!((80..140).contains(&sent), "{sent} blocks without a brake");
+        } else {
+            assert_eq!(sent, most);
+        }
+        if cancels {
+            let mut action = FileAction::new();
+            action.set_cancel(FileTransferCancel { id: 17, ..Default::default() });
+            let mut message = Message::new();
+            message.set_file_action(action);
+            peer.send(&message).await.unwrap();
+            time::sleep(Duration::from_millis(500)).await;
+        }
+        // Now the manager is ready.
+        let mut blocks = 0;
+        while blocks < sent {
+            let command = time::timeout(Duration::from_secs(5), commands.recv()).await.unwrap().unwrap();
+            match command {
+                ipc::Data::AuthorizedFS { fs: ipc::FS::WriteBlock { data, .. }, .. } => {
+                    assert_eq!(data[..4], i32::to_le_bytes(blocks), "moves: {moves}");
+                    blocks += 1;
+                }
+                ipc::Data::AuthorizedFS { fs: ipc::FS::CancelWrite { id: 17, generation: 4, .. }, .. } => break,
+                _ => {}
+            }
+        }
+        if cancels {
+            assert!(blocks <= CM_COMMAND_QUEUE_CAPACITY as i32, "{blocks} blocks before the cancellation");
+        } else {
+            assert_eq!(blocks, sent);
+        }
+        // The next job gets all the room.
+        if moves {
+            let room = async { tokio::join!(time::sleep(Duration::from_millis(500)), signals.room()) };
+            tokio::select! {
+                room = time::timeout(Duration::from_secs(5), room) => { room.expect("no room for the next job"); }
+                _ = async { while peer.next().await.is_some() {} } => panic!("the session has ended"),
+            }
+        }
+        assert!(!session.is_finished(), "moves: {moves}");
+        session.abort();
+    }
+}

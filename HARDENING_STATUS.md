@@ -417,6 +417,11 @@ sessions take no keys.
   older computer on the other side, each file waits for its answer. (tested on Linux with both loops and the connection
   manager, and in thousands of random courses with interruptions; not yet between two computers)
 - Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
+- A drive may be slower than the line. The computer that receives an upload goes on answering while it saves, takes no more
+  than some megabytes ahead, and hears at once when the upload is cancelled. (tested with a manager that takes nothing; not yet
+  with a slow drive)
+- Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
+  drives: one of them gets a number. (tested with an emulated drive)
 - A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
   by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
   stays and is named at the end. (tested)

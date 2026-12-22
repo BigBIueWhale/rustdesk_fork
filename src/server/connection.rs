@@ -38,6 +38,8 @@ mod old_viewer;
 mod cm_backlog;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use cm_backlog::CmBacklog;
+mod cm_outbox;
+use cm_outbox::CmOutbox;
 #[cfg(any(windows, test))]
 mod after_picture;
 #[cfg(windows)]
@@ -138,6 +140,7 @@ const MAX_CM_FILE_ERROR_BYTES: usize = 4096;
 const MAX_PENDING_CM_FILE_REQUESTS: usize = 32;
 const CM_COMMAND_QUEUE_CAPACITY: usize = 2;
 const CM_COMMAND_QUEUE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+const CM_QUEUE_CLOSED: &str = "connection-manager command queue is closed";
 const CM_IPC_COMMAND_SEND_TIMEOUT_MS: u64 = 5_000;
 const CM_OWNER_TERMINAL_DRAIN_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_PENDING_CONTROLLED_FILE_WRITES: usize = 256;
@@ -4877,6 +4880,8 @@ pub struct Connection {
     port_forward_socket: Option<Framed<TcpStream, BytesCodec>>,
     port_forward_address: String,
     tx_to_cm: mpsc::Sender<ipc::Data>,
+    /// What the manager has not taken yet, if this session carries files.
+    cm_outbox: CmOutbox,
     authorized: bool,
     connected_at: Option<hbb_common::connection_time::BootTime>,
     credential_generation: u64,
@@ -6408,6 +6413,15 @@ const FILE_LOG_INTERVAL: Duration = Duration::from_millis(200);
 /// Why an open connection has to end, if it does. Any message keeps a peer from being silent, but a
 /// peer that has not logged in gets no more time than a silent one. `login_limit` is `None` once it
 /// has.
+/// The next message of the peer. If this side cannot keep another one, the session only stays alive.
+async fn next_message(stream: &mut super::Stream, is_full: bool) -> Option<Result<hbb_common::bytes::BytesMut, std::io::Error>> {
+    if is_full {
+        Some(Err(stream.tcp().keep_up().await))
+    } else {
+        stream.next().await
+    }
+}
+
 fn expiry_reason(
     login_limit: Option<Duration>,
     open_for: Duration,
@@ -6523,6 +6537,7 @@ impl Connection {
             port_forward_socket: None,
             port_forward_address: "".to_owned(),
             tx_to_cm,
+            cm_outbox: Default::default(),
             authorized: false,
             connected_at: None,
             credential_generation,
@@ -6834,6 +6849,7 @@ impl Connection {
                 break;
             }
 
+            let outbox_is_full = conn.cm_outbox.is_full();
             tokio::select! {
                 _ = conn.host_end.wait() => {}
                 message = async {
@@ -7009,7 +7025,15 @@ impl Connection {
                         _ => {}
                     }
                 },
-                res = conn.stream.next() => {
+                // Files for a manager that was busy.
+                is_taken = conn.cm_outbox.pass_on(&conn.tx_to_cm), if !conn.cm_outbox.is_empty() => {
+                    if !is_taken {
+                        conn.on_close(CM_QUEUE_CLOSED, false).await;
+                        break;
+                    }
+                    conn.stream.tcp().withhold_reports(conn.cm_outbox.has_enough());
+                }
+                res = next_message(&mut conn.stream, outbox_is_full) => {
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
@@ -7335,7 +7359,8 @@ impl Connection {
                 _ = second_timer.tick() => {
                     // The peer can be gone without a notice. Its files are saved, and its next session finds
                     // the unfinished one free. The tick leaves the queue to them, because the next one comes soon.
-                    let is_queue_empty = conn.tx_to_cm.capacity() == conn.tx_to_cm.max_capacity();
+                    let is_queue_empty = conn.cm_outbox.is_empty()
+                        && conn.tx_to_cm.capacity() == conn.tx_to_cm.max_capacity();
                     if !conn.cm_write_jobs.is_empty() && is_queue_empty {
                         if let Err(error) = conn.send_fs(ipc::FS::WriteTick).await {
                             log::warn!("#{id}: the files in progress are not looked after: {error}");
@@ -7399,6 +7424,11 @@ impl Connection {
                     }
                 }
                 _ = time::sleep_until(conn.latency_probe.deadline()) => {
+                    if outbox_is_full {
+                        // It is this side that does not listen.
+                        last_recv_time = Instant::now();
+                        conn.latency_probe.peer_was_heard();
+                    }
                     let reason = expiry_reason(
                         conn.login_limit(), keyed_at.elapsed(), last_recv_time.elapsed(),
                         conn.moving.as_ref().map_or(SEC30, |(kind, _)| kind.keep),
@@ -8737,21 +8767,38 @@ impl Connection {
 
     #[inline]
     async fn send_to_cm(&mut self, data: ipc::Data) -> bool {
-        let error = match time::timeout(
-            CM_COMMAND_QUEUE_SEND_TIMEOUT,
-            self.tx_to_cm.send(data),
-        )
-        .await
-        {
-            Ok(Ok(())) => return true,
-            Ok(Err(_)) => "connection-manager command queue is closed".to_owned(),
-            Err(_) => "connection-manager command queue backpressure timed out".to_owned(),
+        self.publish_to_cm(data).await.is_ok()
+    }
+
+    async fn publish_to_cm(&mut self, data: ipc::Data) -> Result<(), String> {
+        let error = if self.file_transfer.is_some() {
+            // The manager may be saving files for minutes.
+            if self.cm_outbox.is_empty() {
+                match self.tx_to_cm.try_send(data) {
+                    Ok(()) => return Ok(()),
+                    Err(mpsc::error::TrySendError::Full(data)) => {
+                        self.cm_outbox.push(data);
+                        return Ok(());
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => CM_QUEUE_CLOSED,
+                }
+            } else {
+                self.cm_outbox.push(data);
+                self.stream.tcp().withhold_reports(self.cm_outbox.has_enough());
+                return Ok(());
+            }
+        } else {
+            match time::timeout(CM_COMMAND_QUEUE_SEND_TIMEOUT, self.tx_to_cm.send(data)).await {
+                Ok(Ok(())) => return Ok(()),
+                Ok(Err(_)) => CM_QUEUE_CLOSED,
+                Err(_) => "connection-manager command queue backpressure timed out",
+            }
         };
         log::error!("#{}: {}", self.inner.id(), error);
         if self.cm_command_failure.is_none() {
-            self.cm_command_failure = Some(error);
+            self.cm_command_failure = Some(error.to_owned());
         }
-        false
+        Err(error.to_owned())
     }
 
     fn publish_cm_terminal(
@@ -8786,21 +8833,15 @@ impl Connection {
         };
         #[cfg(any(target_os = "android", target_os = "ios"))]
         let data = ipc::Data::FS(data);
-        let result = match time::timeout(
-            CM_COMMAND_QUEUE_SEND_TIMEOUT,
-            self.tx_to_cm.send(data),
-        )
-        .await
-        {
-            Ok(Ok(())) => return Ok(()),
-            Ok(Err(_)) => "connection-manager command queue is closed".to_owned(),
-            Err(_) => "connection-manager command queue backpressure timed out".to_owned(),
-        };
-        log::error!("#{}: {}", self.inner.id(), result);
-        if self.cm_command_failure.is_none() {
-            self.cm_command_failure = Some(result.clone());
-        }
-        Err(result)
+        self.publish_to_cm(data).await
+    }
+
+    /// Tells the manager that nobody wants the files of this job any more. What it has not taken yet need not reach it.
+    async fn cancel_manager_write(&mut self, id: i32, generation: u64) -> Result<(), String> {
+        self.cm_outbox.forget_job(id, generation);
+        self.stream.tcp().withhold_reports(self.cm_outbox.has_enough());
+        let conn_id = self.inner.id();
+        self.send_fs(ipc::FS::CancelWrite { id, conn_id, generation }).await
     }
 
     /// Sends the answer to a login. If the login has succeeded, and both sides can do that, the session
@@ -10335,13 +10376,7 @@ impl Connection {
                                 if let Some(generation) =
                                     self.begin_cm_write_cancellation(c.id)
                                 {
-                                    if let Err(error) = self.send_fs(ipc::FS::CancelWrite {
-                                        id: c.id,
-                                        conn_id: self.inner.id(),
-                                        generation,
-                                    })
-                                    .await
-                                    {
+                                    if let Err(error) = self.cancel_manager_write(c.id, generation).await {
                                         self.cm_write_jobs.remove(&c.id);
                                         log::warn!(
                                             "Failed to cancel CM write job {}: {}",
@@ -13132,14 +13167,7 @@ impl Connection {
                         authority.phase = CmWritePhase::Cancelling {
                             pending_peer_error: Some((file_num, Self::valid_cm_file_error(error))),
                         };
-                        if let Err(cancel_error) = self
-                            .send_fs(ipc::FS::CancelWrite {
-                                id,
-                                conn_id: self.inner.id(),
-                                generation,
-                            })
-                            .await
-                        {
+                        if let Err(cancel_error) = self.cancel_manager_write(id, generation).await {
                             self.cm_write_jobs.remove(&id);
                             self.send(fs::new_error(id, cancel_error, file_num)).await;
                         }
@@ -14388,6 +14416,52 @@ mod cm_startup_lifecycle_tests {
         assert!(manager.hears().await == long, "the message is lost");
     }
 
+    /// A drive can need longer to save something than a manager may be silent.
+    #[tokio::test]
+    async fn a_manager_that_is_busy_is_not_lost() {
+        const BLOCKS: i32 = 20;
+        let transfer = |id: i32, is_busy: bool| async move {
+            let mut session = Session::new(id, WithoutCm::Ends);
+            let mut manager = session.next_manager().await;
+            session.tell(login(id)).await;
+            assert_eq!(manager.hears().await, format!("login {id}"));
+            let commands = session.commands.clone();
+            // More than the system keeps for a reader.
+            let blocks = tokio::spawn(async move {
+                for file_num in 0..BLOCKS {
+                    let fs = ipc::FS::WriteBlock { id: 1, file_num, conn_id: id, data: vec![7; 100_000].into(),
+                        compressed: false, generation: 1 };
+                    let block = ipc::Data::AuthorizedFS { cm_auth_token: "token".to_owned(), fs };
+                    if commands.send(block).await.is_err() { return; }
+                }
+            });
+            let patience = Duration::from_millis(CM_IPC_COMMAND_SEND_TIMEOUT_MS) + Duration::from_secs(2);
+            let end = Instant::now() + patience;
+            while Instant::now() < end {
+                time::sleep(Duration::from_millis(500)).await;
+                if is_busy { manager.0.send(&ipc::Data::CmIsBusy).await.unwrap(); }
+            }
+            if !is_busy {
+                let error = time::timeout(Duration::from_secs(1), session.bridge).await.unwrap().unwrap().unwrap_err();
+                assert!(error.to_string().contains("says nothing"), "{error}");
+                return;
+            }
+            for expected in 0..BLOCKS {
+                let data = time::timeout(Duration::from_secs(5), manager.0.next()).await.unwrap().unwrap();
+                assert!(matches!(data, Some(ipc::Data::AuthorizedFS { fs: ipc::FS::WriteBlock { file_num, .. }, .. })
+                    if file_num == expected), "{expected}");
+                assert_eq!(manager.0.next_raw().await.unwrap().len(), 100_000);
+            }
+            blocks.await.unwrap();
+            // Nothing of this concerns the session.
+            assert!(time::timeout(Duration::from_millis(50), session.events.recv()).await.is_err());
+            assert!(session.terminal.send(crate::ui_cm_interface::CmConnectionTerminal::Disconnected).is_ok());
+            assert_eq!(manager.hears().await, "end");
+            session.bridge.await.unwrap().unwrap();
+        };
+        tokio::join!(transfer(6_300_004, true), transfer(6_300_005, false));
+    }
+
     #[tokio::test]
     async fn a_file_transfer_ends_with_its_manager() {
         const ID: i32 = 6_300_003;
@@ -15178,32 +15252,53 @@ where
 {
     use hbb_common::anyhow::anyhow;
     let mut cm_file_response_enabled = false;
+    // While the manager takes a message, it can say that it is busy, and for how long does not matter.
+    let patience = Duration::from_millis(CM_IPC_COMMAND_SEND_TIMEOUT_MS);
+    let mut heard_at = Instant::now();
+    let mut sending = None;
+    let mut session_is_over = false;
     loop {
         tokio::select! {
             biased;
-            terminal = &mut *cm_terminal => {
+            terminal = &mut *cm_terminal, if !session_is_over => {
                 let terminal = terminal
                     .map_err(|_| anyhow!("connection-manager terminal owner disappeared"))?
                     .into_data();
-                timeout(
-                    CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                    stream.send(&terminal),
-                )
-                .await??;
-                return Ok(CmEnd::SessionOver);
+                // After the rest of the last message.
+                stream.enqueue(&terminal, None)?;
+                session_is_over = true;
+                heard_at = Instant::now();
+            }
+            _ = time::sleep_until(heard_at + patience), if stream.is_writing() => {
+                let err = anyhow!("the connection manager takes nothing and says nothing");
+                if session_is_over {
+                    return Err(err);
+                }
+                return Ok(CmEnd::Lost(err, sending));
             }
             event = async {
                 tokio::select! {
-                    res = stream.next() => hbb_common::futures::future::Either::Left(res),
-                    res = rx_to_cm.recv() => hbb_common::futures::future::Either::Right(res),
+                    res = stream.exchange() => hbb_common::futures::future::Either::Left(res),
+                    res = rx_to_cm.recv(), if sending.is_none() && !session_is_over => {
+                        hbb_common::futures::future::Either::Right(res)
+                    }
                 }
             } => match event {
             hbb_common::futures::future::Either::Left(res) => {
+                heard_at = Instant::now();
                 match res {
+                    Err(err) if session_is_over => return Err(err),
                     Err(err) => {
-                        return Ok(CmEnd::Lost(err.into(), None));
+                        return Ok(CmEnd::Lost(err, sending));
                     }
-                    Ok(Some(data)) => {
+                    Ok(ipc::Exchange::Written) => {
+                        if session_is_over {
+                            return Ok(CmEnd::SessionOver);
+                        }
+                        sending = None;
+                    }
+                    Ok(ipc::Exchange::Received(Some(ipc::Data::CmIsBusy))) => {}
+                    Ok(ipc::Exchange::Received(Some(data))) => {
                         match data {
                             ipc::Data::CmFileResponse(mut envelope)
                                 if envelope.response.content().is_some() =>
@@ -15235,7 +15330,7 @@ where
                             }
                         }
                     }
-                    Ok(None) => {
+                    Ok(ipc::Exchange::Received(None)) => {
                         let err = anyhow!("authenticated connection-manager IPC stream ended");
                         return Ok(CmEnd::Lost(err, None));
                     }
@@ -15259,24 +15354,12 @@ where
                             Data::AuthorizedFS { fs, .. } => fs.content_mut().map(std::mem::take),
                             _ => None,
                         };
-                        if let Some(content) = content {
-                            timeout(
-                                CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                                async {
-                                    stream.send(&data).await?;
-                                    stream.send_raw(content).await
-                                },
-                            )
-                            .await??;
-                        } else {
-                            let sent = timeout(
-                                CM_IPC_COMMAND_SEND_TIMEOUT_MS,
-                                stream.send(&data),
-                            );
-                            if let Err(err) = sent.await.map_err(Into::into).and_then(|sent| sent) {
-                                return Ok(CmEnd::Lost(err, Some(data)));
-                            }
+                        heard_at = Instant::now();
+                        if let Err(err) = stream.enqueue(&data, content) {
+                            return Ok(CmEnd::Lost(err, Some(data)));
                         }
+                        // If this manager is lost, the next one gets it.
+                        sending = Some(data);
                     }
                     None => {
                         bail!("expected");

@@ -159,6 +159,7 @@ fn is_cm_egress_data(data: &Data) -> bool {
         Data::Close
         | Data::CmErr(_)
         | Data::CmLost
+        | Data::CmIsBusy
         | Data::ChatMessage { .. }
         | Data::CmFileResponse(_)
         | Data::VoiceCallCommand(_) => true,
@@ -1431,6 +1432,26 @@ where
     T: InvokeUiCM,
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    /// Waits for a file operation. A slow drive can need minutes to save something, and the session must not take this for a
+    /// manager that is stuck.
+    async fn wait_for_file_operation<R>(
+        &mut self,
+        mut result: tokio::sync::oneshot::Receiver<R>,
+    ) -> Result<R, tokio::sync::oneshot::error::RecvError> {
+        let period = std::time::Duration::from_millis(ipc::CM_IS_BUSY_PERIOD_MS);
+        loop {
+            match tokio::time::timeout(period, &mut result).await {
+                Ok(result) => return result,
+                Err(_) => {
+                    if let Err(error) = self.send_response(Data::CmIsBusy, None).await {
+                        log::info!("The session does not hear that its files are being saved: {error}");
+                        return result.await;
+                    }
+                }
+            }
+        }
+    }
+
     async fn send_response(&mut self, data: Data, raw: Option<bytes::Bytes>) -> ResultType<()> {
         hbb_common::timeout(5_000, async {
             self.stream.send(&data).await?;
@@ -1730,7 +1751,7 @@ where
                                             completion: None,
                                         }),
                                     };
-                                    let outcome = result_rx.await;
+                                    let outcome = self.wait_for_file_operation(result_rx).await;
                                     let joined = operation.join().await;
                                     let (owner, result) = match (outcome, joined) {
                                         (Ok(outcome), Ok(())) => outcome,
@@ -2030,7 +2051,7 @@ where
                             completion: None,
                         }),
                     };
-                    let outcome = result_rx.await;
+                    let outcome = self.wait_for_file_operation(result_rx).await;
                     let joined = operation.join().await;
                     let (owner, result) = match (outcome, joined) {
                         (Ok(outcome), Ok(())) => outcome,
@@ -4013,6 +4034,50 @@ mod tests {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    /// A drive that is slow for minutes. The session hears that the manager is at work.
+    #[tokio::test]
+    async fn a_manager_says_that_it_still_saves_a_file() {
+        let (runner_io, peer_io) = tokio::io::duplex(64 * 1024);
+        let mut peer = ipc::ConnectionTmpl::new(peer_io);
+        let (tx, rx) = cm_egress_channel();
+        let mut runner = IpcTaskRunner {
+            stream: ipc::ConnectionTmpl::new(runner_io),
+            cm: ConnectionManager::new(CmTaskOwnerTestUi::default(), 0),
+            tx,
+            rx,
+            close: true,
+            conn_id: 0,
+            client_owner: None,
+            file_authority: CmFileAuthority::absent(),
+            cm_auth_token: String::new(),
+            #[cfg(target_os = "windows")]
+            file_transfer_enabled: false,
+            #[cfg(target_os = "windows")]
+            file_transfer_enabled_peer: false,
+        };
+        for signs in [0, 2] {
+            let (saved, result) = tokio::sync::oneshot::channel();
+            let drive = async {
+                for _ in 0..signs {
+                    assert!(matches!(peer.next().await.unwrap(), Some(Data::CmIsBusy)));
+                }
+                saved.send("saved").unwrap();
+            };
+            let waits = runner.wait_for_file_operation(result);
+            let both = async { tokio::join!(waits, drive) };
+            let limit = std::time::Duration::from_millis(ipc::CM_IS_BUSY_PERIOD_MS * (signs + 1) + 500);
+            assert_eq!(tokio::time::timeout(limit, both).await.unwrap().0, Ok("saved"));
+        }
+        // A session that is gone does not keep the file from being saved.
+        drop(peer);
+        let (saved, result) = tokio::sync::oneshot::channel();
+        let drive = async {
+            tokio::time::sleep(std::time::Duration::from_millis(ipc::CM_IS_BUSY_PERIOD_MS + 200)).await;
+            saved.send("saved").unwrap();
+        };
+        assert_eq!(tokio::join!(runner.wait_for_file_operation(result), drive).0, Ok("saved"));
+    }
+
     async fn admitted_cm_transport_test<S>(
         id: i32,
         conn_type: ipc::CmAuthConnType,

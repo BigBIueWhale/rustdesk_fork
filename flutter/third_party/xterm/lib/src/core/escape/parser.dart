@@ -1,82 +1,110 @@
+import 'dart:math' show max, min;
+
 import 'package:xterm/src/core/color.dart';
 import 'package:xterm/src/core/mouse/mode.dart';
 import 'package:xterm/src/core/escape/handler.dart';
 import 'package:xterm/src/utils/ascii.dart';
-import 'package:xterm/src/utils/byte_consumer.dart';
 import 'package:xterm/src/utils/char_code.dart';
 import 'package:xterm/src/utils/lookup_table.dart';
+
+/// The largest number in a sequence. No view has as many rows or columns.
+const _maxNumber = 65535;
+
+/// The most numbers that a sequence keeps. The longest useful ones set a few
+/// colors and styles at once.
+const _maxNumbers = 64;
+
+/// The longest title. Everything else that comes as a string is ignored.
+const _maxStringLength = 4096;
+
+enum _State { ground, escape, charset, csi, osc, ignoredOsc, ignoredString }
 
 /// [EscapeParser] translates control characters and escape sequences into
 /// function calls that the terminal can handle.
 ///
-/// Design goals:
-///  * Zero object allocation during processing.
-///  * No internal state. Same input will always produce same output.
+/// The output of a program is foreign data. It is read once, one character
+/// after the other, and never kept for a second look: a sequence that never
+/// ends costs neither memory nor time. The states are those of a DEC terminal,
+/// see https://vt100.net/emu/dec_ansi_parser.
 class EscapeParser {
   final EscapeHandler handler;
 
   EscapeParser(this.handler);
 
-  final _queue = ByteConsumer();
-
-  /// Start of sequence or character being processed. Useful for debugging.
-  var tokenBegin = 0;
-
-  /// End of sequence or character being processed. Useful for debugging.
-  int get tokenEnd => _queue.totalConsumed;
+  /// What the next character belongs to.
+  var _state = _State.ground;
 
   void write(String chunk) {
-    _queue.unrefConsumedBlocks();
-    _queue.add(chunk);
-    _process();
-  }
-
-  void _process() {
-    while (_queue.isNotEmpty) {
-      tokenBegin = _queue.totalConsumed;
-      final char = _queue.consume();
-
-      if (char == Ascii.ESC) {
-        final processed = _processEscape();
-        if (!processed) {
-          _queue.rollback(tokenEnd - tokenBegin);
-          return;
-        }
-      } else {
-        _processChar(char);
-      }
+    for (final char in chunk.runes) {
+      _accept(char);
     }
   }
 
-  void _processChar(int char) {
-    if (char > _sbcHandlers.maxIndex) {
-      handler.writeChar(char);
+  void _accept(int char) {
+    if (char == Ascii.ESC) {
+      // This ends whatever is unfinished. A title counts if a backslash follows.
+      _oscEnds = _state == _State.osc;
+      _state = _State.escape;
       return;
     }
+    if (char == Ascii.CAN || char == Ascii.SUB) {
+      _state = _State.ground;
+      return;
+    }
+    switch (_state) {
+      case _State.ground:
+        if (char < 0x20 || char >= Ascii.DEL && char < 0xa0) {
+          _executeControl(char);
+        } else {
+          handler.writeChar(char);
+        }
+      case _State.escape:
+        _acceptEscape(char);
+      case _State.charset:
+        if (char < 0x20) {
+          _executeControl(char);
+        } else {
+          _state = _State.ground;
+          handler.designateCharset(_charset, char);
+        }
+      case _State.csi:
+        _acceptCsi(char);
+      case _State.osc:
+        _acceptOsc(char);
+      case _State.ignoredOsc:
+        if (char == Ascii.BEL) _state = _State.ground;
+      case _State.ignoredString:
+        break;
+    }
+  }
 
+  void _executeControl(int char) {
     final sbcHandler = _sbcHandlers[char];
     if (sbcHandler == null) {
       handler.unkownEscape(char);
+    } else {
+      sbcHandler();
+    }
+  }
+
+  void _acceptEscape(int char) {
+    if (char < 0x20) {
+      _executeControl(char);
       return;
     }
 
-    sbcHandler();
-  }
-
-  /// Processes a sequence of characters that starts with an escape character.
-  /// Returns [true] if the sequence was processed, [false] if it was not.
-  bool _processEscape() {
-    if (_queue.isEmpty) return false;
-
-    final escapeChar = _queue.consume();
-    final escapeHandler = _escHandlers[escapeChar];
-
-    if (escapeHandler == null) {
-      handler.unkownEscape(escapeChar);
-      return true;
+    _state = _State.ground;
+    if (char == Ascii.backslash && _oscEnds) {
+      _dispatchOsc();
+      return;
     }
 
-    return escapeHandler();
+    final escapeHandler = _escHandlers[char];
+    if (escapeHandler == null) {
+      handler.unkownEscape(char);
+    } else {
+      escapeHandler();
+    }
   }
 
   late final _sbcHandlers = FastLookupTable<_SbcHandler>({
@@ -94,13 +122,18 @@ class EscapeParser {
   late final _escHandlers = FastLookupTable<_EscHandler>({
     '['.charCode: _escHandleCSI,
     ']'.charCode: _escHandleOSC,
+    // Strings for other terminals: vim and neovim ask for capabilities, others
+    // send pictures.
+    'P'.charCode: _escHandleIgnoredString, // DCS
+    'X'.charCode: _escHandleIgnoredString, // SOS
+    '^'.charCode: _escHandleIgnoredString, // PM
+    '_'.charCode: _escHandleIgnoredString, // APC
     '7'.charCode: _escHandleSaveCursor,
     '8'.charCode: _escHandleRestoreCursor,
     'D'.charCode: _escHandleIndex,
     'E'.charCode: _escHandleNextLine,
     'H'.charCode: _escHandleTabSet,
     'M'.charCode: _escHandleReverseIndex,
-    // 'P'.charCode: _unsupportedHandler, // Sixel
     // 'c'.charCode: _unsupportedHandler,
     // '#'.charCode: _unsupportedHandler,
     '('.charCode: _escHandleDesignateCharset0, //  SCS - G0
@@ -114,156 +147,174 @@ class EscapeParser {
   /// `ESC 7` Save Cursor (DECSC)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_a7/
-  bool _escHandleSaveCursor() {
+  void _escHandleSaveCursor() {
     handler.saveCursor();
-    return true;
   }
 
   /// `ESC 8` Restore Cursor (DECRC)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_a8/
-  bool _escHandleRestoreCursor() {
+  void _escHandleRestoreCursor() {
     handler.restoreCursor();
-    return true;
   }
 
   /// `ESC D` Index (IND)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_cd/
-  bool _escHandleIndex() {
+  void _escHandleIndex() {
     handler.index();
-    return true;
   }
 
   /// `ESC E` Next Line (NEL)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_ce/
-  bool _escHandleNextLine() {
+  void _escHandleNextLine() {
     handler.nextLine();
-    return true;
   }
 
   /// `ESC H` Horizontal Tab Set (HTS)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_ch/
-  bool _escHandleTabSet() {
+  void _escHandleTabSet() {
     handler.setTapStop();
-    return true;
   }
 
   /// `ESC M` Reverse Index (RI)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_cm/
-  bool _escHandleReverseIndex() {
+  void _escHandleReverseIndex() {
     handler.reverseIndex();
-    return true;
   }
 
-  bool _escHandleDesignateCharset0() {
-    if (_queue.isEmpty) return false;
-    int name = _queue.consume();
-    handler.designateCharset(0, name);
-    return true;
+  var _charset = 0;
+
+  void _escHandleDesignateCharset0() {
+    _charset = 0;
+    _state = _State.charset;
   }
 
-  bool _escHandleDesignateCharset1() {
-    if (_queue.isEmpty) return false;
-    int name = _queue.consume();
-    handler.designateCharset(1, name);
-    return true;
+  void _escHandleDesignateCharset1() {
+    _charset = 1;
+    _state = _State.charset;
+  }
+
+  void _escHandleIgnoredString() {
+    _state = _State.ignoredString;
   }
 
   /// `ESC >` Reset Application Keypad Mode (DECKPNM)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_x3c_greater_than/
-  bool _escHandleSetAppKeypadMode() {
+  void _escHandleSetAppKeypadMode() {
     handler.setAppKeypadMode(true);
-    return true;
   }
 
   /// `ESC =` Set Application Keypad Mode (DECKPAM)
   ///
   /// https://terminalguide.namepad.de/seq/a_esc_x3d_equals/
-  bool _escHandleResetAppKeypadMode() {
+  void _escHandleResetAppKeypadMode() {
     handler.setAppKeypadMode(false);
-    return true;
-  }
-
-  bool _escHandleCSI() {
-    final consumed = _consumeCsi();
-    if (!consumed) return false;
-
-    final csiHandler = _csiHandlers[_csi.finalByte];
-
-    if (csiHandler == null) {
-      handler.unknownCSI(_csi.finalByte);
-    } else {
-      csiHandler();
-    }
-
-    return true;
   }
 
   /// The last parsed [_Csi]. This is a mutable singletion by design to reduce
   /// object allocations.
   final _csi = _Csi(finalByte: 0, params: []);
 
-  /// Parse a CSI from the head of the queue. Return false if the CSI isn't
-  /// complete. After a CSI is successfully parsed, [_csi] is updated.
-  bool _consumeCsi() {
-    if (_queue.isEmpty) {
-      return false;
-    }
+  /// The number that is being read, if it has any digits yet.
+  int? _number;
 
+  /// Whether nothing of the sequence has been read yet.
+  var _csiBegins = false;
+
+  /// Whether a colon has introduced details of the number, such as the kind of
+  /// an underline. They are skipped.
+  var _inDetails = false;
+
+  /// Whether the sequence is none that this terminal knows.
+  var _csiUnknown = false;
+
+  void _escHandleCSI() {
     _csi.params.clear();
+    _csi.prefix = null;
+    _number = null;
+    _csiBegins = true;
+    _inDetails = false;
+    _csiUnknown = false;
+    _state = _State.csi;
+  }
 
-    // test whether the csi is a `CSI ? Ps ...` or `CSI Ps ...`
-    final prefix = _queue.peek();
-    if (prefix >= Ascii.colon && prefix <= Ascii.questionMark) {
-      _csi.prefix = prefix;
-      _queue.consume();
-    } else {
-      _csi.prefix = null;
+  void _acceptCsi(int char) {
+    if (char < 0x20) {
+      // A real terminal does this in the middle of a sequence as well.
+      _executeControl(char);
+      return;
     }
 
-    var param = 0;
-    var hasParam = false;
-    while (true) {
-      // The sequence isn't completed, just ignore it.
-      if (_queue.isEmpty) {
-        return false;
+    final begins = _csiBegins;
+    _csiBegins = false;
+
+    if (char >= Ascii.num0 && char <= Ascii.num9) {
+      if (!_inDetails) {
+        _number = min((_number ?? 0) * 10 + char - Ascii.num0, _maxNumber);
       }
-
-      final char = _queue.consume();
-
-      if (char == Ascii.semicolon) {
-        if (hasParam) {
-          _csi.params.add(param);
-        }
-        param = 0;
-        continue;
+    } else if (char == Ascii.semicolon) {
+      _endNumber();
+    } else if (char == Ascii.colon) {
+      _inDetails = true;
+    } else if (char > Ascii.semicolon && char <= Ascii.questionMark) {
+      if (begins) {
+        _csi.prefix = char;
+      } else {
+        _csiUnknown = true;
       }
+    } else if (char < Ascii.num0) {
+      // None of the sequences below has such an intermediate character.
+      _csiUnknown = true;
+    } else if (char <= Ascii.tilde) {
+      if (_number != null || _csi.params.isNotEmpty) _endNumber();
+      _csi.finalByte = char;
+      _state = _State.ground;
+      _dispatchCsi();
+    } else if (char != Ascii.DEL) {
+      // This is text, so the sequence was none.
+      _state = _State.ground;
+      _accept(char);
+    }
+  }
 
-      if (char >= Ascii.num0 && char <= Ascii.num9) {
-        hasParam = true;
-        param *= 10;
-        param += char - Ascii.num0;
-        continue;
-      }
+  void _endNumber() {
+    if (_csi.params.length < _maxNumbers) _csi.params.add(_number ?? 0);
+    _number = null;
+    _inDetails = false;
+  }
 
-      if (char > Ascii.NULL && char < Ascii.num0) {
-        // intermediates.add(char);
-        continue;
-      }
+  void _dispatchCsi() {
+    final csiHandler = _csiHandlers[_csi.finalByte];
 
-      if (char >= Ascii.atSign && char <= Ascii.tilde) {
-        if (hasParam) {
-          _csi.params.add(param);
-        }
+    if (csiHandler == null || _csiUnknown || !_isKnownPrefix()) {
+      handler.unknownCSI(_csi.finalByte);
+    } else {
+      csiHandler();
+    }
+  }
 
-        _csi.finalByte = char;
+  /// The first number, where nothing and 0 both mean 1.
+  int get _amount => _csi.params.isEmpty ? 1 : max(_csi.params[0], 1);
+
+  /// A prefix makes another sequence of the same final letter. For example vim
+  /// sends `ESC [ > 4 ; 2 m` to set up the keyboard, and not to underline.
+  bool _isKnownPrefix() {
+    switch (_csi.prefix) {
+      case null:
         return true;
-      }
+      case Ascii.questionMark:
+        return const [Ascii.h, Ascii.l, Ascii.n, Ascii.J, Ascii.K]
+            .contains(_csi.finalByte);
+      case Ascii.greaterThan:
+      case Ascii.equal:
+        return _csi.finalByte == Ascii.c;
+      default:
+        return false;
     }
   }
 
@@ -358,9 +409,11 @@ class EscapeParser {
     var row = 1;
     var col = 1;
 
-    if (_csi.params.length == 2) {
-      row = _csi.params[0];
-      col = _csi.params[1];
+    if (_csi.params.isNotEmpty) {
+      row = max(_csi.params[0], 1);
+    }
+    if (_csi.params.length >= 2) {
+      col = max(_csi.params[1], 1);
     }
 
     handler.setCursor(col - 1, row - 1);
@@ -497,21 +550,10 @@ class EscapeParser {
           handler.setForegroundColor16(NamedColor.white);
           continue;
         case 38:
-          final mode = params[i + 1];
-          switch (mode) {
-            case 2:
-              final r = params[i + 2];
-              final g = params[i + 3];
-              final b = params[i + 4];
-              handler.setForegroundColorRgb(r, g, b);
-              i += 4;
-              break;
-            case 5:
-              final index = params[i + 2];
-              handler.setForegroundColor256(index);
-              i += 2;
-              break;
-          }
+          i += _setExtendedColor(
+              i,
+              handler.setForegroundColor256,
+              handler.setForegroundColorRgb);
           continue;
         case 39:
           handler.resetForeground();
@@ -542,21 +584,10 @@ class EscapeParser {
           handler.setBackgroundColor16(NamedColor.white);
           continue;
         case 48:
-          final mode = params[i + 1];
-          switch (mode) {
-            case 2:
-              final r = params[i + 2];
-              final g = params[i + 3];
-              final b = params[i + 4];
-              handler.setBackgroundColorRgb(r, g, b);
-              i += 4;
-              break;
-            case 5:
-              final index = params[i + 2];
-              handler.setBackgroundColor256(index);
-              i += 2;
-              break;
-          }
+          i += _setExtendedColor(
+              i,
+              handler.setBackgroundColor256,
+              handler.setBackgroundColorRgb);
           continue;
         case 49:
           handler.resetBackground();
@@ -619,6 +650,25 @@ class EscapeParser {
     }
   }
 
+  /// Sets the color that follows the 38 or 48 at [index], and returns how many
+  /// numbers belong to it. A color that does not exist changes nothing.
+  int _setExtendedColor(int index, void Function(int) setIndexed,
+      void Function(int, int, int) setRgb) {
+    final numbers = _csi.params.sublist(index + 1);
+    if (numbers.length >= 2 && numbers[0] == 5) {
+      if (numbers[1] <= 255) setIndexed(numbers[1]);
+      return 2;
+    }
+    if (numbers.length >= 4 && numbers[0] == 2) {
+      if (numbers.getRange(1, 4).every((value) => value <= 255)) {
+        setRgb(numbers[1], numbers[2], numbers[3]);
+      }
+      return 4;
+    }
+    // Incomplete. What follows are no styles of their own.
+    return numbers.length;
+  }
+
   /// `ESC [ Ps n` Device Status Report [Dispatch] (DSR)
   ///
   /// https://terminalguide.namepad.de/seq/csi_sn/
@@ -645,7 +695,7 @@ class EscapeParser {
     if (_csi.params.isNotEmpty) {
       top = _csi.params[0];
 
-      if (_csi.params.length == 2) {
+      if (_csi.params.length == 2 && _csi.params[1] != 0) {
         bottom = _csi.params[1] - 1;
       }
     }
@@ -673,14 +723,9 @@ class EscapeParser {
       case 6: // Lower Terminal Window
       case 7: // Refresh/Redraw Terminal Window
         return;
+      // The view decides about its size. A program could ask for any number of
+      // rows and columns, and the next layout would undo it.
       case 8: // Set Terminal Window Size (in characters)
-        // This CSI contains 2 more parameters: width and height.
-        if (_csi.params.length != 3) {
-          return;
-        }
-        final rows = _csi.params[1];
-        final cols = _csi.params[2];
-        handler.resize(cols, rows);
         return;
       // Window handling is currently no in the scope of the package.
       case 9: // Maximize Terminal Window
@@ -850,78 +895,42 @@ class EscapeParser {
   ///
   /// https://terminalguide.namepad.de/seq/csi_cl/
   void _csiHandleInsertLines() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.insertLines(amount);
+    handler.insertLines(_amount);
   }
 
   /// ESC [ Ps M Delete Line (DL)
   ///
   /// https://terminalguide.namepad.de/seq/csi_cm/
   void _csiHandleDeleteLines() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.deleteLines(amount);
+    handler.deleteLines(_amount);
   }
 
   /// ESC [ Ps P Delete Character (DCH)
   ///
   /// https://terminalguide.namepad.de/seq/csi_cp/
   void _csiHandleDelete() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.deleteChars(amount);
+    handler.deleteChars(_amount);
   }
 
   /// `ESC [ Ps S` Scroll Up (SU)
   ///
   /// https://terminalguide.namepad.de/seq/csi_cs/
   void _csiHandleScrollUp() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.scrollUp(amount);
+    handler.scrollUp(_amount);
   }
 
   /// `ESC [ Ps T `Scroll Down (SD)
   ///
   /// https://terminalguide.namepad.de/seq/csi_ct_1param/
   void _csiHandleScrollDown() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.scrollDown(amount);
+    handler.scrollDown(_amount);
   }
 
   /// `ESC [ Ps X` Erase Character (ECH)
   ///
   /// https://terminalguide.namepad.de/seq/csi_cx/
   void _csiHandleEraseCharacters() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.eraseChars(amount);
+    handler.eraseChars(_amount);
   }
 
   /// `ESC [ Ps @` Insert Blanks (ICH)
@@ -932,13 +941,7 @@ class EscapeParser {
   /// contents to the right. The contents of the amount right-most columns in
   /// the scroll region are lost. The cursor position is not changed.
   void _csiHandleInsertBlankCharacters() {
-    var amount = 1;
-
-    if (_csi.params.isNotEmpty) {
-      amount = _csi.params[0];
-    }
-
-    handler.insertBlankChars(amount);
+    handler.insertBlankChars(_amount);
   }
 
   void _setMode(int mode, bool enabled) {
@@ -982,7 +985,6 @@ class EscapeParser {
       case 66:
         return handler.setAppKeypadMode(enabled);
       case 1000:
-      case 10061000:
         return enabled
             ? handler.setMouseMode(MouseMode.upDownScroll)
             : handler.setMouseMode(MouseMode.none);
@@ -1044,84 +1046,51 @@ class EscapeParser {
     }
   }
 
-  /// Parse a OSC sequence from the queue. Returns true if a sequence was
-  /// found and handled.
-  bool _escHandleOSC() {
-    final consumed = _consumeOsc();
-    if (!consumed) {
-      return false;
-    }
+  final _osc = StringBuffer();
 
-    if (_osc.isEmpty) {
-      return true;
+  /// Whether the escape character that was just read has ended a title.
+  var _oscEnds = false;
+
+  void _escHandleOSC() {
+    _osc.clear();
+    _state = _State.osc;
+  }
+
+  void _acceptOsc(int char) {
+    if (char == Ascii.BEL) {
+      _state = _State.ground;
+      _dispatchOsc();
+    } else if (_osc.length < _maxStringLength) {
+      _osc.writeCharCode(char);
+    } else {
+      _state = _State.ignoredOsc;
     }
+  }
+
+  void _dispatchOsc() {
+    final params = _osc.toString().split(';');
+    _osc.clear();
 
     // Common OSCs
-    if (_osc.length >= 2) {
-      final ps = _osc[0];
-      final pt = _osc[1];
+    if (params.length >= 2) {
+      final pt = params[1];
 
-      switch (ps) {
+      switch (params[0]) {
         case '0':
           handler.setTitle(pt);
           handler.setIconName(pt);
-          return true;
+          return;
         case '1':
           handler.setIconName(pt);
-          return true;
+          return;
         case '2':
           handler.setTitle(pt);
-          return true;
+          return;
       }
     }
 
     // Private extensions
-    handler.unknownOSC(_osc[0], _osc.sublist(1));
-
-    return true;
-  }
-
-  final _osc = <String>[];
-
-  bool _consumeOsc() {
-    _osc.clear();
-    final param = StringBuffer();
-
-    while (true) {
-      if (_queue.isEmpty) {
-        return false;
-      }
-
-      final char = _queue.consume();
-
-      // OSC terminates with BEL
-      if (char == Ascii.BEL) {
-        _osc.add(param.toString());
-        return true;
-      }
-
-      /// OSC terminates with ST
-      if (char == Ascii.ESC) {
-        if (_queue.isEmpty) {
-          return false;
-        }
-
-        if (_queue.consume() == Ascii.backslash) {
-          _osc.add(param.toString());
-        }
-
-        return true;
-      }
-
-      /// Parse next parameter
-      if (char == Ascii.semicolon) {
-        _osc.add(param.toString());
-        param.clear();
-        continue;
-      }
-
-      param.writeCharCode(char);
-    }
+    handler.unknownOSC(params[0], params.sublist(1));
   }
 }
 
@@ -1145,9 +1114,7 @@ class _Csi {
   }
 }
 
-/// Function that handles a sequence of characters that starts with an escape.
-/// Returns [true] if the sequence was processed, [false] if it was not.
-typedef _EscHandler = bool Function();
+typedef _EscHandler = void Function();
 
 typedef _SbcHandler = void Function();
 

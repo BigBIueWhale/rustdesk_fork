@@ -2,9 +2,13 @@
 //!
 //! The child inherits a socket as its standard input. Root writes there what the child needs: at
 //! its start, and again after every change. The child answers with one byte once that is in use.
+//! Before the first state, root writes the secret of the login tickets, which never changes.
 //! No path, no listener and no other process takes part, so nobody else can hold a change up.
 
-use crate::ipc::{zeroize_sensitive_bytes, SensitivePassword};
+use crate::{
+    direct_service::guesses::{inherit_server_secret, SECRET_BYTES},
+    ipc::{zeroize_sensitive_bytes, SensitivePassword},
+};
 use hbb_common::{anyhow::anyhow, bail, libc, log, ResultType};
 use std::{
     fs::File,
@@ -110,6 +114,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl ServiceChild {
     pub(super) fn launch(
         command: &mut Command,
+        ticket_secret: &[u8; SECRET_BYTES],
         stored_state: impl FnOnce() -> ResultType<ServiceChildState>,
     ) -> ResultType<Arc<Self>> {
         let (socket, inherited) = UnixStream::pair()?;
@@ -123,7 +128,11 @@ impl ServiceChild {
             socket,
             unanswered: 0,
         };
-        if let Err(err) = link.send(&state) {
+        let written = link
+            .socket
+            .write_all(ticket_secret)
+            .and_then(|()| link.send(&state));
+        if let Err(err) = written {
             process.kill()?;
             process.wait()?;
             bail!("The new server child took no state: {err}");
@@ -200,6 +209,10 @@ pub(crate) fn follow_supervisor(
     let mut link = locked(&SUPERVISOR)
         .take()
         .ok_or_else(|| anyhow!("The server child has no link to its service"))?;
+    link.set_read_timeout(Some(FIRST_STATE_LIMIT))?;
+    let mut ticket_secret = [0; SECRET_BYTES];
+    link.read_exact(&mut ticket_secret)?;
+    inherit_server_secret(ticket_secret);
     let mut next = move |limit| -> ResultType<()> {
         link.set_read_timeout(limit)?;
         install(read_state(&mut link)?)?;
@@ -235,9 +248,11 @@ mod tests {
 
     /// A child that answers each state, like the real one, or that only holds the link.
     fn launch(script: &str) -> Arc<ServiceChild> {
-        ServiceChild::launch(Command::new("/bin/sh").args(["-c", script]), || {
-            Ok(state(PRS, true))
-        })
+        ServiceChild::launch(
+            Command::new("/bin/sh").args(["-c", script]),
+            &[7; SECRET_BYTES],
+            || Ok(state(PRS, true)),
+        )
         .unwrap()
     }
 
@@ -268,8 +283,11 @@ mod tests {
     #[test]
     fn a_child_that_answers_stays_and_a_silent_one_is_killed() {
         let _one = locked(&ONE_AT_A_TIME);
-        // It takes 46 bytes from its standard input and writes one byte back, again and again.
-        let child = launch("while [ $(head -c 46 | wc -c) = 46 ]; do printf 1 >&0; done");
+        // It takes the secret and then, again and again, a state of 46 bytes, and answers it.
+        let child = launch(
+            "[ $(head -c 32 | tr -d '\\007' | wc -c) = 0 ] || exit
+            while [ $(head -c 46 | wc -c) = 46 ]; do printf 1 >&0; done",
+        );
         for _ in 0..3 {
             update_service_child(|| Ok(state("", false))).unwrap();
             assert!(child.try_wait().unwrap().is_none());

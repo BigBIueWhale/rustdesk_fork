@@ -998,6 +998,7 @@ pub fn run_service() -> ResultType<()> {
     crate::common::load_custom_client();
     hbb_common::config::Config::initialize_macos_service_owned_root(home)?;
     hbb_common::init_log(false, "service");
+    hbb_common::config::Config::repair_stored_password();
     start_os_service()
 }
 

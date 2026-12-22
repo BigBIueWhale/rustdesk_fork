@@ -659,9 +659,14 @@ class _DesktopTabState extends State<DesktopTab>
           return PageView(
             controller: tabState.pageController,
             physics: NeverScrollableScrollPhysics(),
-            children: tabState.tabs
-                .map((tab) => _DesktopTabPage(controller: controller, tab: tab))
-                .toList(),
+            children: [
+              for (final tab in tabState.tabs)
+                _DesktopTabPage(controller: controller, tab: tab),
+              // When the list changes while the last page shows, PageView
+              // builds the one after it and drops it in the same frame. For a
+              // new tab that opened its session and closed it again.
+              const SizedBox.shrink(),
+            ],
           );
         }));
     if (tabType == DesktopTabType.remoteScreen) {

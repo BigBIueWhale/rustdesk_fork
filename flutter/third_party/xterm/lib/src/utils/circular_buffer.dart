@@ -26,11 +26,23 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
     return (_startIndex + index) % _array.length;
   }
 
+  /// Detaches the element at [cyclicIndex], unless it already has another place
+  /// in the list. Scrolling copies elements before it overwrites them.
+  @pragma('vm:prefer-inline')
+  void _detachChild(int cyclicIndex) {
+    final child = _array[cyclicIndex];
+    if (child != null &&
+        child._owner == this &&
+        _getCyclicIndex(child.index) == cyclicIndex) {
+      child._detach();
+    }
+  }
+
   /// Removes the element at [index] from the list.
   @pragma('vm:prefer-inline')
   void _dropChild(int index) {
     final cyclicIndex = _getCyclicIndex(index);
-    _array[cyclicIndex]?._detach();
+    _detachChild(cyclicIndex);
     _array[cyclicIndex] = null;
   }
 
@@ -38,7 +50,7 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
   @pragma('vm:prefer-inline')
   void _adoptChild(int index, T child) {
     final cyclicIndex = _getCyclicIndex(index);
-    _array[cyclicIndex]?._detach();
+    _detachChild(cyclicIndex);
     _array[cyclicIndex] = child.._attach(this, index);
   }
 
@@ -48,8 +60,8 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
   void _moveChild(int fromIndex, int toIndex) {
     final fromCyclicIndex = _getCyclicIndex(fromIndex);
     final toCyclicIndex = _getCyclicIndex(toIndex);
-    _array[toCyclicIndex]?._detach();
-    _array[toCyclicIndex] = _array[fromCyclicIndex]?.._move(toIndex);
+    _detachChild(toCyclicIndex);
+    _array[toCyclicIndex] = _array[fromCyclicIndex]?.._attach(this, toIndex);
     _array[fromCyclicIndex] = null;
   }
 
@@ -220,12 +232,15 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
   /// Removes [count] elements starting at [index], shifting all elements after
   /// [index] to the left.
   ///
-  /// This method is cheap since it does not actually modify the list, but
-  /// instead just adjusts the start index and length.
+  /// This method is cheap since it does not move the elements after them.
   void trimStart(int count) {
     if (count > _length) count = _length;
+    for (var i = 0; i < count; i++) {
+      _dropChild(i);
+    }
     _startIndex += count;
     _startIndex %= _array.length;
+    _absoluteStartIndex += count;
     _length -= count;
   }
 
@@ -240,16 +255,14 @@ class IndexAwareCircularBuffer<T extends IndexedItem> {
       copyStart = replacement.length - maxLength;
     }
 
-    for (var i = 0; i < copyStart; i++) {
-      _dropChild(i);
-    }
+    // The new elements get their places relative to this.
+    _startIndex = 0;
 
     final copyLength = replacement.length - copyStart;
     for (var i = 0; i < copyLength; i++) {
       _adoptChild(i, replacement[copyStart + i]);
     }
 
-    _startIndex = 0;
     _length = copyLength;
   }
 
@@ -305,11 +318,5 @@ mixin IndexedItem {
   void _detach() {
     _owner = null;
     _absoluteIndex = null;
-  }
-
-  /// Moves this item to [newIndex] in the buffer.
-  void _move(int newIndex) {
-    assert(attached);
-    _absoluteIndex = _owner!._absoluteStartIndex + newIndex;
   }
 }

@@ -113,10 +113,17 @@ mod win {
                     INSTALLUILEVEL_NONE,
                 },
                 Com::CoTaskMemFree,
+                JobObjects::{
+                    JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                },
                 LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
+                SystemInformation::GetSystemDirectoryW,
                 Threading::{
-                    GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
-                    INFINITE,
+                    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
+                    WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS, INFINITE,
+                    PROCESS_INFORMATION, STARTUPINFOW,
                 },
             },
             UI::{
@@ -369,30 +376,33 @@ mod win {
         if info.hProcess.is_invalid() {
             return Err("protected installer relaunch returned no process handle".to_owned());
         }
-        let process = HandleGuard(info.hProcess);
+        let exit_code = wait_for_exit_code(HandleGuard(info.hProcess))?;
+        if !is_accepted_msi_exit_code(exit_code) {
+            return Err(format!(
+                "protected installer relaunch exited with code {exit_code}"
+            ));
+        }
+        Ok(exit_code)
+    }
+
+    fn wait_for_exit_code(process: HandleGuard) -> Result<u32, String> {
         let wait = unsafe { WaitForSingleObject(process.0, INFINITE) };
         if wait == WAIT_FAILED {
             return Err(format!(
-                "failed to wait for protected installer relaunch: {}",
+                "failed to wait for the installer process: {}",
                 std::io::Error::last_os_error()
             ));
         }
         if wait != WAIT_OBJECT_0 {
             return Err(format!(
-                "protected installer relaunch returned unexpected wait state {}",
+                "the installer process returned unexpected wait state {}",
                 wait.0
             ));
         }
         let mut exit_code = 0u32;
         unsafe {
-            GetExitCodeProcess(process.0, &mut exit_code).map_err(|err| {
-                format!("failed to read protected installer relaunch exit code: {err}")
-            })?;
-        }
-        if !is_accepted_msi_exit_code(exit_code) {
-            return Err(format!(
-                "protected installer relaunch exited with code {exit_code}"
-            ));
+            GetExitCodeProcess(process.0, &mut exit_code)
+                .map_err(|err| format!("failed to read the installer exit code: {err}"))?;
         }
         Ok(exit_code)
     }
@@ -487,7 +497,105 @@ mod win {
         }
     }
 
+    /// Whether this process ends when somebody closes its job, and may start one outside of it.
+    ///
+    /// The programs in the RustDesk terminal belong to such a job. It ends with the RustDesk
+    /// service, which the installation stops.
+    fn ends_with_its_job() -> bool {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        let in_a_job = unsafe {
+            QueryInformationJobObject(
+                None,
+                JobObjectExtendedLimitInformation,
+                (&mut limits) as *mut _ as *mut std::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                None,
+            )
+        }
+        .is_ok();
+        let both = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        in_a_job && limits.BasicLimitInformation.LimitFlags.contains(both)
+    }
+
+    /// Lets Windows' own installer program do the work outside of this job. Setup itself is not
+    /// started again for this, because its file may lie where any program can exchange it.
+    ///
+    /// This process ends halfway. The staged package stays behind then, until the next setup.
+    fn run_staged_msi_outside_of_job(msi: &Path, silent: bool) -> Result<u32, String> {
+        let mut system = vec![0u16; 1024];
+        let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
+        if length == 0 || length >= system.len() {
+            return Err("Windows does not name its system directory".to_owned());
+        }
+        let system = PathBuf::from(OsString::from_wide(&system[..length]));
+        let program = system.join("msiexec.exe");
+        let quiet = if silent { " /qn" } else { "" };
+        let mut command_line = wide_text(&format!(
+            "\"{}\" /i \"{}\"{quiet} REBOOT=ReallySuppress",
+            program.display(),
+            msi.display()
+        ));
+        let startup = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut started = PROCESS_INFORMATION::default();
+        unsafe {
+            CreateProcessW(
+                PCWSTR(wide(program.as_os_str()).as_ptr()),
+                Some(PWSTR(command_line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS,
+                None,
+                PCWSTR(wide(system.as_os_str()).as_ptr()),
+                &startup,
+                &mut started,
+            )
+        }
+        .map_err(|err| format!("failed to start {}: {err}", program.display()))?;
+        drop(HandleGuard(started.hThread));
+        wait_for_exit_code(HandleGuard(started.hProcess))
+    }
+
+    /// Removes what earlier runs left behind that ended halfway.
+    fn remove_abandoned_staging_dirs() {
+        let Ok(entries) = program_files_dir().and_then(|root| {
+            fs::read_dir(root).map_err(|err| err.to_string())
+        }) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            // Another setup may still use a new one.
+            let is_old = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|time| time.elapsed().is_ok_and(|age| age.as_secs() > 60 * 60));
+            if is_old && name.to_string_lossy().starts_with(&format!("{INSTALL_STAGING_PREFIX}-")) {
+                let staging = StagingDir { path: entry.path() };
+                if let Err(err) =
+                    remove_payload_file(&staging.path, &staging.path.join(INSTALLER_MSI_NAME))
+                {
+                    eprintln!("{err}");
+                }
+            }
+        }
+    }
+
+    fn accept_msi_exit_code(code: u32) -> Result<u32, String> {
+        if is_accepted_msi_exit_code(code) {
+            Ok(code)
+        } else {
+            Err(format!("Windows Installer failed with code {code}"))
+        }
+    }
+
     fn run_staged_msi(msi: &Path, silent: bool) -> Result<u32, String> {
+        if ends_with_its_job() {
+            return run_staged_msi_outside_of_job(msi, silent).and_then(accept_msi_exit_code);
+        }
         let package_path = wide(msi.as_os_str());
         let properties = wide_text("REBOOT=ReallySuppress");
         let requested_ui = if silent {
@@ -500,11 +608,7 @@ mod win {
         let code = unsafe {
             MsiInstallProductW(PCWSTR(package_path.as_ptr()), PCWSTR(properties.as_ptr()))
         };
-        if is_accepted_msi_exit_code(code) {
-            Ok(code)
-        } else {
-            Err(format!("Windows Installer failed with code {code}"))
-        }
+        accept_msi_exit_code(code)
     }
 
     pub(super) fn run_protected_installer(
@@ -521,6 +625,7 @@ mod win {
             return relaunch_self_for_protected_install(silent);
         }
 
+        remove_abandoned_staging_dirs();
         let staging = create_staging_dir()?;
         let result = package
             .write_to_new_file(&staging.path)

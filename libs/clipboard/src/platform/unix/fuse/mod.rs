@@ -745,6 +745,7 @@ impl FuseContext {
         conn_id: i32,
     ) -> Result<Vec<String>, CliprdrError> {
         let files = FileDescription::parse_file_descriptors(format_data, conn_id)?;
+        let files = FileDescription::sanitize_relative_names(files)?;
 
         let paths = {
             let mut fuse_guard = self.server.lock();

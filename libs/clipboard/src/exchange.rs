@@ -36,6 +36,12 @@ struct Announcement {
     files: AnnouncedFiles,
 }
 
+struct ListRequest {
+    deadline: Instant,
+    /// Which of the peer's announcements it asks for.
+    announcement: u64,
+}
+
 struct ContentsRequest {
     stream_id: i32,
     max_bytes: usize,
@@ -50,9 +56,11 @@ pub(crate) struct FileClipboardExchange {
     /// The announced list this connection was last sent. Content requests carry only an index into
     /// it, so it outlives a newer announcement until the peer asks for that one.
     served: Option<AnnouncedFiles>,
-    /// Deadlines, in the order sent. A list answer carries no identity, but answers come in order, so
-    /// an abandoned request stays here for a while to take its own late answer.
-    list_requests: VecDeque<Instant>,
+    /// In the order sent. A list answer carries no identity, but answers come in order, so an
+    /// abandoned request stays here for a while to take its own late answer.
+    list_requests: VecDeque<ListRequest>,
+    /// Counts what the peer announced.
+    peer_announcements: u64,
     /// An abandoned request took an answer while a live one was waiting. A peer may never answer a
     /// request, so if the live one then runs out too, the answer was most likely its own.
     list_answer_in_doubt: bool,
@@ -96,14 +104,15 @@ impl FileClipboardExchange {
         self.served.clone()
     }
 
-    /// The local clipboard moved on and this connection was not told, so what it was told before
-    /// no longer describes anything it may read.
+    /// The local clipboard moved on to something else than files.
+    #[cfg(not(feature = "unix-file-copy-paste"))]
     pub(crate) fn retire_announcement(&mut self) {
         self.announced = None;
         self.served = None;
     }
 
-    /// Ends the exchange while its connection continues. Returns whether a local paste was waiting.
+    /// Ends the exchange while its connection continues. The peer must ask again for what is on the
+    /// clipboard. Returns whether a local paste was waiting.
     pub(crate) fn retire(&mut self) -> bool {
         let now = Instant::now();
         let waiting = self.list_request_is_live(now)
@@ -111,9 +120,9 @@ impl FileClipboardExchange {
                 .contents_requests
                 .iter()
                 .any(|request| request.deadline > now);
-        self.retire_announcement();
-        for deadline in &mut self.list_requests {
-            *deadline = now.min(*deadline);
+        self.served = None;
+        for request in &mut self.list_requests {
+            request.deadline = now.min(request.deadline);
         }
         // A request cut short here says nothing about whose answer was taken.
         self.list_answer_in_doubt = false;
@@ -128,13 +137,15 @@ impl FileClipboardExchange {
     }
 
     fn list_request_is_live(&self, now: Instant) -> bool {
-        self.list_requests.iter().any(|deadline| *deadline > now)
+        self.list_requests
+            .iter()
+            .any(|request| request.deadline > now)
     }
 
     /// Drops the list requests that no answer is expected for any more.
     fn expire_list_requests(&mut self, now: Instant) {
         self.list_requests
-            .retain(|deadline| *deadline + LATE_ANSWER_WINDOW > now);
+            .retain(|request| request.deadline + LATE_ANSWER_WINDOW > now);
         if self.list_answer_in_doubt && !self.list_request_is_live(now) {
             self.list_requests.clear();
             self.list_answer_in_doubt = false;
@@ -160,7 +171,13 @@ impl FileClipboardExchange {
             ClipboardFile::FormatDataRequest { .. } => {
                 let now = Instant::now();
                 self.expire_list_requests(now);
-                push_bounded(&mut self.list_requests, now + RESPONSE_DEADLINE);
+                push_bounded(
+                    &mut self.list_requests,
+                    ListRequest {
+                        deadline: now + RESPONSE_DEADLINE,
+                        announcement: self.peer_announcements,
+                    },
+                );
             }
             ClipboardFile::FileContentsRequest {
                 stream_id,
@@ -190,8 +207,11 @@ impl FileClipboardExchange {
     /// Admits one message from the peer, consuming the request it answers.
     pub(crate) fn admit(&mut self, message: &ClipboardFile) -> Result<(), CliprdrError> {
         match message {
+            ClipboardFile::FormatList { .. } => {
+                self.peer_announcements += 1;
+                Ok(())
+            }
             ClipboardFile::MonitorReady
-            | ClipboardFile::FormatList { .. }
             | ClipboardFile::FormatListResponse { .. }
             | ClipboardFile::TryEmpty => Ok(()),
             ClipboardFile::FormatDataRequest {
@@ -213,16 +233,25 @@ impl FileClipboardExchange {
             ClipboardFile::FormatDataResponse { .. } => {
                 let now = Instant::now();
                 self.expire_list_requests(now);
-                match self.list_requests.pop_front() {
-                    Some(deadline) if deadline > now => {
-                        self.list_answer_in_doubt = false;
-                        Ok(())
+                let Some(answered) = self.list_requests.pop_front() else {
+                    return Err(refused("no file list was requested from this connection"));
+                };
+                let mut is_wanted = answered.deadline > now;
+                if !is_wanted {
+                    // The user pasted the same files again, so this is the list for that paste too.
+                    // The answer to the second request is then the one that nobody waits for.
+                    if let Some(repeated) = self.list_requests.iter_mut().find(|request| {
+                        request.deadline > now && request.announcement == answered.announcement
+                    }) {
+                        repeated.deadline = now;
+                        is_wanted = true;
                     }
-                    Some(_) => {
-                        self.list_answer_in_doubt = self.list_request_is_live(now);
-                        Err(refused("the file list answers an abandoned request"))
-                    }
-                    None => Err(refused("no file list was requested from this connection")),
+                }
+                self.list_answer_in_doubt = !is_wanted && self.list_request_is_live(now);
+                if is_wanted {
+                    Ok(())
+                } else {
+                    Err(refused("the file list answers an abandoned request"))
                 }
             }
             ClipboardFile::FileContentsResponse {
@@ -380,30 +409,30 @@ mod tests {
         let mut exchange = FileClipboardExchange::default();
         exchange.record_local(&REQUEST);
         assert!(exchange.retire(), "the first paste was waiting");
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err(), "it answers the first paste");
         assert!(exchange.admit(&LIST).is_ok());
 
         // A request that is never answered is forgotten after a while.
         exchange.record_local(&REQUEST);
-        exchange.list_requests[0] = Instant::now() - LATE_ANSWER_WINDOW;
+        exchange.list_requests[0].deadline = Instant::now() - LATE_ANSWER_WINDOW;
         exchange.record_local(&REQUEST);
         assert!(exchange.admit(&LIST).is_ok());
 
         // Until then it takes the answer to the second paste, but not the one to the third.
         exchange.record_local(&REQUEST);
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err(), "it may be a late answer");
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_ok());
         assert!(exchange.admit(&LIST).is_err());
 
         // A peer that is only slow answers both, and neither answer is the third paste's.
         exchange.record_local(&REQUEST);
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
         run_out(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
@@ -413,10 +442,10 @@ mod tests {
         // A second paste that was cut short is no sign that the first will stay unanswered.
         exchange.record_local(&REQUEST);
         exchange.retire();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
         exchange.retire();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(
             exchange.admit(&LIST).is_err(),
             "it answers the second paste"
@@ -427,16 +456,40 @@ mod tests {
         exchange.record_local(&REQUEST);
         assert!(exchange.retire());
         exchange.forget_unsent_list_request();
+        request_newer(&mut exchange);
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // The same files pasted again: the late answer to the first request serves the second paste.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
         exchange.record_local(&REQUEST);
         assert!(exchange.admit(&LIST).is_ok());
+        assert!(exchange.admit(&LIST).is_err(), "nothing waits for it");
+
+        // If the first request is never answered, that costs none of the later pastes.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        for _ in 0..3 {
+            exchange.record_local(&REQUEST);
+            assert!(exchange.admit(&LIST).is_ok());
+        }
     }
 
     /// Every outstanding list request reaches its deadline.
     fn run_out(exchange: &mut FileClipboardExchange) {
         let now = Instant::now();
-        for deadline in &mut exchange.list_requests {
-            *deadline = now.min(*deadline);
+        for request in &mut exchange.list_requests {
+            request.deadline = now.min(request.deadline);
         }
+    }
+
+    /// The peer copied something else, and then the user pastes that.
+    fn request_newer(exchange: &mut FileClipboardExchange) {
+        let list = ClipboardFile::FormatList {
+            format_list: Vec::new(),
+        };
+        exchange.admit(&list).unwrap();
+        exchange.record_local(&REQUEST);
     }
 
     #[cfg(feature = "unix-file-copy-paste")]

@@ -915,6 +915,12 @@ pub fn session_open_terminal(session_id: SessionID, terminal_id: i32, rows: u32,
     }
 }
 
+pub fn session_terminal_output_shown(session_id: SessionID, cost: usize) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        session.terminal_output.mark_shown(cost as u64);
+    }
+}
+
 pub fn session_send_terminal_input(session_id: SessionID, terminal_id: i32, data: String) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         session.send_terminal_input(terminal_id, data);
@@ -1814,6 +1820,16 @@ pub fn main_set_permanent_password_with_result(password: String) -> PasswordMuta
     ui_interface::set_permanent_password_with_result(password)
 }
 
+/// Why this must not become the permanent password, or an empty text if it may.
+pub fn main_password_weakness(password: String) -> SyncReturn<String> {
+    use crate::password_rules::{names, weakness};
+    SyncReturn(weakness(&password, &names()).unwrap_or_default().to_owned())
+}
+
+pub fn main_suggest_password() -> SyncReturn<String> {
+    SyncReturn(crate::password_rules::suggestion())
+}
+
 pub fn cm_get_clients_state() -> String {
     crate::ui_cm_interface::get_clients_state()
 }
@@ -1835,7 +1851,8 @@ pub fn main_device_name(name: String) {
 }
 
 pub fn main_remove_peer(id: String) -> Result<()> {
-    PeerConfig::remove(&id)
+    PeerConfig::remove(&id)?;
+    LocalConfig::set_ticket(&id, None)
 }
 
 // R-R2b / R-G1 (§19): main_supported_hwdecodings (the {"h264","h265"} decode-ability query the
@@ -2408,6 +2425,12 @@ pub fn main_get_common(key: String) -> String {
         return crate::platform::linux::has_gnome_shortcuts_inhibitor_permission().to_string();
         #[cfg(not(target_os = "linux"))]
         return false.to_string();
+    } else if key == "permanent-password-is-common" {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        return crate::ipc::is_permanent_password_common()
+            .map_or_else(String::new, |common| common.to_string());
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        return "".to_owned();
     } else if key == "permanent-password-set" {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "permanent-password-user-owned-writable" {

@@ -37,7 +37,7 @@ pub mod terminal_helper;
 pub mod terminal_service;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipboard_service;
-// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clips from a phone").
+// A controlled phone does not send its clipboard yet (HARDENING_STATUS.md, "Clipboard").
 #[cfg(target_os = "android")]
 mod clipboard_service {
     pub use crate::clipboard::CLIPBOARD_NAME as NAME;
@@ -828,6 +828,7 @@ pub(crate) async fn authenticate_tcp_stream(
     addr: SocketAddr,
     mut stranger: crate::direct_service::Stranger,
 ) -> ResultType<(Stream, u64)> {
+    use crate::direct_service::guesses;
     use hbb_common::cpace;
 
     let proved = hbb_common::timeout(cpace::RESPONDER_HANDSHAKE_TIMEOUT_MS, async {
@@ -836,13 +837,20 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let greeting = greeting.map_err(refused_handshake)?;
+        let guesser = match guesses::guesser(stranger.source(), greeting.ticket.as_ref()) {
+            Ok(guesser) => guesser,
+            Err(pause) => {
+                note_security_event(SecurityEvent::RateLimited, addr.ip());
+                return refuse(&mut stream, &mut stranger, Some(pause)).await;
+            }
+        };
         // A viewer is silent until it has the answer. If anything can be read before, the peer has
         // left, or it sends what nobody reads and the kernel would have to keep.
         let mut surplus = [0];
         let granted = tokio::select! {
             biased;
             _ = stream.peek(&mut surplus) => bail!("The peer did not wait for the answer"),
-            granted = stranger.turn() => granted,
+            granted = stranger.turn(guesser) => granted,
         };
         if !granted {
             bail!(DISPLACED);
@@ -874,18 +882,28 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let proof = proof.map_err(refused_handshake)?;
-        stranger.stay();
-        let keys = match challenge.check(&mut stream, proof).await {
-            Ok((keys, _)) => keys,
-            Err(e) => {
-                // R-P14c: the typed accounting choke records ONLY a key-confirmation
-                // mismatch, which only this step can report.
-                if cpace::record_handshake_failure(addr.ip(), e) {
-                    note_security_event(SecurityEvent::KeyConfirmFail, addr.ip());
-                }
-                return Err(refused_handshake(e));
+        let confirmation = match guesses::check(guesser, || challenge.check(proof)) {
+            Ok(Ok(confirmation)) => confirmation,
+            Ok(Err(error)) if error.is_password_guess() => {
+                note_security_event(SecurityEvent::KeyConfirmFail, addr.ip());
+                return refuse(&mut stream, &mut stranger, None).await;
+            }
+            Ok(Err(error)) => return Err(refused_handshake(error)),
+            Err(pause) => {
+                note_security_event(SecurityEvent::RateLimited, addr.ip());
+                return refuse(&mut stream, &mut stranger, Some(pause)).await;
             }
         };
+        stranger.stay();
+        // A viewer that has a ticket keeps it. It stores the new one, and connects often.
+        let ticket = match guesser {
+            guesses::Guesser::Address(_) => guesses::new_ticket(),
+            guesses::Guesser::Viewer(_) => None,
+        };
+        let (keys, _) = confirmation
+            .send(&mut stream, ticket)
+            .await
+            .map_err(refused_handshake)?;
         Ok::<_, hbb_common::anyhow::Error>((keys, credential_generation))
     })
     .await;
@@ -924,6 +942,18 @@ pub(crate) async fn authenticate_tcp_stream(
 
 /// Why a connection ended that had to give way (`direct_service::Strangers`).
 const DISPLACED: &str = "Gave way to a newer connection before the password";
+
+/// Ends a connection with a wrong password, or with one that is not checked now because too many
+/// wrong ones were tried.
+async fn refuse<T>(
+    stream: &mut tokio::net::TcpStream,
+    stranger: &mut crate::direct_service::Stranger,
+    pause: Option<std::time::Duration>,
+) -> ResultType<T> {
+    let told = hbb_common::cpace::send_refusal(stream, pause);
+    stranger.unless_displaced(told).await;
+    bail!("The password was refused")
+}
 
 fn refused_handshake(error: hbb_common::cpace::HandshakeError) -> hbb_common::anyhow::Error {
     hbb_common::anyhow::anyhow!("CPace handshake failed: {error:?}")
@@ -1233,6 +1263,7 @@ pub async fn start_server(
     // established (android_begin_generation's return) and captured before spawning this thread;
     // pass it through so the accept loop runs under exactly it, never a late re-load (the
     // orphaned-listener race). iOS never starts a controlled listener, so this is Android's path.
+    Config::repair_stored_password();
     crate::direct_service::start_direct_only(
         Some(generation),
         #[cfg(target_os = "android")]
@@ -1256,6 +1287,10 @@ pub async fn start_server() {
         #[cfg(windows)]
         hbb_common::platform::windows::start_cpu_performance_monitor();
     });
+    // The password of a service belongs to the service, which looks after it.
+    if !crate::common::is_service_owned_server_process() {
+        Config::repair_stored_password();
+    }
 
     #[cfg(target_os = "linux")]
     if crate::common::is_service_owned_server_process() {
@@ -1598,14 +1633,65 @@ mod stranger_tests {
         }))
     }
 
-    /// What anybody can open thousands of has to be small, and a refusal frees it at once.
-    #[tokio::test]
-    async fn a_connection_without_the_password_is_small_and_ends_at_the_first_wrong_byte() {
+    async fn connect() -> (TcpStream, TcpStream, SocketAddr) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
-        let mut client = client.unwrap();
         let (stream, peer) = accepted.unwrap();
+        (client.unwrap(), stream, peer)
+    }
+
+    /// The owner may be behind the same router as somebody who tries passwords all the time.
+    #[tokio::test]
+    async fn wrong_passwords_of_a_neighbour_do_not_keep_a_known_viewer_out() {
+        use hbb_common::{
+            cpace::{run_initiator_with_ticket, HandshakeError, Ticket},
+            sodiumoxide::base64,
+            tcp::FramedStream,
+        };
+
+        let password = |byte| base64::encode([byte; 32], base64::Variant::Original);
+        Config::set_permanent_password_prs_for_runtime(&password(1)).unwrap();
+        let strangers = Strangers::new(Room::within(1024));
+        let turns = tokio::spawn({
+            let strangers = Arc::clone(&strangers);
+            async move { strangers.grant_turns().await }
+        });
+        let shared: std::net::IpAddr = std::net::Ipv4Addr::new(192, 0, 2, 77).into();
+        let attempt = |password: String, ticket: Option<Ticket>| {
+            let stranger = strangers.admit(shared);
+            async move {
+                let (client, stream, peer) = connect().await;
+                let mut viewer = FramedStream::from(client, peer);
+                let source = SocketAddr::new(shared, peer.port());
+                let served = authenticate_tcp_stream(stream, source, stranger);
+                let keyed = run_initiator_with_ticket(&mut viewer, &password, ticket);
+                let (served, keyed) = tokio::join!(served, keyed);
+                (served.is_ok(), keyed.map(|(_, ticket)| ticket))
+            }
+        };
+
+        let (served, ticket) = attempt(password(1), None).await;
+        let ticket = ticket.ok().flatten().unwrap();
+        assert!(served);
+        for _ in 0..5 {
+            let (served, keyed) = attempt(password(2), None).await;
+            assert!(!served && keyed.err() == Some(HandshakeError::Confirmation));
+        }
+        // Now nobody without a ticket gets an answer at this address, and the viewer can say why.
+        let (served, keyed) = attempt(password(1), None).await;
+        assert!(!served);
+        assert!(matches!(keyed, Err(HandshakeError::Paused(1..=30))));
+        let (served, keyed) = attempt(password(1), Some(ticket)).await;
+        assert_eq!((served, keyed), (true, Ok(None)), "it keeps its ticket");
+        Config::set_permanent_password_prs_for_runtime("").unwrap();
+        turns.abort();
+    }
+
+    /// What anybody can open thousands of has to be small, and a refusal frees it at once.
+    #[tokio::test]
+    async fn a_connection_without_the_password_is_small_and_ends_at_the_first_wrong_byte() {
+        let (mut client, stream, peer) = connect().await;
         let strangers = Strangers::new(Room::within(1024));
         let connection = create_tcp_connection(
             server(),

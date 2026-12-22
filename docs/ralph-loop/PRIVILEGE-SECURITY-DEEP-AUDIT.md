@@ -154595,3 +154595,92 @@ Rust 1.75, and 13 tests of this slice, 14 codec tests of `scrap` and the lane's 
 runner patch are in `evidence/connection-authority/` on the SSD. Not compiled: Windows, macOS, Android and
 the Flutter feature. The Windows branch around the GDI decision and the Windows clipboard sink are therefore
 unproved beyond reasoning. No test logs in through the connection manager or uses a real capturer.
+
+## 2026-12-22 — Android clip ownership, Java exceptions and controlled input bounds
+
+Findings 1, 3, 5, 7 and 12 of `evidence/audit-android-2026-12-22.md`. Each was established again from the code
+at `93cde5cc`, whose Android files equal the audited `23537963`. All five hold. Line numbers below are from that
+commit. Platform behaviour was read in AOSP 11 to 15, jni 0.21.1 and Flutter engine 3.24.5.
+
+**1. A host receives older clips (HIGH, confirmed; wider than reported).** The path is `remote_page.dart:203`,
+`MainActivity.kt:460`, `RdClipboardManager.kt:207`, `ffi.rs:189`, `client.rs:749`, `flutter.rs:3058`. Kotlin
+started enabled (`RdClipboardManager.kt:49`) and so did Rust (`client.rs:842`), and nothing emptied
+`CLIPBOARDS_CLIENT`. Three more leaks had the same cause. `rustEnableClientClipboard` forgot the last handled clip
+(`RdClipboardManager.kt:204`), so a clip that was on the phone before the login was sent on the next return to
+the app, the opposite of what the comment at `:38-44` claimed. For the same reason a clip that host A had put on
+the phone went to host B. And `send_clipboard_msg` sent to every session, including one that was still
+connecting.
+
+*Model.* The owner of a clip is one connection round, identified by its command channel, with its permissions as
+they stand. It opens when the round is connected, has its login answer and allows text; it closes with any of
+these, and a later round or permission opens anew. `ViewerClip` (`src/clipboard/viewer_clip.rs`) holds the open
+sessions, for each the copy time of the last clip seen, and at most one waiting clip with its owner.
+
+| Event | Waiting clip | What the session may get afterwards |
+| --- | --- | --- |
+| Failed login, or no login yet | none can exist; Kotlin does not read the content | nothing |
+| Login, reconnect, clipboard or view-only switched | that of the closed round is dropped | only clips copied after this moment |
+| Return to the app | replaces an older one | — |
+| Second session | belongs to the newest only | the other one never gets a clip that was seen |
+| Clipboard disabled, round ended | dropped at once; unreported changes within 333 ms | nothing |
+| Process restart | was only in memory | a new round starts with nothing |
+
+Android records the time of every copy (`ClipboardService.setPrimaryClipInternalNoClassifyLocked`) and keeps it
+in the clip's description. That time identifies a clip without its content, so a repeated copy of the same text
+counts as new. If a clip is visible when the session opens, the comparison is one of identity and needs no
+clock. If none is visible, the clipboard is empty or the app lacks the focus, and Android does not say which. The
+first clip after the login must still be sent in the first case, since Android 13 and later empty the clipboard
+after an hour. So here the clip must not be one that was visible at the start of the connection or
+at an earlier return to the app, and its copy time must lie between the opening and now. The residual is in
+`HARDENING_STATUS.md`. A clip that is refused once becomes the one seen, so the clock decides at most once per
+session.
+
+Sensitive clips (`android.content.extra.IS_SENSITIVE`, which apps also set before Android 13 gave it a name) are
+not sent unasked. The existing "Send clipboard keystrokes" still types them: the user picks the session and the
+moment, which is the same act as typing the password, and refusing it would only push users to unmarked copies.
+A clip that a peer put on the phone carries a mark and is never sent on. The desktops do the same with their owner
+format.
+
+**3. Exceptions from Java (HIGH, confirmed; one more trigger).** `setPrimaryClip` throws when the clip does not
+fit into the Binder buffer of the receiving process, 1 MiB less two pages for all its transactions. The viewer's
+I/O thread was attached only for the call, so detaching ended the process. The controlled side runs on Tokio
+workers that input calls had attached for good. There the exception stayed pending: every later jni-rs call on
+that worker returned `JavaException` without running the Java method. `remove_connection` was one of them, and its error went
+to the debug log, so `ControlledCaptureOwnerState` kept the connection and capture went on. The process then
+ended when the worker did. Another trigger needs no large clip: `MainService.kt` reports a failed voice-call
+update through `MethodChannel.invokeMethod` on the calling Rust thread, and Flutter throws there.
+
+`call_java` clears a leftover exception, opens a frame, runs the call, and clears and reports an exception. All
+ten calls from this repository into Java go through it. The oversized direct-buffer format between Rust and Kotlin, with a
+second copy of every limit, is replaced by two string arguments. `android_clip.rs` bounds the clip before the
+handoff: 512 KiB for text and HTML together, each counted in the larger of UTF-8, which these parcels use from
+Android 11 on, and UTF-16, plus a fixed allowance. HTML that does not fit is not dropped quietly; the whole clip is
+refused and the user is told. A failing `setPrimaryClip` is reported too, because half the buffer can still be
+taken by others.
+
+**7. Leaked references (MEDIUM, confirmed; one more).** Besides the array of each key event, each peer's clip on
+an attached worker leaked its byte array of up to 64 MiB. The frame frees both. The other attached threads were
+read: `android-wakelock` attaches its own thread per call and clears exceptions; `oboe` and `cpal` use the frames
+of `jni::Executor` but do not clear exceptions, which is why `call_java` also looks before the call.
+
+**5 and pointer overflow (confirmed; one more).** `validate_key_input` accepted any number for `Chr` and `Unicode`.
+Both must now be Unicode characters. In Map and Translate mode the number is a key code, which Android limits to
+16 bits now; no fork viewer sends more to a phone. Clamping single events would not have fixed the pointer:
+`InputService` adds touch movements to its own position without an upper bound, so enough of them reach the same
+overflow. The service therefore keeps its position on the screen as well.
+
+**12. Hostile accessibility nodes (LOW, confirmed; one more).** Besides negative selections, a node that shows a
+hint could name any selection, because the editor is empty in that case. The search is limited to 512 requests, a
+depth of 64 and one second, and so is the sending. Android itself waits up to 5 seconds for one request
+(`AccessibilityInteractionClient`), which only another thread could avoid.
+
+**Desktop viewers.** Read only; two gaps are recorded as open in `HARDENING_STATUS.md`. A clip copied while a second
+session connects is queued for it and sent before its login is answered, and marks of password managers are ignored.
+A desktop viewer does not send what was on the clipboard at login, unless the setting `sync-init-clipboard` is on.
+
+**What supports this.** Reasoning over the sources named above. In the verifier VM (`--named-tests`, Rust 1.75, Linux
+x86_64) the unit tests of the clip owner, the size limit, the notice interval and the character check pass at
+`ccf1f61f`. That scratch commit is `84503791` plus a change that lets the JNI bridge of `scrap`, the clipboard
+handlers, `android_viewer.rs` and a copy of the session list compile on Linux, so their types are checked there. The
+change and the log are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches in
+`client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.

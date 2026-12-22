@@ -12488,6 +12488,48 @@ sandbox implementation and checker-repair history remain in Git.
 - **Desktop GPU texture-upload display** — #2b-adjacent native viewer surface
   (`texture_rgba_renderer`), restored 2026-06-28 (f0b9966 revert); accepted
   alongside #2b — already-validated pixels, no parser, viewer/desktop-only.
+- **Android clipboard ownership, Java calls and controlled input (R-S11ec, R-S11ei, R-S19) — corrected in
+  source; Rust unit tests and a Linux type-check of the JNI code pass; not compiled for Android, no Kotlin compiled, no device evidence. OPEN.** Findings 1, 3, 5, 7
+  and 12 of the Android audit of 2026-12-22; the audit journal has the derivation.
+  - *Whose a clip is.* A host received text that was copied before its login, such as the password of another
+    host. `src/clipboard/viewer_clip.rs` now owns the decision. A session is one connection round that is logged
+    in and whose permissions allow text. It gets only clips copied after it opened, through the command channel
+    of that round, and a waiting clip is dropped when the round or the permission ends. Kotlin keeps no clip and
+    reads the content only when Rust asks for it. Clips marked sensitive, and clips that a peer put on the phone,
+    are never sent unasked; "Send clipboard keystrokes" still sends any clip, because there the user names the
+    session and the moment.
+  - *Java calls.* `call_java` in `libs/scrap/src/android/ffi.rs` is the only way from Rust into Java. It frees the
+    local references of each call and turns an exception into an error. Before, an exception ended the process or
+    made every later call on that thread fail, including the removal of a connection, which left capture running.
+    A peer's clip above 512 KiB is refused and the user is told, at most every 30 seconds.
+  - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
+    the screen before JNI and once more where touch movements add up. An event that fails is dropped inside the
+    queue. The search through another app's accessibility nodes is bounded in requests, depth and time.
+    `InputService` no longer logs typed text or node contents (part of audit finding 10).
+  - *Residual.* If the user leaves the app while it connects and the login completes meanwhile, only the system
+    clock tells whether a clip was copied before or after that login. An older clip can then pass for a newer one
+    if the clock was set back in just these moments. The clip that was on the phone when the user started the
+    connection, or returned to the app before the login, is recognized without the clock.
+  - *Open here.* Independent review; `--android-rust-target-check` once the native libraries are rebuilt; a Kotlin
+    compile after the Flutter migration; and on an emulator or device: the clip rules across failed login,
+    reconnect, app switch, permission change and process restart on Android 11 to 16; a refused and a failing
+    `setPrimaryClip` followed by a removed connection with capture stopped; key, wheel and touch extremes; and
+    typing into an app with hostile nodes on Android 11 and 12, where one node request can still block the main
+    thread for the platform's 5 seconds.
+  - *Open elsewhere, found here.* (1) `MainService.kt` `remove_connection` stops capture only after three other
+    cleanup steps, so an exception in one of them leaves capture running; `reconcileControlledCaptureDemand` must
+    come directly after `unregister`. (2) `MainService.kt` calls `flutterMethodChannel.invokeMethod` on a Rust
+    thread when a voice-call update fails, which throws in Flutter (`FlutterJNI.dispatchPlatformMessage`); it must
+    post to the main looper. (3) Only `MainActivity` creates `RdClipboardManager`, so a phone whose service
+    started at boot cannot take a peer's clip until the app was opened. (4) A controlled phone never sends its
+    clipboard: `syncClipboard(false)` has had no caller since the floating window was removed. Restore an action
+    or delete the path, with `clipboard_service.rs` and `isServiceClipboardEnabled`. (5) `KeyboardKeyEventMapper.kt`
+    still logs the characters of Legacy key events.
+  - *Desktop viewers, same rule, OPEN.* While one session runs, a clip is also queued for a session that is still
+    connecting, because its permission flags start as allowed (`src/flutter.rs` `send_clipboard_msg`), and it is
+    sent as soon as the connection is keyed, before the login is answered (`src/client/io_loop.rs`
+    `Data::Message`). Desktop viewers also ignore the marks that password managers set on Windows, macOS and KDE.
+
 - **R-S11bh/R-S11e-74 — mobile at-rest key authority — ANDROID API34 COMPONENT AND HEALTHY FULL-APP
   RELOAD VERIFIED; MIGRATION/DEVICE ACCEPTANCE OPEN.** `5354a130` validates the stored Android envelope before key
   creation, requires its existing AES wrapping key, and preserves occupied or incompatible aliases.

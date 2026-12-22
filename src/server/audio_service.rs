@@ -1176,7 +1176,8 @@ mod test {
             let (recording, mut capture) = open(&service, Recording::SystemSound);
             let script = async {
                 requested_device(&mut capture).await;
-                play(&mut capture).await;
+                // Until the recording waits for sound.
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 PA_CAPTURE_AUTHORITIES.lock().unwrap().clear();
                 if plays {
                     play(&mut capture).await;

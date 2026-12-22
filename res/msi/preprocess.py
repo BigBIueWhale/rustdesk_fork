@@ -373,6 +373,7 @@ def gen_custom_ARPSYSTEMCOMPONENT_True(args, dist_dir):
             f'{indent}<RegistryValue Type="integer" Name="VersionBuild" Value="{build}" />\n'
         )
 
+        # Our launch condition and, from 1.5.0 on, the original's .exe recognize an MSI installation by this.
         lines_new.append(
             f'{indent}<RegistryValue Type="integer" Name="WindowsInstaller" Value="1" />\n'
         )
@@ -387,24 +388,11 @@ def gen_custom_ARPSYSTEMCOMPONENT_True(args, dist_dir):
             lines.insert(index_start + i + 1, line)
         return lines
 
-    # The entry written above shows the fork release. Hide the one that Windows Installer adds, which
-    # would list RustDesk a second time with ProductVersion.
-    def hide_installer_entry(lines, index_start):
-        lines.insert(
-            index_start + 1,
-            f'{g_indent_unit * 2}<Property Id="ARPSYSTEMCOMPONENT" Value="1" />\n',
-        )
-
     return gen_content_between_tags(
         "Package/Components/Regs.wxs",
         "<!--$ArpStart$-->",
         "<!--$ArpEnd$-->",
         func,
-    ) and gen_content_between_tags(
-        "Package/Fragments/AddRemoveProperties.wxs",
-        "<!--$ArpStart$-->",
-        "<!--$ArpEnd$-->",
-        hide_installer_entry,
     )
 
 

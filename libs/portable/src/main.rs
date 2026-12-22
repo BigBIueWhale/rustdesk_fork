@@ -45,7 +45,7 @@ fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
 #[cfg(windows)]
 fn main() {
     // First, because build.rs delay-loads the DLLs that Windows would otherwise look for beside setup.
-    if let Err(err) = win::load_system_dlls_only() {
+    if let Err(err) = win::search_system32_only() {
         eprintln!("{err}");
         std::process::exit(1);
     }
@@ -57,6 +57,13 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(err) = win::refuse_dll_redirection() {
+        eprintln!("{err}");
+        if !silent {
+            win::show_error(&err);
+        }
+        std::process::exit(1);
+    }
     let package = match InstallerPackage::embedded() {
         Ok(package) => package,
         Err(err) => {
@@ -117,7 +124,10 @@ mod win {
                     FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
                     ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
                 },
-                WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL},
+                WindowsAndMessaging::{
+                    MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MESSAGEBOX_STYLE,
+                    SW_SHOWNORMAL,
+                },
             },
         },
     };
@@ -130,11 +140,13 @@ mod win {
     const APP_INSTALL_DIR_NAME: &str = "RustDesk";
     const INSTALL_STAGING_PREFIX: &str = "RustDesk-staging";
 
-    pub(super) fn load_system_dlls_only() -> Result<(), String> {
+    pub(super) fn search_system32_only() -> Result<(), String> {
         unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }
-            .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))?;
+            .map_err(|err| format!("SetDefaultDllDirectories failed: {err}"))
+    }
 
-        // Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from this folder.
+    /// Windows can take a DLL of a side-by-side assembly, such as comctl32.dll, from "<setup>.local".
+    pub(super) fn refuse_dll_redirection() -> Result<(), String> {
         let mut redirection = std::env::current_exe()
             .map_err(|err| format!("failed to resolve current installer executable: {err}"))?
             .into_os_string();
@@ -142,21 +154,34 @@ mod win {
         match fs::symlink_metadata(&redirection) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             _ => Err(format!(
-                "refusing to run beside {}, which can replace Windows DLLs",
+                "Setup cannot run beside \"{}\", because Windows could load changed system files from it. \
+                 Delete it or move the setup file, then run setup again.",
                 redirection.to_string_lossy()
             )),
         }
     }
 
-    pub(super) fn tell_user_to_restart() {
+    fn show_message(text: &str, icon: MESSAGEBOX_STYLE) {
+        let text = wide_text(text);
         unsafe {
             MessageBoxW(
                 None,
-                w!("RustDesk is installed. Restart Windows to finish the installation."),
+                PCWSTR(text.as_ptr()),
                 w!("RustDesk Setup"),
-                MB_OK | MB_ICONINFORMATION,
+                MB_OK | icon,
             );
         }
+    }
+
+    pub(super) fn show_error(text: &str) {
+        show_message(text, MB_ICONERROR);
+    }
+
+    pub(super) fn tell_user_to_restart() {
+        show_message(
+            "RustDesk is installed. Restart Windows to finish the installation.",
+            MB_ICONINFORMATION,
+        );
     }
 
     struct HandleGuard(HANDLE);

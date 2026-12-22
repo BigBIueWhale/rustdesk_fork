@@ -75,7 +75,7 @@ the original's.
 | Installed | Installing the fork |
 |---|---|
 | a release of the fork, from its MSI or from `rustdesk-setup.exe` of `hardened.6` or later | replaces it |
-| the original RustDesk, any version, from its MSI | refused: "The original RustDesk is installed" or, if its version number is higher, "A newer RustDesk is already installed" |
+| the original RustDesk, any version, from its MSI | refused: "not recognized as a release of this fork" or, if its version number is higher, "A newer RustDesk is already installed" |
 | the original RustDesk from its `.exe`, or the fork from `rustdesk-setup.exe` of `hardened.5` or earlier | refused: "was not installed by Windows Installer" |
 
 Each release records its `ProductCode` in the registry, and the next release replaces only the product with that
@@ -83,8 +83,10 @@ code, or the one code that `hardened.1` to `.6` share. `rustdesk-setup.exe` and 
 with a failure code in a silent installation. Uninstall the other RustDesk first.
 
 The other direction is not in the fork's hands. The original's MSI refuses to install over a fork release with a
-higher version number, and otherwise replaces it as if it were an update. The original's `.exe` copies its files
-over the fork without asking. Uninstall the fork before you install the original.
+higher version number, and otherwise replaces it as if it were an update. The original's `.exe` refuses to
+install over an MSI installation from version 1.5.0 on, which it recognizes by `WindowsInstaller=1` in the
+registry; older ones copy their files over the fork without asking. Uninstall the fork before you install the
+original.
 
 ### Downgrades
 
@@ -97,8 +99,8 @@ over the fork without asking. Uninstall the fork before you install the original
 To go back on purpose, uninstall the installed release first. Removing keeps the host password on Debian and
 Windows ([deployment guide](DEPLOYMENT.md#operational-notes)); on Android it deletes all app data.
 
-Windows lists the fork once under installed apps, with the fork release as its version. The MSI hides the entry
-that Windows Installer would add with `ProductVersion`.
+Windows can list the fork twice under installed apps: once with the fork release as its version, and once with
+`ProductVersion`, the entry that Windows Installer adds. Both uninstall the same product.
 
 Two builds that share one `FORK_VERSION` are the same release to every package manager. On Windows the
 second one stops with error 1638, so uninstall the first when you test unreleased builds.

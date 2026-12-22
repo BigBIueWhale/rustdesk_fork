@@ -37,7 +37,7 @@
 			same product code. AllowSameVersionUpgrades makes an original of the same version visible as well.
 		-->
 		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" />
-		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE OR WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.OriginalInstalled)" />
+		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE OR WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.NotThisFork)" />
 		<Launch Condition="Installed OR NOT APP_WINDOWS_INSTALLER = &quot;#0&quot;" Message="!(loc.SelfInstalled)" />
 
 		<Feature Id="App" Level="1" AllowAdvertise="no" Display="expand" Title="!(loc.F_App)" Description="!(loc.F_App_Desc)" AllowAbsent="no">

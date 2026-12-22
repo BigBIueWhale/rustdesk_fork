@@ -749,11 +749,21 @@ function Assert-SetupImports([string]$Path) {
     }
     if ($imports.Import -cnotcontains 'kernel32.dll') { Die 'setup import table is unreadable' }
     if ($imports.DelayImport -cnotcontains 'msi.dll') { Die 'setup does not delay-load msi.dll' }
-    foreach ($name in @('msi.dll', 'bcrypt.dll', 'userenv.dll')) {
-        if ($imports.Import -ccontains $name) { Die "setup imports $name, which Windows looks up beside setup" }
+    # Windows never looks for these beside a program: ntdll is always mapped, the others are KnownDLLs, and it
+    # resolves an API set name before it searches any folder. libs/portable/build.rs delay-loads the rest.
+    $allowed = @('kernel32.dll', 'ntdll.dll', 'advapi32.dll', 'user32.dll', 'shell32.dll', 'ole32.dll',
+        'oleaut32.dll', 'ws2_32.dll')
+    foreach ($name in $imports.Import) {
+        if ($allowed -cnotcontains $name -and $name -cnotmatch '^api-ms-win-[a-z0-9-]+\.dll$') {
+            Die "setup imports $name, which Windows may look up beside setup"
+        }
     }
     if (@($lines | Where-Object { $_ -cmatch '^\s*DependentLoadFlags: 0x800$' }).Count -ne 1) {
         Die 'setup does not restrict its imports to System32 (DependentLoadFlags 0x800)'
+    }
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
+    if ($text.IndexOf('Microsoft.Windows.Common-Controls', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        Die 'setup names the Common-Controls assembly, which Windows can take from a folder beside setup'
     }
     Write-Host "[harness] setup imports OK: static=$($imports.Import -join ',') delayed=$($imports.DelayImport -join ',')"
 }

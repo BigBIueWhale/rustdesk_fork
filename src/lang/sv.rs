@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Starta om fjärrenheten"),
         ("Are you sure you want to restart", "Är du säker att du vill starta om?"),
         ("Restarting remote device", "Startar om fjärrenheten"),
-        ("remote_restarting_tip", "Enheten startar om, stäng detta meddelande och anslut igen om en liten stund"),
         ("Copied", "Kopierad"),
         ("Exit Fullscreen", "Gå ur fullskärmsläge"),
         ("Fullscreen", "Fullskärm"),

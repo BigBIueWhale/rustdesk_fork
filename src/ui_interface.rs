@@ -437,6 +437,14 @@ pub fn set_permanent_password_with_result(password: String) -> PasswordMutationO
         if !can_set_permanent_password() {
             return PasswordMutationOutcome::Denied;
         }
+        #[cfg(target_os = "android")]
+        let _change = match crate::before_unlock::PasswordChange::begin() {
+            Ok(change) => change,
+            Err(error) => {
+                log::error!("The password stays as it is: {error}");
+                return PasswordMutationOutcome::Failed;
+            }
+        };
         config::Config::set_permanent_password_persisted(&password).map(|accepted| {
             if accepted {
                 PasswordMutationOutcome::Applied

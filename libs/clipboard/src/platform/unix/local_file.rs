@@ -440,6 +440,38 @@ mod file_list_test {
         assert!(nothing.is_err());
     }
 
+    /// As one computer lists them and the other one reads them.
+    #[test]
+    fn copied_files_of_linux_keep_their_names_there_and_get_others_on_windows() {
+        use crate::{paste_names::adapt_descriptor_names, platform::unix::serv_files::list_local_files};
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let root = std::env::temp_dir().join(format!("paste-names-{}", std::process::id()));
+        let names = ["a\\b", "12:30", "CON", "end.", "end ", "README", "readme", "a\nb"];
+        std::fs::create_dir_all(root.join("folder\\1")).unwrap();
+        for name in names {
+            std::fs::write(root.join(name), b"").unwrap();
+            std::fs::write(root.join("folder\\1").join(name), b"").unwrap();
+        }
+        // Both of these become the same text.
+        for name in [&b"x\xff"[..], b"x\xfe"] { std::fs::write(root.join("folder\\1").join(OsStr::from_bytes(name)), b"").unwrap(); }
+        let copied: Vec<_> = names.iter().chain(&["folder\\1"]).map(|name| root.join(name).to_str().unwrap().to_owned()).collect();
+        let files = list_local_files(&copied).unwrap();
+        let mut list = files.lock().file_list_pdu();
+        let left_out = files.lock().take_left_out(false);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(left_out.unwrap().to_string().starts_with("1 of the copied files and folders cannot be pasted: folder\\1/x\u{fffd} (another"));
+
+        let on_linux = FileDescription::parse_file_descriptors(list.clone(), 1)
+            .and_then(FileDescription::sanitize_relative_names).unwrap();
+        let on_linux: std::collections::BTreeSet<_> = on_linux.iter().map(|file| file.name.to_str().unwrap()).collect();
+        let inner: Vec<_> = names.iter().chain(&["x\u{fffd}"]).map(|name| format!("folder\\1/{name}")).collect();
+        assert_eq!(on_linux, names.iter().copied().chain(["folder\\1"]).chain(inner.iter().map(String::as_str)).collect());
+
+        // Two times seven names, and the folder.
+        let changed = adapt_descriptor_names(&mut list).unwrap().unwrap().to_string();
+        assert!(changed.starts_with("15 names changed, e.g. a\\b \u{2192} a_b"), "{changed}");
+    }
+
     #[test]
     fn a_list_may_be_long_but_must_be_there() {
         let file = &generate_tree("")[1];

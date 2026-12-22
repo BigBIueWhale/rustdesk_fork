@@ -228,6 +228,15 @@ async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, beg
 #[derive(Clone)]
 struct Viewer(Arc<RwLock<LoginConfigHandler>>);
 
+impl Viewer {
+    fn of(address: SocketAddr) -> Self {
+        let mut login = LoginConfigHandler::default();
+        login.id = address.to_string();
+        login.password_prs = password().into_bytes();
+        Self(Arc::new(RwLock::new(login)))
+    }
+}
+
 #[async_trait]
 impl Interface for Viewer {
     fn send(&self, _data: Data) {}
@@ -290,10 +299,7 @@ impl Scene {
             tokio::spawn(serve(host, strangers, kind, begun)),
             tokio::spawn(network(address, host_address, delay, forecast)),
         ];
-        let mut login = LoginConfigHandler::default();
-        login.id = address.to_string();
-        login.password_prs = password().into_bytes();
-        let viewer = Viewer(Arc::new(RwLock::new(login)));
+        let viewer = Viewer::of(address);
         Self { tasks, weather, viewer, kind }
     }
 
@@ -526,6 +532,26 @@ async fn many_connections_make_one_mistake_and_wait_only_for_the_first_proof() {
     let (former, new) = tokio::join!(search_together("a", wrong), search_together("b", || Ok(None)));
     assert_eq!(former, (1, 0));
     assert_eq!(new.1, 30);
+}
+
+/// On a train a connection succeeds, and then nothing more arrives on it. The handshake alone would wait for
+/// 18 seconds.
+#[tokio::test]
+async fn a_computer_that_accepts_and_says_nothing_is_soon_left() {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = host.local_addr().unwrap();
+    let search = tokio::spawn(Client::find_again(Viewer::of(address), Some(address)));
+    let (mut patient, _) = host.accept().await.unwrap();
+    let (mut other, _) = host.accept().await.unwrap();
+    let accepted = Instant::now();
+    let mut heard = Vec::new();
+    timeout(KEY_LIMIT * 2, other.read_to_end(&mut heard)).await.unwrap().unwrap();
+    assert!(!heard.is_empty() && accepted.elapsed() >= KEY_LIMIT, "it had its time");
+    // One waits on. The host may be there and flooded by strangers.
+    heard.clear();
+    let rest = timeout(Duration::from_millis(100), patient.read_to_end(&mut heard)).await;
+    assert!(rest.is_err() && !heard.is_empty() && !search.is_finished());
+    search.abort();
 }
 
 /// The network comes back for a moment and goes again, so nobody answers those that have connected. Two of

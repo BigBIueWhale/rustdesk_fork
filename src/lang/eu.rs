@@ -288,7 +288,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Restart remote device", "Berrabiarazi urruneko gailua"),
         ("Are you sure you want to restart", "Ziur zaude berrabiarazi nahi duzula?"),
         ("Restarting remote device", "Urruneko gailua berrabiarazten"),
-        ("remote_restarting_tip", "Urruneko gailua berrabiarazten dabil. Mesedez, itxi mezu hau eta konektatu betirako pasahitzarekin une bat pasa ostean."),
         ("Copied", "Kopiatuta"),
         ("Exit Fullscreen", "Irten pantaila osotik"),
         ("Fullscreen", "Pantaila osoa"),

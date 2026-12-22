@@ -363,6 +363,9 @@ mod tests {
     }
 }
 
+#[cfg(all(test, target_os = "linux", feature = "unix-file-copy-paste"))]
+mod fuse_dispatch_tests;
+
 #[cfg(feature = "unix-file-copy-paste")]
 pub mod unix_file_clip {
     use super::*;

@@ -91,6 +91,9 @@ mod display_list_tests;
 mod file_resume_tests;
 
 #[cfg(all(test, target_os = "linux"))]
+mod frame_rate_tests;
+
+#[cfg(all(test, target_os = "linux"))]
 mod recording_status_tests;
 
 #[cfg(all(test, target_os = "linux"))]
@@ -1768,7 +1771,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 if self.handler.is_restarting_remote_device() {
                                     log::info!("Restart remote device");
-                                    self.handler.msgbox("restarting", "Restarting remote device", "remote_restarting_tip", "");
+                                    self.handler.msgbox("restarting", "Restarting remote device", "The remote computer is restarting. This window connects again as soon as it is back.", "");
                                 } else if is_lost {
                                     log::info!("The remote computer has closed the connection");
                                     lost = Some(last);

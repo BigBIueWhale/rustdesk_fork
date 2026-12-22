@@ -336,6 +336,8 @@ class _SettingsState extends State<SettingsPage> {
                     translate: translate,
                     fixed: isOptionFixed(kOptionAllowAutoRecordIncoming),
                   ),
+                  description: Text(translate(
+                      'After a restart, sessions are recorded only once somebody has unlocked this device.')),
                 ),
               if (!incomingOnly)
                 SettingsTile.switchTile(

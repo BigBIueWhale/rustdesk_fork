@@ -10,6 +10,7 @@
 //! as well: both lie in the same folder, with the same permissions and the same checks.
 
 use super::{
+    advance_permanent_password_credential_generation,
     permanent_password::{
         decrypt_permanent_password_prs_storage, encode_permanent_password_encrypted_storage_from_h1,
         encrypt_permanent_password_prs_storage, open_permanent_password_prs_storage_with,
@@ -123,6 +124,28 @@ impl Config {
         Ok(())
     }
 
+    /// Reads the files again if this process has no password that can be read. They may not have
+    /// been readable for a moment when it started, for example because another program had them
+    /// open. A process that found damaged ones goes on, so that a new password can be set.
+    pub fn find_missing_password() {
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        if config.readable_password().is_some() {
+            return;
+        }
+        let found = Self::load();
+        if found.readable_password().is_none() {
+            return;
+        }
+        *config = found;
+        drop(config);
+        advance_permanent_password_credential_generation(&mut generation);
+        Self::publish_permanent_password_state(&generation);
+        drop(generation);
+        log::info!("The password can be read now");
+        Self::repair_stored_password();
+    }
+
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
@@ -225,6 +248,29 @@ mod tests {
 
     fn store_path_bytes(path: &Path, text: &str) {
         store_config_bytes_transaction(path, text.as_bytes(), ConfigStoreFault::None).unwrap();
+    }
+
+    #[test]
+    fn a_password_that_could_not_be_read_at_the_start_is_found_later() {
+        with_empty_settings(|settings| {
+            set("password");
+            let files = [settings, &file()].map(|file| (file.to_owned(), fs::read(file).unwrap()));
+            for (file, _) in &files {
+                fs::remove_file(file).unwrap();
+            }
+            assert_eq!(after_restart(), None);
+            Config::find_missing_password();
+            assert!(!Config::has_permanent_password());
+
+            let generation = Config::read_permanent_password_credential_snapshot().generation();
+            for (file, bytes) in &files {
+                fs::write(file, bytes).unwrap();
+            }
+            Config::find_missing_password();
+            assert!(Config::has_permanent_password());
+            let found = Config::read_permanent_password_credential_snapshot().generation();
+            assert_ne!(found, generation);
+        });
     }
 
     #[test]

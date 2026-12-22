@@ -4320,7 +4320,7 @@ fn peer_removal_works_behind_a_linked_folder() {
             assert!(!path.exists() && sibling.is_file());
             assert!(fs::symlink_metadata(linked).unwrap().file_type().is_symlink());
             fs::remove_file(linked).unwrap();
-            if linked == peers { fs::remove_dir_all(peers.parent().unwrap()).unwrap(); }
+            if index == 0 { fs::remove_dir_all(peers.parent().unwrap()).unwrap(); }
         }
     });
 }

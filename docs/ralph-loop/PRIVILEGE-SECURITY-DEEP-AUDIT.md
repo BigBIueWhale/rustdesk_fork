@@ -155001,6 +155001,13 @@ Both must now be Unicode characters. In Map and Translate mode the number is a k
 `InputService` adds touch movements to its own position without an upper bound, so enough of them reach the same
 overflow. The service therefore keeps its position on the screen as well.
 
+*Position of a press.* `InputService` pressed at the position that was last injected. Viewers send zeros with a
+button (`processEventToPeer` and `sendMouse` in `input_model.dart`), so the event cannot supply the place itself.
+When the phone drops a movement, as it will while a permission screen of the app is open, the next click without a
+movement would land at the old place, and with two peers at the place of the other one. `PeerPointer` in
+`libs/scrap/src/android/pointer_input.rs` belongs to one connection and keeps the newest position from its movements
+and touches. Every mouse event crosses JNI with that position, clamped to the current screen.
+
 **12. Hostile accessibility nodes (LOW, confirmed; one more).** Besides negative selections, a node that shows a
 hint could name any selection, because the editor is empty in that case. The search is limited to 512 requests, a
 depth of 64 and one second, and so is the sending. Android itself waits up to 5 seconds for one request

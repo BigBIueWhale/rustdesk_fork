@@ -12583,7 +12583,8 @@ sandbox implementation and checker-repair history remain in Git.
     made every later call on that thread fail, including the removal of a connection, which left capture running.
     A peer's clip above 512 KiB is refused and the user is told, at most every 30 seconds.
   - *Input.* Characters are validated in `validate_key_input` for every mode. Pointer coordinates are clamped to
-    the screen before JNI and once more where touch movements add up. An event that fails is dropped inside the
+    the screen before JNI and once more where touch movements add up. Viewers send no position with a button, so
+    each connection keeps the newest one that its peer sent, injected or not, and every event carries it. An event that fails is dropped inside the
     queue. The search through another app's accessibility nodes is bounded in requests, depth and time.
     `InputService` no longer logs typed text or node contents (part of audit finding 10).
   - *Residual.* If the user leaves the app while it connects and the login completes meanwhile, only the system

@@ -110,7 +110,10 @@ class Buffer {
     codePoint = charset.translate(codePoint);
 
     final cellWidth = unicodeV11.wcwidth(codePoint);
-    if (_cursorX >= terminal.viewWidth) {
+    // A wide character does not fit into the last column, unless there is only
+    // one.
+    final needed = cellWidth == 2 && viewWidth > 1 ? 2 : 1;
+    if (_cursorX + needed > viewWidth) {
       index();
       setCursorX(0);
       if (terminal.autoWrapMode) {
@@ -190,7 +193,7 @@ class Buffer {
   /// cursor.
   void eraseLineToCursor() {
     currentLine.isWrapped = false;
-    currentLine.eraseRange(0, _cursorX, terminal.cursor);
+    currentLine.eraseRange(0, _cursorX + 1, terminal.cursor);
   }
 
   /// Erases the line at the current cursor position.
@@ -328,10 +331,11 @@ class Buffer {
     charset.save();
   }
 
-  /// Restore cursor position, charmap and text attributes.
+  /// Restore cursor position, charmap and text attributes. The view may have
+  /// become smaller since they were saved.
   void restoreCursor() {
-    _cursorX = _savedCursorX;
-    _cursorY = _savedCursorY;
+    _cursorX = min(_savedCursorX, viewWidth);
+    _cursorY = min(_savedCursorY, viewHeight - 1);
     terminal.cursor.foreground = _savedCursorStyle.foreground;
     terminal.cursor.background = _savedCursorStyle.background;
     terminal.cursor.attrs = _savedCursorStyle.attrs;
@@ -357,7 +361,7 @@ class Buffer {
   }
 
   void deleteChars(int count) {
-    final start = _cursorX.clamp(0, viewWidth);
+    final start = cursorX;
     count = min(count, viewWidth - start);
     currentLine.removeCells(start, count, terminal.cursor);
   }

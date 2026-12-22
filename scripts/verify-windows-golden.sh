@@ -18,7 +18,7 @@ load_pins
 # shellcheck source=scripts/windows-helper-runtime.sh
 source "$SCRIPT_DIR/windows-helper-runtime.sh"
 
-STATE_DIR="$REPO_ROOT/.harness-state"
+STATE_DIR="$PROJECT_STORAGE/.harness-state"
 GOLDEN="$STATE_DIR/win11-golden.qcow2"
 
 assert_no_build_host_network_residual

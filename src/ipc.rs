@@ -39,6 +39,8 @@ pub(crate) mod recording_policy;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "ipc/public_port.rs"]
 pub(crate) mod public_port;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows_settings;
 
 use crate::common::is_service_owned_server_process;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2002,6 +2004,8 @@ pub(crate) enum ServiceIpcRequest {
     EnsurePasswordRightReady {},
     #[cfg(target_os = "windows")]
     SetShareRdp { enabled: bool },
+    #[cfg(target_os = "windows")]
+    SetOption(MainStatusOption),
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2011,6 +2015,8 @@ pub(crate) enum ServiceIpcResponse {
     Liveness {},
     PublicPort(public_port::Report),
     PublicPortSet { outcome: crate::public_port_change::PublicPortChange },
+    #[cfg(target_os = "windows")]
+    OptionSet { result: IpcMutationResult, effective: Option<MainStatusOption> },
     #[cfg(target_os = "linux")]
     IncomingRecordingSetting(crate::incoming_recording_status::IncomingRecordingSetting),
     #[cfg(target_os = "linux")]
@@ -4097,54 +4103,13 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                     effective: None,
                 };
             }
-            let value = match value.validate() {
-                Ok(value) => value,
-                Err(err) => {
-                    log::warn!("Rejected invalid main IPC option write: {err}");
-                    return MainIpcResponse::OptionSet {
-                        result: IpcMutationResult::Rejected,
-                        effective: None,
-                    };
-                }
-            };
-            let Some(permit) = try_acquire_main_ipc_blocking_mutation_slot() else {
-                return MainIpcResponse::OptionSet {
-                    result: IpcMutationResult::InternalFailure,
-                    effective: None,
-                };
-            };
-            let applied = tokio::task::spawn_blocking(move || -> ResultType<MainStatusOption> {
-                let _permit = permit;
-                let _restart = CheckIfRestart::new();
-                let key = value.key;
-                let key_name = key.as_str().to_owned();
-                Config::set_option(key_name.clone(), value.value)?;
-                Ok(MainStatusOption {
-                    key,
-                    value: Config::get_option(&key_name),
-                })
-            })
-            .await;
-            match applied {
-                Ok(Ok(effective)) => MainIpcResponse::OptionSet {
-                    result: IpcMutationResult::Applied,
-                    effective: Some(effective),
-                },
-                Ok(Err(err)) => {
-                    log::error!("option persistence failed: {err}");
-                    MainIpcResponse::OptionSet {
-                        result: IpcMutationResult::InternalFailure,
-                        effective: None,
-                    }
-                }
-                Err(err) => {
-                    log::error!("option mutation worker failed: {err}");
-                    MainIpcResponse::OptionSet {
-                        result: IpcMutationResult::InternalFailure,
-                        effective: None,
-                    }
-                }
+            #[cfg(target_os = "windows")]
+            if is_service_owned_server_process() {
+                let (result, effective) = windows_settings::pass_on(value).await;
+                return MainIpcResponse::OptionSet { result, effective };
             }
+            let (result, effective) = set_option_here(value).await;
+            MainIpcResponse::OptionSet { result, effective }
         }
         MainIpcRequest::ValidateCmConnection {
             id,
@@ -4688,6 +4653,46 @@ pub async fn new_listener(postfix: &str) -> ResultType<IpcListener> {
     }
 }
 
+/// Stores a setting in this process, which owns the file.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn set_option_here(
+    value: MainStatusOption,
+) -> (IpcMutationResult, Option<MainStatusOption>) {
+    let value = match value.validate() {
+        Ok(value) => value,
+        Err(err) => {
+            log::warn!("Rejected invalid option write: {err}");
+            return (IpcMutationResult::Rejected, None);
+        }
+    };
+    let Some(permit) = try_acquire_main_ipc_blocking_mutation_slot() else {
+        return (IpcMutationResult::InternalFailure, None);
+    };
+    let applied = tokio::task::spawn_blocking(move || -> ResultType<MainStatusOption> {
+        let _permit = permit;
+        let _restart = CheckIfRestart::new();
+        let key = value.key;
+        let key_name = key.as_str().to_owned();
+        Config::set_option(key_name.clone(), value.value)?;
+        Ok(MainStatusOption {
+            key,
+            value: Config::get_option(&key_name),
+        })
+    })
+    .await;
+    match applied {
+        Ok(Ok(effective)) => (IpcMutationResult::Applied, Some(effective)),
+        Ok(Err(err)) => {
+            log::error!("option persistence failed: {err}");
+            (IpcMutationResult::InternalFailure, None)
+        }
+        Err(err) => {
+            log::error!("option mutation worker failed: {err}");
+            (IpcMutationResult::InternalFailure, None)
+        }
+    }
+}
+
 pub struct CheckIfRestart {
     audio_input: String,
     voice_call_input: String,
@@ -4759,8 +4764,42 @@ const WHITEBOARD_ENDPOINT_POSTFIX_PREFIX: &str = "_whiteboard_";
 
 #[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
 pub(crate) fn whiteboard_ipc_postfix_is_valid(postfix: &str) -> bool {
+    is_random_postfix(WHITEBOARD_ENDPOINT_POSTFIX_PREFIX, postfix)
+}
+
+/// All accounts of a Windows share the names of its pipes, so another account could take a fixed name first
+/// and keep the owner out. Each connection manager gets a name of its own instead.
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_CM_ENDPOINT_PREFIX: &str = "_cm_";
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn new_windows_cm_endpoint() -> String {
+    new_random_postfix(WINDOWS_CM_ENDPOINT_PREFIX)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn is_windows_cm_endpoint(postfix: &str) -> bool {
+    is_random_postfix(WINDOWS_CM_ENDPOINT_PREFIX, postfix)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_cm_endpoint_from_env() -> ResultType<String> {
+    match std::env::var(crate::common::CM_ENDPOINT_ENV) {
+        Ok(endpoint) if is_windows_cm_endpoint(&endpoint) => Ok(endpoint),
+        _ => bail!("no server has started this connection manager"),
+    }
+}
+
+/// Nobody can guess it, and so nobody can take it first.
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn new_random_postfix(prefix: &str) -> String {
+    format!("{prefix}{:032x}", hbb_common::rand::random::<u128>())
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn is_random_postfix(prefix: &str, postfix: &str) -> bool {
     postfix
-        .strip_prefix(WHITEBOARD_ENDPOINT_POSTFIX_PREFIX)
+        .strip_prefix(prefix)
         .is_some_and(|suffix| {
             suffix.len() == 32
                 && suffix
@@ -4772,10 +4811,7 @@ pub(crate) fn whiteboard_ipc_postfix_is_valid(postfix: &str) -> bool {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 /// A new name for the endpoint of a whiteboard. Nobody can take it before the whiteboard does.
 pub(crate) fn new_whiteboard_endpoint_postfix() -> String {
-    format!(
-        "{WHITEBOARD_ENDPOINT_POSTFIX_PREFIX}{:032x}",
-        hbb_common::rand::random::<u128>()
-    )
+    new_random_postfix(WHITEBOARD_ENDPOINT_POSTFIX_PREFIX)
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4816,10 +4852,11 @@ impl LinuxWhiteboardListener {
 #[cfg(target_os = "windows")]
 pub(crate) async fn connect_authenticated_windows_cm(
     ms_timeout: u64,
+    endpoint: &str,
     expected_arg: &str,
     expected_identity: ipc_auth::WindowsProcessIdentityKey,
 ) -> ResultType<ConnectionTmpl<ConnClient>> {
-    let stream = connect(ms_timeout, "_cm").await?;
+    let stream = connect(ms_timeout, endpoint).await?;
     authenticate_windows_cm_endpoint(&stream, expected_arg, expected_identity)?;
     Ok(stream)
 }
@@ -6145,7 +6182,7 @@ async fn connect_with_path(
         } else {
             ConnectionTmpl::new(client)
         };
-        if postfix == "_cm" {
+        if is_windows_cm_endpoint(postfix) {
             connection.set_max_packet_length(CM_IPC_MAX_FRAME_BYTES);
         }
         return Ok(connection);
@@ -7906,11 +7943,22 @@ pub async fn get_options() -> ResultType<HashMap<String, String>> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn send_option(requested: MainStatusOption) -> ResultType<MainIpcResponse> {
+    // An administrator changes this one, and the server does not know who asks.
+    #[cfg(target_os = "windows")]
+    if requested.key == MainStatusOptionKey::AllowAutoRecordIncoming && crate::platform::is_installed() {
+        let (result, effective) = windows_settings::ask_service(requested).await?;
+        return Ok(MainIpcResponse::OptionSet { result, effective });
+    }
+    main_ipc_request(MainIpcRequest::SetOption(requested), 2_000).await
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 pub async fn set_option(key: &str, value: &str) -> ResultType<String> {
     let requested = MainStatusOption::from_pair(key, value.to_owned())?;
     let requested_key = requested.key;
-    match main_ipc_request(MainIpcRequest::SetOption(requested), 2_000).await {
+    match send_option(requested).await {
         Ok(MainIpcResponse::OptionSet {
             result: IpcMutationResult::Applied,
             effective: Some(effective),
@@ -7945,6 +7993,10 @@ pub async fn set_option(key: &str, value: &str) -> ResultType<String> {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) async fn set_user_incoming_recording(enabled: bool) -> crate::incoming_recording_status::RecordingSettingChange {
     use crate::incoming_recording_status::{RecordingSettingChange, RecordingSettingOutcome};
+    #[cfg(target_os = "windows")]
+    if crate::platform::is_installed() {
+        return windows_settings::set_incoming_recording(enabled).await;
+    }
     let key = config::keys::OPTION_ALLOW_AUTO_RECORD_INCOMING;
     let request = match MainStatusOption::from_pair(key, if enabled { "Y" } else { "" }.to_owned()) {
         Ok(request) => request,
@@ -10767,7 +10819,8 @@ mod test {
                 );
             }
         }
-        for postfix in [password::USER_PASSWORD_IPC_POSTFIX, "_cm", "_url"] {
+        let manager = new_windows_cm_endpoint();
+        for postfix in [password::USER_PASSWORD_IPC_POSTFIX, &manager, "_url"] {
             assert_eq!(windows_ipc_owner(postfix, true), WindowsIpcOwner::User);
         }
         assert_eq!(windows_ipc_owner("", true), WindowsIpcOwner::Service);

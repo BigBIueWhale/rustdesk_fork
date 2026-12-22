@@ -108,7 +108,7 @@ pub(crate) fn windows_ipc_postfix_uses_restricted_dacl(postfix: &str) -> bool {
         || postfix == super::WINDOWS_SERVICE_MAIN_CONTROL_IPC_POSTFIX
         || postfix == super::WINDOWS_SERVICE_SAS_IPC_POSTFIX
         || postfix == WINDOWS_URL_IPC_POSTFIX
-        || postfix == "_cm"
+        || super::is_windows_cm_endpoint(postfix)
         || windows_whiteboard_ipc_postfix_is_valid(postfix)
 }
 
@@ -4955,11 +4955,11 @@ impl ConnectionTmpl<parity_tokio_ipc::Connection> {
         let peer_is_system = authority.map(|value| value.is_local_system);
         let authorized = peer_pid.is_some()
             && authority.is_some()
-            && is_allowed_windows_session_scoped_peer(
+            && (is_allowed_windows_session_scoped_peer(
                 peer_is_system.unwrap_or(false),
                 peer_session_id,
                 expected_active_session_id,
-            );
+            ) || authority.is_some_and(|value| value.is_administrator));
         if !authorized {
             if let Err(err) = authority_result {
                 log::debug!(
@@ -5406,7 +5406,12 @@ mod tests {
             super::super::WINDOWS_SERVICE_SAS_IPC_POSTFIX
         ));
         assert!(super::windows_ipc_postfix_uses_restricted_dacl("_url"));
-        assert!(super::windows_ipc_postfix_uses_restricted_dacl("_cm"));
+        let manager = crate::ipc::new_windows_cm_endpoint();
+        assert!(super::windows_ipc_postfix_uses_restricted_dacl(&manager));
+        assert_ne!(manager, crate::ipc::new_windows_cm_endpoint());
+        for fixed in ["_cm", "_cm_", &manager[..manager.len() - 1]] {
+            assert!(!super::windows_ipc_postfix_uses_restricted_dacl(fixed), "{fixed}");
+        }
         assert!(super::windows_ipc_postfix_uses_restricted_dacl(
             "_whiteboard_0123456789abcdef0123456789abcdef"
         ));

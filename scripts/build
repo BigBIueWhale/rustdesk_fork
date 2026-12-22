@@ -172,6 +172,8 @@ mkdir /tmp/apk; cd /tmp/apk; unzip -q /tmp/signed.apk 'classes*.dex'; "$OLDPWD/d
 
 
 def check_file(path, digest, algorithm="sha256"):
+    if not path.exists():
+        sys.exit(f"build: {path} is missing; scripts/README.md says under \"The first time\" where it comes from")
     with open(path, "rb") as stream:
         if hashlib.file_digest(stream, algorithm).hexdigest() != digest:
             sys.exit(f"build: {path} differs from its pin")
@@ -475,7 +477,7 @@ def main():
     if kind not in allowed or options - allowed[kind]:
         sys.exit(__doc__)
     os.umask(0o022)
-    fast.queue.storage_device()  # Refuses when the SSD is not mounted.
+    fast.queue.check_storage()
     if kind == "android-key":
         return make_final_key()
     key = FINAL_KEY if "--final-key" in options else TEST_KEY

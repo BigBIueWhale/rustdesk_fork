@@ -96,7 +96,7 @@ def main():
     sys.path.insert(0, str(SCRIPTS))
     import importlib
     queue = importlib.import_module("vm-transient-storage")
-    queue.storage_device()  # Refuses when the SSD is not mounted.
+    queue.check_storage()
     os.umask(0o022)
     root = queue.STORAGE_PROJECT / PLACE
     pins = dict(re.findall(r'^(\w+)="([^"]*)"', (SCRIPTS / "pins.env").read_text(), re.MULTILINE))

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
-import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/common/widgets/password_text_field.dart';
 import 'package:flutter_hbb/generated_bridge.dart'
     if (dart.library.html) 'package:flutter_hbb/web/bridge.dart'
@@ -93,13 +92,6 @@ class PermanentPasswordMutationCoordinator {
       mutation._isOwnedBy(dialogOwner);
 }
 
-class _PasswordRule {
-  const _PasswordRule(this.validate, this.label);
-
-  final bool Function(String value) validate;
-  final String label;
-}
-
 /// Owns one permanent-password mutation from validated input through durable
 /// completion. While that mutation is in flight every competing dialog action
 /// is closed, and a completion from a retired dialog cannot start a service or
@@ -112,7 +104,7 @@ class PermanentPasswordDialog extends StatefulWidget {
     required this.writePassword,
     required this.mutationCoordinator,
     required this.close,
-    this.weakness,
+    required this.weakness,
     this.suggestPassword,
     this.statusTip = '',
     this.compactSpacing = false,
@@ -126,8 +118,9 @@ class PermanentPasswordDialog extends StatefulWidget {
   final PermanentPasswordMutationCoordinator mutationCoordinator;
   final VoidCallback close;
 
-  /// Why a password is easy to guess, in one sentence, or an empty text.
-  final String Function(String password)? weakness;
+  /// Why a password is easy to guess, in one sentence, or an empty text. This is the rule of
+  /// `src/password_rules.rs`, and there is no other one (R-S9).
+  final String Function(String password) weakness;
   final String Function()? suggestPassword;
   final String statusTip;
   final bool compactSpacing;
@@ -143,9 +136,8 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
   final Object _dialogOwner = Object();
   final _password = TextEditingController();
   final _confirmation = TextEditingController();
-  final RxString _passwordStrength = ''.obs;
-  late final List<_PasswordRule> _rules;
 
+  String _weakness = '';
   String _passwordError = '';
   String _confirmationError = '';
   String _suggested = '';
@@ -159,24 +151,6 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
   @override
   void initState() {
     super.initState();
-    _rules = [
-      _PasswordRule(
-        DigitValidationRule().validate,
-        _translate('digit'),
-      ),
-      _PasswordRule(
-        UppercaseValidationRule().validate,
-        _translate('uppercase'),
-      ),
-      _PasswordRule(
-        LowercaseValidationRule().validate,
-        _translate('lowercase'),
-      ),
-      _PasswordRule(
-        MinCharactersValidationRule(8).validate,
-        _translate('length>=8'),
-      ),
-    ];
     final active = widget.mutationCoordinator.claimActive(_dialogOwner);
     if (active != null) {
       _mutation = active;
@@ -193,13 +167,13 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
     }
     _password.dispose();
     _confirmation.dispose();
-    _passwordStrength.close();
     super.dispose();
   }
 
   void _passwordChanged(String value) {
-    _passwordStrength.value = value.trim();
+    final password = value.trim();
     setState(() {
+      _weakness = password.isEmpty ? '' : widget.weakness(password);
       _passwordError = '';
       _updateCanSubmit();
     });
@@ -266,26 +240,13 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
       return;
     }
     final password = _password.text.trim();
-    if (password.isNotEmpty) {
-      final violations =
-          _rules.where((rule) => !rule.validate(password)).toList();
-      if (violations.isNotEmpty) {
-        setState(() {
-          _passwordError =
-              '${_translate('Prompt')}: ${violations.map((rule) => rule.label).join(', ')}';
-          _confirmationError = '';
-        });
-        return;
-      }
-      final weakness = widget.weakness?.call(password) ?? '';
-      if (weakness.isNotEmpty) {
-        setState(() {
-          _passwordError =
-              '${_translate('This password is easy to guess.')} ${_translate(weakness)}';
-          _confirmationError = '';
-        });
-        return;
-      }
+    if (_weakness.isNotEmpty) {
+      setState(() {
+        _passwordError =
+            '${_translate('This password is easy to guess.')} ${_translate(_weakness)}';
+        _confirmationError = '';
+      });
+      return;
     }
     if (_confirmation.text.trim() != password) {
       setState(() {
@@ -385,6 +346,9 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
                       errorText:
                           _passwordError.isNotEmpty ? _passwordError : null,
                       errorMaxLines: 3,
+                      helperText:
+                          _weakness.isNotEmpty ? _translate(_weakness) : null,
+                      helperMaxLines: 3,
                     ),
                     controller: _password,
                     autofocus: true,
@@ -394,20 +358,7 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
                 ),
               ],
             ),
-            Row(
-              children: [
-                Expanded(
-                  child: PasswordStrengthIndicator(
-                    password: _passwordStrength,
-                    translateText: widget.translateText,
-                  ),
-                ),
-              ],
-            ).marginOnly(
-              top: 2,
-              bottom: widget.compactSpacing ? 2 : 8,
-            ),
-            SizedBox(height: widget.compactSpacing ? 0 : 8),
+            SizedBox(height: widget.compactSpacing ? 2 : 16),
             Row(
               children: [
                 Expanded(
@@ -441,29 +392,6 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
                   ),
                 ],
               ).marginOnly(top: 6, bottom: 2),
-            SizedBox(height: widget.compactSpacing ? 0 : 8),
-            Obx(
-              () => Wrap(
-                runSpacing: widget.compactSpacing ? 2 : 8,
-                spacing: 4,
-                children: _rules.map((rule) {
-                  final checked = rule.validate(_passwordStrength.value.trim());
-                  return Chip(
-                    label: Text(
-                      rule.label,
-                      style: TextStyle(
-                        color: checked
-                            ? const Color(0xFF0A9471)
-                            : const Color.fromARGB(255, 198, 86, 157),
-                      ),
-                    ),
-                    backgroundColor: checked
-                        ? const Color(0xFFD0F7ED)
-                        : const Color.fromARGB(255, 247, 205, 232),
-                  );
-                }).toList(),
-              ),
-            ),
             if (_submitting)
               Semantics(
                 label: _translate('Waiting'),

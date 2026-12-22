@@ -56,7 +56,7 @@ data class Info(
     var width: Int, var height: Int, var scale: Int, var dpi: Int
 )
 
-/** Whether the person has granted [permission], one of the four that this app asks for. */
+/** Whether the person has granted [permission], one of the five that this app asks for. */
 internal fun isPermissionGranted(context: Context, permission: String): Boolean =
     when (permission) {
         RECORD_AUDIO, POST_NOTIFICATIONS ->
@@ -65,6 +65,9 @@ internal fun isPermissionGranted(context: Context, permission: String): Boolean 
         REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
             context.getSystemService(PowerManager::class.java)
                 .isIgnoringBatteryOptimizations(context.packageName)
+        // Not a permission, but asked for in the same way: that Android does not put the app to sleep
+        // when nobody has opened it for three months. With Input Control on, it never does.
+        Intent.ACTION_AUTO_REVOKE_PERMISSIONS -> context.packageManager.isAutoRevokeWhitelisted
         else -> false
     }
 
@@ -79,12 +82,17 @@ internal fun mainActivityIntent(context: Context, link: String? = null): Intent 
         flags = Intent.FLAG_ACTIVITY_NEW_TASK
     }
 
-/** Tells a person at the phone something. A tap opens the app. */
-internal fun showNotice(context: Context, id: Int, text: String) {
-    val openApp = PendingIntent.getActivity(
+/** Tells a person at the phone something. A tap opens [target], by default the app. */
+internal fun showNotice(
+    context: Context,
+    id: Int,
+    text: String,
+    target: Intent = mainActivityIntent(context),
+) {
+    val open = PendingIntent.getActivity(
         context,
         0,
-        mainActivityIntent(context),
+        target,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
     val notification = NotificationCompat.Builder(context, NOTIFY_CHANNEL_ID)
@@ -94,7 +102,7 @@ internal fun showNotice(context: Context, id: Int, text: String) {
         .setStyle(NotificationCompat.BigTextStyle().bigText(text))
         .setAutoCancel(true)
         .setOnlyAlertOnce(true)
-        .setContentIntent(openApp)
+        .setContentIntent(open)
         .build()
     context.getSystemService(NotificationManager::class.java).notify(id, notification)
 }

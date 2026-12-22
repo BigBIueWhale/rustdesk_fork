@@ -390,17 +390,18 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
-- *Without anybody beside it.* After a restart, a crash, a kill or an update of the app the service comes back by itself, and only
-  Stop ends it. After repeated crashes the pauses grow. While Android gives no screen capture, Input Control shows the screen,
-  about three pictures per second (one on Android 11) and without sound, and connecting turns the screen on. So the owner can
+- *Without anybody beside it.* After a restart, a crash, a kill or an update of the app the service comes back by itself.
+  After repeated crashes the pauses grow. Only a person ends it, with Stop or in Android's list of active apps, and that holds over
+  a restart and an update. While Android gives no screen capture, Input Control shows the screen,
+  about three pictures per second (one on Android 11) and without sound. Connecting turns the screen on; without input it gets dim. So the owner can
   unlock the phone and answer Android's question about the capture from afar. (used on Android 14 in an emulator, controlled
   from Linux: restart, crashes, update, a locked phone with a PIN; changes were visible after 0.2 to 0.8 seconds. A kill for
-  memory is only read.)
+  memory, the dimming and that Stop holds are only read.)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
-- *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
+- *Service.* The permanent notification names who is connected. The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
   end of a session each finish on their own. If Android does not let the service start again, a notice says so.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
@@ -416,11 +417,13 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
   to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
 - From Android 16 on, only a person at the phone can allow the fast capture: Android ignores the tap of an accessibility
-  service on that button. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
+  service on that button. A notice on the phone offers it. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
 - From Android 13 on, the field for the PIN is black in every picture, and typed digits probably do not reach it. The owner has to
   tap the digits without seeing them. (read; the emulator shows the field, because it is a test version of Android)
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
-- Without the exemption from battery saving, the service comes back only after a restart or an update. (read)
+- Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
+  Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
+  Some makers end apps in ways of their own. (read)
 - Not tried yet: a consent that is used only hours later (Android 14 and later let it expire after five minutes, unless the app
   prepares for it, which it now does), two crashes of a library in a row, and whether Stop holds.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.

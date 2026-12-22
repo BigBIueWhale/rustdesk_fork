@@ -54,6 +54,7 @@ const val DEFAULT_NOTIFY_TEXT = "Service is running"
 const val DEFAULT_NOTIFY_ID = 1
 const val NOTIFY_CHANNEL_ID = "RustDesk"
 private const val FILE_ACCESS_NOTIFY_ID = 3
+private const val CAPTURE_NOTIFY_ID = 4
 // A peer can connect again and again, and a dismissed notice would ring each time.
 private const val FILE_ACCESS_NOTICE_MILLIS = 30_000L
 private const val NOTIFY_ID_OFFSET = 100
@@ -201,6 +202,12 @@ class MainService : Service() {
             Log.e(logTag, "Controlled capture owner changed during admission: ${request.id}")
             return false
         }
+        connectedDevices[request.id] = listOf(request.username, request.peerId)
+            .filter { it.isNotBlank() }
+            .joinToString(" - ")
+            .ifEmpty { translate("Unknown") }
+            .take(60)
+        updatePermanentNotification()
         if (request.connectionType.allowsVoiceCall) {
             try {
                 if (!VoiceCallAudioCoordinator.registerControlledConnection(
@@ -285,6 +292,10 @@ class MainService : Service() {
                             }
                         },
                         { cancelNotification(id) },
+                        {
+                            connectedDevices.remove(id)
+                            updatePermanentNotification()
+                        },
                     )
                 }
             }
@@ -375,10 +386,14 @@ class MainService : Service() {
     private var nativeServerGeneration = 0L
 
     private val powerManager: PowerManager by lazy { applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager }
-    /** Keeps the screen on while somebody controls this phone, whichever app is in front. */
+    /**
+     * Keeps the screen on while somebody controls this phone, whichever app is in front. Without input
+     * it gets dim after the time that is set on the phone, and bright again with the next one. That
+     * changes the light behind the picture and not the picture that the viewer gets.
+     */
     private val screenWakeLock: PowerManager.WakeLock by lazy {
         powerManager.newWakeLock(
-            PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.SCREEN_BRIGHT_WAKE_LOCK,
+            PowerManager.ACQUIRE_CAUSES_WAKEUP or PowerManager.SCREEN_DIM_WAKE_LOCK,
             "rustdesk:wakelock",
         ).apply { setReferenceCounted(false) }
     }
@@ -443,6 +458,11 @@ class MainService : Service() {
         internal fun inputControlStarted() {
             current?.resumeCapture()
         }
+
+        /** Without Input Control there are no screenshots, and nobody may get an earlier one. */
+        internal fun inputControlEnded() {
+            current?.endScreenshots()
+        }
     }
 
     private val logTag = "LOG_SERVICE"
@@ -476,6 +496,10 @@ class MainService : Service() {
     private val controlledServiceGenerationLock = Any()
     private val serviceGenerationOwner = MainServiceGenerationOwner()
     private val controlledCaptureOwners = ControlledCaptureOwnerState()
+
+    /** Who is connected, for the permanent notification. */
+    private val connectedDevices = LinkedHashMap<Int, String>()
+    private var inForeground = false
     private var surface: Surface? = null
     private var imageReader: ImageReader? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -821,9 +845,10 @@ class MainService : Service() {
         }
         acceptingControlledConnections = false
         controlledCaptureOwners.clear()
+        connectedDevices.clear()
+        updatePermanentNotification()
         InputService.ctx?.retireServiceGeneration(generation)
-        captureRequested = false
-        screenWakeLock.release()
+        endCaptureRequest()
         val pipelineRetired = stopCapturePipeline(
             keepReusableDisplay = keepProjection && reuseVirtualDisplay,
         )
@@ -1036,6 +1061,10 @@ class MainService : Service() {
         Log.d("whichService", "this service: ${Thread.currentThread()}")
         super.onStartCommand(intent, flags, startId)
         lastStartId = startId
+        if (intent?.action == ACT_KEEP_SERVICE && inForeground) {
+            // It runs. Publishing the notification again would ring where somebody has removed it.
+            return START_STICKY
+        }
         // A foreground-service start must publish its notification promptly.
         if (!createForegroundNotification()) {
             ServiceKeeper.startRefused(this)
@@ -1120,16 +1149,23 @@ class MainService : Service() {
      *
      * The owner at the other end sees the question and can answer it. From Android 16 on, Android
      * ignores the answer of an accessibility service, so there the question would only cover the
-     * screen; a person at the phone finds it in the app. Behind a locked screen it waits for [onUnlocked].
+     * screen. A notice offers it to a person at the phone instead. Behind a locked screen both wait for
+     * [onUnlocked].
      */
     private fun askForCapture() {
-        val answerReachesAndroid = Build.VERSION.SDK_INT < 36
-        if (InputService.isOpen && !answerReachesAndroid ||
-            getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        ) {
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
             return
         }
-        requestMediaProjection()
+        if (Build.VERSION.SDK_INT < 36 || !InputService.isOpen) {
+            startActivity(captureQuestion())
+        } else {
+            showNotice(
+                this,
+                CAPTURE_NOTIFY_ID,
+                translate("A connected device sees this screen slowly and without sound. Tap to share it fully."),
+                captureQuestion(),
+            )
+        }
     }
 
     @Synchronized
@@ -1139,14 +1175,12 @@ class MainService : Service() {
         }
     }
 
-    private fun requestMediaProjection() {
-        val intent = Intent(this, PermissionRequestTransparentActivity::class.java).apply {
+    private fun captureQuestion() =
+        Intent(this, PermissionRequestTransparentActivity::class.java).apply {
             action = ACT_REQUEST_MEDIA_PROJECTION
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
             putExtra(EXT_FOR_RUNNING_SERVICE, true)
         }
-        startActivity(intent)
-    }
 
     @SuppressLint("WrongConstant")
     private fun createSurface(): Surface? {
@@ -1189,6 +1223,13 @@ class MainService : Service() {
             }
         Log.d(logTag, "ImageReader.setOnImageAvailableListener done")
         return imageReader?.surface
+    }
+
+    @Synchronized
+    private fun endScreenshots() {
+        if (screenshots != null) {
+            stopCapturePipeline()
+        }
     }
 
     @Synchronized
@@ -1281,9 +1322,15 @@ class MainService : Service() {
                 askForCapture()
             }
         } else {
-            screenWakeLock.release()
+            endCaptureRequest()
             stopCapturePipeline()
         }
+    }
+
+    private fun endCaptureRequest() {
+        captureRequested = false
+        screenWakeLock.release()
+        notificationManager.cancel(CAPTURE_NOTIFY_ID)
     }
 
     /** Also when it is held already: only a new request turns on a screen that somebody has turned off. */
@@ -1337,8 +1384,7 @@ class MainService : Service() {
     @Synchronized
     private fun releaseCaptureResources(clearCaptureRequest: Boolean = true) {
         if (clearCaptureRequest) {
-            captureRequested = false
-            screenWakeLock.release()
+            endCaptureRequest()
         }
         stopCapturePipeline(keepReusableDisplay = false)
         releaseMediaProjection()
@@ -1373,6 +1419,7 @@ class MainService : Service() {
     @Synchronized
     private fun installMediaProjection(projection: MediaProjection) {
         PermissionRequestTransparentActivity.dismissAll()
+        notificationManager.cancel(CAPTURE_NOTIFY_ID)
         releaseCaptureResources(clearCaptureRequest = false)
         val callback = object : MediaProjection.Callback() {
             override fun onStop() {
@@ -1440,6 +1487,7 @@ class MainService : Service() {
     private fun releaseControlledConnectionResources() {
         acceptingControlledConnections = false
         controlledCaptureOwners.clear()
+        connectedDevices.clear()
         InputService.ctx?.retireServiceGeneration(nativeServerGeneration)
         releaseCaptureResources()
     }
@@ -1511,28 +1559,48 @@ class MainService : Service() {
         channel.lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         notificationManager.createNotificationChannel(channel)
         notificationBuilder = NotificationCompat.Builder(this, notificationChannel)
+            .setSmallIcon(R.mipmap.ic_stat_logo)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp())
+            .setColor(ContextCompat.getColor(this, R.color.primary))
+    }
+
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 0, mainActivityIntent(this), FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE,
+    )
+
+    /** The notification that Android demands. It says who is connected, and never rings. */
+    private fun permanentNotification(): Notification {
+        val text = if (connectedDevices.isEmpty()) {
+            translate(DEFAULT_NOTIFY_TEXT)
+        } else {
+            "${translate("Connected")}: ${connectedDevices.values.joinToString(", ")}"
+        }
+        return NotificationCompat.Builder(this, notificationChannel)
+            .setSilent(true)
+            .setOngoing(true)
+            .setSmallIcon(R.mipmap.ic_stat_logo)
+            .setContentTitle(DEFAULT_NOTIFY_TITLE)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp())
+            .setColor(ContextCompat.getColor(this, R.color.primary))
+            .build()
+    }
+
+    private fun updatePermanentNotification() {
+        if (inForeground && !destroying) {
+            notificationManager.notify(DEFAULT_NOTIFY_ID, permanentNotification())
+        }
     }
 
     /** Returns false if Android does not let this service run now. */
     private fun createForegroundNotification(): Boolean {
-        val pendingIntent = PendingIntent.getActivity(
-            this, 0, mainActivityIntent(this), FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE,
-        )
-        val notification = notificationBuilder
-            .setOngoing(true)
-            .setSmallIcon(R.mipmap.ic_stat_logo)
-            .setDefaults(Notification.DEFAULT_ALL)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setContentTitle(DEFAULT_NOTIFY_TITLE)
-            .setContentText(translate(DEFAULT_NOTIFY_TEXT))
-            .setOnlyAlertOnce(true)
-            .setContentIntent(pendingIntent)
-            .setColor(ContextCompat.getColor(this, R.color.primary))
-            .setWhen(System.currentTimeMillis())
-            .build()
         return try {
-            startForeground(DEFAULT_NOTIFY_ID, notification)
+            startForeground(DEFAULT_NOTIFY_ID, permanentNotification())
+            inForeground = true
             true
         } catch (e: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException, which exists only from Android 12 on.

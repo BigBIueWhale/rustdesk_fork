@@ -150,6 +150,8 @@ class ServerModel with ChangeNotifier {
   bool _inputOk = false;
   bool _audioOk = false;
   bool _fileOk = false;
+  bool _backgroundOk = false;
+  bool _unusedOk = false;
   // M1/R-G1: the clipboard capability has NO Android runtime permission (no OS "half"). Under the
   // pinned policy (enable-clipboard=Y, R-S16) it is always granted, so it carries no toggle/flag
   // here — it is shown READ-ONLY ("Set by policy") from the funnel, not driven by a model bool.
@@ -195,6 +197,12 @@ class ServerModel with ChangeNotifier {
   bool get audioOk => _audioOk;
 
   bool get fileOk => _fileOk;
+
+  /// Whether Android lets the service start again from the background.
+  bool get backgroundOk => _backgroundOk;
+
+  /// Whether Android leaves the app alone when nobody has opened it for months.
+  bool get unusedOk => _unusedOk;
 
   String get verificationMethod {
     final index = [
@@ -306,7 +314,18 @@ class ServerModel with ChangeNotifier {
 
     _fileOk = await AndroidPermissionManager.check(kManageExternalStorage);
 
+    _backgroundOk = await AndroidPermissionManager.check(
+        kRequestIgnoreBatteryOptimizations);
+
+    _unusedOk = await AndroidPermissionManager.check(kKeepWhenUnused);
+
     notifyListeners();
+  }
+
+  /// The state is read again afterwards, whatever the person chose.
+  Future<void> requestSystemSetting(String type) async {
+    await AndroidPermissionManager.request(type);
+    await checkAndroidPermission();
   }
 
   Future<void> updatePasswordModel() async {
@@ -463,7 +482,8 @@ class ServerModel with ChangeNotifier {
 
   static const _startServiceDialogTag = 'start-service';
 
-  Future<bool> _confirmServiceCommand(String text, String tag) async {
+  Future<bool> _confirmServiceCommand(String text, String tag,
+      {String more = ''}) async {
     final confirmed = await parent.target?.dialogManager
         .show<bool>((setState, close, context) {
       submit() => close(true);
@@ -474,7 +494,8 @@ class ServerModel with ChangeNotifier {
           const SizedBox(width: 10),
           Text(translate("Warning")),
         ]),
-        content: Text(translate(text)),
+        content: Text([translate(text), if (more.isNotEmpty) translate(more)]
+            .join('\n\n')),
         actions: [
           dialogButton("Cancel", onPressed: close.call, isOutline: true),
           dialogButton("OK", onPressed: submit),
@@ -490,7 +511,9 @@ class ServerModel with ChangeNotifier {
   Future<void> confirmStopService() =>
       _runAndroidServiceUiCommand('MainService stop request', () async {
         if (await _confirmServiceCommand(
-            "android_stop_service_tip", 'stop-service')) {
+            "android_stop_service_tip", 'stop-service',
+            more:
+                'Nobody can connect again until somebody starts it on this device, also after a restart.')) {
           await stopService();
         }
       });

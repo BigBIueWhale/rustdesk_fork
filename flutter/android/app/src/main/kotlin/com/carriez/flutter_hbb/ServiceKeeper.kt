@@ -1,8 +1,8 @@
 package com.carriez.flutter_hbb
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.AlarmManager
-import android.app.ApplicationExitInfo
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -26,7 +26,7 @@ internal object ServiceKeeper {
     private const val TAG = "ServiceKeeper"
     private const val PREFERENCES = "service_keeper"
     private const val KEY_PID = "pid"
-    private const val KEY_UPDATE_TIME = "update_time"
+    private const val KEY_STOPPED = "stopped_by_person"
     private const val NOTIFY_ID = 2
     private const val INTERVAL_MILLIS = 10 * 60_000L
 
@@ -35,17 +35,20 @@ internal object ServiceKeeper {
     private const val REPEATING_ALARM = 0
     private const val SECOND_START_ALARM = 1
 
-    /** Android ends the app at the start of an update and stamps the new version moments later. */
-    private const val UPDATE_MILLIS = 60_000L
-
-    /** Whether the service was started and nobody has stopped it since. */
-    fun shouldRun(context: Context): Boolean = preferences(context).getInt(KEY_PID, 0) != 0
+    /**
+     * Whether the service belongs on this phone: it ran before, and no person has stopped it since.
+     * Older versions stored neither. There the exemption from battery saving shows it, which the page
+     * asks for before the first start.
+     */
+    fun shouldRun(context: Context): Boolean {
+        val preferences = preferences(context)
+        return !preferences.getBoolean(KEY_STOPPED, false) &&
+            (preferences.contains(KEY_PID) ||
+                isPermissionGranted(context, Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS))
+    }
 
     fun serviceRuns(context: Context) {
-        preferences(context).edit()
-            .putInt(KEY_PID, Process.myPid())
-            .putLong(KEY_UPDATE_TIME, updateTime(context))
-            .apply()
+        preferences(context).edit().putInt(KEY_PID, Process.myPid()).remove(KEY_STOPPED).apply()
         // Repeating, so that it goes on when the app crashes before it could set the next one.
         context.getSystemService(AlarmManager::class.java).setInexactRepeating(
             AlarmManager.ELAPSED_REALTIME_WAKEUP,
@@ -56,9 +59,12 @@ internal object ServiceKeeper {
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFY_ID)
     }
 
-    /** A person has stopped the service. */
+    /** A person has stopped the service. That holds until a person starts it, also over a restart. */
     fun serviceStopped(context: Context) {
-        preferences(context).edit().clear().apply()
+        // On the disk before anything else can end the process.
+        if (!preferences(context).edit().putBoolean(KEY_STOPPED, true).remove(KEY_PID).commit()) {
+            Log.e(TAG, "Could not store that a person has stopped the service")
+        }
         val alarms = context.getSystemService(AlarmManager::class.java)
         alarms.cancel(alarm(context, REPEATING_ALARM))
         alarms.cancel(alarm(context, SECOND_START_ALARM))
@@ -68,12 +74,11 @@ internal object ServiceKeeper {
     /** The process has just started, for whatever reason. */
     fun processStarted(context: Context) {
         try {
-            val preferences = preferences(context)
-            val pid = preferences.getInt(KEY_PID, 0)
+            val pid = preferences(context).getInt(KEY_PID, 0)
             if (pid == 0) {
                 return
             }
-            if (endedByPerson(context, pid, preferences.getLong(KEY_UPDATE_TIME, 0L))) {
+            if (endedByPerson(context, pid)) {
                 serviceStopped(context)
             } else {
                 context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(
@@ -89,9 +94,9 @@ internal object ServiceKeeper {
         }
     }
 
-    fun start(context: Context, action: String = ACT_KEEP_SERVICE) {
+    fun start(context: Context) {
         try {
-            context.startForegroundService(intent(context, action))
+            context.startForegroundService(intent(context))
         } catch (e: IllegalStateException) {
             Log.w(TAG, "Android does not let the service start from the background", e)
             startRefused(context)
@@ -109,39 +114,34 @@ internal object ServiceKeeper {
     )
 
     /**
-     * Whether a person ended process [pid], for example in Android's list of active apps. Android
-     * keeps few records for all processes of the app together, and other apps can fill them by
-     * crashing the process of [LaunchActivity]. Without a record the end counts as unexpected.
+     * Whether a person stopped process [pid] in Android's list of active apps or in the settings.
      *
-     * Before Android 14 the record of an update looks as if a person had ended the process. If the
-     * app was updated since [updateBefore], only an end well before the update counts as such.
+     * The reasons "user requested" and "user stopped" do not tell: Android also gives them when an app
+     * is swiped away, cleaned up or updated, and when the phone changes its user. Only the text does.
+     * From Android 14 on it begins with the kind of the end. Android 13 has the words of the first case
+     * alone, and the older versions have no such list. Whatever is unknown means that the service comes
+     * back: after a stop in the settings nothing starts the app before a person opens it.
      */
-    private fun endedByPerson(context: Context, pid: Int, updateBefore: Long): Boolean {
-        val record = context.getSystemService(ActivityManager::class.java)
+    private fun endedByPerson(context: Context, pid: Int): Boolean {
+        val text = context.getSystemService(ActivityManager::class.java)
             .getHistoricalProcessExitReasons(null, pid, 0)
             .firstOrNull { it.processName == context.applicationInfo.processName }
+            ?.description
             ?: return false
-        val update = updateTime(context)
-        if (update != updateBefore && record.timestamp > update - UPDATE_MILLIS) {
-            return false
-        }
-        return record.reason == ApplicationExitInfo.REASON_USER_REQUESTED ||
-            record.reason == ApplicationExitInfo.REASON_USER_STOPPED
+        return listOf("[STOP APP]", "[FORCE STOP]", "by user request").any { it in text }
     }
 
-    private fun intent(context: Context, action: String) =
-        Intent(context, MainService::class.java).setAction(action)
+    private fun intent(context: Context) =
+        Intent(context, MainService::class.java).setAction(ACT_KEEP_SERVICE)
 
+    /** Not for [BootReceiver]: Android drops the broadcasts to an app that has just crashed twice. */
     private fun alarm(context: Context, request: Int): PendingIntent = PendingIntent.getForegroundService(
         context,
         request,
-        intent(context, ACT_KEEP_SERVICE),
+        intent(context),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
     private fun preferences(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
-
-    private fun updateTime(context: Context): Long =
-        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
 }

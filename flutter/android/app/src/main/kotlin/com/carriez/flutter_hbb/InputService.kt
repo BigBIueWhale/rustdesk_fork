@@ -1046,6 +1046,7 @@ class InputService : AccessibilityService() {
         if (ctx === this) {
             ctx = null
         }
+        MainService.inputControlEnded()
         super.onDestroy()
     }
 

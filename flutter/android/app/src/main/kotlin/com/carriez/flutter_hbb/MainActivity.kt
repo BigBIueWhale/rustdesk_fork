@@ -165,6 +165,7 @@ class MainActivity : FlutterActivity() {
                 openPermissionScreen(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
             Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS ->
                 openPermissionScreen(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            Intent.ACTION_AUTO_REVOKE_PERMISSIONS -> openPermissionScreen(type)
             else -> finishPermissionRequest()
         }
         return true

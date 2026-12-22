@@ -356,6 +356,28 @@ class _PermissionCheckerState extends State<PermissionChecker> {
           _deviceGrantRow(context, translate("Audio Capture"),
               translate("Microphone access"), serverModel.audioOk,
               serverModel.requestAudioPermission),
+          _deviceGrantRow(
+              context,
+              translate("Run in the background"),
+              translate(
+                  "Without battery saving. Otherwise Android does not start RustDesk again after it ended."),
+              serverModel.backgroundOk,
+              () => serverModel
+                  .requestSystemSetting(kRequestIgnoreBatteryOptimizations)),
+          // With Input Control on, Android makes this exception itself.
+          if (!serverModel.inputOk)
+            _deviceGrantRow(
+                context,
+                translate("Stay ready when unused"),
+                translate(
+                    "Otherwise Android turns RustDesk off when nobody has opened it on this device for some months."),
+                serverModel.unusedOk,
+                () => serverModel.requestSystemSetting(kKeepWhenUnused)),
+          Text(
+                  translate(
+                      "Some makers end apps on their own. If the settings of this device have a list for autostart or protected apps, add RustDesk to it."),
+                  style: const TextStyle(fontSize: 12, color: MyTheme.darkGray))
+              .marginOnly(top: 4),
         ]));
   }
 }
@@ -475,6 +497,13 @@ class ConnectionManager extends StatelessWidget {
                                       client.unreadChatMessageCount)))
                     ],
                   ),
+                  if (client.type_() == ClientType.remote &&
+                      serverModel.inputOk)
+                    Text(
+                        translate(
+                            "Ending the capture in Android's own menu is not enough: with Input Control on, this device still sees the screen. Press Disconnect or Stop, or turn off Input Control."),
+                        style: const TextStyle(
+                            fontSize: 12, color: MyTheme.darkGray)),
                   // R-A2/R-G7: clients arrive authorized (approve-mode pinned "password"), so the
                   // "new connection" accept hint is gone — only the disconnect control remains.
                   _buildDisconnectButton(client),

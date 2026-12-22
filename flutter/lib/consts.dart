@@ -386,6 +386,8 @@ const kRecordAudio = "android.permission.RECORD_AUDIO";
 const kManageExternalStorage = "android.permission.MANAGE_EXTERNAL_STORAGE";
 const kRequestIgnoreBatteryOptimizations =
     "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS";
+// Not a permission, but Android's setting for apps that nobody has opened for months.
+const kKeepWhenUnused = "android.intent.action.AUTO_REVOKE_PERMISSIONS";
 // R-X6: kSystemAlertWindow (SYSTEM_ALERT_WINDOW) removed — the permission was dropped
 // from the manifest with the excised floating window; no Dart code requests/checks it.
 const kAndroid13Notification = "android.permission.POST_NOTIFICATIONS";

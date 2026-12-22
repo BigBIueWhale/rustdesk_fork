@@ -216,7 +216,8 @@ sessions take no keys.
 - Text, formatted text, pictures, files and folders in both directions, and from password managers. What the viewer has
   copied before connecting can be pasted too.
 - A controlled phone sends the text that was copied on it when the user of the viewer leaves the picture. Only then the phone
-  looks at its clipboard, because Android shows it only to the app that has the focus.
+  looks at its clipboard, because Android shows it only to the app that has the focus. A person at the phone reads "RustDesk
+  pasted from your clipboard" then. (used from Linux with Android 14 and 16 in an emulator: 0.2 seconds)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
   beside input and picture. A clip never ends a session.
@@ -235,6 +236,7 @@ sessions take no keys.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.
+  Never used: a phone, Windows or macOS as the viewer of a phone from which something is copied.
 - The iOS viewer gets text only.
 - On Linux the listener for changes follows `WAYLAND_DISPLAY`, although a controlled computer is served through X11. In a
   server process both `libs/arboard/src/platform/linux/mod.rs` and `src/clipboard.rs` should choose X11, by one switch. Do not
@@ -476,8 +478,10 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   a restart and an update. While Android gives no screen capture, Input Control shows the screen,
   about three pictures per second (one on Android 11) and without sound. Connecting turns the screen on; without input it gets dim. So the owner can
   unlock the phone and answer Android's question about the capture from afar. (used on Android 14 in an emulator, controlled
-  from Linux: restart, crashes, update, a locked phone with a PIN; changes were visible after 0.2 to 0.8 seconds. A kill for
-  memory, the dimming and that Stop holds are only read.)
+  from Linux: restart, update, a locked phone with a PIN, Stop over an update and a restart, the dimming, and a consent that was
+  used after 8 minutes, although Android lets an unused one expire after five; changes were visible after 0.2 to 0.8 seconds.
+  The service was back 2 seconds after a kill or a first crash, and up to 3.5 minutes after a second one in a row.)
+- *Shortcuts.* Ctrl with A, C, X and V work in the text fields of a controlled phone. (used on Android 14 and 16; on 11 and 12 read)
 - *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
   the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
@@ -497,16 +501,19 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 
 - **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
   to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
-- From Android 16 on, only a person at the phone can allow the fast capture: Android ignores the tap of an accessibility
-  service on that button. A notice on the phone offers it. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
-- From Android 13 on, the field for the PIN is black in every picture, and typed digits probably do not reach it. The owner has to
-  tap the digits without seeing them. (read; the emulator shows the field, because it is a test version of Android)
+- From version 36.1 on, the second release of Android 16, only a person at the phone can allow the fast capture: Android
+  ignores the tap of an accessibility service on that button. A notice on the phone offers it. (read; an image of the first
+  release took the tap) From Android 15 on, locking the screen ends the capture, and Input Control goes on. (used on 16)
+  Without a screen lock it does not end. (read)
+- The field for the PIN is black in every picture on Android 16, and by reading from 13 on. The owner has to tap the digits
+  without seeing them, which works. (used on 16) Whether typed digits reach it is not known. The viewer could draw the field.
 - Android's Advanced Protection on Android 17 switches Input Control off. (read)
 - Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
   Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
   Some makers end apps in ways of their own. (read)
-- Not tried yet: a consent that is used only hours later (Android 14 and later let it expire after five minutes, unless the app
-  prepares for it, which it now does), two crashes of a library in a row, and whether Stop holds.
+- When the screen got dim and bright again twice within five minutes, Android itself keeps it on for up to ten minutes, also
+  after the session. (seen on 14, and read)
+- Not tried yet: a consent that is used only hours later, and a restart, crashes and Stop on another version than Android 14.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.

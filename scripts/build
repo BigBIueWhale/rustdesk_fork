@@ -338,12 +338,12 @@ def sign_test_apk(image, package, work):
     return output / "signed.apk"
 
 
-def check_apk(image, package, abi, version):
+def check_apk(image, package, source, abi, version):
     lines = []
-    if fast.sandbox("", [*inside(image), "--ro-bind", TREE, "/src", "--ro-bind", package, "/tmp/signed.apk"], READ_APK,
+    if fast.sandbox("", [*inside(image), "--ro-bind", source, "/src", "--ro-bind", package, "/tmp/signed.apk"], READ_APK,
                     environment=ENVIRONMENT, show=lines.append):
         sys.exit("\n".join(["build: the package is refused", *lines[-20:]]))
-    code = subprocess.run(["/usr/bin/python3", "-I", SCRIPTS / "package-identity.py", f"android_version_code:{abi}"],
+    code = subprocess.run(["/usr/bin/python3", "-I", source / "scripts/package-identity.py", f"android_version_code:{abi}"],
                           check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
     # Android accepts an update only with a higher number.
     if not any(f" versionCode='{code}' versionName='{version}'" in line for line in lines):
@@ -365,7 +365,7 @@ def check_apk(image, package, abi, version):
             elif match[5] and owner and owner.startswith(("Lcom/carriez/", "Lffi/")):
                 (native if "NATIVE" in match[5].split() else methods).add((name, kind))
     names = {name for name, _ in methods}
-    called = re.findall(r'"(rust[A-Z]\w*)"(?:,\s*"(\([^"]*)")?', (TREE / "libs/scrap/src/android/ffi.rs").read_text())
+    called = re.findall(r'"(rust[A-Z]\w*)"(?:,\s*"(\([^"]*)")?', (source / "libs/scrap/src/android/ffi.rs").read_text())
     missing = [f"{name}{kind}" for name, kind in called if (name, kind) not in methods and (kind or name not in names)]
     missing += [name for name, _ in native if f"Java_ffi_FFI_{name}\0".encode() not in library]
     if missing or not called or not native:
@@ -408,7 +408,7 @@ def main():
     if kind != "deb":
         abi = ANDROID[kind][0]
         package, name = sign_test_apk(image, package, work), f"rustdesk-{version}-{abi}-TEST-KEY.apk"
-        check_apk(image, package, abi, version)
+        check_apk(image, package, work / "first/src", abi, version)
     result = STORE / f"packages/{version}-{commit[:12]}/{name}"
     result.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(package, result)

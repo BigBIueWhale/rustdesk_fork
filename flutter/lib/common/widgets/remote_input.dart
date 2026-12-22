@@ -602,12 +602,16 @@ class RawPointerMouseRegion extends StatelessWidget {
   final PointerDownEventListener? onPointerDown;
   final PointerUpEventListener? onPointerUp;
 
+  /// Every hover, press and movement of a mouse, a pen or a finger in the region.
+  final void Function(PointerEvent)? onPointer;
+
   RawPointerMouseRegion({
     this.onEnter,
     this.onExit,
     this.cursor,
     this.onPointerDown,
     this.onPointerUp,
+    this.onPointer,
     required this.inputModel,
     required this.child,
   });
@@ -615,8 +619,12 @@ class RawPointerMouseRegion extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Listener(
-      onPointerHover: inputModel.onPointHoverImage,
+      onPointerHover: (evt) {
+        onPointer?.call(evt);
+        inputModel.onPointHoverImage(evt);
+      },
       onPointerDown: (evt) {
+        onPointer?.call(evt);
         onPointerDown?.call(evt);
         inputModel.onPointDownImage(evt);
       },
@@ -625,7 +633,10 @@ class RawPointerMouseRegion extends StatelessWidget {
         inputModel.onPointUpImage(evt);
       },
       onPointerCancel: inputModel.onPointCancelImage,
-      onPointerMove: inputModel.onPointMoveImage,
+      onPointerMove: (evt) {
+        onPointer?.call(evt);
+        inputModel.onPointMoveImage(evt);
+      },
       onPointerSignal: inputModel.onPointerSignalImage,
       onPointerPanZoomStart: inputModel.onPointerPanZoomStart,
       onPointerPanZoomUpdate: inputModel.onPointerPanZoomUpdate,

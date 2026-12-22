@@ -791,6 +791,12 @@ class RustdeskImpl {
     js.context.callMethod('setByName', ['enter_or_leave', enter]);
   }
 
+  void sessionPointerInPicture(
+      {required UuidValue sessionId,
+      required int timeUs,
+      required bool isDrag,
+      dynamic hint}) {}
+
   void sessionInputKey(
       {required UuidValue sessionId,
       required UuidValue clientOwnerId,

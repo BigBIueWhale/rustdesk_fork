@@ -1371,7 +1371,7 @@ elif [ "$MODE" = hbb-common-fs ]; then
         readonly VM_MEMORY=6144
     elif [ "$RUST_TEST_PROFILE" = file-metadata ]; then
         readonly VM_TIMEOUT_SECONDS=600
-        readonly VM_MEMORY=8192
+        readonly VM_MEMORY=6144
     else
         # Accepted runs took up to 299 seconds.
         readonly VM_TIMEOUT_SECONDS=450

@@ -34,23 +34,15 @@ fn queued_write(retire: bool) {
 }
 
 pub(super) fn wait_for_native_lock() -> mpsc::Receiver<()> {
-    // A barrier fits only after the worker removes the SET from its one-slot
-    // queue. Native SET cannot begin while this test owns ARBOARD_MTX.
-    let sender = CLIPBOARD_UPDATE_TX.get().unwrap().as_ref().unwrap();
-    let (completion, receiver) = mpsc::sync_channel(1);
-    let mut barrier = ClipboardUpdateRequest::Barrier(completion);
+    // The worker has taken the SET when nothing waits any more. Native SET
+    // cannot begin while this test owns ARBOARD_MTX.
     let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match sender.try_send(barrier) {
-            Ok(()) => break,
-            Err(TrySendError::Full(request)) => {
-                barrier = request;
-                assert!(Instant::now() < deadline, "clipboard worker did not dequeue SET");
-                std::thread::yield_now();
-            }
-            Err(TrySendError::Disconnected(_)) => panic!("clipboard worker stopped"),
-        }
+    while !CLIPBOARD_UPDATES.is_empty() {
+        assert!(Instant::now() < deadline, "clipboard worker did not dequeue SET");
+        std::thread::yield_now();
     }
+    let (completion, receiver) = mpsc::sync_channel(1);
+    CLIPBOARD_UPDATES.add(ClipboardUpdateRequest::Barrier(completion));
     // Only the SET worker can own this context here. Observe that it has
     // passed payload decoding and the early liveness check, and is blocked
     // behind our native lock. A dequeue observation alone would leave a race

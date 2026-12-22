@@ -96,7 +96,7 @@ def main():
                 "clipboard::write_permission_native_tests::disabling_viewer_clipboard_retires_a_write_waiting_for_native_admission",
                 "clipboard::write_permission_native_tests::reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write",
                 "clipboard::write_screenshot_native_tests::screenshot_copy_waits_for_native_publication",
-                "clipboard::write_screenshot_native_tests::screenshot_copy_refuses_a_full_dispatcher",
+                "clipboard::write_screenshot_native_tests::screenshot_copy_wins_over_an_older_clip",
                 "clipboard::write_screenshot_native_tests::screenshot_copy_returns_payload_refusal_without_changing_clipboard",
             }
             observed = re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE)

@@ -46,7 +46,7 @@ use hbb_common::tokio::sync::OnceCell;
 use hbb_common::{
     allow_err, bail,
     config::{
-        self, keys, Config, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT, DIRECT_PORT,
+        self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT, DIRECT_PORT,
         READ_TIMEOUT,
     },
     fs::JobType,
@@ -84,7 +84,6 @@ pub mod file_trait;
 pub mod helper;
 pub mod io_loop;
 pub mod recording;
-mod refused_password;
 pub mod screenshot;
 #[cfg(test)]
 mod video_handler_tests;
@@ -524,29 +523,34 @@ impl Client {
                 (String::new(), false, false)
             }
         };
-        let derived_prs = Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+        let mut derived_prs =
+            Self::prepare_initiator_credential(&credential, credential_is_derived)?;
 
-        let id = interface.get_lch().read().unwrap().id.clone();
-        if !onboarding && refused_password::rests(&id, &derived_prs) {
-            return Err(ViewerKeyingError::Handshake(
-                hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable,
-            )
-            .into());
+        const WRONG: ViewerKeyingError =
+            ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
+        let lch = interface.get_lch();
+        let (id, refused_prs) = {
+            let lch = lch.read().unwrap();
+            (lch.id.clone(), lch.refused_prs.clone())
+        };
+        if derived_prs == refused_prs {
+            // Another window may have saved the right one since.
+            let saved = PeerConfig::load(&id).password_prs;
+            derived_prs = String::from_utf8(saved).unwrap_or_default();
+            if derived_prs.is_empty() || derived_prs == refused_prs {
+                return Err(WRONG.into());
+            }
         }
 
         // to-do: remember the port for each peer, so that we can retry easier
         let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
-        let ticket = PeerConfig::load(&id).ticket();
+        let ticket = LocalConfig::get_ticket(&id);
         let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
-        match &keyed {
-            Ok(_) => refused_password::note(&id, &derived_prs, false),
-            Err(error) if error.requests_credential_entry() => {
-                refused_password::note(&id, &derived_prs, true)
-            }
-            Err(_) => {}
+        if matches!(keyed, Err(WRONG)) {
+            lch.write().unwrap().refused_prs = derived_prs.clone();
         }
         if let Some(next) = keyed? {
-            if let Err(error) = PeerConfig::set_ticket(&id, next) {
+            if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
                 log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
             }
         }
@@ -1466,6 +1470,11 @@ pub struct LoginConfigHandler {
     // pre-connect PRS preparation. Never persisted directly; a successful onboarding stages its
     // derived PRS and clears this one-attempt override (A2).
     pub connect_password: String,
+    /// What the computer has said is not its password (derived, like `password_prs`). This session
+    /// does not send it again before somebody enters one: a forgotten tunnel would use up the tries
+    /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
+    /// answer, and a good password may be stored nowhere else.
+    pub(crate) refused_prs: String,
     pub remember: bool,
     config: PeerConfig,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the

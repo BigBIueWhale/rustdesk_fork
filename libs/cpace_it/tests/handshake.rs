@@ -7,6 +7,7 @@
 use hbb_common::bytes::{Bytes, BytesMut};
 use hbb_common::cpace::{
     answer_greeting, receive_greeting, run_initiator, run_initiator_with_ticket, run_responder,
+    send_refusal,
     DirectionalCipher, DirectionalKeys, HandshakeError, Ticket,
 };
 use hbb_common::futures::task::AtomicWaker;
@@ -22,6 +23,7 @@ use std::{
         Arc,
     },
     task::{Context, Poll},
+    time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
@@ -659,6 +661,36 @@ async fn initiator_invalid_step4_tag_remains_confirmation() {
         !initiator.is_secured(),
         "an invalid responder confirmation must not install initiator keys"
     );
+}
+
+/// The viewer learns whether its password was wrong or none is checked now.
+#[tokio::test]
+async fn a_refusal_says_why() {
+    let pause = Duration::from_millis(29_400);
+    for (pause, expected) in [
+        (None, HandshakeError::Confirmation),
+        (Some(pause), HandshakeError::Paused(30)),
+    ] {
+        for after_the_proof in [false, true] {
+            let (viewer, mut responder) = viewer_and_responder().await;
+            let served = async {
+                let greeting = receive_greeting(&mut responder).await?;
+                if after_the_proof {
+                    let challenge = answer_greeting(&mut responder, "another", greeting).await?;
+                    let proof = challenge.receive_proof(&mut responder).await?;
+                    assert!(challenge.check(proof).err() == Some(HandshakeError::Confirmation));
+                }
+                send_refusal(&mut responder, pause).await
+            };
+            // The viewer leaves as soon as it has read the answer, and the responder does not wait.
+            let viewed = async { run_initiator(&mut { viewer }, "a password").await };
+            let started = std::time::Instant::now();
+            let (keyed, served) = tokio::join!(viewed, served);
+            assert_eq!(err_of(keyed), expected);
+            assert_eq!(served, Ok(()));
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+    }
 }
 
 /// A viewer shows the ticket of its last session, and the responder sees it before the proof.

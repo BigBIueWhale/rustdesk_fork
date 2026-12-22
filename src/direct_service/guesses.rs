@@ -9,9 +9,9 @@
 //! - An address, for everybody without a ticket.
 //!
 //! Five wrong passwords are free, because the owner may mistype. After them there is a pause after
-//! each one, until there was none for a day. The more guessers of a kind there are, the longer is the
-//! pause. One address can try some 2,900 passwords a day, 200 of them together some 28,800, and
-//! 5,000 of them 720,000.
+//! each one, until there was none for a day. For whoever tries more than twenty in this time, the pause
+//! grows with the number of guessers of his kind. One address can try some 2,900 passwords a day, 200
+//! of them together some 29,000, and 5,000 of them 720,000, and each of them the first twenty faster.
 //!
 //! A ticket opens nothing, it only gives the right to try. It goes over the network in the clear.
 //! Whoever steals one can use up its guesses, and the viewer counts for its address then. A change of
@@ -37,12 +37,15 @@ use std::{
 const FREE_GUESSES: u32 = 5;
 const SHORTEST_PAUSE: Duration = Duration::from_secs(30);
 const LONGEST_PAUSE: Duration = Duration::from_secs(600);
-/// The pause is so much for each guesser of the same kind that has used up its free guesses.
+/// Whoever has tried more than this counts as one who guesses. For him the pause is longer, by so
+/// much for each guesser of the same kind that has used up its free guesses. Nobody can make it
+/// longer for an owner who has only mistyped.
+const MISTAKES: u32 = 20;
 const PAUSE_FOR_EACH: Duration = Duration::from_secs(3);
 const FORGOTTEN_AFTER: Duration = Duration::from_secs(24 * 3600);
 const TIDY_EVERY: Duration = Duration::from_secs(600);
 /// Only a proof with a wrong password makes an entry.
-const MOST_ENTRIES: usize = 1 << 16;
+const MOST_ENTRIES: usize = 1 << 18;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Guesser {
@@ -77,8 +80,12 @@ impl Guesses {
         if wrong.guesses < FREE_GUESSES {
             return None;
         }
-        let pause = PAUSE_FOR_EACH * self.paused[guesser.kind()];
-        let pause = pause.clamp(SHORTEST_PAUSE, LONGEST_PAUSE);
+        let pause = match wrong.guesses {
+            ..=MISTAKES => SHORTEST_PAUSE,
+            _ => {
+                (PAUSE_FOR_EACH * self.paused[guesser.kind()]).clamp(SHORTEST_PAUSE, LONGEST_PAUSE)
+            }
+        };
         pause
             .checked_sub(now.duration_since(wrong.last))
             .filter(|rest| !rest.is_zero())
@@ -206,36 +213,39 @@ fn ticket_key() -> Option<Key> {
     let PermanentPasswordPrsRead::Available(prs) = prs else {
         return None;
     };
-    let secret = Key::from_slice(&base64::decode(server_secret(), VARIANT).ok()?)?;
-    let key = Key(hmacsha256::authenticate(prs.as_bytes(), &secret).0);
+    let key = Key(hmacsha256::authenticate(prs.as_bytes(), &Key(*server_secret())).0);
     *current = Some((generation, key.clone()));
     Some(key)
 }
 
 const VARIANT: base64::Variant = base64::Variant::Original;
 
-/// How the Linux service hands its secret to the server that it starts as the user of the desktop.
-/// The login screen and the desktop then know the same tickets.
-pub const SECRET_ENV: &str = "RUSTDESK_TICKET_SECRET";
+pub const SECRET_BYTES: usize = KEYBYTES;
+
+static SECRET: OnceLock<[u8; SECRET_BYTES]> = OnceLock::new();
+
+/// Takes over the secret of the Linux service, before anything else needs one. The servers at the
+/// login screen and at the desktop then know the same tickets.
+#[cfg(target_os = "linux")]
+pub fn inherit_server_secret(secret: [u8; SECRET_BYTES]) {
+    if SECRET.set(secret).is_err() {
+        log::error!("The secret of the service came too late");
+    }
+}
 
 /// A random secret that stays on this computer. It is stored, so that tickets outlive a restart.
-pub fn server_secret() -> &'static str {
+pub fn server_secret() -> &'static [u8; SECRET_BYTES] {
     const OPTION: &str = "ticket-secret";
-    static SECRET: OnceLock<String> = OnceLock::new();
     SECRET.get_or_init(|| {
-        let is_secret = |text: &String| {
-            base64::decode(text, VARIANT).map_or(false, |secret| secret.len() == KEYBYTES)
-        };
-        let known = std::env::var(SECRET_ENV).ok().filter(is_secret);
-        known
-            .or_else(|| Some(Config::get_option(OPTION)).filter(is_secret))
-            .unwrap_or_else(|| {
-                let new = base64::encode(hmacsha256::gen_key().0, VARIANT);
-                if let Err(error) = Config::set_option(OPTION.to_owned(), new.clone()) {
-                    log::error!("Tickets will not outlive a restart: {error}");
-                }
-                new
-            })
+        let stored = base64::decode(Config::get_option(OPTION), VARIANT).ok();
+        if let Some(stored) = stored.and_then(|stored| stored.try_into().ok()) {
+            return stored;
+        }
+        let new = hmacsha256::gen_key().0;
+        if let Err(error) = Config::set_option(OPTION.to_owned(), base64::encode(new, VARIANT)) {
+            log::error!("Tickets will not outlive a restart: {error}");
+        }
+        new
     })
 }
 
@@ -291,7 +301,7 @@ mod tests {
     /// What a password has to withstand in a day.
     #[test]
     fn many_addresses_together_try_little_more_than_a_few() {
-        for (addresses, most) in [(1, 2_900), (200, 30_000), (5_000, 750_000)] {
+        for (addresses, most) in [(1, 2_900), (200, 34_000), (5_000, 850_000)] {
             let mut guesses = Guesses::default();
             let start = Instant::now();
             let mut tried = 0;
@@ -307,9 +317,28 @@ mod tests {
                     }
                 }
             }
-            let in_a_day = (tried - addresses * FREE_GUESSES) * 6 + addresses * FREE_GUESSES;
+            let faster = addresses * MISTAKES;
+            let in_a_day = (tried - faster) * 6 + faster;
             assert!(in_a_day <= most, "{addresses} addresses: {in_a_day}");
         }
+    }
+
+    /// Others must not be able to make the pause longer for an owner who has mistyped.
+    #[test]
+    fn guessers_elsewhere_do_not_lengthen_the_pause_of_a_few_mistakes() {
+        let mut guesses = Guesses::default();
+        let start = Instant::now();
+        for index in 0..1_000 {
+            for _ in 0..FREE_GUESSES {
+                guesses.was_wrong(address(index), start);
+            }
+        }
+        assert_eq!(guesses.pause(address(1), start), Some(SHORTEST_PAUSE));
+        for _ in FREE_GUESSES..=MISTAKES {
+            guesses.was_wrong(address(1), start);
+        }
+        assert_eq!(guesses.pause(address(1), start), Some(LONGEST_PAUSE));
+        assert_eq!(guesses.pause(address(2), start), Some(SHORTEST_PAUSE));
     }
 
     #[test]

@@ -19,7 +19,7 @@
 use crate::{
     bytes_codec::BytesCodec,
     message_proto::{
-        cpace::Union as CpaceUnion, Cpace, CpacePause, CpaceStep1, CpaceStep2, CpaceStep3,
+        cpace::Union as CpaceUnion, Cpace, CpaceRefusal, CpaceStep1, CpaceStep2, CpaceStep3,
         CpaceStep4,
     },
     tcp::FramedStream,
@@ -55,9 +55,9 @@ const HANDSHAKE_FIRST_STEP_TIMEOUT_MS: u64 = 5_000;
 /// retransmission timeout of three round-trip times, losing one segment in each direction costs
 /// about seven round trips, so 10 s carries a 1 s mobile round trip with margin.
 pub const RESPONDER_HANDSHAKE_TIMEOUT_MS: u64 = 10_000;
-/// How long the responder waits for a viewer to leave that has to come back later. A message and its
-/// answer take one round trip.
-const PAUSE_READ_TIMEOUT_MS: u64 = 3_000;
+/// How long the responder waits for a viewer to leave that it has refused. A message and its answer
+/// take one round trip.
+const REFUSAL_READ_TIMEOUT_MS: u64 = 3_000;
 /// The viewer's pre-key frame cap (R-S7 / R-P14b). Each CPace step is ≤ ~120 B.
 const MAX_CPACE_PACKET: usize = 4096;
 /// The most that the responder reads from a stranger at a time. Step ③, the longest message of a
@@ -72,20 +72,19 @@ const MAX_STRANGER_FRAME: usize = 128;
 pub const MAX_SESSION_PACKET: usize = 32 * 1024 * 1024;
 
 /// A fail-closed handshake abort. Per **R-P14c**, only [`HandshakeError::Confirmation`]
-/// is an online password guess and may feed the per-source limiter (R-S10); every
-/// other variant MUST NOT, or a malformed-frame flood would trip the owner's own
-/// block.
+/// is an online password guess and counts as one (R-S10); every other variant MUST
+/// NOT, or malformed messages would use up the guesses of others.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeError {
-    /// R-P3 key-confirmation tag mismatch — the sole online-guess event.
+    /// R-P3 key-confirmation tag mismatch — the sole online-guess event. The viewer also gets this
+    /// if the responder says that the password was wrong.
     Confirmation,
     /// The peer closed the connection after the initiator submitted step ③, without
     /// step ④ and before the responder's own deadline could have closed it. The
     /// responder may have rejected the initiator's confirmation (for example,
     /// because the PRSs differ), or the peer may have failed at that moment. This
     /// ambiguity is intentionally preserved: it is a local credential-replacement
-    /// opportunity, not proof of a password guess, and therefore never feeds the
-    /// responder's per-source limiter.
+    /// opportunity, not proof of a password guess, and therefore counts as none.
     PeerConfirmationUnavailable,
     /// Wrong / duplicate / out-of-order oneof variant, an unset union, a
     /// length-invalid field, or a decode failure (R-P14a). Does not feed the limiter.
@@ -345,24 +344,32 @@ pub async fn receive_greeting(stream: &mut (impl AsyncRead + Unpin)) -> HResult<
     }
 }
 
-/// Tell a viewer how long it has to wait, and give it a moment to read that and to leave. The end of
-/// the connection is a reset, which could overtake the message.
-pub async fn send_pause(
+/// Tell a viewer that its password was wrong, or how long none is checked. Give it a moment to read
+/// that and to leave: the end of the connection is a reset, which could overtake the message.
+pub async fn send_refusal(
     stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    pause: Duration,
+    pause: Option<Duration>,
 ) -> HResult<()> {
-    let pause = CpacePause {
-        seconds: pause.as_secs() as u32 + 1,
+    let refusal = CpaceRefusal {
+        pause: pause.map_or(0, |pause| pause.as_secs() as u32 + 1),
         ..Default::default()
     };
     let message = Cpace {
-        union: Some(CpaceUnion::Pause(pause)),
+        union: Some(CpaceUnion::Refusal(refusal)),
         ..Default::default()
     };
     write_stranger(stream, message).await?;
     let mut rest = [0];
-    let left = crate::timeout(PAUSE_READ_TIMEOUT_MS, stream.read(&mut rest)).await;
+    let left = crate::timeout(REFUSAL_READ_TIMEOUT_MS, stream.read(&mut rest)).await;
     left.map(|_| ()).map_err(|_| HandshakeError::Io)
+}
+
+/// What the viewer makes of it.
+fn refused(refusal: &CpaceRefusal) -> HandshakeError {
+    match refusal.pause {
+        0 => HandshakeError::Confirmation,
+        seconds => HandshakeError::Paused(seconds),
+    }
 }
 
 /// The responder after its step ②.
@@ -509,7 +516,7 @@ async fn initiate(
     // WAIT_2: accept ONLY step ②. Initiator side (viewer, not the exposed server) — full 18 s.
     let step2 = match recv_cpace(stream, HANDSHAKE_STEP_TIMEOUT_MS).await?.union {
         Some(CpaceUnion::Step2(s)) => to_step2(&s)?,
-        Some(CpaceUnion::Pause(pause)) => return Err(HandshakeError::Paused(pause.seconds)),
+        Some(CpaceUnion::Refusal(refusal)) => return Err(refused(&refusal)),
         _ => return Err(HandshakeError::Protocol),
     };
     let (initiator, step3) = initiator.recv_step2(&step2)?;
@@ -518,9 +525,9 @@ async fn initiate(
     // WAIT_4: accept ONLY step ④; verify the responder's tag (R-P3). The responder answers or
     // closes within its own deadline, which began before step ②, so a longer wait cannot help.
     //
-    // A responder with a different PRS rejects our step ③ and closes at once, without a step ④. So
-    // a close is ambiguous: it can be a credential rejection, a peer failure or a hostile peer.
-    // Preserve that exact stage instead of claiming that the password was wrong. Silence, or a
+    // A responder with a different PRS says so and closes. An older one only closes. So a close is
+    // ambiguous: it can be a credential rejection, a peer failure or a hostile peer. Preserve that
+    // exact stage instead of claiming that the password was wrong. Silence, or a
     // close that the responder's deadline explains, is a slow or broken path and says nothing
     // about the credential.
     let answer = crate::timeout(RESPONDER_HANDSHAKE_TIMEOUT_MS, stream.next())
@@ -535,7 +542,7 @@ async fn initiate(
     };
     let (step4, ticket) = match step4_message.union {
         Some(CpaceUnion::Step4(s)) => (to_step4(&s)?, to_ticket(&s.ticket)?),
-        Some(CpaceUnion::Pause(pause)) => return Err(HandshakeError::Paused(pause.seconds)),
+        Some(CpaceUnion::Refusal(refusal)) => return Err(refused(&refusal)),
         _ => return Err(HandshakeError::Protocol),
     };
     let keys = initiator.recv_step4(&step4)?;

@@ -16903,7 +16903,8 @@ sandbox implementation and checker-repair history remain in Git.
   same router as somebody who guesses. Everybody else counts for his address: five wrong passwords
   are free, and then a pause follows each one, 30 seconds or more when many addresses guess. One
   address can try some 2,900 passwords a day and 5,000 of them 720,000, instead of 14,400 and 72
-  million, and connections opened in parallel gain nothing. The viewer says how long to wait. The
+  million, and connections opened in parallel gain nothing. The pause stays at 30 seconds up to twenty
+  wrong passwords, whatever others do. The viewer says how long to wait. The
   Linux service gives the servers at the login screen and at the desktop the same secret; on macOS
   each has its own. Still open: a new viewer, or any after a change of the password, has to share
   the pause with a guesser at its own address.

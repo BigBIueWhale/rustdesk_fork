@@ -839,7 +839,10 @@ pub(crate) async fn authenticate_tcp_stream(
         let greeting = greeting.map_err(refused_handshake)?;
         let guesser = match guesses::guesser(stranger.source(), greeting.ticket.as_ref()) {
             Ok(guesser) => guesser,
-            Err(pause) => return refuse_guess(&mut stream, addr, &mut stranger, pause).await,
+            Err(pause) => {
+                note_security_event(SecurityEvent::RateLimited, addr.ip());
+                return refuse(&mut stream, &mut stranger, Some(pause)).await;
+            }
         };
         // A viewer is silent until it has the answer. If anything can be read before, the peer has
         // left, or it sends what nobody reads and the kernel would have to keep.
@@ -879,19 +882,26 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let proof = proof.map_err(refused_handshake)?;
-        let checked = match guesses::check(guesser, || challenge.check(proof)) {
-            Ok(checked) => checked,
-            Err(pause) => return refuse_guess(&mut stream, addr, &mut stranger, pause).await,
+        let confirmation = match guesses::check(guesser, || challenge.check(proof)) {
+            Ok(Ok(confirmation)) => confirmation,
+            Ok(Err(error)) if error.is_password_guess() => {
+                note_security_event(SecurityEvent::KeyConfirmFail, addr.ip());
+                return refuse(&mut stream, &mut stranger, None).await;
+            }
+            Ok(Err(error)) => return Err(refused_handshake(error)),
+            Err(pause) => {
+                note_security_event(SecurityEvent::RateLimited, addr.ip());
+                return refuse(&mut stream, &mut stranger, Some(pause)).await;
+            }
         };
         stranger.stay();
-        let confirmation = checked.map_err(|error| {
-            if error.is_password_guess() {
-                note_security_event(SecurityEvent::KeyConfirmFail, addr.ip());
-            }
-            refused_handshake(error)
-        })?;
+        // A viewer that has a ticket keeps it. It stores the new one, and connects often.
+        let ticket = match guesser {
+            guesses::Guesser::Address(_) => guesses::new_ticket(),
+            guesses::Guesser::Viewer(_) => None,
+        };
         let (keys, _) = confirmation
-            .send(&mut stream, guesses::new_ticket())
+            .send(&mut stream, ticket)
             .await
             .map_err(refused_handshake)?;
         Ok::<_, hbb_common::anyhow::Error>((keys, credential_generation))
@@ -933,17 +943,16 @@ pub(crate) async fn authenticate_tcp_stream(
 /// Why a connection ended that had to give way (`direct_service::Strangers`).
 const DISPLACED: &str = "Gave way to a newer connection before the password";
 
-/// Ends a connection whose password is not checked now, because too many wrong ones were tried.
-async fn refuse_guess<T>(
+/// Ends a connection with a wrong password, or with one that is not checked now because too many
+/// wrong ones were tried.
+async fn refuse<T>(
     stream: &mut tokio::net::TcpStream,
-    addr: SocketAddr,
     stranger: &mut crate::direct_service::Stranger,
-    pause: std::time::Duration,
+    pause: Option<std::time::Duration>,
 ) -> ResultType<T> {
-    note_security_event(SecurityEvent::RateLimited, addr.ip());
-    let told = hbb_common::cpace::send_pause(stream, pause);
+    let told = hbb_common::cpace::send_refusal(stream, pause);
     stranger.unless_displaced(told).await;
-    bail!("Too many wrong passwords from here")
+    bail!("The password was refused")
 }
 
 fn refused_handshake(error: hbb_common::cpace::HandshakeError) -> hbb_common::anyhow::Error {
@@ -1669,15 +1678,14 @@ mod stranger_tests {
         assert!(served);
         for _ in 0..5 {
             let (served, keyed) = attempt(password(2), None).await;
-            let error = keyed.err();
-            assert!(!served && error == Some(HandshakeError::PeerConfirmationUnavailable));
+            assert!(!served && keyed.err() == Some(HandshakeError::Confirmation));
         }
         // Now nobody without a ticket gets an answer at this address, and the viewer can say why.
         let (served, keyed) = attempt(password(1), None).await;
         assert!(!served);
         assert!(matches!(keyed, Err(HandshakeError::Paused(1..=30))));
         let (served, keyed) = attempt(password(1), Some(ticket)).await;
-        assert!(served && keyed.ok().flatten().map_or(false, |next| next != ticket));
+        assert_eq!((served, keyed), (true, Ok(None)), "it keeps its ticket");
         Config::set_permanent_password_prs_for_runtime("").unwrap();
         turns.abort();
     }

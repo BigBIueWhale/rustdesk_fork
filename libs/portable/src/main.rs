@@ -35,6 +35,13 @@ fn is_accepted_msi_exit_code(code: u32) -> bool {
     matches!(code, 0 | 3010)
 }
 
+/// Every release of this fork carries its own version in its library, and the original does not.
+#[cfg(any(windows, test))]
+fn is_former_release(library: &[u8]) -> bool {
+    const FORK: &[u8] = b"1.4.7-hardened.";
+    library.windows(FORK.len()).any(|part| part == FORK)
+}
+
 #[cfg(windows)]
 fn has_reparse_point(metadata: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
@@ -104,25 +111,27 @@ mod win {
 
     use windows::{
         core::{w, PCWSTR, PWSTR},
+        Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation},
         Win32::{
-            Foundation::{CloseHandle, HANDLE, WAIT_FAILED, WAIT_OBJECT_0},
+            Foundation::{CloseHandle, HANDLE, UNICODE_STRING, WAIT_FAILED, WAIT_OBJECT_0},
             Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
             System::{
-                ApplicationInstallationAndServicing::{
-                    MsiInstallProductW, MsiSetInternalUI, INSTALLUILEVEL, INSTALLUILEVEL_DEFAULT,
-                    INSTALLUILEVEL_NONE,
-                },
                 Com::CoTaskMemFree,
-                JobObjects::{
-                    JobObjectExtendedLimitInformation, QueryInformationJobObject,
-                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
                 },
                 LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
+                Registry::{
+                    RegGetValueW, HKEY_LOCAL_MACHINE, REG_ROUTINE_FLAGS, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+                    RRF_SUBKEY_WOW6464KEY,
+                },
                 SystemInformation::GetSystemDirectoryW,
                 Threading::{
-                    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
-                    WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS, INFINITE,
-                    PROCESS_INFORMATION, STARTUPINFOW,
+                    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+                    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+                    CREATE_BREAKAWAY_FROM_JOB, DETACHED_PROCESS, INFINITE, PROCESS_INFORMATION,
+                    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+                    PROCESS_TERMINATE, STARTUPINFOW,
                 },
             },
             UI::{
@@ -486,41 +495,13 @@ mod win {
         Ok(())
     }
 
-    struct InstallerUiLevelGuard(INSTALLUILEVEL);
-
-    impl Drop for InstallerUiLevelGuard {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = MsiSetInternalUI(self.0, None);
-            }
-        }
-    }
-
-    /// Whether this process belongs to a job and may start another one outside of it.
-    ///
-    /// The programs in the RustDesk terminal belong to a job that ends with the RustDesk service, which
-    /// the installation stops. Windows shows only the innermost job. After its question for administrator
-    /// rights this is one of its own, inside that of the terminal, so whether a job ends us is not to be seen.
-    fn may_leave_its_job() -> bool {
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        let in_a_job = unsafe {
-            QueryInformationJobObject(
-                None,
-                JobObjectExtendedLimitInformation,
-                (&mut limits) as *mut _ as *mut std::ffi::c_void,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                None,
-            )
-        }
-        .is_ok();
-        in_a_job && limits.BasicLimitInformation.LimitFlags.contains(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
-    }
-
-    /// Lets Windows' own installer program do the work outside of this job. Setup itself is not
-    /// started again for this, because its file may lie where any program can exchange it.
+    /// Lets Windows' own installer program do the work, outside of the jobs and the console of this process. Started in
+    /// the RustDesk terminal, setup ends together with the service, which the installation stops, and Windows would then
+    /// go back to the version before. Setup itself is not started again for this, because its file may lie where any
+    /// program can exchange it.
     ///
     /// This process can end halfway. The staged package stays behind then, until the next setup.
-    fn run_staged_msi_outside_of_job(msi: &Path, silent: bool) -> Result<u32, String> {
+    fn run_staged_msi(msi: &Path, silent: bool) -> Result<u32, String> {
         let mut system = vec![0u16; 1024];
         let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
         if length == 0 || length >= system.len() {
@@ -530,32 +511,37 @@ mod win {
         let program = system.join("msiexec.exe");
         let quiet = if silent { " /qn" } else { "" };
         let mut command_line = wide_text(&format!(
-            "\"{}\" /i \"{}\"{quiet} REBOOT=ReallySuppress",
+            "\"{}\" /i \"{}\"{quiet} {}",
             program.display(),
-            msi.display()
+            msi.display(),
+            msi_properties()
         ));
         let startup = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
         };
+        end_tray_icon();
         let mut started = PROCESS_INFORMATION::default();
-        unsafe {
+        let mut start = |flags| unsafe {
             CreateProcessW(
                 PCWSTR(wide(program.as_os_str()).as_ptr()),
                 Some(PWSTR(command_line.as_mut_ptr())),
                 None,
                 None,
                 false,
-                CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS,
+                flags,
                 None,
                 PCWSTR(wide(system.as_os_str()).as_ptr()),
                 &startup,
                 &mut started,
             )
-        }
-        .map_err(|err| format!("failed to start {}: {err}", program.display()))?;
+        };
+        // Some jobs let nothing out. They do not belong to the RustDesk terminal.
+        start(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB)
+            .or_else(|_| start(DETACHED_PROCESS))
+            .map_err(|err| format!("failed to start {}: {err}", program.display()))?;
         drop(HandleGuard(started.hThread));
-        wait_for_exit_code(HandleGuard(started.hProcess))
+        wait_for_exit_code(HandleGuard(started.hProcess)).and_then(accept_msi_exit_code)
     }
 
     /// Removes what earlier runs left behind that ended halfway.
@@ -583,31 +569,98 @@ mod win {
         }
     }
 
+    fn read_uninstall_value(name: PCWSTR, kind: REG_ROUTINE_FLAGS, value: &mut [u16]) -> bool {
+        let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustDesk");
+        let mut size = std::mem::size_of_val(value) as u32;
+        let (kind, value) = (kind | RRF_SUBKEY_WOW6464KEY, value.as_mut_ptr().cast());
+        unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, kind, None, Some(value), Some(&mut size)) }.is_ok()
+    }
+
+    /// Whether the installed program is a release of ours up to hardened.5, whose setup copied the files itself.
+    /// Windows Installer does not know such a program. The original did the same, and is not ours to replace.
+    fn replaces_former_release() -> bool {
+        let mut by_windows_installer = [1u16; 2];
+        let mut folder = [0u16; 1024];
+        if !read_uninstall_value(w!("WindowsInstaller"), RRF_RT_REG_DWORD, &mut by_windows_installer)
+            || by_windows_installer != [0; 2]
+            || !read_uninstall_value(w!("InstallLocation"), RRF_RT_REG_SZ, &mut folder)
+        {
+            return false;
+        }
+        let length = folder.iter().position(|unit| *unit == 0).unwrap_or(folder.len());
+        let library = PathBuf::from(OsString::from_wide(&folder[..length])).join("librustdesk.dll");
+        fs::read(library).is_ok_and(|library| crate::is_former_release(&library))
+    }
+
+    /// Ends the tray icon of the installed release. Those up to hardened.5 do not end it when Windows asks, which then
+    /// waits for 30 seconds with the service stopped, and wants a restart. The new service starts a new one.
+    fn end_tray_icon() {
+        let mut folder = [0u16; 1024];
+        if !read_uninstall_value(w!("InstallLocation"), RRF_RT_REG_SZ, &mut folder) {
+            return;
+        }
+        let length = folder.iter().position(|unit| *unit == 0).unwrap_or(folder.len());
+        let program = PathBuf::from(OsString::from_wide(&folder[..length])).join("rustdesk.exe");
+        let Ok(processes) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }).map(HandleGuard) else {
+            return;
+        };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = unsafe { Process32FirstW(processes.0, &mut entry) };
+        while found.is_ok() {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
+            if let Ok(process) = unsafe { OpenProcess(access, false, entry.th32ProcessID) }.map(HandleGuard) {
+                if is_tray_icon(&process, &program) && unsafe { TerminateProcess(process.0, 0) }.is_ok() {
+                    unsafe { WaitForSingleObject(process.0, 5000) };
+                }
+            }
+            found = unsafe { Process32NextW(processes.0, &mut entry) };
+        }
+    }
+
+    fn is_tray_icon(process: &HandleGuard, program: &Path) -> bool {
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let named = unsafe {
+            QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length)
+        };
+        let path = PathBuf::from(OsString::from_wide(&path[..length as usize]));
+        if named.is_err() || normalized_windows_path_text(&path) != normalized_windows_path_text(program) {
+            return false;
+        }
+        // A UNICODE_STRING with its text behind it.
+        let mut command_line = vec![0u64; 8192];
+        let size = std::mem::size_of_val(&command_line[..]) as u32;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process.0,
+                ProcessCommandLineInformation,
+                command_line.as_mut_ptr().cast(),
+                size,
+                &mut 0,
+            )
+        };
+        if status.is_err() {
+            return false;
+        }
+        let text = unsafe { &*command_line.as_ptr().cast::<UNICODE_STRING>() };
+        let text = unsafe { std::slice::from_raw_parts(text.Buffer.0, usize::from(text.Length) / 2) };
+        String::from_utf16_lossy(text).trim_end().ends_with(" --tray")
+    }
+
+    fn msi_properties() -> &'static str {
+        if replaces_former_release() {
+            "REBOOT=ReallySuppress REPLACES_FORMER_RELEASE=1"
+        } else {
+            "REBOOT=ReallySuppress"
+        }
+    }
+
     fn accept_msi_exit_code(code: u32) -> Result<u32, String> {
         if is_accepted_msi_exit_code(code) {
             Ok(code)
         } else {
             Err(format!("Windows Installer failed with code {code}"))
         }
-    }
-
-    fn run_staged_msi(msi: &Path, silent: bool) -> Result<u32, String> {
-        if may_leave_its_job() {
-            return run_staged_msi_outside_of_job(msi, silent).and_then(accept_msi_exit_code);
-        }
-        let package_path = wide(msi.as_os_str());
-        let properties = wide_text("REBOOT=ReallySuppress");
-        let requested_ui = if silent {
-            INSTALLUILEVEL_NONE
-        } else {
-            INSTALLUILEVEL_DEFAULT
-        };
-        let previous_ui = unsafe { MsiSetInternalUI(requested_ui, None) };
-        let _ui_guard = InstallerUiLevelGuard(previous_ui);
-        let code = unsafe {
-            MsiInstallProductW(PCWSTR(package_path.as_ptr()), PCWSTR(properties.as_ptr()))
-        };
-        accept_msi_exit_code(code)
     }
 
     pub(super) fn run_protected_installer(
@@ -637,7 +690,7 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_accepted_msi_exit_code, parse_installer_invocation, ELEVATED_INSTALL_ARG,
+        is_accepted_msi_exit_code, is_former_release, parse_installer_invocation, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, RESTART_REQUIRED,
     };
 
@@ -720,6 +773,14 @@ mod tests {
                     Err("invalid setup command line".to_owned())
                 );
             }
+        }
+    }
+
+    #[test]
+    fn only_releases_of_this_fork_are_replaced() {
+        assert!(is_former_release(b"\0usage\x001.4.7-hardened.5\nBuild"));
+        for other in [&b""[..], b"1.4.7", b"\x001.4.7\n1.4.7-1", b"hardened.5"] {
+            assert!(!is_former_release(other));
         }
     }
 }

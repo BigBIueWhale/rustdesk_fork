@@ -38,7 +38,10 @@
 		-->
 		<MajorUpgrade DowngradeErrorMessage="!(loc.DowngradeError)" Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes" />
 		<Launch Condition="Installed OR NOT WIX_UPGRADE_DETECTED OR WIX_UPGRADE_DETECTED ~= HARDENED_PRODUCT_CODE OR WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;" Message="!(loc.NotThisFork)" />
-		<Launch Condition="Installed OR NOT APP_WINDOWS_INSTALLER = &quot;#0&quot;" Message="!(loc.SelfInstalled)" />
+		<!-- rustdesk-setup.exe up to hardened.5 installed itself, like the original before 1.5.0. The present one looks
+			whose program it is, and sets this property for ours. -->
+		<Property Id="REPLACES_FORMER_RELEASE" Secure="yes" />
+		<Launch Condition="Installed OR NOT APP_WINDOWS_INSTALLER = &quot;#0&quot; OR REPLACES_FORMER_RELEASE" Message="!(loc.SelfInstalled)" />
 
 		<Feature Id="App" Level="1" AllowAdvertise="no" Display="expand" Title="!(loc.F_App)" Description="!(loc.F_App_Desc)" AllowAbsent="no">
 			<ComponentGroupRef Id="Components" />
@@ -49,6 +52,7 @@
 			<ComponentRef Id="Product.Registry.URLProtocol" />
 			<ComponentRef Id="Product.Registry.Command" />
 			<ComponentRef Id="Product.Registry.UninstallApp" />
+			<ComponentRef Id="Product.Registry.FormerRelease" />
 			<ComponentRef Id="App.StartMenu" />
 			<ComponentRef Id="Product.Registry.PersistedStartMenuShortcutProperties1" />
 			<ComponentRef Id="Product.Registry.PersistedStartMenuShortcutProperties0" />

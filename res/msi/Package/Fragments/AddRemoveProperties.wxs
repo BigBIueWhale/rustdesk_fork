@@ -19,6 +19,9 @@
 		<Property Id="APP_WINDOWS_INSTALLER" Secure="yes">
 			<RegistrySearch Id="AppWindowsInstallerFolderSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="WindowsInstaller" Type="raw" />
 		</Property>
+		<Property Id="SHARE_RDP" Secure="yes">
+			<RegistrySearch Id="ShareRdpSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="share_rdp" Type="raw" />
+		</Property>
 		<Property Id="HARDENED_PRODUCT_CODE" Secure="yes">
 			<RegistrySearch Id="HardenedProductCodeSearch" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Name="HardenedProductCode" Type="raw" />
 		</Property>

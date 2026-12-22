@@ -146,6 +146,32 @@ impl Config {
         Self::repair_stored_password();
     }
 
+    /// Takes over the password from the settings of a release up to hardened.5, which kept them in another place.
+    /// If it was `in_force` until now, it replaces what is known here. Otherwise it counts only while there have never
+    /// been settings here: somebody may have removed the password since. Returns whether it was taken.
+    #[cfg(any(windows, test))]
+    pub fn take_former_password(settings: &std::path::Path, in_force: bool) -> Result<bool> {
+        if !in_force && Self::file().exists() {
+            return Ok(false);
+        }
+        let text = match std::fs::read_to_string(settings) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            text => text?,
+        };
+        let Some(prs) = toml::from_str::<Config>(&text)?.readable_password() else {
+            return Ok(false);
+        };
+        let mut generation = PERMANENT_PASSWORD_CREDENTIAL_GENERATION.write().unwrap();
+        let mut config = CONFIG.write().unwrap();
+        let mut next = config.clone();
+        next.hold_password(&prs).ok_or_else(|| anyhow!("the former password cannot be sealed"))?;
+        // As with every change, the copy goes first.
+        next.store_result_without(Some(&file()))?;
+        *config = next;
+        advance_permanent_password_credential_generation(&mut generation);
+        Ok(true)
+    }
+
     /// Makes the settings and the copy say the same again after damage or a crash. Only the process
     /// that changes the password may do this, when it starts.
     pub fn repair_stored_password() {
@@ -248,6 +274,42 @@ mod tests {
 
     fn store_path_bytes(path: &Path, text: &str) {
         store_config_bytes_transaction(path, text.as_bytes(), ConfigStoreFault::None).unwrap();
+    }
+
+    #[test]
+    fn the_password_of_a_former_release_moves_here() {
+        with_empty_settings(|settings| {
+            let former = settings.with_file_name("former.toml");
+            assert!(!Config::take_former_password(&former, true).unwrap());
+
+            set("former password");
+            fs::copy(settings, &former).unwrap();
+            for file in [settings, &file()] {
+                fs::remove_file(file).unwrap();
+            }
+            *CONFIG.write().unwrap() = Config::default();
+            assert!(Config::take_former_password(&former, false).unwrap());
+            assert_eq!(after_restart(), prs("former password"));
+
+            // hardened.6 already had its own place, and an older file may still lie in the other one.
+            set("newer password");
+            assert!(!Config::take_former_password(&former, false).unwrap());
+            assert_eq!(after_restart(), prs("newer password"));
+            set("");
+            assert!(!Config::take_former_password(&former, false).unwrap());
+            assert_eq!(after_restart(), None);
+            assert!(Config::take_former_password(&former, true).unwrap());
+            assert_eq!(after_restart(), prs("former password"));
+            Config::repair_stored_password();
+            assert_eq!(read(), prs("former password"));
+
+            fs::write(&former, "id = 'x'").unwrap();
+            assert!(!Config::take_former_password(&former, true).unwrap());
+            fs::write(&former, "not a file of ours").unwrap();
+            assert!(Config::take_former_password(&former, true).is_err());
+            assert_eq!(after_restart(), prs("former password"));
+            fs::remove_file(&former).unwrap();
+        });
     }
 
     #[test]

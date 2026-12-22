@@ -133,7 +133,7 @@ use windows::{
         },
         System::IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED},
         UI::Shell::{
-            FOLDERID_Desktop, FOLDERID_ProgramData, FOLDERID_ProgramFiles,
+            FOLDERID_Desktop, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_Windows,
             FOLDERID_ProgramFilesX86, FOLDERID_UserProfiles, IShellLinkW, SHGetKnownFolderPath,
             ShellLink, KF_FLAG_DEFAULT,
         },
@@ -2838,6 +2838,7 @@ async fn run_service(arguments: Vec<OsString>) -> ResultType<()> {
         Config::initialize_windows_service_owned_root(&program_data, true)?;
         hbb_common::init_log(false, "service");
         // Before the child reads them. It cannot store anything.
+        take_password_of_former_release();
         Config::repair_stored_password();
         crate::direct_service::guesses::server_secret();
         Ok(())
@@ -4296,6 +4297,41 @@ fn program_files_dir() -> ResultType<PathBuf> {
     let path = unsafe { SHGetKnownFolderPath(folder, KF_FLAG_DEFAULT, None) }
         .map_err(|e| anyhow!("SHGetKnownFolderPath(Program Files) failed: {e}"))?;
     path_from_cotaskmem_pwstr(path, "SHGetKnownFolderPath(Program Files)")
+}
+
+/// Up to hardened.5 the service kept its settings in the profile of LocalService. Without its password the computer
+/// would be out of reach after the update.
+///
+/// Whoever controls that account can write there, so this looks only after the installer has replaced such a release.
+/// Only administrators can leave its note.
+fn take_password_of_former_release() {
+    const NOTE: &str = "FormerRelease";
+    let take = || -> ResultType<()> {
+        let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+            current_package_uninstall_subkey(),
+            KEY_READ | KEY_WRITE | KEY_WOW64_64KEY,
+        )?;
+        let note: String = match key.get_value(NOTE) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            note => note?,
+        };
+        let windows = known_folder_path(&FOLDERID_Windows, "SHGetKnownFolderPath(Windows)")?;
+        let app_name = crate::get_app_name();
+        let settings = windows
+            .join(r"ServiceProfiles\LocalService\AppData\Roaming")
+            .join(&app_name)
+            .join("config")
+            .join(format!("{app_name}.toml"));
+        // "1": it was one of these for certain. hardened.6 cannot be told from them, and has its own password.
+        if Config::take_former_password(&settings, note == "1")? {
+            log::info!("The password of the former release goes on");
+        }
+        // The file stays. If the installation fails after this, the former release comes back and needs it.
+        Ok(key.delete_value(NOTE)?)
+    };
+    if let Err(err) = take() {
+        log::error!("The password of the former release could not be taken over: {err}");
+    }
 }
 
 pub(crate) fn program_data_dir() -> ResultType<PathBuf> {

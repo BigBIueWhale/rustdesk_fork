@@ -44,13 +44,24 @@
 			<Component Id="Product.Registry.UninstallApp" Guid="6B424EFA-79B2-5CAB-A7AE-5F3E2A03BEB7">
 				<RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" >
 					<RegistryValue Type="string" Name="BuildDate" Value="$(var.BuildDate)" />
-					<RegistryValue Type="string" Name="share_rdp" Value="" />
+					<!-- What the owner has chosen, "true" or "false", survives an update. -->
+					<RegistryValue Type="string" Name="share_rdp" Value="[SHARE_RDP]" />
 					<!-- The next release replaces the product with this code. See Package.wxs. -->
 					<RegistryValue Type="string" Name="HardenedProductCode" Value="[ProductCode]" />
 
 					<!--$ArpStart$-->
 					<!--$ArpEnd$-->
 				</RegistryKey>
+			</Component>
+
+			<!-- Tells the service to take over the password of the release that this package replaces. The service
+				deletes the value. See take_password_of_former_release in src/platform/windows.rs. -->
+			<Component Id="Product.Registry.FormerRelease" Guid="5A356DDB-E8D3-5236-8658-7FDEEAB5CDF6" Condition="REPLACES_FORMER_RELEASE OR WIX_UPGRADE_DETECTED ~= &quot;{$(var.FirstReleasesProductCode)}&quot;">
+				<RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Type="string" Name="FormerRelease" Value="[REPLACES_FORMER_RELEASE]" KeyPath="yes" />
+				<!-- What its setup has left and this package does not have. The service itself starts the tray icon now. -->
+				<RemoveFile Id="Former.Broker" Name="RuntimeBroker_rustdesk.exe" On="install" />
+				<RemoveFile Id="Former.Uninstall" Name="Uninstall $(var.Product).lnk" On="install" />
+				<RemoveFile Id="Former.Tray" Directory="StartupFolder" Name="$(var.Product) Tray.lnk" On="install" />
 			</Component>
 		</DirectoryRef>
 

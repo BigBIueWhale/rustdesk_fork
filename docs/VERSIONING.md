@@ -20,7 +20,7 @@ A package manager decides by a version of its own whether a package is an update
 | --- | --- | --- |
 | Debian | the release itself, `1.4.7-hardened.7` | A version with a revision [sorts after](https://manpages.debian.org/bookworm/dpkg-dev/deb-version.7.en.html) the same one without. |
 | MSI, `ProductVersion` | `<major>.<minor>.<patch × 1000 + N>`, `1.4.7007` | Windows Installer [compares only three fields](https://learn.microsoft.com/en-us/windows/win32/msi/productversion), up to 255, 255 and 65535. |
-| MSI, `ProductCode` | a UUID made of the name and `ProductVersion` | An update [needs a new one](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). |
+| MSI, `ProductCode` | a UUID made of the name, `ProductVersion` and the files of the program | An update [needs a new one](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). |
 | Android, `versionCode` | the digits `M mm pp A NNN`, `104072007` | [At most 2100000000](https://developer.android.com/studio/publish/versioning). `A` is 2 for arm64 and 4 for x86_64. |
 
 This works up to major 20, minor 99, patch 64 and N 999; the scripts refuse more. The number after `+` in `flutter/pubspec.yaml` is a part of

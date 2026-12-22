@@ -185,6 +185,8 @@ mod tests {
         assert_eq!(tried.iter().filter(|address| address.is_ipv4()).count(), MOST_ADDRESSES / 2);
     }
 
+    // The queue of a listener does not fill up like this on Windows.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn an_address_that_does_not_answer_costs_a_moment() {
         let host = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();

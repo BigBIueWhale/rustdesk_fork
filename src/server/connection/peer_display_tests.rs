@@ -47,8 +47,11 @@ fn server() -> (ServerPtr, GenericService, GenericService) {
     let mut server = Server {
         connections: HashMap::new(),
         services: HashMap::new(),
+        #[cfg(target_os = "linux")]
         camera_pool: Default::default(),
+        #[cfg(target_os = "linux")]
         camera_connections: HashMap::new(),
+        #[cfg(target_os = "linux")]
         retiring_camera_services: Vec::new(),
     };
     server.add_service(Box::new(first.clone()));

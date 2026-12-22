@@ -42,7 +42,7 @@ pub(super) fn wait_for_native_lock() -> mpsc::Receiver<()> {
         std::thread::yield_now();
     }
     let (completion, receiver) = mpsc::sync_channel(1);
-    CLIPBOARD_UPDATES.add(ClipboardUpdateRequest::Barrier(completion));
+    after_clipboard_updates(move || completion.send(()).unwrap());
     // Only the SET worker can own this context here. Observe that it has
     // passed payload decoding and the early liveness check, and is blocked
     // behind our native lock. A dequeue observation alone would leave a race

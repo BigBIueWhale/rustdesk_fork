@@ -382,6 +382,15 @@ class ResultTests(unittest.TestCase):
                     elif kind != "missing":
                         path.unlink()
 
+    def test_unlisted_test_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            for name in ("model_test_helper.dart", *result.MODEL_TESTS):
+                (Path(root) / name).touch()
+            self.assertEqual(result.unlisted_test_files(root), [])
+            (Path(root) / "nested").mkdir()
+            (Path(root) / "nested" / "forgotten_test.dart").touch()
+            self.assertEqual(result.unlisted_test_files(root), ["forgotten_test.dart"])
+
     def test_inventory_is_exact(self):
         for profile in ((SINGLE_PROFILE,) if SINGLE_PROFILE is not None else ("models", "frame-queue", "direct-address", "file-metadata", "password-fields", "share-rdp", "connect-password", "credential-dialog", "terminal-output", "settings-navigation", "settings-sidebar", "recording-directory", "mobile-build-date", "desktop-theme", "window-dispatch", "menu-button", "help-button", "hold-drag", "locales", "path-labels", "setting-checkbox", "draggable-divider", "list-search", "credential-badge", "peer-search", "tab-selection", "status-refresh", "peer-data", "file-progress", "restart-dialog", "custom-scale", "trackpad-speed", "floating-position", "virtual-joystick", "virtual-mouse-buttons", "clipboard-keystrokes", "file-search", "audio-input", "reconnect", "file-navigation", "modifier-release", "combo-box", "image-quality", "audio-mute", "view-mode")):
             events = self.events(profile)

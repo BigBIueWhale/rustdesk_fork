@@ -208,14 +208,8 @@ pub fn option_message_for_log(option: &OptionMessage) -> String {
     }
     if let Some(decoding) = supported_decoding.as_ref() {
         set.push(format!(
-            "decoding=vp8:{},vp9:{},av1:{},h264:{},h265:{},prefer:{:?},chroma:{:?}",
-            decoding.ability_vp8,
-            decoding.ability_vp9,
-            decoding.ability_av1,
-            decoding.ability_h264,
-            decoding.ability_h265,
-            decoding.prefer,
-            decoding.prefer_chroma
+            "decoding=({})",
+            scrap::codec::decoding_for_log(decoding)
         ));
     }
     set.join(" ")

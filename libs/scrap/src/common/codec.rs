@@ -207,7 +207,11 @@ impl PeerDecoding {
 
     /// Replaces the declaration. The peer keeps its place unless the codecs it decodes changed.
     pub fn declare(&self, decoding: SupportedDecoding) {
-        log::info!("video peer {} declares {:?}", self.id, decoding);
+        log::info!(
+            "video peer {} declares {}",
+            self.id,
+            decoding_for_log(&decoding)
+        );
         let mut peers = PEER_DECODINGS.lock().unwrap();
         match peers
             .iter_mut()
@@ -567,6 +571,20 @@ impl Encoder {
         };
         prefer_i444 && i444_useable && !viewers.is_empty()
     }
+}
+
+/// What a peer says it can decode, for the log. `{:?}` would also print its unknown fields.
+pub fn decoding_for_log(decoding: &SupportedDecoding) -> String {
+    format!(
+        "vp8={} vp9={} av1={} h264={} h265={} prefer={:?} chroma={:?}",
+        decoding.ability_vp8,
+        decoding.ability_vp9,
+        decoding.ability_av1,
+        decoding.ability_h264,
+        decoding.ability_h265,
+        decoding.prefer,
+        decoding.prefer_chroma
+    )
 }
 
 impl Decoder {

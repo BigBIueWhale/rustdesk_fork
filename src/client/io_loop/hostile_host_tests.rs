@@ -514,8 +514,11 @@ async fn a_display_without_memory_is_asked_for_again_when_there_is_enough() {
         Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
     // Its decoder gets no picture, so only this test changes what it waits for.
     assert!(remote.new_video_thread(0, &mut viewer).await);
-    for (wanted, asks) in [(0, false), (usize::MAX, false), (1, true)] {
-        remote.video_threads[&0].wanted_memory.store(wanted, Ordering::Relaxed);
+    // Other pictures hold at least this much.
+    let mut others = scrap::picture_memory::Held::default();
+    others.resize(1).unwrap();
+    for (next_try, asks) in [(0, false), (1, false), (usize::MAX, true)] {
+        remote.video_threads[&0].next_try.store(next_try, Ordering::Relaxed);
         remote.show_what_fits_again();
         // Without the feature `flutter`, a request is always one for all displays.
         let display = if cfg!(feature = "flutter") {

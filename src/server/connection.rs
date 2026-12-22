@@ -6915,6 +6915,9 @@ impl Connection {
                     last_recv_time = Instant::now();
                     pending_video_delivery = None;
                     conn.latency_probe.begin_anew(Instant::now());
+                    if let Some(video) = conn.video_peer() {
+                        video.update_qos(|qos, id| qos.user_moved(id));
+                    }
                     conn.release_input().await;
                     if !conn.refresh_video_display(None) {
                         conn.on_close("video service retired before refresh", false).await;
@@ -7674,13 +7677,6 @@ impl Connection {
         if self.session_place.is_none() {
             self.ask_to_retry(session_place::NO_PLACE).await;
             return false;
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if crate::is_server() && Config::get_option("allow-only-conn-window-open") == "Y" {
-            if !crate::check_process("", !crate::platform::is_root()) {
-                self.send_login_error("The main window is not open").await;
-                return false;
-            }
         }
         self.ip = addr.ip().to_string();
         // R-T15c: the server no longer sends a `Hash` challenge here -- under CPace the viewer sends its
@@ -8842,6 +8838,7 @@ impl Connection {
         use hbb_common::tcp::moving::TUNNEL_MESSAGE;
         if let Some(forward) = self.port_forward_socket.take() {
             log::info!("Running port forwarding loop");
+            let program = hbb_common::tcp::ProgramEnd::of(forward.get_ref())?;
             let (writer, mut reader) = forward.split();
             let mut local_writer = Some(writer);
             let mut local_read_closed = false;
@@ -8866,6 +8863,7 @@ impl Connection {
                     if is_ending {
                         stream.tcp().say_end();
                         if signals.is_delivered() && !stream.is_lost() {
+                            program.is_whole();
                             stream.flush_writer().await?;
                             bail!("Forward reset by the peer");
                         }
@@ -8916,6 +8914,7 @@ impl Connection {
                                     Ok::<_, hbb_common::anyhow::Error>(writer)
                                 }));
                             } else {
+                                program.is_whole();
                                 bail!("Stream reset by the peer");
                             }
                         },

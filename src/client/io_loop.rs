@@ -5480,8 +5480,8 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Asks for a picture of each display that had no memory, as soon as others have given enough back.
     fn show_what_fits_again(&self) {
         for (display, video) in &self.video_threads {
-            let wanted = video.wanted_memory.load(Ordering::Relaxed);
-            if wanted != 0 && scrap::picture_memory::room() >= wanted {
+            let wanted = video.next_try.load(Ordering::Relaxed);
+            if wanted != 0 && scrap::picture_memory::taken() < wanted {
                 if let Err(err) = self.handler.refresh_video(*display as _) {
                     log::error!("failed to ask for display {display} again: {err}");
                 }
@@ -5495,14 +5495,14 @@ impl<T: InvokeUiSession> Remote<T> {
         let frame_count = Arc::new(RwLock::new(0));
         let handler = self.handler.ui_handler.clone();
         let decoder_frame_count = frame_count.clone();
-        let wanted_memory = Arc::new(AtomicUsize::new(0));
+        let next_try = Arc::new(AtomicUsize::new(0));
         let thread = crate::client::start_video_thread(
             self.handler.clone(),
             display,
             video_receiver,
             decode_fps.clone(),
             self.chroma.clone(),
-            wanted_memory.clone(),
+            next_try.clone(),
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -5519,7 +5519,7 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             frame_count,
             fps_control: Default::default(),
-            wanted_memory,
+            next_try,
         };
         self.video_threads.insert(display, video_thread);
         if let Some(attempt) = &self.recording {
@@ -6731,5 +6731,5 @@ struct VideoThread {
     frame_count: Arc<RwLock<usize>>,
     fps_control: FpsControl,
     // Bytes that must be free before the display can be shown, or zero (`client::NoPicture`).
-    wanted_memory: Arc<AtomicUsize>,
+    next_try: Arc<AtomicUsize>,
 }

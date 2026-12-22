@@ -43,6 +43,7 @@ DATA_EXECUTABLES = {
     "./usr/share/rustdesk/files/openrc/rustdesk",
     "./usr/share/rustdesk/files/runit/run",
     "./usr/share/rustdesk/rustdesk",
+    "./usr/share/rustdesk/rustdesk-screen",
 }
 FLUTTER_LIBRARIES = {
     "./usr/share/rustdesk/lib/libapp.so",
@@ -66,8 +67,12 @@ DATA_REQUIRED_DIRECTORIES = {
     "./usr/bin",
     "./usr/lib",
     "./usr/lib/rustdesk-fork",
+    "./usr/lib/firmware",
+    "./usr/lib/firmware/edid",
     "./usr/lib/systemd",
     "./usr/lib/systemd/system",
+    "./usr/lib/udev",
+    "./usr/lib/udev/rules.d",
     "./usr/share",
     "./usr/share/applications",
     "./usr/share/icons",
@@ -89,7 +94,9 @@ DATA_REQUIRED_DIRECTORIES = {
 }
 DATA_REQUIRED_FILES = {
     "./etc/init.d/rustdesk",
+    "./usr/lib/firmware/edid/rustdesk-monitor.bin",
     "./usr/lib/systemd/system/rustdesk.service",
+    "./usr/lib/udev/rules.d/60-rustdesk.rules",
     "./usr/lib/rustdesk-fork/libxdo.so.3",
     "./usr/share/applications/rustdesk-link.desktop",
     "./usr/share/applications/rustdesk.desktop",
@@ -106,6 +113,7 @@ DATA_REQUIRED_FILES = {
     "./usr/share/rustdesk/files/native-xdo-COPYRIGHT",
     "./usr/share/rustdesk/files/native-xdo-SOURCE.txt",
     "./usr/share/rustdesk/rustdesk",
+    "./usr/share/rustdesk/rustdesk-screen",
 }
 DATA_REQUIRED_FILES.update(FLUTTER_LIBRARIES)
 DATA_REQUIRED_SYMLINKS = {

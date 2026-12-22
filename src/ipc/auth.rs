@@ -630,9 +630,10 @@ impl WindowsSasPipeDispatch {
                     authority.session_id
                 );
             }
-            requester.require_running("Windows SAS requester")?;
-            crate::platform::send_sas()
-        })
+            requester.require_running("Windows SAS requester")
+        })?;
+        // As the service itself: the identity of a pipe client may only be looked at, and do nothing.
+        crate::platform::send_sas()
     }
 }
 

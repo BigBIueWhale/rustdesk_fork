@@ -2451,70 +2451,43 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::SetConfirmOverrideFile((id, file_num, need_override, remember, is_upload)) => {
-                if is_upload {
-                    if let Some(job) = fs::get_job(id, &mut self.read_jobs) {
-                        if remember {
-                            job.set_overwrite_strategy(Some(need_override));
-                        }
-                    }
-                    let request = FileTransferSendConfirmRequest {
-                        id,
-                        file_num,
-                        union: if need_override {
-                            Some(file_transfer_send_confirm_request::Union::OffsetBlk(0))
-                        } else {
-                            Some(file_transfer_send_confirm_request::Union::Skip(true))
-                        },
-                        ..Default::default()
-                    };
-                    if let Err(error) =
-                        confirm_viewer_file_job(&mut self.read_jobs, &request, false).await
-                    {
-                        return self.record_file_flow_failure(
-                            ViewerFileWriteContext::control(
-                                Some(id),
-                                file_num,
-                                "confirm local upload",
-                            ),
-                            error,
-                        );
-                    }
+                let (jobs, operation) = if is_upload {
+                    (&mut self.read_jobs, "confirm local upload")
                 } else {
-                    if let Some(job) = fs::get_job(id, &mut self.write_jobs) {
-                        if remember {
-                            job.set_overwrite_strategy(Some(need_override));
-                        }
+                    (&mut self.write_jobs, "confirm local download")
+                };
+                if let Some(job) = fs::get_job(id, jobs) {
+                    if remember {
+                        job.set_overwrite_strategy(Some(need_override));
                     }
-                    if fs::get_job(id, &mut self.write_jobs).is_some() {
-                        let mut msg = Message::new();
-                        let mut file_action = FileAction::new();
-                        let req = FileTransferSendConfirmRequest {
-                            id,
-                            file_num,
-                            union: if need_override {
-                                Some(file_transfer_send_confirm_request::Union::OffsetBlk(0))
-                            } else {
-                                Some(file_transfer_send_confirm_request::Union::Skip(true))
-                            },
-                            ..Default::default()
-                        };
-                        if let Err(error) =
-                            confirm_viewer_file_job(&mut self.write_jobs, &req, true).await
-                        {
-                            return self.record_file_flow_failure(
-                                ViewerFileWriteContext::control(
-                                    Some(id),
-                                    file_num,
-                                    "confirm local download",
-                                ),
-                                error,
-                            );
-                        }
-                        file_action.set_send_confirm(req);
-                        msg.set_file_action(file_action);
-                        if !self.send_tracked_file_action(peer, &msg).await {
+                    let offset = std::mem::take(&mut job.resume_offset);
+                    if need_override && offset > 0 {
+                        return self.prepare_file_confirmation(id, !is_upload, file_num, offset);
+                    }
+                }
+                let request = FileTransferSendConfirmRequest {
+                    id,
+                    file_num,
+                    union: Some(if need_override {
+                        file_transfer_send_confirm_request::Union::OffsetBlk(0)
+                    } else {
+                        file_transfer_send_confirm_request::Union::Skip(true)
+                    }),
+                    ..Default::default()
+                };
+                match confirm_viewer_file_job(jobs, &request, !is_upload).await {
+                    // The host has asked too, and ignores the rest of the job until it hears this.
+                    Ok(true) => {
+                        if !self.send_tracked_file_action(peer, &new_send_confirm(request)).await {
                             return false;
                         }
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        return self.record_file_flow_failure(
+                            ViewerFileWriteContext::control(Some(id), file_num, operation),
+                            error,
+                        );
                     }
                 }
             }
@@ -3620,10 +3593,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                         if let Some(overwrite) = continues(job, &digest) {
                                             overwrite_strategy = Some(overwrite);
                                         }
-                                        if digest.is_identical {
-                                            offset = digest.transferred_size;
-                                            job.resume_offset = offset;
-                                        }
+                                        if digest.is_identical { offset = digest.transferred_size; }
+                                        job.resume_offset = offset;
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {
                                                 return self.prepare_file_confirmation(digest.id, false, digest.file_num, offset);
@@ -3707,10 +3678,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                         if let Some(overwrite) = continues(job, &digest) {
                                             overwrite_strategy = Some(overwrite);
                                         }
-                                        if digest.is_identical {
-                                            offset = digest.transferred_size;
-                                            job.resume_offset = offset;
-                                        }
+                                        if digest.is_identical { offset = digest.transferred_size; }
+                                        job.resume_offset = offset;
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {
                                                 return self.prepare_file_confirmation(digest.id, true, digest.file_num, offset);

@@ -2308,6 +2308,8 @@ class FileFetcher {
   final Map<String, _PendingFileRequest<List<FileDirectory>>>
       _remoteEmptyDirsTasks = {};
   final Map<int, _PendingFileRequest<FileDirectory>> _readRecursiveTasks = {};
+  // Folders whose answer did not come in time.
+  final Set<String> _unansweredPaths = {};
 
   final GetSessionID getSessionID;
   final FileFetcherRequests _requests;
@@ -2340,6 +2342,7 @@ class FileFetcher {
     _remoteTasks.clear();
     _remoteEmptyDirsTasks.clear();
     _readRecursiveTasks.clear();
+    _unansweredPaths.clear();
     final error = StateError('Superseded file-transfer session');
     for (final task in pendingTasks) {
       task.completeError(error);
@@ -2415,9 +2418,14 @@ class FileFetcher {
     tasks[key] = pending;
     _pendingTasks[pending] = null;
     pending.startTimeout(requestTimeout, () {
-      if (!identical(tasks[key], pending)) return;
-      // The wire response has no per-request nonce. Keep this exact owner as a
-      // bounded tombstone so a late response cannot complete a same-key retry.
+      if (!identical(tasks[key], pending) || pending.responseReceived) return;
+      // Free the place, or this folder could never be opened again. If the
+      // answer comes late, it lists the same folder as a repeated request.
+      tasks.remove(key);
+      if (identical(tasks, _remoteTasks) && key is String) {
+        _unansweredPaths.add(key);
+      }
+      if (pending.dispatchSettled) _releasePendingTask(pending);
       pending.completeError(TimeoutException(
           '$operation did not receive a response', requestTimeout));
     });
@@ -2473,27 +2481,12 @@ class FileFetcher {
       return false;
     }
     if (pending.responseReceived) return false;
-    if (pending.isCompleted) {
-      _retainLateResponseUntilDispatchSettles(tasks, key, pending);
-      return false;
-    }
     pending.complete(value);
     if (pending.dispatchSettled) {
       tasks.remove(key);
       _releasePendingTask(pending);
     }
     return true;
-  }
-
-  void _retainLateResponseUntilDispatchSettles<K, T>(
-      Map<K, _PendingFileRequest<T>> tasks,
-      K key,
-      _PendingFileRequest<T> pending) {
-    if (!pending.markLateResponseReceived()) return;
-    if (pending.dispatchSettled && identical(tasks[key], pending)) {
-      tasks.remove(key);
-      _releasePendingTask(pending);
-    }
   }
 
   static bool? _parseIsLocal(Object? value) {
@@ -2530,8 +2523,15 @@ class FileFetcher {
         return _complete(_readRecursiveTasks, fd.id, expectedSessionId,
             isLocal, fd);
       } else if (fd.id == 0 && fd.path.isNotEmpty) {
-        return _complete(
-            _remoteTasks, fd.path, expectedSessionId, isLocal, fd);
+        final late = _unansweredPaths.remove(fd.path);
+        if (_remoteTasks.containsKey(fd.path)) {
+          return _complete(
+              _remoteTasks, fd.path, expectedSessionId, isLocal, fd);
+        }
+        // The home folder is requested with an empty path, and the answer names
+        // it. So it is the one folder that nobody has asked for by name.
+        return !late &&
+            _complete(_remoteTasks, '', expectedSessionId, isLocal, fd);
       }
     } catch (e) {
       debugPrint("tryCompleteJob err: $e");
@@ -2552,11 +2552,6 @@ class FileFetcher {
       return false;
     }
     if (pending.responseReceived) return false;
-    if (pending.isCompleted) {
-      _retainLateResponseUntilDispatchSettles(
-          _readRecursiveTasks, id, pending);
-      return false;
-    }
     pending.completeResponseError(StateError(error));
     if (pending.dispatchSettled) {
       _readRecursiveTasks.remove(id);
@@ -2668,12 +2663,6 @@ class _PendingFileRequest<T> {
 
   void markDispatchSettled() {
     _dispatchSettled = true;
-  }
-
-  bool markLateResponseReceived() {
-    if (!_done.isCompleted || _responseReceived) return false;
-    _responseReceived = true;
-    return true;
   }
 }
 

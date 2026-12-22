@@ -219,6 +219,48 @@ fn a_new_job_goes_on_where_an_earlier_one_was() {
 }
 
 #[tokio::test]
+async fn decision_about_an_existing_file_reaches_the_host() {
+    for (overwrite, remember) in [(true, false), (false, false), (true, true), (false, true)] {
+        let fixture = Fixture::new();
+        std::fs::create_dir(fixture.0.join("source")).unwrap();
+        for name in ["first", "second"] {
+            std::fs::write(fixture.0.join("source").join(name), name).unwrap();
+        }
+        let mut remote = remote();
+        let mut job = sender(&fixture);
+        job.init_data_stream_for_cm().await.unwrap();
+        remote.read_jobs.push(job);
+        let (mut viewer, mut peer) = keyed_pair().await;
+        assert!(digest(&mut remote, &mut viewer, &mut peer, FileTransferDigest {
+            id: 371, file_num: 0, is_upload: true, ..Default::default()
+        }).await);
+        // Nothing is decided before the owner has answered.
+        no_confirmation(&mut viewer, &mut peer).await;
+        assert!(remote.handle_msg_from_ui(
+            Data::SetConfirmOverrideFile((371, 0, overwrite, remember, true)), &mut viewer).await);
+        viewer.flush_writer().await.unwrap();
+        let bytes = peer.next_timeout(2000).await.expect("the host was not told").unwrap();
+        let Some(message::Union::FileAction(action)) = Message::parse_from_bytes(&bytes).unwrap().union else {
+            panic!("the host was told something else");
+        };
+        assert_eq!(action.union, Some(file_action::Union::SendConfirm(FileTransferSendConfirmRequest {
+            id: 371,
+            file_num: 0,
+            union: Some(if overwrite {
+                file_transfer_send_confirm_request::Union::OffsetBlk(0)
+            } else {
+                file_transfer_send_confirm_request::Union::Skip(true)
+            }),
+            ..Default::default()
+        })));
+        let job = &remote.read_jobs[0];
+        assert_eq!((job.file_confirmed(), job.file_num()), (overwrite, i32::from(!overwrite)));
+        assert_eq!(job.default_overwrite_strategy(), remember.then_some(overwrite));
+        remote.audio_thread.close_and_join().await;
+    }
+}
+
+#[tokio::test]
 async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
     // The test UI observes completion for this exact smoke job.
     const ID: i32 = 18001;

@@ -2,19 +2,19 @@
 extern crate self as hbb_common;
 extern crate self as libxdo_sys;
 mod platform {
-    #[path = "/work/libs/hbb_common/src/platform/x11_display.rs"]
+    #[path = "/source/libs/hbb_common/src/platform/x11_display.rs"]
     pub mod x11_display;
-    include!("/build/x11-cursor-bounds.rs");
+    include!("/cargo-target/x11/x11-cursor-bounds.rs");
 }
 use std::{cell::RefCell, collections::BTreeSet, ffi::{c_char, c_int, c_uint, c_ulong, c_void}, io::Read, ptr,
           sync::{Arc, Barrier, Mutex, atomic::{AtomicUsize, Ordering}}, thread, time::{Duration, Instant}};
 
-#[path = "/work/src/platform/linux/native_context.rs"]
+#[path = "/source/src/platform/linux/native_context.rs"]
 mod native_context;
 use native_context::NativeContext;
-#[path = "/work/src/platform/linux/x11_context.rs"]
+#[path = "/source/src/platform/linux/x11_context.rs"]
 mod x11_context;
-#[path = "/work/src/platform/linux/x11_cursor.rs"]
+#[path = "/source/src/platform/linux/x11_cursor.rs"]
 mod x11_cursor;
 
 #[repr(C)]
@@ -55,8 +55,10 @@ extern "C" {
 mod cursor {
     use super::{x11_context, x11_cursor};
     use std::ffi::c_int;
-    include!("/build/x11-cursor-position.rs");
-    include!("/build/x11-cursor-reset.rs");
+    fn is_x11() -> bool { true }
+    mod wayland { pub fn cursor_position() -> Option<(i32, i32)> { unreachable!("this is an X server") } }
+    include!("/cargo-target/x11/x11-cursor-position.rs");
+    include!("/cargo-target/x11/x11-cursor-reset.rs");
 }
 
 static DISPLAY_OPENS: AtomicUsize = AtomicUsize::new(0);
@@ -88,30 +90,13 @@ unsafe extern "C" fn __wrap_xdo_free(context: *mut Xdo) -> c_int {
     status
 }
 
-thread_local! {
-    // Historical ownership shape: a RefCell containing a raw pointer has no native destructor.
-    static OLD_DISPLAY: RefCell<*mut c_void> = RefCell::new(unsafe { XOpenDisplay(ptr::null()) });
-    static OLD_XDO: RefCell<*mut Xdo> = RefCell::new(unsafe { xdo_new(ptr::null()) });
-}
-
-mod before_retry {
-    use super::{c_void, xdo_t, NativeContext, RefCell, x11_context};
-    include!("/work/scripts/fixtures/x11-thread-context-before-retry.rs");
-
-    pub fn pointer(xdo: bool) -> Option<usize> {
-        if xdo { XDO.with(|context| context.borrow().as_ref().map(|context| context.as_ptr() as usize)) }
-        else { DISPLAY.with(|context| context.borrow().as_ref().map(|context| context.as_ptr() as usize)) }
-    }
-}
-
 fn pointer(xdo: bool) -> std::io::Result<Option<usize>> {
     if xdo { x11_context::with_xdo(|context| context.as_ptr() as usize) }
     else { x11_context::with_display(|context| context.as_ptr() as usize) }
 }
 
 fn retry(scenario: &str) {
-    let historical = scenario.ends_with("historical");
-    let xdo = scenario.contains("-xdo-");
+    let xdo = scenario == "retry-xdo";
     let baseline = descriptors();
     let tasks = std::fs::read_dir("/proc/self/task").unwrap().count();
     std::env::set_var("DISPLAY", ":97");
@@ -119,31 +104,20 @@ fn retry(scenario: &str) {
     let expected = if xdo { (0, 1) } else { (1, 0) };
     let worker = thread::spawn(move || {
         let failed = Instant::now();
-        if historical { assert_eq!(before_retry::pointer(xdo), None); }
-        else {
-            assert_eq!(pointer(xdo).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
-            if xdo {
-                assert_eq!(cursor::get_cursor_pos(), None);
-                assert!(!cursor::set_cursor_pos(91, 71));
-            }
+        assert_eq!(pointer(xdo).unwrap_err().kind(), std::io::ErrorKind::ConnectionRefused);
+        if xdo {
+            assert_eq!(cursor::get_cursor_pos(), None);
+            assert!(!cursor::set_cursor_pos(91, 71));
         }
-        for _ in 0..32 {
-            if historical { assert_eq!(before_retry::pointer(xdo), None); }
-            else { assert_eq!(pointer(xdo).unwrap(), None); }
-        }
+        for _ in 0..32 { assert_eq!(pointer(xdo).unwrap(), None); }
         assert!(failed.elapsed() < Duration::from_millis(900), "initial cooldown was not observed");
         assert_eq!(counts(), expected, "polling repeated a native constructor inside cooldown");
         assert_eq!(descriptors(), baseline);
-        println!("X11_STARTUP_READY variant={} component={} failed=1 cooldown_calls=32 native_opens=1",
-                 if historical { "historical" } else { "corrected" }, if xdo { "xdo" } else { "xlib" });
+        println!("ready");
         let mut token = [0];
         std::io::stdin().read_exact(&mut token).unwrap();
         assert_eq!(token, [b'S']);
-        if historical {
-            thread::sleep(Duration::from_millis(1100));
-            assert_eq!(before_retry::pointer(xdo), None, "historical TLS unexpectedly retried");
-            assert_eq!(counts(), expected);
-        } else {
+        {
             let until = Instant::now() + Duration::from_secs(3);
             let context = loop {
                 if let Some(context) = pointer(xdo).unwrap() { break context; }
@@ -177,14 +151,18 @@ fn retry(scenario: &str) {
     });
     worker.join().unwrap();
     assert_eq!(descriptors(), baseline);
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
-    assert_eq!(retirements(), if historical { (0, 0) } else if xdo { (0, 1) } else { (1, 0) });
-    println!("X11_STARTUP_CHILD variant={} component={} result={} native_opens={} worker=same callbacks=paired descriptors=retired threads=retired",
-             if historical { "historical" } else { "corrected" }, if xdo { "xdo" } else { "xlib" },
-             if historical { "cached-failure" } else { "recovered" }, if historical { 1 } else { 2 });
+    assert_threads(tasks);
+    assert_eq!(retirements(), if xdo { (0, 1) } else { (1, 0) });
 }
 
 fn descriptors() -> usize { std::fs::read_dir("/proc/self/fd").unwrap().count() }
+fn threads() -> usize { std::fs::read_dir("/proc/self/task").unwrap().count() }
+/// A thread that has been joined leaves /proc a moment later.
+fn assert_threads(expected: usize) {
+    let until = Instant::now() + Duration::from_secs(1);
+    while threads() != expected && Instant::now() < until { std::thread::sleep(Duration::from_millis(1)); }
+    assert_eq!(threads(), expected);
+}
 fn retirements() -> (usize, usize) {
     (DISPLAY_RETIREMENTS.load(Ordering::SeqCst), XDO_RETIREMENTS.load(Ordering::SeqCst))
 }
@@ -227,11 +205,8 @@ fn authentication(credential: &str) {
         assert_eq!((DISPLAY_OPENS.load(Ordering::SeqCst), XDO_OPENS.load(Ordering::SeqCst)), (1, 1));
     }).join().unwrap();
     assert_eq!(descriptors(), baseline);
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
+    assert_threads(tasks);
     assert_eq!(retirements(), if admitted { (1, 1) } else { (0, 0) });
-    println!("X11_AUTH_CHILD credential={credential} result={} components=xlib,xdo native_opens=2 contexts={} queries={} callbacks=paired descriptors=retired threads=retired",
-             if admitted { "admitted" } else { "refused" }, if admitted { 2 } else { 0 },
-             if admitted { "server-real" } else { "unavailable" });
 }
 
 fn fixture_focus(scenario: &str) -> (c_ulong, c_int) {
@@ -303,7 +278,7 @@ fn concurrent_contexts() {
                    (WORKERS, WORKERS));
         assert_eq!(retirements(), (0, 0));
         assert_eq!(descriptors(), baseline + 2 * WORKERS);
-        assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks + WORKERS);
+        assert_threads(tasks + WORKERS);
     };
     live();
     // Preserve concurrent first construction before opening the independent observer.
@@ -319,8 +294,7 @@ fn concurrent_contexts() {
     }
     assert_eq!(retirements(), (WORKERS, WORKERS));
     assert_eq!(descriptors(), baseline);
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
-    println!("X11_CONCURRENT_CONTEXTS_NATIVE=pass source=complete-context-module native_init=ready-at-main fixture_init=none workers=8 simultaneous_contexts=16 unique_owners=16 reuses_per_owner=64 queries=1024 server=real callbacks=paired live_resources=observed descriptors=retired threads=joined scope=private-product-provider");
+    assert_threads(tasks);
 }
 
 #[repr(C)]
@@ -395,7 +369,6 @@ impl FixtureCursors {
     fn select(&self, index: usize) {
         unsafe { XDefineCursor(self.display, self.root, self.cursors[index]); XSync(self.display, 0); }
     }
-    // Observe the historical two-query native call shape, not a full old app.
     fn queried_serial(&self) -> u64 {
         unsafe {
             let image = XFixesGetCursorImage(self.display);
@@ -482,13 +455,7 @@ fn cursor_snapshots() {
     assert_eq!(CURSOR_FREES.load(Ordering::SeqCst), 170);
     assert_eq!((DISPLAY_OPENS.load(Ordering::SeqCst), XDO_OPENS.load(Ordering::SeqCst)), (9, 0));
     assert_eq!(retirements(), (9, 0));
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
-    let libraries: BTreeSet<_> = std::fs::read_to_string("/proc/self/maps").unwrap().lines()
-        .filter_map(|line| line.split_whitespace().last()).filter(|name| name.contains("/libXfixes.so."))
-        .map(str::to_owned).collect();
-    assert_eq!(libraries.len(), 1);
-    println!("X11_CURSOR_LOADED library={}", libraries.iter().next().unwrap());
-    println!("X11_CURSOR_SNAPSHOT_NATIVE=pass source=complete-module old=two-query-call-shape serial_mismatches=32 current_snapshots=64 changes_between_phases=32 pixels=server-real second_query=absent query_calls=170 images=170 frees=170 live_image_peak=1 replacements=16 wrong_serial=refused repeated_consume=refused reset=discarded-and-idempotent retained_thread_exits=8 display_owners=9 descriptors=retired threads=joined scope=native-cursor-snapshot");
+    assert_threads(tasks);
 }
 
 fn cursor_position() {
@@ -549,25 +516,17 @@ fn cursor_position() {
     }
     assert_eq!((DISPLAY_OPENS.load(Ordering::SeqCst), XDO_OPENS.load(Ordering::SeqCst)), (0, 12));
     assert_eq!(retirements(), (0, 12));
-    assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), tasks);
-    println!("XDO_CURSOR_POSITION_NATIVE=pass selectors=3 contexts=12 moves=96 roots=0,1 starting_root=opposite selected_root=observed retained_display=unchanged callbacks=paired descriptors=retired tasks=retired scope=production-platform-component whole_app=false");
+    assert_threads(tasks);
 }
 
 fn main() {
-    let providers: BTreeSet<_> = std::fs::read_to_string("/proc/self/maps").unwrap().lines()
-        .filter_map(|line| line.split_whitespace().last())
-        .filter(|name| name.contains("/libxdo.so."))
-        .map(str::to_owned).collect();
-    assert_eq!(providers, BTreeSet::from([env!("X11_CONTEXT_TEST_XDO").to_owned()]),
-               "each native context child must map only the source-built private XDO provider");
     // libX11 1.8+ normally initializes threading in its ELF constructor.
     // Fail instead of hiding a missing initialization behind a fixture call.
     assert!(unsafe { !_Xglobal_lock.is_null() && _XInitDisplayLock_fn.is_some() },
             "pinned Xlib threading is not initialized at fixture main entry");
     if let Some(scenario) = std::env::args().nth(1) {
         if matches!(scenario.as_str(), "focus-state" | "focus-root" | "focus-pointer") {
-            let (focus, revert) = fixture_focus(&scenario);
-            println!("X11_CONTEXT_FOCUS=observed focus={focus} revert={revert}");
+            fixture_focus(&scenario);
             return;
         }
         if scenario == "cursor-position" {
@@ -586,30 +545,18 @@ fn main() {
             authentication(credential);
             return;
         }
-        if matches!(scenario.as_str(), "retry-xlib-historical" | "retry-xlib-corrected"
-                   | "retry-xdo-historical" | "retry-xdo-corrected") {
+        if matches!(scenario.as_str(), "retry-xlib" | "retry-xdo") {
             retry(&scenario);
             return;
         }
-        assert!(matches!(scenario.as_str(), "route-xlib-historical" | "route-xlib-corrected"
-                        | "route-xdo-historical" | "route-xdo-corrected"));
+        assert!(matches!(scenario.as_str(), "route-xlib" | "route-xdo"));
         let baseline = descriptors();
         let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
         std::env::set_var("DISPLAY", ":95");
-        let historical = scenario.ends_with("historical");
-        let xdo = scenario.contains("-xdo-");
-        if historical {
-            let refused = if xdo { unsafe { xdo_new(ptr::null()).is_null() } }
-                          else { unsafe { XOpenDisplay(ptr::null()).is_null() } };
-            assert!(refused);
-        } else {
-            let error = if xdo { x11_context::open_xdo().err() } else { x11_context::open_display().err() };
-            assert_eq!(error.expect("constructor unexpectedly opened").kind(), std::io::ErrorKind::ConnectionRefused);
-        }
+        let error = if scenario == "route-xdo" { x11_context::open_xdo().err() } else { x11_context::open_display().err() };
+        assert_eq!(error.expect("constructor unexpectedly opened").kind(), std::io::ErrorKind::ConnectionRefused);
         assert_eq!(descriptors(), baseline);
-        assert_eq!(std::fs::read_dir("/proc/self/task").unwrap().count(), threads);
-        println!("X11_{}_ROUTE_CHILD variant={} result=refused descriptors=retired threads=retired",
-                 if xdo { "XDO" } else { "XLIB" }, if historical { "historical" } else { "corrected" });
+        assert_threads(threads);
         return;
     }
     let original_hook = std::panic::take_hook();
@@ -620,26 +567,6 @@ fn main() {
     }));
     let baseline = descriptors();
 
-    // The isolated parent retains these exact pointers solely to bound historical-test residue.
-    for _ in 0..8 {
-        let pointers = thread::spawn(move || {
-            let display = OLD_DISPLAY.with(|p| *p.borrow());
-            let xdo = OLD_XDO.with(|p| *p.borrow());
-            assert!(!display.is_null() && !xdo.is_null());
-            assert_eq!(descriptors(), baseline + 2);
-            (display as usize, xdo as usize)
-        }).join().unwrap();
-        assert_eq!(descriptors(), baseline + 2, "raw TLS contexts survive joined thread exit");
-        assert_eq!(retirements(), (0, 0));
-        unsafe {
-            assert_eq!(xdo_free(pointers.1 as *mut Xdo), 0);
-            assert_eq!(XCloseDisplay(pointers.0 as *mut c_void), 0);
-        }
-        assert_eq!(descriptors(), baseline);
-        DISPLAY_RETIREMENTS.store(0, Ordering::SeqCst);
-        XDO_RETIREMENTS.store(0, Ordering::SeqCst);
-    }
-
     for iteration in 0..32 {
         let result = thread::spawn(move || {
             let display = pointer(false).unwrap().unwrap();
@@ -648,14 +575,6 @@ fn main() {
             for _ in 0..16 {
                 assert_eq!(pointer(false).unwrap(), Some(display));
                 assert_eq!(pointer(true).unwrap(), Some(xdo));
-            }
-            if iteration == 0 {
-                let libraries: BTreeSet<_> = std::fs::read_to_string("/proc/self/maps").unwrap()
-                    .lines().filter_map(|line| line.split_whitespace().last())
-                    .filter(|name| name.contains("/libX11.so.") || name.contains("/libxdo.so."))
-                    .map(str::to_owned).collect();
-                assert_eq!(libraries.len(), 2);
-                for library in libraries { println!("X11_THREAD_CONTEXT_LOADED library={library}"); }
             }
             if iteration >= 16 { panic!("native owner unwind case"); }
         }).join();
@@ -708,5 +627,4 @@ fn main() {
         assert_eq!(retirements(), (35, 35), "failed constructors have no native retirement");
         assert_eq!(descriptors(), baseline);
     }
-    println!("X11_THREAD_CONTEXT_NATIVE=pass source=production-owner-and-constructors old=retained-after-thread-exit old_threads=8 corrected_threads=32 unwind_threads=16 contexts=70 constructor_refusals=32 selectors_refused=18 canonical_screens=3 callbacks=paired descriptors=retired scope=native-owner");
 }

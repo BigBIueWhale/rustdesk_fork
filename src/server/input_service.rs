@@ -1655,6 +1655,59 @@ mod input_state_tests {
         assert_eq!(caps_lock_for(&event(KeyboardMode::Legacy, control, false)), None);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+    fn native_x11_lock_keys_stand_as_the_key_needs_them() {
+        use hbb_common::x11::xlib;
+        // XkbUseCoreKbd, which the crate does not have.
+        const CORE_KEYBOARD: u32 = 0x100;
+        const CAPS: u32 = 1 << 1;
+        const NUM: u32 = 1 << 4;
+        let display = unsafe { xlib::XOpenDisplay(std::ptr::null()) };
+        assert!(!display.is_null());
+        let mut enigo = Enigo::new();
+        let mut locks = || {
+            let state = collect_keyboard_state(&mut enigo).unwrap();
+            (state, state.caps_lock_enabled(), state.num_lock() == NumLockState::On)
+        };
+        let event = |mode: KeyboardMode, union, locks: (bool, bool), down| {
+            let mut event = KeyEvent { mode: mode.into(), union: Some(union), down, ..Default::default() };
+            if locks.0 { event.modifiers.push(ControlKey::CapsLock.into()); }
+            if locks.1 { event.modifiers.push(ControlKey::NumLock.into()); }
+            event
+        };
+        let letter = || key_event::Union::Chr(rdev::linux_keycode_from_key(RdevKey::KeyA).unwrap());
+        for (caps, num) in [(false, false), (false, true), (true, false), (true, true)] {
+            let viewer = (!caps, !num);
+            for down in [false, true] {
+                // What is typed, and how both keys have to stand for it and after it.
+                for (what, event, is_numpad, during, after) in [
+                    ("letter", event(KeyboardMode::Map, letter(), viewer, down), false, (!caps, num), (!caps, num)),
+                    ("text", event(KeyboardMode::Translate, key_event::Union::Seq("A".to_owned()), viewer, down),
+                        false, (false, num), (caps, num)),
+                    ("numpad", event(KeyboardMode::Legacy, key_event::Union::ControlKey(ControlKey::Numpad1.into()),
+                        viewer, down), true, (caps, !num), (caps, num)),
+                ] {
+                    let values = if caps { CAPS } else { 0 } | if num { NUM } else { 0 };
+                    unsafe {
+                        assert_ne!(xlib::XkbLockModifiers(display, CORE_KEYBOARD, CAPS | NUM, values), 0);
+                        xlib::XSync(display, 0);
+                    }
+                    let (state, ..) = locks();
+                    let held = LockModesHandler::for_key_press(&event, is_numpad, &state).unwrap();
+                    let (_, caps_now, num_now) = locks();
+                    let (during, after) = if down { (during, after) } else { ((caps, num), (caps, num)) };
+                    assert_eq!((caps_now, num_now), during, "{what} caps={caps} num={num} down={down}");
+                    drop(held);
+                    let (_, caps_now, num_now) = locks();
+                    assert_eq!((caps_now, num_now), after, "after {what} caps={caps} num={num} down={down}");
+                }
+            }
+        }
+        unsafe { xlib::XCloseDisplay(display); }
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn temporary_modifier_setup_failure_releases_prior_downs() {

@@ -4,7 +4,6 @@
 
 use pake::nfc_normalize;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
 
 const CORPUS_SHA256: &str = "871238e37e3be0696ec2bd0891119a041b052da1a84485eda05a5438724b223e";
 
@@ -16,13 +15,13 @@ struct Row {
 
 fn corpus() -> Vec<Row> {
     assert_eq!(unicode_normalization::UNICODE_VERSION, (15, 1, 0));
-    let path = std::env::var_os("NFC_CONFORMANCE_DATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../online/inputs/cargo-vendor/unicode-width-0.1.13/tests/NormalizationTest.txt")
-        });
-    let bytes = std::fs::read(path).expect("pinned offline Unicode conformance data");
+    // The vendored packages, where scripts/fast and the test VM show them.
+    let bytes = ["/online/cargo-vendor", "/vendor"]
+        .iter()
+        .find_map(|vendor| {
+            std::fs::read(format!("{vendor}/unicode-width-0.1.13/tests/NormalizationTest.txt")).ok()
+        })
+        .expect("pinned offline Unicode conformance data");
     assert_eq!(bytes.len(), 2_625_136);
     assert_eq!(format!("{:x}", Sha256::digest(&bytes)), CORPUS_SHA256);
     let text = std::str::from_utf8(&bytes).expect("Unicode corpus UTF-8");

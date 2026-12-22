@@ -1085,7 +1085,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires the isolated systemd/PAM session fixture"]
+    #[ignore = "needs a real logind: runs in the VM with --native-tests logind"]
     fn r_s11at_loginctl_native_session_selection() {
         assert_eq!(get_current_uid(), 1000);
         assert_eq!(get_effective_uid(), 1000);

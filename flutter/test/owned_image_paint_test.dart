@@ -7,12 +7,13 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
-import 'package:flutter_hbb/common.dart' show SessionID, isMobile;
+import 'package:flutter_hbb/common.dart' show SessionID;
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/rgba_publication_order.dart';
 import 'package:flutter_hbb/utils/image.dart';
+import 'package:flutter_hbb/native/common.dart' show operatingSystem;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -488,8 +489,8 @@ Future<void> _observeEdgeScroll(WidgetTester tester,
 
 Future<void> _observeMobileCanvas(
     Future<void> Function(_CanvasPreferenceSession, VoidCallback) observe) async {
-  final previousMobile = isMobile;
-  isMobile = true;
+  final previousSystem = operatingSystem;
+  operatingSystem = 'android';
   final session = _CanvasPreferenceSession(
       _PendingCanvasPreferences(_CanvasPreferenceStage.view));
   var disposed = false;
@@ -509,7 +510,7 @@ Future<void> _observeMobileCanvas(
       session.imageModel.dispose();
       session.cursorModel.dispose();
     } finally {
-      isMobile = previousMobile;
+      operatingSystem = previousSystem;
     }
   }
 }

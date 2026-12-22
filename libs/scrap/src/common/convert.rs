@@ -562,14 +562,13 @@ mod tests {
         println!("YUV_TRACE_NATIVE=pass formats=3 samples=6 refused=31 unused_nv12=true allocations=0 buffers=preserved");
     }
 
-    fn capture_png(depth: u8, expected_format: Pixfmt) {
+    fn capture_stripes(expected_format: Pixfmt) {
         use crate::TraitCapturer;
         use crate::test_allocator::{arm, refusals, take_armed};
         use std::io::ErrorKind;
         let display = crate::Display::primary().unwrap();
         let mut capturer = crate::Capturer::new(display).unwrap();
         let before = refusals();
-        println!("SCREENSHOT_X11_ALLOC_START=observed depth={depth} phase=first-capture");
         arm();
         match capturer.frame(std::time::Duration::from_millis(100)) {
             Err(error) => assert_eq!(error.kind(), ErrorKind::OutOfMemory),
@@ -585,12 +584,6 @@ mod tests {
         assert_eq!(pixels.pixfmt(), expected_format);
         let rgba = convert_to_rgba(&pixels).unwrap();
         assert_eq!(rgba.len(), 129 * 33 * 4);
-        let source_alpha_zero = if depth == 24 {
-            pixels.data().chunks_exact(4).filter(|pixel| pixel[3] == 0).count()
-        } else {
-            0
-        };
-        let stride = pixels.stride();
         drop(pixels);
         arm();
         match capturer.frame(std::time::Duration::from_millis(100)) {
@@ -626,24 +619,25 @@ mod tests {
             assert_eq!(cache, data);
         }
         assert_eq!(refusals(), before + 2);
-        println!("SCREENSHOT_X11_ALLOC_NATIVE=pass depth={depth} refusals=2 first=OutOfMemory growth=OutOfMemory preserved=true retry=pass unchanged=WouldBlock warmed=allocation-free");
-        let path = std::env::var("SCREENSHOT_X11_PNG_PATH").unwrap();
-        assert_eq!(path, format!("/tmp/video-vpx/screenshot-{depth}.png"));
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
-        let mut encoder = repng::Options::smallest(129, 33).build(file).unwrap();
-        encoder.write(&rgba).unwrap();
-        encoder.finish().unwrap();
-        drop(encoder);
-        println!("SCREENSHOT_X11_PNG=created depth={depth} width=129 height=33 stride={stride} format={expected_format:?} bytes={} source_alpha_zero={source_alpha_zero}", std::fs::metadata(path).unwrap().len());
+
+        // The four stripes that scripts/native-tests.py has painted.
+        let stripes = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]];
+        for (index, pixel) in rgba.chunks_exact(4).enumerate() {
+            let x = index % 129;
+            let stripe = (0..4).find(|stripe| x < (stripe + 1) * 129 / 4).unwrap();
+            assert_eq!(pixel, stripes[stripe], "pixel {x},{}", index / 129);
+        }
     }
 
     #[test]
-    fn native_x11_capture_24_png() {
-        capture_png(24, Pixfmt::BGRA);
+    #[ignore = "needs an X server: runs in the VM with --native-tests capture"]
+    fn native_x11_capture_24() {
+        capture_stripes(Pixfmt::BGRA);
     }
 
     #[test]
-    fn native_x11_capture_16_png() {
-        capture_png(16, Pixfmt::RGB565LE);
+    #[ignore = "needs an X server: runs in the VM with --native-tests capture"]
+    fn native_x11_capture_16() {
+        capture_stripes(Pixfmt::RGB565LE);
     }
 }

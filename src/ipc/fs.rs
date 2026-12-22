@@ -4,6 +4,8 @@ use super::ipc_auth::{
     ensure_linux_process_identity_matches, peer_executable_is_current_by_pid,
 };
 #[cfg(target_os = "macos")]
+use super::ipc_auth::peer_executable_is_current_by_pid;
+#[cfg(target_os = "macos")]
 use crate::ipc::connect;
 #[cfg(target_os = "linux")]
 use crate::ipc::{ConnClient, ConnectionTmpl, Endpoint, CM_IPC_MAX_FRAME_BYTES};

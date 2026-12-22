@@ -110,7 +110,6 @@ mod tests {
         use std::{io::Write, process::{Command, Stdio}, time::Duration};
 
         async fn query(cancel: bool) {
-            assert_eq!(std::env::var("RUSTDESK_RESOLUTION_PARENT_TEST").as_deref(), Ok("1"));
             let expected = Resolution { width: 1920, height: 1080, ..Default::default() };
             let bytes = expected.write_to_bytes().unwrap();
             let (owner_tx, mut owner_rx) = tokio::sync::oneshot::channel();
@@ -159,13 +158,11 @@ mod tests {
         }
 
         #[tokio::test(flavor = "current_thread")]
-        #[ignore = "requires the owned Linux parent-test VM"]
         async fn actual_resolution_result_returns_after_native_child_reap() {
             query(false).await;
         }
 
         #[tokio::test(flavor = "current_thread")]
-        #[ignore = "requires the owned Linux parent-test VM"]
         async fn cancelled_resolution_result_keeps_native_child_and_owner() {
             query(true).await;
         }

@@ -369,8 +369,11 @@ class _PeerTabPageState extends State<PeerTabPage>
         child: Icon(Icons.delete, color: Colors.red));
   }
 
+  bool _savingFavorites = false;
+
   Widget addSelectionToFav() {
     final model = Provider.of<PeerTabModel>(context);
+    final selection = model.captureSelection();
     return Offstage(
       offstage:
           model.currentTab != PeerTabIndex.recent.index, // show based on recent
@@ -378,11 +381,12 @@ class _PeerTabPageState extends State<PeerTabPage>
         context: context,
         toolTip: translate('Add to Favorites'),
         onTap: () async {
-          final peers = model.selectedPeers;
-          if (!await mainSetFavorites(
-              peers.map((p) => p.id).toList(), true)) return;
-          if (!mounted) return;
-          model.setMultiSelectionMode(false);
+          if (!mounted || !selection.isCurrent || _savingFavorites) return;
+          _savingFavorites = true;
+          final saved = await mainSetFavorites(selection.ids, true);
+          _savingFavorites = false;
+          // Something else may be selected by now.
+          if (!saved || !mounted || !selection.retire()) return;
           showToast(translate('Successful'));
         },
         child: Icon(PeerTabModel.icons[PeerTabIndex.fav.index]),

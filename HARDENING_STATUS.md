@@ -12292,25 +12292,43 @@ sandbox implementation and checker-repair history remain in Git.
   service with it. An app could also start any number of instances, each with its own engine. The first of
   them ended every running viewer session.
   - `LaunchActivity` is now the only exported component. It has no window and no Flutter code, takes a
-    `rustdesk://` link of at most 512 characters, and opens `MainActivity` with an Intent of our own.
+    `rustdesk://` link of at most 512 characters, and opens `MainActivity` with an Intent and options of our own.
+  - `LaunchActivity` runs in the process `:launch`, without the service, the storage key and the Rust library.
+    Android reads the caller's extras in the receiving process, on 12 and later even before `onCreate`, so
+    malformed ones can still end that process.
   - `MainActivity` is not exported, is `singleTask`, and is started without a result, so it has one instance.
     `singleTask` alone would not do: Android puts an Activity that is started for a result into the caller's
-    task, whatever its launch mode is.
+    task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
   - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
-  - Refusing or dismissing the capture prompt changes nothing. It used to stop the service.
+  - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
+    way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of `MainActivity` was removed. The
     capture prompt now has a task of its own, and Android removes that one when the person leaves it.
-  - `START_NOT_STICKY` stays. A restarted service could offer only the listener, because capture needs new
-    consent, and without the battery exemption Android 12 and later refuse the restarted foreground service.
 
-  Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11, 14 and 16; see the
-  2026-12-22 entry of the deep audit. Still open: independent review, the Android compile, and these checks in
-  an emulator: the launcher icon, a link and the notification each reach the one `MainActivity`, with the app
-  closed, open, and holding a viewer session; the former crash extras sent to `LaunchActivity` leave process
-  and service unchanged; `am start -n` on `MainActivity` is refused; a link is offered once across recreation
-  and Recents; leaving or refusing the capture prompt keeps service, listener and viewer sessions; and a cold
-  start through the windowless Activity looks acceptable on Android 12 and later.
-  The emulator scripts still start `.MainActivity` as the launcher and must use `.LaunchActivity`.
+  Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
+  2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
+  restricted standby bucket, unless it has the battery exemption; on Android 11 and 12 an old Recents card can
+  survive if the app is opened within seconds of a quick switch between apps, and tapping it would then start a
+  second instance; and a service that keeps running only because its cleanup failed is not reported as running,
+  so it has no Stop button.
+  Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
+  and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
+  session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
+  all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
+  `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
+  icon leaves one Recents card; leaving or refusing the capture prompt keeps service, listener and viewer
+  sessions; Stop works without capture; and a cold start through the second process is fast enough.
+
+- **Android unattended access after a crash — OPEN.** Nothing starts `MainService` again after its process
+  ended (`START_NOT_STICKY`, R-D7a). Only a person or a reboot restores the listener, and nobody is told. The
+  argument that a restarted service may not enter the foreground holds only without the battery exemption, which
+  the app asks for. The remaining reasons are that capture cannot return without a person and that a hostile
+  input would be offered again.
+  Proposal, to be decided with the Android status work: record durably that the service runs, clear the record on
+  Stop, and at the next start of the process post a notification if the record is still set and
+  `getHistoricalProcessExitReasons` reports a crash or a kill. With input control enabled, Android restarts the
+  process for the accessibility service at once, so the notice appears without anyone opening the app. It
+  reaches a person at the phone, not the remote owner.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

@@ -14,7 +14,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
-import android.net.Uri
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
@@ -70,14 +69,6 @@ class MainActivity : FlutterActivity() {
             stoppedClientSessionOwners.clear()
             return owners
         }
-
-        /** The Intent of every start of this Activity. It is not exported, so there is no other. */
-        internal fun startIntent(context: Context, link: String? = null): Intent =
-            Intent(context, MainActivity::class.java).apply {
-                action = if (link == null) Intent.ACTION_MAIN else Intent.ACTION_VIEW
-                data = link?.let(Uri::parse)
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
     }
 
     private val channelTag = "mChannel"
@@ -129,7 +120,7 @@ class MainActivity : FlutterActivity() {
         if (savedInstanceState != null ||
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         ) {
-            intent = startIntent(this)
+            intent = mainActivityIntent(this)
         }
         // Invalidate the previous Flutter engine's native admission before super.onCreate can
         // attach and run this Activity's engine. Dart binds this generation to its isolate-wide

@@ -1342,7 +1342,7 @@ class MainService : Service() {
 
     @SuppressLint("UnspecifiedImmutableFlag")
     private fun createForegroundNotification() {
-        val intent = MainActivity.startIntent(this)
+        val intent = mainActivityIntent(this)
         val pendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.getActivity(this, 0, intent, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)
         } else {

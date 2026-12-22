@@ -70,6 +70,17 @@ fun requestPermission(context: Context, type: String, id: String) {
         })
 }
 
+/**
+ * The Intent of every start of [MainActivity], which is not exported. It is not a member of that
+ * class, because [LaunchActivity] would then initialize the Flutter embedding in its own process.
+ */
+internal fun mainActivityIntent(context: Context, link: String? = null): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        action = if (link == null) Intent.ACTION_MAIN else Intent.ACTION_VIEW
+        data = link?.let(Uri::parse)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+    }
+
 fun startAction(context: Context, action: String) {
     try {
         context.startActivity(Intent(action).apply {

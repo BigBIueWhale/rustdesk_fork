@@ -10,6 +10,7 @@ import sys
 PACKAGE = "com.carriez.flutter_hbb"
 LAUNCH_ACTIVITY = f"{PACKAGE}.LaunchActivity"
 MAIN_ACTIVITY = f"{PACKAGE}.MainActivity"
+LAUNCH_PROCESS = ":launch"
 LAUNCH_MODE_SINGLE_TASK = 2
 MIN_SDK_VERSION = 24
 TARGET_SDK_VERSION = 33
@@ -230,8 +231,12 @@ def validate_components(errors, app):
         exported = attr_bool(errors, where, component.attrs, "exported")
         if exported is True and name != LAUNCH_ACTIVITY:
             errors.append(f"{where}: only {LAUNCH_ACTIVITY} may be exported")
-        if "taskAffinity" in component.attrs:
-            errors.append(f"{where}: must inherit the empty task affinity of the application")
+        affinity = PACKAGE if name == MAIN_ACTIVITY else None
+        if component.attrs.get("taskAffinity") != affinity:
+            errors.append(f"{where}: taskAffinity must be {affinity or 'inherited from the application'}")
+        process = LAUNCH_PROCESS if name == LAUNCH_ACTIVITY else None
+        if component.attrs.get("process") != process:
+            errors.append(f"{where}: process must be {process or 'inherited from the application'}")
         if component.tag in {"service", "receiver", "provider"} and exported is True:
             errors.append(f"{where}: services, receivers, and providers must not be exported")
 
@@ -320,6 +325,8 @@ def validate_manifest(tree):
         errors.append("application: dataExtractionRules must reference the backup exclusion resource")
     if app.attrs.get("taskAffinity") != "":
         errors.append("application: taskAffinity must be empty")
+    if "process" in app.attrs:
+        errors.append("application: must use the default process")
     if "backupAgent" in app.attrs:
         errors.append("application: custom backup agents are not permitted")
 

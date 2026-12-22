@@ -304,16 +304,17 @@ class _PermissionCheckerState extends State<PermissionChecker> {
               .marginOnly(bottom: 4),
           // Screen Capture = the MediaProjection consent + FGS-owned capture (R-S14 / R-D7a). KEEP
           // AS-IS: per-session capture consent + service lifecycle, NOT an enable-* write.
-          serverModel.mediaOk && !hideStopService
+          // The service also runs without capture: after a boot, or after Android ended it.
+          (serverModel.isStart || serverModel.mediaOk) && !hideStopService
               ? ElevatedButton.icon(
                       style: ButtonStyle(
                           backgroundColor:
                               MaterialStateProperty.all(Colors.red)),
                       icon: const Icon(Icons.stop),
-                      onPressed: serverModel.toggleService,
-                      // BR-15 (§19): relabel the CAPTURE toggle honestly — this stops screen
-                      // sharing, not the password-gated listener (which the FGS owns, R-D7a).
-                      label: Text(translate("Stop screen sharing")))
+                      onPressed: () => _confirmStopService(serverModel),
+                      label: Text(translate(serverModel.mediaOk
+                          ? "Stop screen sharing"
+                          : "Stop service")))
                   .marginOnly(bottom: 8)
               : SizedBox.shrink(),
           if (!hideStopService || !serverModel.mediaOk)
@@ -355,6 +356,32 @@ class _PermissionCheckerState extends State<PermissionChecker> {
                 ]),
         ]));
   }
+}
+
+/// Stops the service, and with it the listener, the capture and every incoming session.
+void _confirmStopService(ServerModel serverModel) {
+  gFFI.dialogManager.show((setState, close, context) {
+    submit() {
+      if (!close()) return;
+      serverModel.stopService();
+    }
+
+    return CustomAlertDialog(
+      title: Row(children: [
+        const Icon(Icons.warning_amber_sharp,
+            color: Colors.redAccent, size: 28),
+        const SizedBox(width: 10),
+        Text(translate("Warning")),
+      ]),
+      content: Text(translate("android_stop_service_tip")),
+      actions: [
+        TextButton(onPressed: close.call, child: Text(translate("Cancel"))),
+        TextButton(onPressed: submit, child: Text(translate("OK"))),
+      ],
+      onSubmit: submit,
+      onCancel: close.call,
+    );
+  }, tag: 'stop-service');
 }
 
 // M1 / R-G1 / R-S16 (§19): a controlled-side POLICY-PINNED capability rendered READ-ONLY — the mobile

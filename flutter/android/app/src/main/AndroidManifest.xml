@@ -72,11 +72,13 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- R-X6: the only exported component. It passes on the link, never the caller's Intent. -->
+        <!-- R-X6: the only exported component. It passes on the link, never the caller's Intent.
+             Android itself reads that Intent in the receiving process, hence a separate one. -->
         <activity
             android:name=".LaunchActivity"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:process=":launch"
             android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -93,13 +95,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Not exported and singleTask: one instance, which owns the engine and the sessions. -->
+        <!-- Not exported and singleTask: one instance, which owns the engine and the sessions.
+             Its affinity makes Android replace an older Recents card instead of keeping both. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode|navigation"
             android:exported="false"
             android:hardwareAccelerated="true"
             android:launchMode="singleTask"
+            android:taskAffinity="com.carriez.flutter_hbb"
             android:theme="@style/LaunchTheme"
             android:windowSoftInputMode="adjustResize" />
 

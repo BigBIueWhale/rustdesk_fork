@@ -11,21 +11,32 @@
 //!
 //! The service reads nothing from a connection. It opens the port only while a password is stored.
 //! Who may come in is decided by the child, with the password that the service gave it.
+//!
+//! When an administrator chooses another port, the new one is opened first and stored then, so a port
+//! that does not open changes nothing. The former one stays open too, by the same rules, until
+//! somebody has proved the password on the new one from another computer: a firewall or a router may
+//! block that, and the owner can be far away (`Config::public_ports`).
+//!
+//! A server without a service holds its port in the same way.
 
+use crate::public_port_change::PublicPortChange;
 use hbb_common::{
     config::{self, Config},
-    log,
+    log, public_port,
+    tokio::{self, sync::oneshot},
+    ResultType,
 };
 use std::{
     io,
     net::TcpListener,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
+/// The pause after an attempt that failed. It doubles from the first to the last.
+const FIRST_RETRY: Duration = Duration::from_millis(100);
 const RETRY: Duration = Duration::from_secs(5);
 /// Others can have a copy of a socket that was closed here, and give it up a moment later.
-#[cfg(target_os = "linux")]
 const REOPENING: Duration = Duration::from_secs(5);
 const REPORT: Duration = Duration::from_secs(60);
 
@@ -48,116 +59,279 @@ impl DoorState {
 
 /// Whether anybody may connect at all: there is a password, and the program does not only connect to
 /// others.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn is_wanted() -> bool {
     Config::has_permanent_password() && !config::is_outgoing_only()
 }
 
-#[derive(Default)]
-pub(crate) struct Door {
+/// A port that should be open.
+struct Place {
+    port: u16,
     listener: Option<Arc<TcpListener>>,
-    has_password: bool,
-    is_begun: bool,
+    /// Why it did not open at the last attempt.
+    refused: Option<io::Error>,
+    pause: Duration,
     next_attempt: Option<Instant>,
     next_report: Option<Instant>,
-    /// Until then, every call of `follow` tries again.
-    #[cfg(target_os = "linux")]
+    /// Until then a failure is no news, and the next attempt comes at once.
     reopening_until: Option<Instant>,
+}
+
+impl Place {
+    fn new(port: u16, listener: Option<Arc<TcpListener>>) -> Self {
+        Self {
+            port,
+            listener,
+            refused: None,
+            pause: Duration::ZERO,
+            next_attempt: None,
+            next_report: None,
+            reopening_until: None,
+        }
+    }
+
+    fn is_reopening(&self, now: Instant) -> bool {
+        self.listener.is_none() && self.reopening_until.is_some_and(|until| now < until)
+    }
+
+    fn try_to_open(&mut self, now: Instant, open: &mut impl FnMut(u16) -> io::Result<TcpListener>) {
+        let has_to_wait = self.next_attempt.is_some_and(|attempt| now < attempt);
+        if self.listener.is_some() || has_to_wait {
+            return;
+        }
+        let port = self.port;
+        match open(port) {
+            Ok(listener) => {
+                log::info!("The public port {port} is open");
+                *self = Self::new(port, Some(Arc::new(listener)));
+            }
+            Err(_) if self.is_reopening(now) => {}
+            Err(err) => {
+                self.pause = (self.pause * 2).clamp(FIRST_RETRY, RETRY);
+                self.next_attempt = Some(now + self.pause);
+                if self.next_report.map_or(true, |report| now >= report) {
+                    self.next_report = Some(now + REPORT);
+                    log::error!("The public port {port} cannot be opened: {err}. Trying it again");
+                }
+                self.refused = Some(err);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Door {
+    has_password: bool,
+    /// The chosen port and, for as long as it is needed, the former one.
+    places: Vec<Place>,
 }
 
 impl Door {
     /// Begins with a port that is open already.
     #[cfg(target_os = "linux")]
     pub(crate) fn with(listener: Option<TcpListener>) -> Self {
+        let place = listener.and_then(|listener| {
+            let port = listener.local_addr().ok()?.port();
+            Some(Place::new(port, Some(Arc::new(listener))))
+        });
         Self {
-            listener: listener.map(Arc::new),
+            places: place.into_iter().collect(),
             ..Self::default()
         }
     }
 
-    /// Gives up a socket that is not the right one any more. `follow` opens the next.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn reopen(&mut self, now: Instant) {
-        self.listener = None;
-        self.next_attempt = None;
-        self.reopening_until = Some(now + REOPENING);
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn is_reopening(&self, now: Instant) -> bool {
-        self.listener.is_none() && self.reopening_until.is_some_and(|until| now < until)
-    }
-
-    /// Opens the port when there is a password, and closes it when there is none. Returns whether
-    /// that changed anything. The child that runs has no use then: it has no socket, or one that
-    /// must not stay open.
-    pub(crate) fn follow(
+    /// What whoever holds the door does again and again. Returns whether a port was opened or closed.
+    pub(crate) fn keep(
         &mut self,
         has_password: bool,
+        ports: &[u16],
         now: Instant,
-        open: impl FnOnce() -> io::Result<TcpListener>,
+        mut open: impl FnMut(u16) -> io::Result<TcpListener>,
     ) -> bool {
-        if !has_password && (self.has_password || !self.is_begun) {
+        let before = self.open_ports();
+        self.follow(has_password, ports, now, &mut open);
+        let asked = ASKED.lock().unwrap().take();
+        if let Some((port, answer)) = asked {
+            answer.send(self.change(port, &mut open, Config::set_public_ports)).ok();
+        }
+        let after = self.open_ports();
+        let has_changed = before != after;
+        *OPEN.lock().unwrap() = Some(after);
+        has_changed
+    }
+
+    /// Opens `ports` while there is a password, and closes all others.
+    fn follow(
+        &mut self,
+        has_password: bool,
+        ports: &[u16],
+        now: Instant,
+        open: &mut impl FnMut(u16) -> io::Result<TcpListener>,
+    ) {
+        if !has_password && (self.has_password || self.places.is_empty()) {
             log::warn!("Nobody can connect, because no password is set. Set one: rustdesk --password");
         }
-        self.is_begun = true;
         self.has_password = has_password;
-        if !has_password {
-            self.next_attempt = None;
-            #[cfg(target_os = "linux")]
-            {
-                self.reopening_until = None;
-            }
-            return self.listener.take().is_some();
+        let mut former = std::mem::take(&mut self.places);
+        for port in ports {
+            let known = former.iter().position(|place| place.port == *port);
+            let place = known.map(|known| former.swap_remove(known));
+            self.places.push(match place {
+                Some(place) if has_password => place,
+                _ => Place::new(*port, None),
+            });
         }
-        if self.listener.is_some() || self.next_attempt.is_some_and(|attempt| now < attempt) {
-            return false;
-        }
-        match open() {
-            Ok(listener) => {
-                log::info!("The service holds the public port open");
-                self.listener = Some(Arc::new(listener));
-                self.next_attempt = None;
-                self.next_report = None;
-                true
-            }
-            #[cfg(target_os = "linux")]
-            Err(_) if self.is_reopening(now) => false,
-            Err(err) => {
-                self.next_attempt = Some(now + RETRY);
-                if self.next_report.map_or(true, |report| now >= report) {
-                    self.next_report = Some(now + REPORT);
-                    log::error!(
-                        "Nobody can connect, because the public port cannot be opened: {err}. \
-                         Trying again every {RETRY:?}"
-                    );
-                }
-                false
+        drop(former);
+        if has_password {
+            for place in &mut self.places {
+                place.try_to_open(now, open);
             }
         }
     }
 
-    pub(crate) fn listener(&self) -> Option<&Arc<TcpListener>> {
-        self.listener.as_ref()
+    /// Opens `port` and, only if that works, has it stored.
+    fn change(
+        &mut self,
+        port: u16,
+        open: &mut impl FnMut(u16) -> io::Result<TcpListener>,
+        store: impl FnOnce(&[u16]) -> ResultType<()>,
+    ) -> PublicPortChange {
+        let known = self.places.iter().find(|place| place.port == port);
+        let listener = match known.and_then(|place| place.listener.clone()) {
+            None if self.has_password => open(port).map(|listener| Some(Arc::new(listener))),
+            // Without a password nothing may listen. This only finds out whether another program does.
+            None if known.is_none() => super::bind_public_port(port, |_| Ok(())).map(|_| None),
+            listener => Ok(listener),
+        };
+        let listener = match listener {
+            Ok(listener) => listener,
+            Err(err) => {
+                log::warn!("The public port stays as it is, because {port} does not open: {err}");
+                return match err.kind() {
+                    io::ErrorKind::AddrInUse => PublicPortChange::Taken,
+                    _ => PublicPortChange::Refused,
+                };
+            }
+        };
+        let ports = after_change(&self.ports(), port, self.has_password);
+        if let Err(err) = store(&ports) {
+            log::error!("The public port {port} could not be stored: {err}");
+            return PublicPortChange::Failed;
+        }
+        log::info!("An administrator has chosen the public port {port}");
+        self.places.retain(|place| place.port != port && ports.contains(&place.port));
+        self.places.insert(0, Place::new(port, listener));
+        if self.has_password {
+            PublicPortChange::Open
+        } else {
+            PublicPortChange::NoPassword
+        }
+    }
+
+    /// Closes what serves only one family although the system has both. The next `keep` opens it again,
+    /// and here nobody may have a copy of it any more.
+    pub(crate) fn close_wrong(&mut self, now: Instant) -> bool {
+        let is_right = |listener: &TcpListener| {
+            let address = listener.local_addr();
+            address.is_ok_and(|address| public_port::is_right(address, address.port()))
+        };
+        let mut has_closed = false;
+        for place in &mut self.places {
+            if place.listener.as_ref().is_some_and(|listener| !is_right(listener)) {
+                log::info!("The public port {} is opened anew, for IPv4 and IPv6", place.port);
+                *place = Place::new(place.port, None);
+                place.reopening_until = Some(now + REOPENING);
+                has_closed = true;
+            }
+        }
+        has_closed
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn is_reopening(&self, now: Instant) -> bool {
+        self.has_password && self.places.iter().any(|place| place.is_reopening(now))
+    }
+
+    /// The ports that should be open, also while there is no password.
+    pub(crate) fn ports(&self) -> Vec<u16> {
+        self.places.iter().map(|place| place.port).collect()
+    }
+
+    pub(crate) fn open_ports(&self) -> Vec<u16> {
+        let is_open = |place: &&Place| place.listener.is_some();
+        self.places.iter().filter(is_open).map(|place| place.port).collect()
+    }
+
+    pub(crate) fn listeners(&self) -> impl Iterator<Item = &Arc<TcpListener>> {
+        self.places.iter().filter_map(|place| place.listener.as_ref())
     }
 
     pub(crate) fn state(&self) -> DoorState {
-        match (&self.listener, self.has_password) {
-            (Some(_), _) => DoorState::Open,
-            (None, false) => DoorState::NoPassword,
-            (None, true) => DoorState::Unavailable,
+        if self.listeners().next().is_some() {
+            DoorState::Open
+        } else if self.has_password {
+            DoorState::Unavailable
+        } else {
+            DoorState::NoPassword
         }
+    }
+
+    /// Why the chosen port did not open at the last attempt.
+    pub(crate) fn refused(&self) -> Option<&io::Error> {
+        self.places.first()?.refused.as_ref()
     }
 }
 
-/// A port that is reserved for us in the system.
+/// The ports to store when `port` was chosen while it was `ports`. The last one of these is the one on
+/// which the password was proved, or the one that the computer came with. So it stays, whatever number
+/// is tried meanwhile. Whoever chooses the same port once more does not need it any longer, and
+/// without a password nobody can have come in.
+pub(crate) fn after_change(ports: &[u16], port: u16, has_password: bool) -> Vec<u16> {
+    let former = ports
+        .last()
+        .filter(|former| has_password && ports[0] != port && **former != port);
+    std::iter::once(port).chain(former.copied()).collect()
+}
+
+/// The ports that are open in this process, once somebody holds the door here.
+static OPEN: Mutex<Option<Vec<u16>>> = Mutex::new(None);
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn open_here() -> Option<Vec<u16>> {
+    OPEN.lock().unwrap().clone()
+}
+
+/// The port that an administrator has chosen, for whoever holds the door.
+static ASKED: Mutex<Option<(u16, oneshot::Sender<PublicPortChange>)>> = Mutex::new(None);
+
+/// Changes the port and returns what became of it. The door is looked after several times in a second.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) async fn ask_for(port: u16) -> PublicPortChange {
+    const LIMIT: Duration = Duration::from_secs(20);
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = ONE_AT_A_TIME.lock().await;
+    let (answer, mut answered) = oneshot::channel();
+    *ASKED.lock().unwrap() = Some((port, answer));
+    if let Ok(outcome) = tokio::time::timeout(LIMIT, &mut answered).await {
+        return outcome.unwrap_or(PublicPortChange::Failed);
+    }
+    if ASKED.lock().unwrap().take().is_some() {
+        log::error!("Nobody looks after the public port");
+        return PublicPortChange::Failed;
+    }
+    // It is being changed right now.
+    answered.await.unwrap_or(PublicPortChange::Failed)
+}
+
+/// Ports that are reserved for us in the system.
 #[cfg(any(windows, test))]
 #[derive(Default)]
-pub(crate) struct ReservedPort {
-    failing_since: Option<Instant>,
+pub(crate) struct ReservedPorts {
+    failing_since: std::collections::HashMap<u16, Instant>,
 }
 
 #[cfg(any(windows, test))]
-impl ReservedPort {
+impl ReservedPorts {
     const PATIENCE: Duration = Duration::from_secs(60);
 
     /// Opens the reserved port. If that fails for a minute, whatever the reason that the system
@@ -165,20 +339,21 @@ impl ReservedPort {
     /// tries once without it, and the next attempt begins again with a reservation.
     pub(crate) fn open(
         &mut self,
+        port: u16,
         now: Instant,
         open_reserved: impl FnOnce() -> io::Result<TcpListener>,
         open_ordinary: impl FnOnce() -> io::Result<TcpListener>,
     ) -> io::Result<TcpListener> {
         let reserved = open_reserved();
         if reserved.is_ok() {
-            self.failing_since = None;
+            self.failing_since.remove(&port);
             return reserved;
         }
-        let since = *self.failing_since.get_or_insert(now);
+        let since = *self.failing_since.entry(port).or_insert(now);
         if now.duration_since(since) < Self::PATIENCE {
             return reserved;
         }
-        self.failing_since = None;
+        self.failing_since.remove(&port);
         open_ordinary()
     }
 }
@@ -203,25 +378,35 @@ mod tests {
 
     /// What a child does with the socket that it gets.
     fn child(door: &Door) -> tokio::net::TcpListener {
-        let socket = door.listener().unwrap().try_clone().unwrap();
+        let socket = door.listeners().next().unwrap().try_clone().unwrap();
         socket.set_nonblocking(true).unwrap();
         tokio::net::TcpListener::from_std(socket).unwrap()
     }
 
+    /// A port that was free a moment ago.
+    fn free_port() -> u16 {
+        open(0).unwrap().local_addr().unwrap().port()
+    }
+
+    fn answers(port: u16) -> bool {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    }
+
     #[tokio::test]
     async fn a_connection_that_comes_between_two_children_is_served_by_the_next() {
+        let port = free_port();
         let mut door = Door::default();
-        assert!(door.follow(true, Instant::now(), || open(0)));
-        let address = door.listener().unwrap().local_addr().unwrap();
+        door.follow(true, &[port], Instant::now(), &mut open);
 
         let first = child(&door);
-        let (_early, accepted) = tokio::join!(TcpStream::connect(address), first.accept());
+        let (_early, accepted) =
+            tokio::join!(TcpStream::connect(("127.0.0.1", port)), first.accept());
         accepted.unwrap();
         drop(first);
 
         // No child, and still nobody else gets the port.
-        assert_eq!(open(address.port()).unwrap_err().kind(), io::ErrorKind::AddrInUse);
-        let mut owner = TcpStream::connect(address).await.unwrap();
+        assert_eq!(open(port).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+        let mut owner = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         owner.write_all(b"hello").await.unwrap();
 
         let (mut served, _) = child(&door).accept().await.unwrap();
@@ -230,78 +415,162 @@ mod tests {
         assert_eq!(&greeting, b"hello");
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_last_port_that_worked_stays() {
+        for (before, chosen, after) in [
+            (&[21118][..], 443, &[443, 21118][..]),
+            // The new one was blocked, and so may be the next one.
+            (&[443, 21118], 80, &[80, 21118]),
+            (&[443, 21118], 21118, &[21118]),
+            // Chosen once more.
+            (&[443, 21118], 443, &[443]),
+            (&[443], 443, &[443]),
+        ] {
+            assert_eq!(after_change(before, chosen, true), after, "{before:?} {chosen}");
+        }
+        assert_eq!(after_change(&[21118], 443, false), [443]);
+        assert_eq!(after_change(&[443, 21118], 80, false), [80]);
+    }
+
+    #[test]
+    fn a_port_is_opened_first_and_stored_then() {
+        let now = Instant::now();
+        let (former, new) = (free_port(), free_port());
+        let mut door = Door::default();
+        door.follow(true, &[former], now, &mut open);
+
+        // Another program has it. Nothing changes, also not when that program ends.
+        let other = open(0).unwrap();
+        let taken = other.local_addr().unwrap().port();
+        let never = |_: &[u16]| -> ResultType<()> { panic!("stored a port that is not open") };
+        assert_eq!(door.change(taken, &mut open, never), PublicPortChange::Taken);
+        let mut denied = |_| Err(io::ErrorKind::PermissionDenied.into());
+        assert_eq!(door.change(new, &mut denied, never), PublicPortChange::Refused);
+        drop(other);
+        door.follow(true, &[former], now + RETRY, &mut open);
+        assert_eq!((door.ports(), door.open_ports()), (vec![former], vec![former]));
+
+        // It opens and cannot be stored.
+        let full = |_: &[u16]| -> ResultType<()> { hbb_common::bail!("the disk is full") };
+        assert_eq!(door.change(new, &mut open, full), PublicPortChange::Failed);
+        assert_eq!(door.open_ports(), [former]);
+        assert!(!answers(new) && answers(former));
+
+        let mut stored = Vec::new();
+        let outcome = door.change(new, &mut open, |ports| {
+            stored = ports.to_vec();
+            Ok(())
+        });
+        assert_eq!((outcome, &stored), (PublicPortChange::Open, &vec![new, former]));
+        door.follow(true, &stored, now, &mut |_| panic!("opened twice"));
+        assert_eq!(door.open_ports(), [new, former]);
+        assert!(answers(new) && answers(former));
+
+        // Somebody has proved the password on the new one.
+        door.follow(true, &[new], now, &mut |_| panic!("opened twice"));
+        assert!(answers(new) && !answers(former));
+    }
+
+    #[test]
+    fn without_a_password_a_port_is_only_stored() {
+        let mut door = Door::default();
+        let ports = [free_port()];
+        door.follow(false, &ports, Instant::now(), &mut |_| panic!("opened without a password"));
+        let other = hbb_common::public_port::open(0).unwrap();
+        let taken = other.local_addr().unwrap().port();
+        let mut never = |_| panic!("opened without a password");
+        assert_eq!(door.change(taken, &mut never, |_| panic!("stored")), PublicPortChange::Taken);
+        let new = free_port();
+        let outcome = door.change(new, &mut never, |ports| {
+            assert_eq!(ports, [new]);
+            Ok(())
+        });
+        assert_eq!(outcome, PublicPortChange::NoPassword);
+        assert_eq!((door.ports(), door.open_ports()), (vec![new], vec![]));
+        assert_eq!(door.state(), DoorState::NoPassword);
+    }
+
     #[test]
     fn a_port_that_does_not_fit_any_more_is_opened_anew() {
         let now = Instant::now();
-        let mut door = Door::with(Some(open(0).unwrap()));
-        let port = door.listener().unwrap().local_addr().unwrap().port();
+        let mut door = Door::default();
+        let ports = [free_port()];
+        // One for a single address is no public port.
+        door.follow(true, &ports, now, &mut open);
         // systemd still has it for a moment.
-        let copy = door.listener().unwrap().try_clone().unwrap();
-        door.reopen(now);
+        let copy = door.listeners().next().unwrap().try_clone().unwrap();
+        assert!(door.close_wrong(now));
+        assert!(!door.close_wrong(now), "closed twice");
         for _ in 0..3 {
-            assert!(!door.follow(true, now, || open(port)));
+            door.follow(true, &ports, now, &mut open);
             assert!(door.is_reopening(now));
         }
         drop(copy);
-        assert!(door.follow(true, now, || open(port)));
+        door.follow(true, &ports, now, &mut open);
+        assert_eq!(door.open_ports(), ports);
         assert!(!door.is_reopening(now));
 
         // Without a password nothing is opened, and nobody waits for it.
-        door.reopen(now);
-        assert!(!door.follow(false, now, || panic!("opened without a password")));
+        door.close_wrong(now);
+        door.follow(false, &ports, now, &mut |_| panic!("opened without a password"));
         assert!(!door.is_reopening(now));
 
         // Somebody else has it. This does not go on for ever.
-        door.reopen(now);
+        door.follow(true, &ports, now, &mut open);
+        door.close_wrong(now);
         let later = now + REOPENING;
-        assert!(!door.follow(true, later, || Err(io::ErrorKind::AddrInUse.into())));
-        assert!(!door.follow(true, later, || panic!("tried again without a pause")));
+        door.follow(true, &ports, later, &mut |_| Err(io::ErrorKind::AddrInUse.into()));
+        door.follow(true, &ports, later, &mut |_| panic!("tried again without a pause"));
     }
 
     #[test]
     fn a_reservation_that_does_not_work_keeps_nobody_out() {
         let start = Instant::now();
-        let mut port = ReservedPort::default();
+        let mut reserved = ReservedPorts::default();
         let in_use = || Err(io::Error::from(io::ErrorKind::AddrInUse));
         for cycle in 0..3 {
-            let start = start + ReservedPort::PATIENCE * 2 * cycle;
+            let start = start + ReservedPorts::PATIENCE * 2 * cycle;
             let mut ordinary = Vec::new();
             for second in (0..=60).step_by(5) {
                 let now = start + Duration::from_secs(second);
-                let opened = port.open(now, in_use, || {
+                let opened = reserved.open(1, now, in_use, || {
                     ordinary.push(second);
                     in_use()
                 });
                 assert!(opened.is_err());
+                // Another port says nothing about this one.
+                reserved.open(2, now, || open(0), || panic!("gave it up")).unwrap();
             }
             assert_eq!(ordinary, [60]);
         }
-        let opened = port.open(start, || open(0), || panic!("gave the reservation up"));
-        assert!(opened.is_ok());
     }
 
-    #[tokio::test]
-    async fn the_port_is_open_only_while_there_is_a_password() {
+    #[test]
+    fn the_port_is_open_only_while_there_is_a_password() {
         let mut now = Instant::now();
         let mut door = Door::default();
-        assert!(!door.follow(false, now, || panic!("opened without a password")));
-        assert_eq!(door.state(), DoorState::NoPassword);
-
         // Another program has the port. The service waits for it.
         let other = open(0).unwrap();
-        let address = other.local_addr().unwrap();
-        assert!(!door.follow(true, now, || open(address.port())));
-        assert_eq!(door.state(), DoorState::Unavailable);
-        drop(other);
-        assert!(!door.follow(true, now, || panic!("tried again without a pause")));
-        now += RETRY;
-        assert!(door.follow(true, now, || open(address.port())));
-        assert_eq!(door.state(), DoorState::Open);
-        assert!(!door.follow(true, now, || panic!("opened twice")));
-
-        assert!(door.follow(false, now, || panic!("opened without a password")));
+        let port = other.local_addr().unwrap().port();
+        let ports = [port];
+        door.follow(false, &ports, now, &mut |_| panic!("opened without a password"));
         assert_eq!(door.state(), DoorState::NoPassword);
-        assert!(TcpStream::connect(address).await.is_err());
+
+        for pause in [100, 200, 400, 800, 1600, 3200, 5000, 5000] {
+            door.follow(true, &ports, now, &mut open);
+            assert_eq!(door.state(), DoorState::Unavailable);
+            assert_eq!(door.refused().unwrap().kind(), io::ErrorKind::AddrInUse);
+            now += Duration::from_millis(pause - 1);
+            door.follow(true, &ports, now, &mut |_| panic!("tried again without a pause"));
+            now += Duration::from_millis(1);
+        }
+        drop(other);
+        door.follow(true, &ports, now, &mut open);
+        assert_eq!(door.state(), DoorState::Open);
+        assert!(door.refused().is_none());
+
+        door.follow(false, &ports, now, &mut |_| panic!("opened without a password"));
+        assert_eq!(door.state(), DoorState::NoPassword);
+        assert!(!answers(port));
     }
 }

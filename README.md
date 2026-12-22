@@ -59,6 +59,7 @@ No independent expert has reviewed the cryptography.
 | check a package before you install it | [docs/RELEASE-VERIFICATION.md](docs/RELEASE-VERIFICATION.md) |
 | build it, or run its tests | [scripts/README.md](scripts/README.md) |
 | change something | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) |
+| update from an earlier release | [docs/RELEASE-NOTES.md](docs/RELEASE-NOTES.md) |
 | know what changed | [CHANGELOG.md](CHANGELOG.md) |
 | review the cryptography | [docs/CRYPTO-AUDIT-SCOPE.md](docs/CRYPTO-AUDIT-SCOPE.md) |
 

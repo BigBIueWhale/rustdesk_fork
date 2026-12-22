@@ -25,6 +25,103 @@ fn password_cli_input(args: &[String]) -> Result<PasswordCliInput, &'static str>
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// `--port` alone shows the public port, and with a number it changes it.
+fn port_cli_input(args: &[String]) -> Result<Option<u16>, &'static str> {
+    const USAGE: &str = "usage: rustdesk --port [NUMBER], with a number from 1 to 65535";
+    match args {
+        [_] => Ok(None),
+        [_, port] => hbb_common::direct_address::parse_port(port)
+            .map(Some)
+            .ok_or(USAGE),
+        _ => Err(USAGE),
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn explain_former_port(report: &crate::ipc::public_port::Report) {
+    let chosen = report.ports[0];
+    if report.open.as_ref().is_some_and(|open| !open.contains(&chosen)) {
+        eprintln!("Port {chosen} is not open.");
+    }
+    if let Some(former) = report.ports.get(1) {
+        eprintln!(
+            "Port {former} stays open too until somebody has logged in on port {chosen} from another \
+             computer, because a firewall or a router may block that. To close port {former} now, \
+             enter once more: rustdesk --port {chosen}"
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Returns the exit code: 0 if the port was shown, or if it was changed and nothing stands in its way.
+fn run_port_cli(args: &[String]) -> i32 {
+    use crate::{ipc::public_port, public_port_change::PublicPortChange};
+
+    let port = match port_cli_input(args) {
+        Ok(port) => port,
+        Err(usage) => {
+            eprintln!("{usage}");
+            return 2;
+        }
+    };
+    let Some(port) = port else {
+        return match public_port::current() {
+            Ok(report) => {
+                println!("{}", report.ports[0]);
+                explain_former_port(&report);
+                0
+            }
+            Err(err) => {
+                eprintln!("The public port is not known: {err}");
+                1
+            }
+        };
+    };
+    if is_cli_setting_change_disabled() {
+        eprintln!("Settings are disabled!");
+        return 1;
+    }
+    match public_port::change(port) {
+        Ok(PublicPortChange::Open) => {
+            println!("Done! Port {port} is open.");
+            if let Ok(report) = public_port::current() {
+                explain_former_port(&report);
+            }
+        }
+        Ok(PublicPortChange::NoPassword) => println!(
+            "Saved. Port {port} opens as soon as a password is set. Without one nothing listens."
+        ),
+        Ok(PublicPortChange::Saved) => {
+            println!("Saved. Port {port} opens within a few seconds.");
+            if let Ok(report) = public_port::current() {
+                explain_former_port(&report);
+            }
+        }
+        Ok(PublicPortChange::Taken) => {
+            eprintln!("Not changed: another program uses port {port}.");
+            return 1;
+        }
+        Ok(PublicPortChange::Refused) => {
+            eprintln!("Not changed: the system does not open port {port}. The log says why.");
+            return 1;
+        }
+        Ok(PublicPortChange::Denied) => {
+            eprintln!("Only an administrator can change the port.");
+            return 1;
+        }
+        Ok(PublicPortChange::Failed) => {
+            eprintln!("The port could not be saved.");
+            return 1;
+        }
+        Err(err) => {
+            eprintln!("The port was not changed: {err}");
+            return 1;
+        }
+    }
+    0
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn validate_unattended_password(password: &str) -> Result<(), String> {
     if password.len() > crate::ipc::UNATTENDED_PASSWORD_MAX_BYTES {
         return Err(format!(
@@ -546,6 +643,11 @@ pub fn core_main() -> Option<Vec<String>> {
         // R-X4: the `--set-id` (rendezvous-ID change), `--config` (trust-anchor +
         // server adoption), `--assign`, and `--deploy` account/control-plane CLI
         // paths are excised from this serverless direct-IP fork.
+        } else if args[0] == "--port" {
+            match run_port_cli(&args) {
+                0 => return None,
+                code => std::process::exit(code),
+            }
         } else if args[0] == "--option" {
             if args.len() != 2 && args.len() != 3 {
                 eprintln!("usage: rustdesk --option <name> [<value>]");
@@ -832,6 +934,21 @@ mod tests {
     fn r_s11e46_linux_tray_requires_non_root_principal() {
         assert!(linux_user_session_ui_allowed(false));
         assert!(!linux_user_session_ui_allowed(true));
+    }
+
+    #[test]
+    fn port_cli_takes_one_port_or_none() {
+        assert_eq!(port_cli_input(&args(&["--port"])), Ok(None));
+        assert_eq!(port_cli_input(&args(&["--port", "443"])), Ok(Some(443)));
+        for wrong in [
+            &["--port", "0"][..],
+            &["--port", "65536"],
+            &["--port", "+443"],
+            &["--port", ""],
+            &["--port", "443", "444"],
+        ] {
+            assert!(port_cli_input(&args(wrong)).is_err(), "{wrong:?}");
+        }
     }
 
     #[test]

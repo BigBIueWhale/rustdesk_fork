@@ -8,7 +8,7 @@ The same package is needed on both sides. The computer that you want to reach is
 ## Debian and Ubuntu
 
 ```sh
-sudo apt install ./rustdesk-x86_64.deb
+sudo apt install ./rustdesk-1.4.7-hardened.7.deb
 sudo rustdesk --password
 ```
 
@@ -42,6 +42,11 @@ The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
   be told to let connections to it in. Some let them in already, so a host that IPv4 hides behind the router can be reachable by
   IPv6. No UDP is needed.
 
+*Another port:* `sudo rustdesk --port 4443` on Linux and macOS, `rustdesk --port 4443` as an administrator on Windows, or "Security" in the
+settings. It takes effect at once and says so. If another program has that port, nothing changes. Let the new port in at your firewall or
+router; on Windows the service does that itself in the rule of the installer. The former port stays open too until somebody has logged in on
+the new one from another computer. Viewers then need the port in the address. `rustdesk --port` alone shows it.
+
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
 
 ## Connect
@@ -72,19 +77,13 @@ Install the new package in the same way, also in the RustDesk terminal over a co
 finished; a few seconds later the new one starts and the viewer connects again. If the connection breaks on the way, repeat the command.
 After a power cut, `apt` may ask for `sudo dpkg --configure -a` first.
 
-**From 1.4.7-hardened.6 or older**, update the viewer as well: a picture needs the new version on both sides.
-
-These versions end everything in their own terminal when they are updated, `apt` too, and the computer can be reached again only after a
-restart. So over a RustDesk connection, update the host once like this, with the full path of the file:
+**From 1.4.7-hardened.6 or older.** These versions end everything in their own terminal when they are updated. `apt` notices that and starts
+the update once more outside of it; `sudo journalctl -u rustdesk-update` shows what it has said. `dpkg -i`, or `apt` on a system without
+`apt-utils`, would die halfway, and nobody could connect until a restart. After such an attempt, or to avoid it, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-x86_64.deb'
+sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
 ```
-
-A viewer of the new version shows this command as well, in every terminal that it opens on such a computer. The first part repairs what an
-update that has ended itself leaves behind.
-
-The connection breaks and comes back after a few seconds. `sudo journalctl -u rustdesk-update` shows what the update has said.
 
 The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go
 on like that: at the desktop of an account, connect with its password. At the login screen, use the password of the administrator (group

@@ -9,7 +9,7 @@ There are two version numbers.
 
 The first part of `FORK_VERSION` is always the version in `Cargo.toml`. The number behind `hardened` grows by one with each release and
 starts at 1 again when the fork moves to a newer version of the original. `CHANGELOG.md` has a heading for each release, the newest first;
-the build refuses a gap, a wrong date or another order.
+`scripts/release` refuses a gap or a wrong date.
 
 ## Package versions
 
@@ -61,7 +61,9 @@ uninstall the first when you try builds.
    [NATIVE-CODEC-WATCH.md](NATIVE-CODEC-WATCH.md).
 3. Raise `FORK_VERSION` and add the heading with today's date to `CHANGELOG.md`.
 4. Run `scripts/fast check` and the tests, commit, and push.
-5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk` for Android.
+5. Build from that commit: `scripts/build deb` for Debian, `scripts/build apk --final-key` for Android.
 6. Install the finished packages in test computers and use them.
-7. Give the checksums to the people who will install them, on another way than the packages
+7. `scripts/release` checks the packages and shows the text of the release and the checksums. `scripts/release --draft` puts the same on
+   GitHub as a draft, which only the owner sees. Read it there. The button *Publish release* publishes it and makes the tag.
+8. Give the checksums to the people who will install them, on another way than the packages
    ([RELEASE-VERIFICATION.md](RELEASE-VERIFICATION.md)).

@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/public_port_setting.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart' as menu_button;
@@ -37,11 +38,9 @@ class _DirectListenerStatusWidgetState
   // The desktop GUI and controlled `--server` are separate processes. Read listener state over
   // main IPC; only an unreachable listener needs the password fact to select its explanation.
   // Keep this asynchronous because the cross-process read can wait for the IPC timeout.
-  static const _reachable = 'Reachable on :21118';
-  static const _onlyThisDesktop =
-      'Only this desktop is reachable, with the password of the old version. Set a new one for the whole computer';
   // Unknown until the service has answered.
   String? _status;
+  bool _isReachable = false;
   bool _polling = false;
   Timer? _updateTimer;
 
@@ -77,14 +76,16 @@ class _DirectListenerStatusWidgetState
                 // Green means the direct TCP listener is actually bound, not merely configured.
                 color: _status == null
                     ? Colors.grey
-                    : _status == _reachable || _status == _onlyThisDesktop
+                    : _isReachable
                         ? Color.fromARGB(255, 50, 190, 166)
                         : kColorWarn,
               ),
             ).marginSymmetric(horizontal: em),
-            Container(
-              width: isIncomingOnly ? 226 : null,
-              child: _buildReachabilityMessage(),
+            Flexible(
+              child: Container(
+                width: isIncomingOnly ? 226 : null,
+                child: _buildReachabilityMessage(),
+              ),
             ),
           ],
         );
@@ -100,9 +101,26 @@ class _DirectListenerStatusWidgetState
     // Desktop capture has no separate per-session mobile capture-consent state, so this row reports
     // only direct-listener reachability and, when unavailable, the provisioning/running reason.
     return Text(
-      _status == null ? '' : translate(_status!),
+      _status ?? '',
       style: TextStyle(fontSize: em),
     );
+  }
+
+  /// What to say about the ports that are open, or about the one that another program has.
+  Future<String> _statusOfPort(bool isReachable) async {
+    final port = PublicPort.decode(await bind.mainGetCommon(key: 'public-port'));
+    String about(String text, int? number) =>
+        translate(text).replaceAll('{}', '${number ?? ''}');
+    if (!isReachable) {
+      return about(
+          'Not reachable — another program uses port {}', port?.chosen);
+    }
+    final chosen = about('Reachable on port {}', port?.chosen);
+    final former = port?.former;
+    if (former == null) return chosen;
+    return port!.isOpen
+        ? '$chosen. ${about('Port {} stays open too until somebody has logged in on the new one from another computer.', former)}'
+        : '${about('Reachable on port {}', former)}. ${about('Port {} does not open.', port.chosen)}';
   }
 
   _refreshStatus() async {
@@ -110,22 +128,31 @@ class _DirectListenerStatusWidgetState
     if (_polling || !mounted) return;
     _polling = true;
     // Without an answer it is the service that is missing, not the password.
-    var status = 'Not reachable — the service is not running';
+    var status = translate('Not reachable — the service is not running');
+    var isReachable = false;
     try {
       final listener =
           await bind.mainGetCommon(key: 'direct-listener-bound');
       if (!mounted) return;
-      if (listener == 'true') {
-        status = _reachable;
-      } else if (listener == 'former-password') {
-        status = _onlyThisDesktop;
-      } else if (listener == 'port-in-use') {
-        status = 'Not reachable — another program uses port 21118';
+      final isFormerPassword = listener == 'former-password';
+      if (listener == 'true' || listener == 'port-in-use' || isFormerPassword) {
+        isReachable = listener != 'port-in-use';
+        status = await _statusOfPort(isReachable);
+        if (isFormerPassword) {
+          status +=
+              '. ${translate('Only this desktop, with the password of the old version. Set a new one for the whole computer.')}';
+        }
       } else {
         // The reason takes another question. Until then, nobody is reachable here.
-        if (_status == _reachable) setState(() => _status = null);
+        if (_isReachable) {
+          setState(() {
+            _status = null;
+            _isReachable = false;
+          });
+        }
         if (await bind.mainGetCommon(key: 'permanent-password-set') == 'false') {
-          status = 'Not reachable — set a permanent password to open the port';
+          status = translate(
+              'Not reachable — set a permanent password to open the port');
         }
       }
     } catch (error) {
@@ -133,7 +160,12 @@ class _DirectListenerStatusWidgetState
     } finally {
       _polling = false;
     }
-    if (mounted && status != _status) setState(() => _status = status);
+    if (mounted && (status != _status || isReachable != _isReachable)) {
+      setState(() {
+        _status = status;
+        _isReachable = isReachable;
+      });
+    }
   }
 }
 

@@ -1438,16 +1438,21 @@ vendor_cargo() {
        || [ -e "$ONLINE_DIR/cargo-vendor-config.toml" ] \
        || [ -L "$ONLINE_DIR/cargo-vendor-config.toml" ]
     then
-        cargo_vendor_output_tool check-complete \
+        if cargo_vendor_output_tool check-complete \
             --online "$ONLINE_DIR" \
             --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            "${output_args[@]}" \
-            || die "existing Cargo vendor closure is incomplete, stale, or unsafe"
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Cargo vendor transaction lock"
-        exec {lock_fd}<&-
-        log "Cargo vendor closure and source map already exact, skipping"
-        return 0
+            "${output_args[@]}"
+        then
+            "$FLOCK_BIN" --unlock "$lock_fd" \
+                || die "cannot release the Cargo vendor transaction lock"
+            exec {lock_fd}<&-
+            log "Cargo vendor closure and source map already exact, skipping"
+            return 0
+        fi
+        [ ! -e "$ONLINE_DIR/previous-cargo-vendor" ] \
+            && [ ! -e "$ONLINE_DIR/previous-cargo-vendor-config.toml" ] \
+            || die "delete the previous-cargo-vendor* in $ONLINE_DIR first"
+        log "the present Cargo vendor closure has other pins; it is set aside when the new one is complete"
     fi
     staging="$(
         umask 077

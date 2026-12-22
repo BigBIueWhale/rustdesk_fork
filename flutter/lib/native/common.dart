@@ -1,14 +1,20 @@
 import 'dart:io';
 
-final isAndroid_ = Platform.isAndroid;
-final isIOS_ = Platform.isIOS;
-final isWindows_ = Platform.isWindows;
-final isMacOS_ = Platform.isMacOS;
-final isLinux_ = Platform.isLinux;
+import 'package:flutter/foundation.dart';
+
+/// Tests set this to see the program as it is on another system.
+@visibleForTesting
+String operatingSystem = Platform.operatingSystem;
+
+bool get isAndroid_ => operatingSystem == 'android';
+bool get isIOS_ => operatingSystem == 'ios';
+bool get isWindows_ => operatingSystem == 'windows';
+bool get isMacOS_ => operatingSystem == 'macos';
+bool get isLinux_ => operatingSystem == 'linux';
 final isWeb_ = false;
 final isWebDesktop_ = false;
 
-final isDesktop_ = Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+bool get isDesktop_ => isWindows_ || isMacOS_ || isLinux_;
 
 String get screenInfo_ => '';
 

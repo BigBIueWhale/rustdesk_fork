@@ -1153,8 +1153,6 @@ class _FileManagerViewState extends State<FileManagerView> {
 
   Widget _buildFileList(
       BuildContext context, ScrollController scrollController) {
-    final fd = controller.directory.value;
-    final entries = fd.entries;
     Rx<Entry?> rightClickEntry = Rx(null);
 
     return ListSearchActionListener(
@@ -1162,47 +1160,20 @@ class _FileManagerViewState extends State<FileManagerView> {
       buffer: _listSearchBuffer,
       onSelectAll: _selectAll,
       onNext: (buffer) {
-        if (!isCurrentSession) return;
-        debugPrint("searching next for $buffer");
-        assert(buffer.length == 1);
-        assert(selectedItems.items.length <= 1);
-        var skipCount = 0;
-        if (selectedItems.items.isNotEmpty) {
-          final index = entries.indexOf(selectedItems.items.first);
-          if (index < 0) {
-            return;
-          }
-          skipCount = index + 1;
-        }
-        var searchResult = entries
-            .skip(skipCount)
-            .where((element) => element.name.toLowerCase().startsWith(buffer));
-        if (searchResult.isEmpty) {
-          // cannot find next, lets restart search from head
-          debugPrint("restart search from head");
-          searchResult = entries.where(
-              (element) => element.name.toLowerCase().startsWith(buffer));
-        }
-        if (searchResult.isEmpty) {
-          selectedItems.clear();
-          return;
-        }
-        _jumpToEntry(isLocal, searchResult.first, scrollController,
-            kDesktopFileTransferRowHeight);
+        if (!mounted || !isCurrentSession) return;
+        // Below the selected row, and then again from the top.
+        final entries = _shownEntries;
+        final selected = selectedItems.items.isEmpty
+            ? -1
+            : entries.indexOf(selectedItems.items.first);
+        _selectFirst([
+          ...entries.skip(selected + 1),
+          ...entries.take(selected + 1),
+        ], buffer, scrollController);
       },
       onSearch: (buffer) {
-        if (!isCurrentSession) return;
-        debugPrint("searching for $buffer");
-        final selectedEntries = selectedItems;
-        final searchResult = entries
-            .where((element) => element.name.toLowerCase().startsWith(buffer));
-        selectedEntries.clear();
-        if (searchResult.isEmpty) {
-          selectedItems.clear();
-          return;
-        }
-        _jumpToEntry(isLocal, searchResult.first, scrollController,
-            kDesktopFileTransferRowHeight);
+        if (!mounted || !isCurrentSession) return;
+        _selectFirst(_shownEntries, buffer, scrollController);
       },
       child: Obx(() {
         final filteredEntries = _shownEntries;
@@ -1430,27 +1401,18 @@ class _FileManagerViewState extends State<FileManagerView> {
     _searchText.value = searchText;
   }
 
-  void _jumpToEntry(bool isLocal, Entry entry,
-      ScrollController scrollController, double rowHeight) {
-    if (!isCurrentSession) return;
-    final entries = controller.directory.value.entries;
-    final index = entries.indexOf(entry);
-    if (index == -1) {
-      debugPrint("entry is not valid: ${entry.path}");
-    }
-    final selectedEntries = selectedItems;
-    final searchResult = entries.where((element) => element == entry);
-    selectedEntries.clear();
-    if (searchResult.isEmpty) {
-      return;
-    }
-    final offset = min(
-        max(scrollController.position.minScrollExtent,
-            entries.indexOf(searchResult.first) * rowHeight),
-        scrollController.position.maxScrollExtent);
-    scrollController.jumpTo(offset);
-    selectedEntries.add(searchResult.first);
-    debugPrint("focused on ${searchResult.first.name}");
+  /// Selects the first of the entries whose name begins so, and scrolls to it.
+  void _selectFirst(
+      List<Entry> entries, String start, ScrollController scrollController) {
+    selectedItems.clear();
+    final index = entries
+        .indexWhere((entry) => entry.name.toLowerCase().startsWith(start));
+    if (index < 0) return;
+    selectedItems.add(entries[index]);
+    if (!scrollController.hasClients) return;
+    final row = _shownEntries.indexOf(entries[index]);
+    scrollController.jumpTo(min(row * kDesktopFileTransferRowHeight,
+        scrollController.position.maxScrollExtent));
   }
 
   void _onSelectedChanged(SelectedItems selectedItems, List<Entry> entries,

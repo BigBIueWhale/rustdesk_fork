@@ -189,9 +189,8 @@ every valid Unicode scalar in bounded batches, stable equal-class ordering,
 fixed storage, and a measured linear-work bound. This is mandatory audit scope,
 not delegated curve math.
 
-`bash scripts/smoke-verifier-vm-authority.sh --nfc-conformance-tests` executes
-`tests/nfc_conformance.rs` against the production normalizer in the networkless
-Linux VM. It uses the complete Unicode 15.1 NormalizationTest corpus already
+`scripts/fast pake test:nfc_conformance -` runs
+`tests/nfc_conformance.rs` against the production normalizer. It uses the complete Unicode 15.1 NormalizationTest corpus already
 present in the authenticated vendor closure, pins its digest, and checks the five
 NFC column identities, unlisted scalars and the fork's case/space preservation.
 Expected bytes come from that corpus, not the implementation's Unicode tables.

@@ -103,7 +103,7 @@ fn assert_no_recreation(handler: &mut AudioHandler) {
 }
 
 #[test]
-#[ignore = "requires the disposable VM's private native PulseAudio daemon"]
+#[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
 fn real_write_and_decode_failures_retire_audio_resources() {
     require_private_server();
     let before_inputs = sink_inputs();
@@ -157,7 +157,7 @@ fn real_write_and_decode_failures_retire_audio_resources() {
 }
 
 #[test]
-#[ignore = "requires the disposable VM's private native PulseAudio daemon"]
+#[ignore = "needs a sound server: runs in the VM with --native-tests sound"]
 fn real_setup_failure_is_terminal_and_a_fresh_owner_recovers() {
     let server = {
         require_private_server();

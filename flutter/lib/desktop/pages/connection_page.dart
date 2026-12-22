@@ -4,8 +4,8 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common/widgets/public_port_setting.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
+import 'package:flutter_hbb/common/widgets/public_port_setting.dart';
 import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart' as menu_button;
@@ -38,10 +38,9 @@ class _DirectListenerStatusWidgetState
   // The desktop GUI and controlled `--server` are separate processes. Read listener state over
   // main IPC; only an unreachable listener needs the password fact to select its explanation.
   // Keep this asynchronous because the cross-process read can wait for the IPC timeout.
-  bool _reachable = false;
-  bool _portInUse = false;
-  PublicPort? _port;
-  bool _passwordConfigured = false;
+  // Unknown until the service has answered.
+  String? _status;
+  bool _isReachable = false;
   bool _polling = false;
   Timer? _updateTimer;
 
@@ -75,8 +74,11 @@ class _DirectListenerStatusWidgetState
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(4),
                 // Green means the direct TCP listener is actually bound, not merely configured.
-                color:
-                    _reachable ? Color.fromARGB(255, 50, 190, 166) : kColorWarn,
+                color: _status == null
+                    ? Colors.grey
+                    : _isReachable
+                        ? Color.fromARGB(255, 50, 190, 166)
+                        : kColorWarn,
               ),
             ).marginSymmetric(horizontal: em),
             Container(
@@ -97,60 +99,64 @@ class _DirectListenerStatusWidgetState
     // Desktop capture has no separate per-session mobile capture-consent state, so this row reports
     // only direct-listener reachability and, when unavailable, the provisioning/running reason.
     return Text(
-      _reachable
-          ? _reachableOn()
-          : _portInUse
-              ? translate("Not reachable — another program uses port {}")
-                  .replaceAll('{}', '${_port?.wanted ?? ''}')
-              : _passwordConfigured
-                  ? translate("Not reachable — the service is not running")
-                  : translate(
-                      "Not reachable — set a permanent password to open the port"),
+      _status ?? '',
       style: TextStyle(fontSize: em),
     );
   }
 
-  String _reachableOn() {
-    final port = _port;
-    if (port == null) return translate('Reachable');
-    final open = port.open ?? port.wanted;
-    final text = translate('Reachable on port {}').replaceAll('{}', '$open');
-    if (open == port.wanted) return text;
-    return '$text. ${translate('Port {} does not open yet.').replaceAll('{}', '${port.wanted}')}';
+  /// What to say about the port that is open, or about the one that another program has.
+  Future<String> _statusOfPort(bool isReachable) async {
+    final port = PublicPort.decode(await bind.mainGetCommon(key: 'public-port'));
+    String about(String text, int? number) =>
+        translate(text).replaceAll('{}', '${number ?? ''}');
+    if (!isReachable) {
+      return about(
+          'Not reachable — another program uses port {}', port?.wanted);
+    }
+    final open = port?.open ?? port?.wanted;
+    final reachable = about('Reachable on port {}', open);
+    return open == port?.wanted
+        ? reachable
+        : '$reachable. ${about('Port {} does not open yet.', port?.wanted)}';
   }
 
   _refreshStatus() async {
     // A failed IPC round trip can approach the polling interval; never overlap status reads.
     if (_polling || !mounted) return;
     _polling = true;
+    // Without an answer it is the service that is missing, not the password.
+    var status = translate('Not reachable — the service is not running');
+    var isReachable = false;
     try {
       final listener =
           await bind.mainGetCommon(key: 'direct-listener-bound');
       if (!mounted) return;
-      final reachable = listener == 'true';
-      final portInUse = listener == 'port-in-use';
-      final port = reachable || portInUse
-          ? PublicPort.decode(await bind.mainGetCommon(key: 'public-port'))
-          : null;
-      // Without an answer it is the service that is missing, not the password.
-      final passwordConfigured = !reachable &&
-          (await bind.mainGetCommon(key: 'permanent-password-set')) !=
-              'false';
-      if (mounted &&
-          (reachable != _reachable ||
-              portInUse != _portInUse ||
-              port?.wanted != _port?.wanted ||
-              port?.open != _port?.open ||
-              passwordConfigured != _passwordConfigured)) {
-        setState(() {
-          _reachable = reachable;
-          _portInUse = portInUse;
-          _port = port;
-          _passwordConfigured = passwordConfigured;
-        });
+      if (listener == 'true' || listener == 'port-in-use') {
+        status = await _statusOfPort(listener == 'true');
+        isReachable = listener == 'true';
+      } else {
+        // The reason takes another question. Until then, nobody is reachable here.
+        if (_isReachable) {
+          setState(() {
+            _status = null;
+            _isReachable = false;
+          });
+        }
+        if (await bind.mainGetCommon(key: 'permanent-password-set') == 'false') {
+          status = translate(
+              'Not reachable — set a permanent password to open the port');
+        }
       }
+    } catch (error) {
+      debugPrint('The state of the service cannot be read: $error');
     } finally {
       _polling = false;
+    }
+    if (mounted && (status != _status || isReachable != _isReachable)) {
+      setState(() {
+        _status = status;
+        _isReachable = isReachable;
+      });
     }
   }
 }
@@ -180,8 +186,6 @@ class _ConnectionPageState extends State<ConnectionPage>
 
   // https://github.com/flutter/flutter/issues/157244
   Iterable<Peer> _autocompleteOpts = [];
-
-  final _menuOpen = false.obs;
 
   @override
   void initState() {
@@ -446,92 +450,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  height: 28.0,
-                  width: 28.0,
-                  decoration: BoxDecoration(
-                    border: Border.all(color: Theme.of(context).dividerColor),
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  child: Center(
-                    child: Builder(
-                      builder: (context) {
-                        return Obx(() => menu_button.MenuButton(
-                              color: Colors.transparent,
-                              hoverColor: Theme.of(context).hoverColor,
-                              padding: EdgeInsets.zero,
-                              tooltip: translate('More'),
-                              child: Center(
-                                child: _menuOpen.value
-                                    ? Transform.rotate(
-                                        angle: pi,
-                                        child: Icon(IconFont.more, size: 14),
-                                      )
-                                    : Icon(IconFont.more, size: 14),
-                              ),
-                              onPressed: () async {
-                                final button =
-                                    context.findRenderObject() as RenderBox;
-                                final offset = button.localToGlobal(Offset(
-                                  Directionality.of(context) == TextDirection.rtl
-                                      ? button.size.width
-                                      : 0,
-                                  button.size.height,
-                                ));
-                                _menuOpen.value = true;
-                                await mod_menu
-                                    .showMenu(
-                                  context: context,
-                                  position: popupMenuPosition(context, offset),
-                                  items: [
-                                    (
-                                      'Transfer file',
-                                      () => onConnect(isFileTransfer: true)
-                                    ),
-                                    (
-                                      'View camera',
-                                      () => onConnect(isViewCamera: true)
-                                    ),
-                                    (
-                                      '${translate('Terminal')} (beta)',
-                                      () => onConnect(isTerminal: true)
-                                    ),
-                                  ]
-                                      .map((e) => MenuEntryButton<String>(
-                                            childBuilder: (TextStyle? style) =>
-                                                Text(
-                                              translate(e.$1),
-                                              style: style,
-                                            ),
-                                            proc: () => e.$2(),
-                                            padding: EdgeInsets.symmetric(
-                                                horizontal:
-                                                    kDesktopMenuPadding.left),
-                                            dismissOnClicked: true,
-                                          ))
-                                      .map((e) => e.build(
-                                          context,
-                                          const MenuConfig(
-                                              commonColor: CustomPopupMenuTheme
-                                                  .commonColor,
-                                              height:
-                                                  CustomPopupMenuTheme.height,
-                                              dividerHeight:
-                                                  CustomPopupMenuTheme
-                                                      .dividerHeight)))
-                                      .expand((i) => i)
-                                      .toList(),
-                                  elevation: 8,
-                                )
-                                    .then((_) {
-                                  _menuOpen.value = false;
-                                });
-                              },
-                            ));
-                      },
-                    ),
-                  ),
-                ),
+                ConnectionMenuButton(onConnect: onConnect),
               ]),
             ),
           ],
@@ -540,5 +459,110 @@ class _ConnectionPageState extends State<ConnectionPage>
     );
     return Container(
         constraints: const BoxConstraints(maxWidth: 600), child: w);
+  }
+}
+
+/// The arrow beside "Connect", with the other kinds of connection.
+class ConnectionMenuButton extends StatefulWidget {
+  const ConnectionMenuButton({super.key, required this.onConnect});
+
+  final void Function({bool isFileTransfer, bool isViewCamera, bool isTerminal})
+      onConnect;
+
+  @override
+  State<ConnectionMenuButton> createState() => _ConnectionMenuButtonState();
+}
+
+class _ConnectionMenuButtonState extends State<ConnectionMenuButton> {
+  final _menuOpen = false.obs;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 28.0,
+      width: 28.0,
+      decoration: BoxDecoration(
+        border: Border.all(color: Theme.of(context).dividerColor),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Center(
+        child: Builder(
+          builder: (context) {
+            return Obx(() => menu_button.MenuButton(
+                  color: Colors.transparent,
+                  hoverColor: Theme.of(context).hoverColor,
+                  padding: EdgeInsets.zero,
+                  tooltip: translate('More'),
+                  child: Center(
+                    child: _menuOpen.value
+                        ? Transform.rotate(
+                            angle: pi,
+                            child: Icon(IconFont.more, size: 14),
+                          )
+                        : Icon(IconFont.more, size: 14),
+                  ),
+                  onPressed: () async {
+                    final button =
+                        context.findRenderObject() as RenderBox;
+                    final offset = button.localToGlobal(Offset(
+                      Directionality.of(context) == TextDirection.rtl
+                          ? button.size.width
+                          : 0,
+                      button.size.height,
+                    ));
+                    _menuOpen.value = true;
+                    await mod_menu
+                        .showMenu(
+                      context: context,
+                      position: popupMenuPosition(context, offset),
+                      items: [
+                        (
+                          'Transfer file',
+                          () => widget.onConnect(isFileTransfer: true)
+                        ),
+                        (
+                          'View camera',
+                          () => widget.onConnect(isViewCamera: true)
+                        ),
+                        (
+                          '${translate('Terminal')} (beta)',
+                          () => widget.onConnect(isTerminal: true)
+                        ),
+                      ]
+                          .map((e) => MenuEntryButton<String>(
+                                childBuilder: (TextStyle? style) =>
+                                    Text(
+                                  translate(e.$1),
+                                  style: style,
+                                ),
+                                proc: () => e.$2(),
+                                padding: EdgeInsets.symmetric(
+                                    horizontal:
+                                        kDesktopMenuPadding.left),
+                                dismissOnClicked: true,
+                              ))
+                          .map((e) => e.build(
+                              context,
+                              const MenuConfig(
+                                  commonColor: CustomPopupMenuTheme
+                                      .commonColor,
+                                  height:
+                                      CustomPopupMenuTheme.height,
+                                  dividerHeight:
+                                      CustomPopupMenuTheme
+                                          .dividerHeight)))
+                          .expand((i) => i)
+                          .toList(),
+                      elevation: 8,
+                    )
+                        .then((_) {
+                      _menuOpen.value = false;
+                    });
+                  },
+                ));
+          },
+        ),
+      ),
+    );
   }
 }

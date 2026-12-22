@@ -256,7 +256,7 @@ fn count_placeholder_files(placeholder_dir_handle: &File) -> io::Result<usize> {
         }
         return Err(error);
     }
-    let mut count = 0;
+    let mut count = 0usize;
     let result = loop {
         unsafe { *libc::__error() = 0 };
         let entry = unsafe { libc::readdir(directory) };

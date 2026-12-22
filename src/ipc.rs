@@ -726,7 +726,9 @@ where
             let result = proof();
             let _ = result_tx.send(result);
         })
-        .map_err(|err| anyhow!("Could not start macOS Security.framework proof worker: {err}"))?;
+        .map_err(|err| {
+            anyhow::anyhow!("Could not start macOS Security.framework proof worker: {err}")
+        })?;
     let owner = MacosSecurityProofWorker {
         worker: Some(worker),
     };
@@ -5266,10 +5268,10 @@ struct MacosServiceOwnedCredentialReplicaAdmission {
 impl MacosServiceOwnedCredentialRequester {
     fn admit(
         self,
-        stream: &Connection,
+        stream: &Conn,
         operation_id: hbb_common::uuid::Uuid,
     ) -> ResultType<MacosServiceOwnedCredentialReplicaAdmission> {
-        let post_request_authorization = ipc_auth::service_scoped_ipc_authorization_snapshot(
+        let post_request_authorization = ipc_auth::service_scoped_ipc_authorization_snapshot_from_stream(
             stream,
             password::SERVICE_CREDENTIAL_IPC_POSTFIX,
         );
@@ -5899,7 +5901,7 @@ async fn resolve_macos_service_owned_unattended_password_status(
         PasswordMutationStatus::Complete(result) => result,
         PasswordMutationStatus::Prepared | PasswordMutationStatus::Pending => {
             match tokio::time::timeout(
-                Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS),
+                std::time::Duration::from_millis(SERVICE_IPC_REQUEST_TIMEOUT_MS),
                 password_mutations().wait_for_complete(&operation_id, kind),
             )
             .await

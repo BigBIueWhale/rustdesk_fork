@@ -267,8 +267,8 @@ static int task_exists(long tid) {
   return 0;
 }
 
-/* Observe the real production process::exit boundary before the kernel kills other threads.
- * Other cases leave this observer unarmed. This hook never reaps a Rust-owned resource. */
+/* Observe the real production process::exit boundary before the kernel kills other threads. A worker that still
+ * runs there changes the exit status. Other cases leave this observer unarmed. This hook never reaps a Rust-owned resource. */
 __attribute__((destructor)) static void connection_workers_at_exit(void) {
   hook_acquire();
   int armed_exit = root_exit_armed;
@@ -284,14 +284,7 @@ __attribute__((destructor)) static void connection_workers_at_exit(void) {
          cursor_retired, late_admitted);
   assert(fflush(stdout) == 0);
   if (cursor_retired) cursor_recorder_finish();
-  const char *receipt = !cleanup_alive && !wakelock_alive && cursor_retired && !late_admitted
-      ? "CONNECTION_WORKERS_NATIVE=pass boundary=graceful-process-exit final_remote=joined wakelock=joined cursor=retired late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false\n"
-      : "CONNECTION_WORKERS_NATIVE=observed retirement=incomplete\n";
-  int fd = open("/tmp/input-lifetime-shutdown.receipt", O_WRONLY | O_CREAT | O_EXCL, 0600);
-  assert(fd >= 0);
-  size_t length = strlen(receipt);
-  assert(write(fd, receipt, length) == (ssize_t)length);
-  assert(close(fd) == 0);
+  if (cleanup_alive || wakelock_alive || !cursor_retired || late_admitted) _exit(99);
 }
 
 static XkbDescPtr snapshot(void) {

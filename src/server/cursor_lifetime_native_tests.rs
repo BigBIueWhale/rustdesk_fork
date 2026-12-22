@@ -1,6 +1,5 @@
 use super::*;
 use hbb_common::libloading::Library;
-use std::os::unix::fs::OpenOptionsExt;
 
 async fn owner(id: i32, kind: AuthConnType) -> ResultType<raii::AuthedConnID> {
     raii::AuthedConnID::new(id, kind, SessionKey {
@@ -27,9 +26,9 @@ async fn reap() {
 fn resources(path: &str) -> usize { std::fs::read_dir(path).unwrap().count() }
 
 #[tokio::test]
-#[ignore = "requires the isolated protected-provider input-lifetime profile"]
+#[ignore = "presses keys or changes the clipboard: runs in the VM with --native-tests x11"]
 async fn remote_cursor_retirement_waits_for_native_query_and_thread_context() {
-    assert_eq!(std::env::var("DISPLAY").unwrap(), ":97");
+    crate::require_native_test_vm();
     let provider = unsafe { Library::new("/usr/lib/rustdesk-fork/libxdo.so.3").unwrap() };
     let init = unsafe { *provider.get::<unsafe extern "C" fn()>(b"cursor_recorder_init").unwrap() };
     let begin = unsafe { *provider.get::<unsafe extern "C" fn(i32)>(b"cursor_recorder_begin").unwrap() };
@@ -119,21 +118,21 @@ async fn remote_cursor_retirement_waits_for_native_query_and_thread_context() {
         let retired = unsafe { probe(0) == 0 && probe(1) == 2 && probe(2) == 2
             && probe(3) == 0 && probe(5) == 1 && probe(6) > 0 };
         let invalidated = recorded_cursor_pos_for_test() == (i32::MIN, i32::MIN);
+        // A thread that has been joined leaves /proc a moment later.
+        let _ = wait_for(|| resources("/proc/self/task") == baseline_tasks).await;
         let fd_delta = resources("/proc/self/fd") as isize - baseline_fds as isize;
         let task_delta = resources("/proc/self/task") as isize - baseline_tasks as isize;
-        println!("CURSOR_RECORDER_OBSERVED generation={generation} held={outcome:?} position={position_observed} retired={retired} invalidated={invalidated} fd_delta={fd_delta} task_delta={task_delta}");
         // Only the fixture's observer connection remains until final cleanup.
         if outcome.as_ref().map_or(true, |value| *value != (true, true, true, 1, true, true, true, true, true, true))
             || successor_error.is_some() || !position_observed || !retired || !invalidated
             || fd_delta != 0 || task_delta != 0 {
+            let probes: Vec<_> = (0..7).map(|index| unsafe { probe(index) }).collect();
             unsafe { finish(); }
-            panic!("cursor retirement is incomplete: outcome={outcome:?}, successor={successor_error:?}");
+            panic!("cursor retirement is incomplete in round {generation}: outcome={outcome:?}, \
+                successor={successor_error:?}, position={position_observed}, retired={retired}, \
+                invalidated={invalidated}, descriptors={fd_delta:+}, threads={task_delta:+}, probes={probes:?}");
         }
     }
     unsafe { finish(); }
     assert_eq!(resources("/proc/self/fd"), baseline_fds - 1);
-    use std::io::Write;
-    let mut receipt = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
-        .open("/tmp/input-lifetime-cursor.receipt").unwrap();
-    writeln!(receipt, "CURSOR_RECORDER_NATIVE=pass generations=32 producer=authenticated-resource-admission query=native-x11 sharing=one-worker retirement=exact-join successor=blocked-until-tls-drop position=observed invalidation=before-finality admission=reserved-before-await collision=refused cancel=joined reuse=current cm=unpublished descriptors=retired tasks=retired network_auth=false").unwrap();
 }

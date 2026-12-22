@@ -8,7 +8,10 @@ use crate::{
     direct_service::door::{self, Door},
     platform::restarts::Silence,
 };
-use hbb_common::{config::Config, log};
+use hbb_common::{
+    config::{self, Config},
+    log,
+};
 use std::{
     io,
     net::TcpListener,
@@ -38,6 +41,11 @@ pub(super) struct PublicPort {
     silence: Silence,
     next_look: Instant,
     next_search: Instant,
+}
+
+/// Only the child knows whether its account has a password of an older version.
+fn is_wanted() -> bool {
+    door::is_wanted() || Config::has_former_passwords() && !config::is_outgoing_only()
 }
 
 impl PublicPort {
@@ -78,7 +86,7 @@ impl PublicPort {
         }
         let state = self.door.state();
         let ports = Config::public_ports();
-        if self.door.keep(door::is_wanted(), &ports, now, door::open_public_port) {
+        if self.door.keep(is_wanted(), &ports, now, door::open_public_port) {
             self.pass_on();
         }
         if self.kept != Kept::Yes {

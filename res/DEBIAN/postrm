@@ -12,6 +12,7 @@ case "$1" in
     purge)
         deb-systemd-helper purge "$unit" >/dev/null
         update-rc.d "$service" remove >/dev/null
+        if command -v debconf-communicate >/dev/null; then echo PURGE | debconf-communicate rustdesk >/dev/null 2>&1 || true; fi
         rm -rf -- /root/.config/RustDesk /root/.config/rustdesk /run/rustdesk
         ;;
 esac

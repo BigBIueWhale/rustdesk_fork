@@ -32,7 +32,7 @@ POLKIT_POLICY_DEFAULTS = {
     "allow_inactive": "auth_admin",
     "allow_active": "auth_admin",
 }
-MAINTAINER_SCRIPTS = ("preinst", "postinst", "prerm", "postrm")
+MAINTAINER_SCRIPTS = ("config", "templates", "preinst", "postinst", "prerm", "postrm")
 CONFFILE_PATHS = (
     "./etc/init.d/rustdesk",
 )
@@ -141,6 +141,8 @@ CONTROL_REQUIRED = {
     "./control": ("file", 0o644),
     "./conffiles": ("file", 0o644),
     "./md5sums": ("file", 0o644),
+    "./config": ("file", 0o755),
+    "./templates": ("file", 0o644),
     "./preinst": ("file", 0o755),
     "./postinst": ("file", 0o755),
     "./prerm": ("file", 0o755),

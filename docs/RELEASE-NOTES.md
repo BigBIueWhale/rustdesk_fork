@@ -10,7 +10,17 @@ computer before you update it from afar, for example SSH, or somebody who is the
 
 ## Linux
 
-**Do not update from hardened.1 or .5 yet.** The new service does not find the password of these releases, and you would be locked out.
+```sh
+sudo apt install ./rustdesk-1.4.7-hardened.7.deb
+```
+
+**Over a RustDesk connection only with `apt`, never with `dpkg -i`.** The former releases end their own terminal when they are updated. `apt` notices
+that and starts the update once more outside of it. The connection breaks and comes back after a few seconds; `sudo journalctl -u rustdesk-update`
+shows what the update has said. `dpkg` would die halfway, and nobody could connect until a restart. If `apt` says that it delays the package
+configuration because `apt-utils` is not installed, stop it with Ctrl+C and install that first.
+
+**Then set a new password:** `sudo rustdesk --password`, or in the window. Until then, the passwords of the former release open what they have opened
+there: each only the desktop of its own account. The new one opens the whole computer, with the login screen.
 
 ## Windows
 

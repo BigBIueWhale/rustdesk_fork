@@ -110,15 +110,16 @@ class _DirectListenerStatusWidgetState
   Future<String> _statusOfPort(bool isReachable) async {
     final port = PublicPort.decode(await bind.mainGetCommon(key: 'public-port'));
     String about(String text, int? number) =>
-        translate(text).replaceAll('{}', '${number ?? ''}');
+        aboutPort(translate, text, number);
     if (!isReachable) {
       return about(
           'Not reachable — another program uses port {}', port?.chosen);
     }
-    final chosen = about('Reachable on port {}', port?.chosen);
-    final former = port?.former;
+    if (port == null) return translate('Reachable');
+    final chosen = about('Reachable on port {}', port.chosen);
+    final former = port.former;
     if (former == null) return chosen;
-    return port!.isOpen
+    return port.isOpen
         ? '$chosen. ${about('Port {} stays open too until somebody has logged in on the new one from another computer.', former)}'
         : '${about('Reachable on port {}', former)}. ${about('Port {} does not open.', port.chosen)}';
   }
@@ -134,9 +135,14 @@ class _DirectListenerStatusWidgetState
       final listener =
           await bind.mainGetCommon(key: 'direct-listener-bound');
       if (!mounted) return;
-      if (listener == 'true' || listener == 'port-in-use') {
-        status = await _statusOfPort(listener == 'true');
-        isReachable = listener == 'true';
+      final isFormerPassword = listener == 'former-password';
+      if (listener == 'true' || listener == 'port-in-use' || isFormerPassword) {
+        isReachable = listener != 'port-in-use';
+        status = await _statusOfPort(isReachable);
+        if (isFormerPassword) {
+          status +=
+              '. ${translate('Only this desktop, with the password of the old version. Set a new one for the whole computer.')}';
+        }
       } else {
         // The reason takes another question. Until then, nobody is reachable here.
         if (_isReachable) {

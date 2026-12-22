@@ -1,0 +1,3 @@
+Template: rustdesk/unused
+Type: text
+Description: Makes debconf run the config script. Nothing is asked.

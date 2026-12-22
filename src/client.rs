@@ -1430,6 +1430,12 @@ pub struct LoginConfigHandler {
     pub connect_password: String,
     pub remember: bool,
     config: PeerConfig,
+    /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
+    /// session shows; the saved choice only says what to ask for.
+    is_privacy_mode_on: bool,
+    /// The host said that privacy mode ended without a request from here. The session then stops
+    /// asking for it, also after a reconnect. The saved choice stays (R-S15).
+    privacy_mode_ended_by_host: bool,
     pub(crate) view_mode_revision: u64,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_permission_revision: crate::clipboard::ViewerClipboardPermissionRevision,
@@ -1524,6 +1530,8 @@ impl LoginConfigHandler {
         self.supported_encoding = Default::default();
         self.received = false;
         self.selected_windows_session_id = None;
+        self.is_privacy_mode_on = false;
+        self.privacy_mode_ended_by_host = false;
         self.record_state = recording::RecordingStatus::Stopped;
         self.record_permission = true;
     }
@@ -1843,7 +1851,7 @@ impl LoginConfigHandler {
             .into();
         } else if name == "privacy-mode" {
             // try toggle privacy mode
-            option.privacy_mode = (if config.privacy_mode.v {
+            option.privacy_mode = (if self.is_privacy_mode_on {
                 BoolOption::No
             } else {
                 BoolOption::Yes
@@ -2092,7 +2100,7 @@ impl LoginConfigHandler {
         } else if name == keys::OPTION_TERMINAL_PERSISTENT {
             self.config.terminal_persistent.v
         } else if name == "privacy-mode" {
-            self.config.privacy_mode.v
+            self.is_privacy_mode_on
         } else if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
             self.config.enable_file_copy_paste.v
         } else if name == "disable-audio" {
@@ -2114,6 +2122,11 @@ impl LoginConfigHandler {
         } else {
             !self.get_option(name).is_empty()
         }
+    }
+
+    /// Whether a new connection asks for privacy mode without a click.
+    fn asks_for_privacy_mode(&self) -> bool {
+        self.config.privacy_mode.v && !self.privacy_mode_ended_by_host
     }
 
     pub fn is_privacy_mode_supported(&self) -> bool {
@@ -5448,6 +5461,34 @@ mod tests {
             "Failed: 104",
             false
         ));
+    }
+
+    #[test]
+    fn privacy_mode_switch_shows_the_host_and_not_the_saved_choice() {
+        isolate();
+        let mut h = handler("r-s15-privacy-mode-switch");
+        let mut config = PeerConfig::default();
+        config.privacy_mode.v = true;
+        h.save_config(config);
+        let toggles_to = |h: &mut LoginConfigHandler| {
+            let msg = h.toggle_option("privacy-mode".to_owned()).unwrap();
+            msg.misc().option().privacy_mode.enum_value().unwrap()
+        };
+
+        // Before the host has answered, the saved choice is asked for and not shown.
+        assert!(h.asks_for_privacy_mode());
+        assert!(!h.get_toggle_option("privacy-mode"));
+        assert_eq!(toggles_to(&mut h), BoolOption::Yes);
+
+        h.is_privacy_mode_on = true;
+        assert!(h.get_toggle_option("privacy-mode"));
+        assert_eq!(toggles_to(&mut h), BoolOption::No);
+
+        h.is_privacy_mode_on = false;
+        h.privacy_mode_ended_by_host = true;
+        assert!(!h.asks_for_privacy_mode());
+        assert!(!h.get_toggle_option("privacy-mode"));
+        assert!(h.config.privacy_mode.v, "the saved choice must stay");
     }
 
     #[test]

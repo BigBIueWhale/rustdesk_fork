@@ -2935,22 +2935,6 @@ pub mod server_side {
     }
 
     #[no_mangle]
-    pub unsafe extern "system" fn Java_ffi_FFI_rebuildDirectServerListener(
-        _env: JNIEnv,
-        _class: JClass,
-        generation: jlong,
-    ) -> jboolean {
-        log::debug!("R-T13 rebuildDirectServerListener from jvm");
-        let Ok(generation) = u64::try_from(generation) else {
-            return jboolean::from(false);
-        };
-        jboolean::from(crate::direct_service::android_request_listener_rebuild(
-            generation,
-            "android-network-change",
-        ))
-    }
-
-    #[no_mangle]
     pub unsafe extern "system" fn Java_ffi_FFI_translateLocale(
         env: JNIEnv,
         _class: JClass,

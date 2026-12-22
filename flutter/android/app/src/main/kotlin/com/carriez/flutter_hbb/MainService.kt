@@ -28,9 +28,6 @@ import android.hardware.display.VirtualDisplay
 import android.media.*
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkRequest
 import android.os.*
 import android.util.Log
 import android.view.Surface
@@ -408,21 +405,6 @@ class MainService : Service() {
             setReferenceCounted(false)
         }
     }
-    private val connectivityManager: ConnectivityManager by lazy {
-        applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    }
-    @Volatile
-    private var networkCallbackRegistered = false
-    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            requestDirectListenerRebuild("available:$network")
-        }
-
-        override fun onLost(network: Network) {
-            requestDirectListenerRebuild("lost:$network")
-        }
-    }
-
     companion object {
         private val statusOwner = MainServiceStatusOwner()
 
@@ -525,50 +507,6 @@ class MainService : Service() {
     private lateinit var notificationManager: NotificationManager
     private lateinit var notificationChannel: String
     private lateinit var notificationBuilder: NotificationCompat.Builder
-
-    private fun requestDirectListenerRebuild(reason: String) {
-        val generation = nativeServerGeneration
-        if (generation <= 0L || !FFI.rebuildDirectServerListener(generation)) {
-            Log.d(
-                logTag,
-                "R-T13: ignored network change from stale MainService generation $generation ($reason)",
-            )
-            return
-        }
-        Log.i(
-            logTag,
-            "R-T13: Android network change admitted for MainService generation $generation ($reason)",
-        )
-    }
-
-    @Synchronized
-    private fun registerNetworkCallback() {
-        if (networkCallbackRegistered) {
-            return
-        }
-        try {
-            val request = NetworkRequest.Builder().build()
-            connectivityManager.registerNetworkCallback(request, networkCallback)
-            networkCallbackRegistered = true
-            Log.i(logTag, "R-T13: registered ConnectivityManager.NetworkCallback")
-        } catch (e: Exception) {
-            Log.w(logTag, "R-T13: failed to register network callback", e)
-        }
-    }
-
-    @Synchronized
-    private fun unregisterNetworkCallback() {
-        if (!networkCallbackRegistered) {
-            return
-        }
-        try {
-            connectivityManager.unregisterNetworkCallback(networkCallback)
-        } catch (e: Exception) {
-            Log.w(logTag, "R-T13: failed to unregister network callback", e)
-        } finally {
-            networkCallbackRegistered = false
-        }
-    }
 
     @SuppressLint("WakelockTimeout")
     private fun acquireNetworkKeepaliveWakeLock() {
@@ -961,7 +899,6 @@ class MainService : Service() {
         val generationRetired = generation <= 0L ||
             retireControlledServiceGeneration(generation, "MainService destruction")
         checkMediaPermission()
-        unregisterNetworkCallback()
         releaseNetworkKeepaliveWakeLock()
         if (nativeCallbackContextReady && generationRetired && FFI.releaseService(this)) {
             nativeCallbackContextReady = false
@@ -1103,7 +1040,6 @@ class MainService : Service() {
         }
         mainHandler.removeCallbacks(nextAttempt)
         acquireNetworkKeepaliveWakeLock()
-        registerNetworkCallback()
         if (intent?.action == ACT_ENSURE_CONTROLLED_SERVICE) {
             Log.d(logTag, "controlled service health check: $startId")
             checkMediaPermission()

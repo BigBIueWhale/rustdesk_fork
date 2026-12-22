@@ -17897,23 +17897,27 @@ Following the host's current display and the terminal-tab limit are separate wor
 
 ### R-S15/R-S16 — a viewer's log and saved hosts at rest
 
-**FIRST PART CORRECTED; REVIEW OPEN. DO NOT RELEASE FOR WINDOWS BEFORE THE ACL REPAIR BELOW.**
+**CORRECTED; REVIEW AND NATIVE WINDOWS AND macOS EVIDENCE OPEN.**
 
 - *Log.* A keyed peer could fill the disk, on both sides: `{:?}` of a protobuf message prints unknown
   fields byte by byte, up to 160 MiB for one frame, and a line break forged records. Records now name
   the fields of a peer's message, and one value the peer chose takes at most 256 escaped bytes
   (`libs/hbb_common/src/log_text.rs`). The file logger writes every record as one escaped line of at
-  most 16 KiB, so the rotation keeps a log directory below about 130 MiB.
+  most 16 KiB, so the rotation keeps a log directory below about 130 MiB. On Linux and macOS its
+  directory is closed to other accounts.
 - *Saved hosts.* If the settings of a host cannot be read, the session starts view-only and without
   the clipboard, says so with the name of the file, and lets the user change both at once. The file
   stays as it is. Before, a saved view-only was lost without a word. Damaged defaults matter only to
   a host whose own file does not state these choices.
 - *Saved credential.* One that this computer cannot decrypt counts as missing, and the prompt says
   why. It stays in the file until it is replaced or forgotten.
+- *Protection of the files.* A profile file on Windows without the exact ACL, as earlier releases, the
+  original RustDesk and a restored backup leave it, gets that ACL when it is first read, through its
+  handle, if it is no link and belongs to the user. On Linux a file in a private directory is read
+  whatever its mode, and closed to other accounts.
 
-Open, in this order: the repair of older or copied profile files on Windows, which lack the exact ACL
-and so count as unreadable; private modes for logs; the repair of a credential file with too wide a
-mode; evidence on every platform.
+Open: opening an older profile and a restored one on a real Windows; the log level stays `debug`,
+because the log is bounded and private now and is what a fault on an unattended computer is found with.
 
 ### R-S11ha/R-S11e-239 — exact-command CM file-job log ownership (2026-08-20)
 

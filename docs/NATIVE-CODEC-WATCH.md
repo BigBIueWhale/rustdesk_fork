@@ -248,30 +248,16 @@ trackers.
   Android emulator lanes check only the tree's digest, but every build needs `libsodium.a`, which older trees lack.
 - `build-windows.ps1` deletes the libraries in the golden image and builds all four ports on every build. The golden image
   no longer builds any.
-- `scripts/verify-native-libraries.py` reads the finished `librustdesk` in the `.deb`, the signed APK, the Windows bundle and
-  the library that `dart-verify.sh` links. It fails unless that file loads none of the four libraries at run time, holds both
-  messages of the decoder limit, and holds machine code of the other three as compiled in the tree of the build.
+- `build-debian.sh`, `build-android.sh` and `build-windows.ps1` fail if the finished `librustdesk` lacks one of the two messages of the
+  decoder limit, because then it does not contain this libvpx.
 - `linux-pkg-config` builds use Debian's packages instead (`scripts/Dockerfile.devcheck`), and that image sets
   `SODIUM_USE_PKG_CONFIG` to say so for libsodium. No result from one says anything about these ports.
 
 **Rebuild.** The trees in `online/` predate this set. The commands that build a tree stop when one with another key is there, so
-the old ones go first. Their destination is another filesystem and the trees are read-only, so `mv` would copy a tree and then
-fail to delete it.
+the old ones go first. `online/` is on the SSD, in `/media/user/EDK8/rustdesk_fork/`, and the trees are read-only, so `mv` cannot
+move one to another directory.
 
-Four conditions hold for the whole time:
-
-- The main checkout must not change while a request runs, not even by a pull. `online-fetch-vm.sh` compares its commit, tree and
-  status at the end and then fails. Landing on `origin/master` is harmless.
-- Each request that builds or reproduces a tree needs 27 GiB of available RAM and runs alone
-  ([Large runs](../scripts/README.md#large-runs)). Status 75 means that nothing was built or its result does not count: start it again.
-- After a launcher was killed, every new run of every lane refuses until the steps in
-  [Interrupted runs](../scripts/README.md#interrupted-runs) are done. After that, start the same request again: it removes what the
-  interrupted one left in `online/`, and only checks a tree that is already complete.
-- From step 2 on, Flutter peer builds, the Android emulator lane and `--windows-rust-check` fail in every lane, because they compare
-  a tree with its pinned digest. They work again once step 5 has landed and the lane has merged it.
-
-1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads `online/` of the main checkout, whatever commit
-   it tests.
+1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads this one `online/`, whatever commit it tests.
    - Ask the lanes to start nothing new, and stop scripts that still have runs to start. The checks below cannot see those.
    - `bash scripts/smoke-verifier-vm-authority.sh --queue` must show no run and none that waits.
    - `pgrep -af -- '--norc -p -s -- .*/scripts'` must print no launcher. It runs under that command line, not under its file name.

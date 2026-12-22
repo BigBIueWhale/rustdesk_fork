@@ -7,6 +7,7 @@
 use super::{Client, LostProofs, ViewerKeyingError, WRONG};
 use crate::wake_outcome::WakeOutcome;
 use hbb_common::{
+    anyhow::Error,
     config::{Config, LocalConfig, PeerConfig, CONNECT_TIMEOUT, READ_TIMEOUT},
     direct_address::DirectAddress,
     log,
@@ -15,7 +16,7 @@ use hbb_common::{
     socket_client::connect_tcp_local,
     timeout, tokio,
     wake::{self, HardwareAddress},
-    ResultType,
+    ResultType, Stream,
 };
 use std::{net::IpAddr, sync::Mutex, time::Instant};
 
@@ -144,25 +145,30 @@ pub(crate) async fn ask(helper: &str, prs: &str, cards: &[HardwareAddress]) -> R
         LocalConfig::set_ticket(helper, Some(next))?;
     }
     stream.send(&request(cards)).await?;
-    loop {
-        let Some(answer) = timeout(READ_TIMEOUT, stream.next()).await? else {
-            return Ok(WakeOutcome::HelperTooOld);
-        };
-        let answer = Message::parse_from_bytes(&answer?)?;
-        let Some(message::Union::LoginResponse(answer)) = answer.union else {
-            continue;
-        };
-        return Ok(match answer.union {
-            Some(login_response::Union::ComputerWoken(woken)) if woken.problem.is_empty() => {
-                WakeOutcome::Sent
+    answer(&mut stream, READ_TIMEOUT).await
+}
+
+/// Waits for the answer of the helper. It has so long for it, whatever else it sends.
+async fn answer(stream: &mut Stream, limit_ms: u64) -> ResultType<WakeOutcome> {
+    let response = timeout(limit_ms, async {
+        while let Some(bytes) = stream.next().await {
+            let message = Message::parse_from_bytes(&bytes?)?;
+            if let Some(message::Union::LoginResponse(response)) = message.union {
+                return Ok::<_, Error>(response.union);
             }
-            Some(login_response::Union::ComputerWoken(woken)) => {
-                log::warn!("The helper: {}", hbb_common::log_field(&woken.problem));
-                WakeOutcome::NoNetwork
-            }
-            _ => WakeOutcome::HelperTooOld,
-        });
-    }
+        }
+        Ok(None)
+    });
+    Ok(match response.await?? {
+        Some(login_response::Union::ComputerWoken(woken)) if woken.problem.is_empty() => {
+            WakeOutcome::Sent
+        }
+        Some(login_response::Union::ComputerWoken(woken)) => {
+            log::warn!("The helper: {}", hbb_common::log_field(&woken.problem));
+            WakeOutcome::NoNetwork
+        }
+        _ => WakeOutcome::HelperTooOld,
+    })
 }
 
 /// An older version takes this for the login of a session. It refuses it before anything begins there:
@@ -188,6 +194,31 @@ pub(crate) fn request(cards: &[HardwareAddress]) -> Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A false helper talks and talks. Another one hangs up.
+    #[tokio::test]
+    async fn a_helper_has_one_limit_for_its_answer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let viewer = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut viewer = Stream::from(viewer, address);
+        let mut helper = Stream::from(listener.accept().await.unwrap().0, address);
+        let talk = async {
+            loop {
+                helper.send(&Message::new()).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let began = Instant::now();
+        tokio::select! {
+            _ = talk => unreachable!(),
+            answer = answer(&mut viewer, 300) => assert!(answer.is_err()),
+        }
+        assert!(began.elapsed().as_millis() < 2_000);
+        drop(helper);
+        let answer = answer(&mut viewer, 2_000).await;
+        assert!(matches!(answer, Ok(WakeOutcome::HelperTooOld) | Err(_)));
+    }
 
     #[test]
     fn a_neighbour_is_behind_the_same_router_or_has_a_near_address() {

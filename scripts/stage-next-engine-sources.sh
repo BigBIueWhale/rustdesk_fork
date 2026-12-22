@@ -56,6 +56,27 @@ record BOOTSTRAP_DISCOVERY "$STAGING/flutter-linux-engine-bootstrap/discovery.js
 stage --stage-tools
 record BOOTSTRAP_TOOLS_MANIFEST "$STAGING/flutter-linux-engine-bootstrap-tools/manifest.json"
 stage --stage-graph
+# CIPD names a version by a tag that its owner can move. Where both engines name the same version,
+# the package must still be the one that the present engine was built from.
+/usr/bin/python3 -I -S - "$REPO/online/candidates/flutter-linux-engine-graph/manifest.json" \
+    "$SHA256_FLUTTER_ENGINE_GRAPH_MANIFEST" "$STAGING/flutter-linux-engine-graph/manifest.json" <<'PY' \
+    || fail 'a CIPD package changed although its version did not'
+import hashlib, json, pathlib, sys
+present = pathlib.Path(sys.argv[1]).read_bytes()
+if hashlib.sha256(present).hexdigest() != sys.argv[2]:
+    raise SystemExit('the manifest of the present engine differs from its pin')
+def packages(data):
+    return {(entry['destination'], entry['package'], entry['version']): (entry['instance_id'], entry['sha256'])
+            for entry in json.loads(data)['cipd']}
+old, new = packages(present), packages(pathlib.Path(sys.argv[3]).read_bytes())
+same = old.keys() & new.keys()
+moved = sorted(key for key in same if old[key] != new[key])
+print('CIPD_PACKAGES same_version=%d moved=%d' % (len(same), len(moved)))
+for key in sorted(new.keys() - old.keys()):
+    print('CIPD_PACKAGE_NEW_VERSION', *key, *new[key])
+if moved:
+    raise SystemExit('moved: ' + repr(moved))
+PY
 record GRAPH_MANIFEST "$STAGING/flutter-linux-engine-graph/manifest.json"
 stage --stage-git-metadata
 record GIT_METADATA_MANIFEST "$STAGING/flutter-linux-engine-git-metadata/manifest.json"

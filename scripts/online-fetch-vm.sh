@@ -100,6 +100,7 @@ readonly RUN_SOCKETS="$SCRIPT_DIR/vm-run-sockets.py"
 readonly VIRTIOFSD_LAUNCHER="$SCRIPT_DIR/launch-landlocked-virtiofsd.py"
 readonly SERIAL_LIMIT=16777216
 readonly SUCCESS_RECEIPT_LIMIT=65536
+ONLINE_GROWTH_GIB=0
 if [ "$MODE" = authority-smoke ]; then
     readonly VM_TIMEOUT_SECONDS=180
     readonly OVERLAY_SIZE=8G
@@ -140,11 +141,13 @@ elif [ "$REQUEST" = --maintenance-stage-flutter-plugin-cache ]; then
     readonly VM_TIMEOUT_SECONDS=1200
     readonly OVERLAY_SIZE=12G
     readonly VM_MEMORY=3072
+    ONLINE_GROWTH_GIB=2
 elif [ "$REQUEST" = --maintenance-stage-next-flutter ]; then
     # Two archives stream to disk; nothing is unpacked.
     readonly VM_TIMEOUT_SECONDS=1200
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=2048
+    ONLINE_GROWTH_GIB=4
 elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
     # Toolchains, SDK, Gradle home and outputs are on the guest's disk. The build container is
     # limited to 5 GiB: a 1 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
@@ -156,6 +159,7 @@ elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
     readonly VM_TIMEOUT_SECONDS=7200
     readonly OVERLAY_SIZE=32G
     readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=10
 elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G
@@ -181,6 +185,7 @@ else
     readonly OVERLAY_SIZE=64G
     readonly VM_MEMORY=20480
 fi
+readonly ONLINE_GROWTH_GIB
 
 RUN=
 RUN_ID=
@@ -709,6 +714,12 @@ admit_source() {
 # request's own checks then run after the wait.
 admit_source
 vm_storage_preflight
+if [ "$ONLINE_GROWTH_GIB" -gt 0 ]; then
+    # Acquired files stay on this file system, which other work on this machine shares.
+    online_free_gib="$(/usr/bin/df --output=avail --block-size=1G -- "$REPO_ROOT/online" | /usr/bin/awk 'NR == 2 {print $1}')"
+    [ "$online_free_gib" -ge "$((ONLINE_GROWTH_GIB + 30))" ] \
+        || fail "this run adds up to $ONLINE_GROWTH_GIB GiB to online/ and must leave 30 GiB free; $online_free_gib GiB are free"
+fi
 admit_source
 if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     candidate="$REPO_ROOT/online/candidates/verifier-media-kernel"

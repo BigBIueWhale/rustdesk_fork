@@ -32,6 +32,8 @@ elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-xrandr-runtime
     readonly VM_STORAGE_PROFILE=xrandr-acquisition
 elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-discover-gradle-dependencies ]; then
     readonly VM_STORAGE_PROFILE=gradle-discovery
+elif [ "${MODE:-}:${REQUEST:-}" = transaction:--maintenance-stage-next-engine-sources ]; then
+    readonly VM_STORAGE_PROFILE=engine-sources
 elif [ "${MODE:-}" = cpace-recovery-tests ]; then
     readonly VM_STORAGE_PROFILE=cpace-recovery-tests
 elif [ "${MODE:-}" = linux-service-uid-tests ] || [ "${MODE:-}" = linux-ipc-parent-tests ]; then

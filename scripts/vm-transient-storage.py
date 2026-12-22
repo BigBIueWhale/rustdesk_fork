@@ -161,6 +161,10 @@ def storage_limits(profile, memory_mib):
         require(memory_mib == 6144, 'Gradle discovery requires its 6 GiB guest')
         # Builder image 2, SDK copies 2, toolchains 4, Gradle home 4 and build outputs 1 GiB.
         return 18 * GIB, 16 * GIB
+    if profile == 'engine-sources':
+        require(memory_mib == 4096, 'engine source acquisition requires its 4 GiB guest')
+        # Five stages leave their data in one overlay; the graph alone unpacks about 4 GiB.
+        return 16 * GIB, 14 * GIB
     require(profile == 'standard', 'unknown VM storage profile')
     return SCRATCH_LIMIT, 8 * GIB
 

@@ -30,7 +30,7 @@ use crate::server::{new as new_server, ServerPtr};
 // not merely unreachable.
 //
 // What remains here is the direct-only service path — `start_direct_only` ->
-// `direct_server`, the single v4, PAKE-gated TCP listener (R-F4/R-D5) — plus the R-A4
+// `direct_server`, the single, PAKE-gated TCP listener (R-F4) — plus the R-A4
 // startup self-check. The inherited no-op SHELLS are all REMOVED:
 // `RendezvousMediator::restart()` + its callers, `CheckIfResendPk`, and the deploy shell
 // (NEEDS_DEPLOY + reset_needs_deploy_notification + the `Data::Deployed` IPC arm/sender, R-SV6(c)).
@@ -67,7 +67,7 @@ static ANDROID_LISTENER_OWNER: Mutex<AndroidListenerOwner> = Mutex::new(AndroidL
 });
 
 /// R-D7a / R-S9 / R-G1 (verify-ground-truth): the REAL, live state of the direct listener —
-/// `true` iff `direct_server` currently holds a bound `TcpListener` on the pinned v4 port. It is
+/// `true` iff `direct_server` currently holds a bound `TcpListener` on the public port. It is
 /// the single source of truth the UI reads for "reachable on :21118" (via the FFI
 /// `main_get_common("direct-listener-bound")`, on Android "direct-listener-state"), NOT a Dart-side
 /// optimistic flag: on Android
@@ -484,8 +484,8 @@ pub(crate) fn assert_startup_invariants() -> Result<(), String> {
 /// The fork ships NO rendezvous mediator: no registration loop / `register_pk` /
 /// heartbeat, no STUN/NAT probe, no LAN discovery, no remote sysinfo POST
 /// (R-SV6(b)), no `test_rendezvous_server` probe. The box is reachable ONLY by a
-/// deliberate, PAKE-gated direct connection on the one v4 TCP port (R-F4 21118 / R-D5
-/// v4-only), so this entry just stands up the genuinely-shared startup and the listener:
+/// deliberate, PAKE-gated direct connection on the one TCP port (R-F4), so this entry just stands up
+/// the genuinely-shared startup and the listener:
 ///   - `assert_startup_invariants()` — the R-A4 policy/pin self-check (refuse to listen);
 ///   - the zombie reaper + the `Server`;
 ///   - `spawn(direct_server)` — binds the listener;
@@ -1162,7 +1162,7 @@ async fn direct_server(
     });
     // The consecutive bind()-error streak, driving the escalating bounded back-off in the bind arm
     // below before RE-attempting the bind. The port is a pinned compile-time constant (R-F4
-    // get_direct_port), so the listener always rebinds the same v4 address; a transient bind failure
+    // get_direct_port), so the listener always binds the same port again; a transient bind failure
     // backs off and retries the identical bind, and the streak resets on a successful bind.
     let mut bind_err_streak: u32 = 0;
     // R-S9 fail-closed park: true while the listener is parked because no permanent password is
@@ -1212,7 +1212,7 @@ async fn direct_server(
                 }
             }
         }
-        // R-S9 fail-closed: the "listen on 0.0.0.0 IFF a permanent password is set"
+        // R-S9 fail-closed: the "listen IFF a permanent password is set"
         // invariant is enforced at RUNTIME here — this park is now the PRIMARY guard for
         // the empty-password case (the startup exit that used to also cover it was removed
         // from assert_startup_invariants — finding D — because it crashed the shared-process
@@ -1220,7 +1220,7 @@ async fn direct_server(
         //   - fresh start with no password provisioned: `listener` is already None, so
         //     NOTHING is ever bound; log the parked state once and keep polling;
         //   - password CLEARED at runtime (set_permanent_password("") from the UI) while
-        //     listening: drop the listener so no bound-but-dead 0.0.0.0 socket lingers.
+        //     listening: drop the listener so no bound-but-dead socket lingers.
         // Either way the bind block below stays skipped until a password is set, when it
         // re-binds. The per-connection gate (server.rs,
         // R-S9) already refuses every connection in this window, so no listener is ever an
@@ -1298,7 +1298,7 @@ async fn direct_server(
                     // A bind failure (e.g. a transient EADDRINUSE while a
                     // just-exited --server's socket lingers in TIME_WAIT on a fast restart) is
                     // retried — it is not terminal. The port is a pinned constant (R-F4), so the listener
-                    // always rebinds the same v4 address: back off a bounded, escalating
+                    // always binds the same port again: back off a bounded, escalating
                     // amount (100ms·2^streak, capped at 5s), then fall back to the top of the accept loop —
                     // `listener` is still None, so the next iteration re-enters this bind path, while the
                     // loop top honors shutdown (R-T9), the Android rebuild epoch (R-T13), and the runtime

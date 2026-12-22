@@ -543,7 +543,7 @@ audio_rechannel!(audio_rechannel_8_7, 8, 7);
 // when is_direct flipped) and test_nat_type (the startup NAT/STUN probe — already a no-op after the
 // egressing test_nat_type_ / test_ipv6_sync→test_ipv6→test_bind_ipv6 / STUNS_* probes were excised)
 // are EXCISED — cfg-absent, not stubbed (the spec's bar: "a no-op stub is DIFFERENT from being
-// cfg-absent"). The fork keys at the choke point + ships direct-only (R-D4) + v4-only (R-D5), so no
+// cfg-absent"). The fork keys at the choke point + ships direct-only (R-D4), so no
 // NAT/IPv6 discovery exists in any role, the startup entries dial nobody, and the Drop-guard
 // reachability R-S11 flags is gone with the guard.
 

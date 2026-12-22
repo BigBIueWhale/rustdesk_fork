@@ -7324,6 +7324,8 @@ pub fn common_load<
 mod tests {
     use super::{permanent_password::encode_permanent_password_encrypted_storage_from_h1, *};
 
+    // On Windows this is no absolute path.
+    #[cfg(unix)]
     #[test]
     fn android_app_directory_shape_is_absolute_and_clean() {
         assert!(is_absolute_clean_android_app_dir(Path::new(
@@ -7483,6 +7485,7 @@ unrelated = "preserved"
         assert_eq!(patched, expected);
     }
 
+    #[cfg(unix)]
     #[test]
     fn r_s11e52_macos_service_owned_paths_ignore_ambient_home() {
         let root =
@@ -8009,15 +8012,17 @@ unrelated = "preserved"
         ));
         fs::create_dir(&directory).unwrap();
         let path = directory.join("credential.toml");
-        assert!(store_config_bytes_transaction(
+        let error = store_config_bytes_transaction(
             &path,
             b"new-credential",
             ConfigStoreFault::BeforeReplace,
         )
-        .is_err());
-        assert!(!path.exists());
-        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
-        fs::remove_dir(&directory).unwrap();
+        .unwrap_err();
+        // A marker keeps the directory in its place until the program ends.
+        let left: Vec<_> = fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().file_name())
+            .filter(|name| !name.to_string_lossy().starts_with(".in-use-")).collect();
+        assert!(left.is_empty(), "{:?} after: {}", left, error);
+        let _ = fs::remove_dir(&directory);
     }
 
     #[test]
@@ -8897,6 +8902,8 @@ unrelated = "preserved"
             .write()
             .unwrap()
             .insert("d".to_string(), "c".to_string());
+        // Otherwise it reads the file again if this process is older than a second.
+        USER_DEFAULT_CONFIG.write().unwrap().1 = Instant::now();
         assert!(UserDefaultConfig::read("a") == "b");
         assert!(UserDefaultConfig::read("c") == "a");
         assert!(UserDefaultConfig::read("b") == "c");

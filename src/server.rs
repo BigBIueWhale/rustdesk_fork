@@ -1664,6 +1664,7 @@ mod stranger_tests {
         };
 
         let password = |byte| base64::encode([byte; 32], base64::Variant::Original);
+        let _turn = crate::direct_service::guesses::tests::password_turn();
         Config::set_permanent_password_prs_for_runtime(&password(1)).unwrap();
         let strangers = Strangers::new(Room::within(1024));
         let turns = tokio::spawn({

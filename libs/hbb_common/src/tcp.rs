@@ -1191,7 +1191,8 @@ mod eof_tests {
     }
 }
 
-#[cfg(test)]
+// They need a write that waits for the peer. Windows takes a large one at once, however small its buffer.
+#[cfg(all(test, not(windows)))]
 mod writer_lifetime_tests {
     use super::*;
     use std::{sync::atomic::{AtomicBool, AtomicUsize}, time::Duration};

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/mobile_connection_navigation.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -15,6 +16,10 @@ class _Input implements InputModel {
     expect(enabled, isFalse);
     return false;
   }
+
+  final keyboard = Completer<void>();
+  @override
+  Future<void> resumeKeyboardInput() => keyboard.future;
 
   @override
   dynamic noSuchMethod(Invocation invocation) =>
@@ -36,9 +41,9 @@ class _Session implements FFI {
   @override
   final clientOwnerId = const Uuid().v4obj();
   @override
-  final connType = ConnType.portForward;
+  ConnType connType = ConnType.portForward;
   @override
-  final inputModel = _Input();
+  final _Input inputModel = _Input();
   @override
   final imageModel = _Images();
   @override
@@ -48,6 +53,11 @@ class _Session implements FFI {
 
   @override
   bool isCurrentSession(SessionID id) => current && id == sessionId;
+
+  @override
+  VoidCallback viewCloseCallback(SessionID id,
+          {MobileConnectionRoute? mobileRoute}) =>
+      () {};
 
   @override
   Future<SessionEventDisposition> submitSessionEvent(
@@ -314,6 +324,24 @@ void main() {
       expect(fixture.show().single.duration, const Duration(seconds: 8));
       await event({'name': 'peer_info'});
       expect(fixture.show().single.duration, const Duration(seconds: 1));
+    } finally {
+      await fixture.close(tester);
+    }
+  });
+
+  testWidgets('reconnect goes on when a new connection fails at once',
+      (tester) async {
+    final fixture = _Fixture();
+    fixture.session.connType = ConnType.defaultConn;
+    await fixture.mount(tester);
+    try {
+      final event = fixture.session.model
+          .startEventListener(fixture.session.sessionId, 'reconnect-test');
+      final ready = event({'name': 'connection_ready', 'stream_type': 'tcp'});
+      final retry = fixture.message(retry: true).single;
+      fixture.session.inputModel.keyboard.complete();
+      await ready;
+      expect(retry.timer.isActive, isTrue);
     } finally {
       await fixture.close(tester);
     }

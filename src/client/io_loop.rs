@@ -1595,7 +1595,6 @@ impl<T: InvokeUiSession> Remote<T> {
             .is_default()
             .then(Client::acquire_clipboard_session);
 
-        let mut last_recv_time = Instant::now();
         // The network is gone, and the session with it. The viewer logs in again by itself.
         let mut lost = None;
         let again = self.handler.again.lock().unwrap().take();
@@ -1678,6 +1677,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
 
                 let mut keeper = Keeper::new(conn_type);
+                // Only now, because the search for the computer can take hours.
+                let mut last_recv_time = Instant::now();
                 let mut signals = peer.signals();
                 let mut connected_at = None;
                 let mut silence_timer = crate::rustdesk_interval(time::interval(silence::PERIOD));

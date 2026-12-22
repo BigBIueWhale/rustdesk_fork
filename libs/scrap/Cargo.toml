@@ -10,9 +10,6 @@ authors = ["Ram <quadrupleslap@gmail.com>"]
 edition = "2018"
 
 [features]
-# R-X12 (§8): the `wayland` feature is REMOVED — the Wayland/pipewire/xdg-portal ScreenCast capture
-# (mod wayland) is excised, with its gstreamer/dbus/zbus/tracing dependencies; X11 is the
-# compile-pinned sole capture backend (is_x11()==true).
 mediacodec = ["ndk"]
 linux-pkg-config = ["dep:pkg-config"]
 hwcodec = ["dep:hwcodec"]
@@ -54,6 +51,14 @@ pkg-config = { version = "0.3.27", optional = true }
 [dependencies.hwcodec]
 git = "https://github.com/rustdesk-org/hwcodec"
 optional = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustdesk-screen = { path = "../screen" }
+unicode-normalization = "0.1"
+# winit brings these three along already.
+wayland-client = "0.31"
+xkbcommon-dl = "0.4"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 nokhwa = { git = "https://github.com/rustdesk-org/nokhwa.git", branch = "fix_from_raw_parts", features = ["input-native"] }

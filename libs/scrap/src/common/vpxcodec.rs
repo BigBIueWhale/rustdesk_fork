@@ -11,10 +11,11 @@ use hbb_common::ResultType;
 use crate::codec::{base_bitrate, codec_thread_num, EncoderApi};
 use crate::{EncodeInput, EncodeYuvFormat, GoogleImage, Pixfmt, STRIDE_ALIGN};
 
+use super::picture_memory::Held;
 use super::vpx::{vp8e_enc_control_id::*, vpx_codec_err_t::*, *};
 use crate::{generate_call_macro, generate_call_ptr_macro, Error, Result};
 use hbb_common::bytes::Bytes;
-use std::os::raw::{c_int, c_uint};
+use std::os::raw::{c_int, c_uint, c_void};
 use std::{ptr, slice};
 
 generate_call_macro!(call_vpx, false);
@@ -46,6 +47,79 @@ pub struct VpxEncoder {
 
 pub struct VpxDecoder {
     ctx: vpx_codec_ctx_t,
+    memory: DecoderMemory,
+}
+
+/// What a decoder may allocate for its pictures.
+enum DecoderMemory {
+    /// VP8 allocates by itself, and all at once when a key frame has another size.
+    Vp8(Held),
+    /// VP9 asks us for each picture. It has this pointer until it is destroyed.
+    Vp9(*mut FramePool),
+}
+
+/// The pictures of one VP9 decoder: those that later frames refer to, and those that are free again.
+#[derive(Default)]
+struct FramePool {
+    buffers: Vec<FrameBuffer>,
+    /// Why the last request failed. libvpx passes on only that it did.
+    missing: usize,
+}
+
+struct FrameBuffer {
+    data: Vec<u8>,
+    in_use: bool,
+    _held: Held,
+}
+
+impl FramePool {
+    fn take(&mut self, size: usize) -> Result<&mut FrameBuffer> {
+        // Those of another size will not be used again.
+        self.buffers.retain(|buffer| buffer.in_use || buffer.data.len() == size);
+        let free = match self.buffers.iter().position(|buffer| !buffer.in_use) {
+            Some(free) => free,
+            None => {
+                let mut held = Held::default();
+                // For each picture libvpx also keeps the motion vectors, and for all together the modes of the blocks.
+                held.resize(size.saturating_add(size / 4))?;
+                let mut data = Vec::new();
+                data.try_reserve_exact(size).map_err(|_| Error::NoMemory { missing: size })?;
+                data.resize(size, 0);
+                self.buffers.push(FrameBuffer { data, in_use: false, _held: held });
+                self.buffers.len() - 1
+            }
+        };
+        let buffer = &mut self.buffers[free];
+        buffer.in_use = true;
+        Ok(buffer)
+    }
+
+    unsafe extern "C" fn get(pool: *mut c_void, size: usize, to: *mut vpx_codec_frame_buffer_t) -> c_int {
+        let pool = &mut *(pool as *mut FramePool);
+        match pool.take(size) {
+            Ok(buffer) => {
+                (*to).data = buffer.data.as_mut_ptr();
+                (*to).size = size;
+                // Without our patch 0007, libvpx never releases a buffer that has none.
+                (*to).priv_ = (*to).data as _;
+                0
+            }
+            Err(error) => {
+                if let Error::NoMemory { missing } = error {
+                    pool.missing = missing;
+                }
+                -1
+            }
+        }
+    }
+
+    unsafe extern "C" fn release(pool: *mut c_void, from: *mut vpx_codec_frame_buffer_t) -> c_int {
+        let pool = &mut *(pool as *mut FramePool);
+        if let Some(buffer) = pool.buffers.iter_mut().find(|buffer| buffer.data.as_ptr() == (*from).data) {
+            buffer.in_use = false;
+        }
+        0
+    }
 }
 
 struct VpxImageLayout {
@@ -576,7 +650,35 @@ impl VpxDecoder {
             0,
             VPX_DECODER_ABI_VERSION as _,
         ));
-        Ok(Self { ctx })
+        let mut decoder = Self { ctx, memory: DecoderMemory::Vp8(Held::default()) };
+        if config.codec == VpxVideoCodecId::VP9 {
+            let pool = Box::into_raw(Box::<FramePool>::default());
+            decoder.memory = DecoderMemory::Vp9(pool);
+            call_vpx!(vpx_codec_set_frame_buffer_functions(
+                &mut decoder.ctx,
+                Some(FramePool::get),
+                Some(FramePool::release),
+                pool as _,
+            ));
+        }
+        Ok(decoder)
+    }
+
+    /// Makes room for the pictures of a VP8 decoder before it allocates them.
+    fn hold_vp8(&mut self, data: &[u8]) -> Result<()> {
+        if let DecoderMemory::Vp8(held) = &mut self.memory {
+            let size = std::mem::size_of::<vpx_codec_stream_info_t>();
+            let mut info = vpx_codec_stream_info_t { sz: size as _, w: 0, h: 0, is_kf: 0 };
+            // A failure means that this packet has no size. The decoder judges it.
+            unsafe { vpx_codec_peek_stream_info(vpx_codec_vp8_dx(), data.as_ptr(), data.len() as _, &mut info) };
+            let pixels = info.w as usize * info.h as usize;
+            // libvpx refuses a larger one.
+            if info.is_kf != 0 && (1..=super::MAX_NATIVE_VIDEO_DECODED_BYTES / 4).contains(&pixels) {
+                // Four pictures of one and a half bytes per pixel, their borders, and the modes of the blocks.
+                held.resize(pixels * 8)?;
+            }
+        }
+        Ok(())
     }
 
     /// Feed compressed data to the decoder and borrow its last displayed image.
@@ -585,6 +687,7 @@ impl VpxDecoder {
     ///
     /// It matches a call to `vpx_codec_decode`.
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<Image<'_>>> {
+        self.hold_vp8(data)?;
         let result = unsafe {
             vpx_codec_decode(&mut self.ctx, data.as_ptr(), data.len() as _, ptr::null_mut(), 0)
         };
@@ -592,6 +695,14 @@ impl VpxDecoder {
             VPX_CODEC_OK => self.last_image(),
             // The pinned libvpx reports nothing else with this code.
             VPX_CODEC_UNSUP_FEATURE => Err(Error::FrameTooLarge),
+            VPX_CODEC_MEM_ERROR => {
+                let missing = match self.memory {
+                    DecoderMemory::Vp8(_) => 0,
+                    DecoderMemory::Vp9(pool) => unsafe { std::mem::take(&mut (*pool).missing) },
+                };
+                // Without a request of ours, the system itself has none left.
+                Err(Error::NoMemory { missing: missing.max(1) })
+            }
             error => Err(Error::FailedCall(format!("vpx_codec_decode: {error:?}"))),
         }
     }
@@ -630,6 +741,9 @@ impl Drop for VpxDecoder {
             let result = vpx_codec_destroy(&mut self.ctx);
             if result != VPX_CODEC_OK {
                 panic!("failed to destroy vpx codec");
+            }
+            if let DecoderMemory::Vp9(pool) = self.memory {
+                drop(Box::from_raw(pool));
             }
         }
     }

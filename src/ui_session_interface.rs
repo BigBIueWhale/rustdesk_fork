@@ -2201,7 +2201,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn update_block_input_state(&self, on: bool);
     fn job_progress(&self, id: i32, file_num: i32, speed: f64, finished_size: f64);
     fn adapt_size(&self);
-    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb);
+    /// Fails if a window has no memory to show it.
+    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) -> scrap::Result<()>;
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool);
     fn connect_password_prompt(&self, text: &str, prompt_round: u64) {
         let _ = prompt_round;

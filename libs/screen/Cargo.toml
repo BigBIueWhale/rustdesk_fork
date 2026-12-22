@@ -1,0 +1,11 @@
+[package]
+name = "rustdesk-screen"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+description = "Reads the displayed picture from the kernel and types through it, for one Wayland session"
+
+# The program holds a right of root, so it links nothing but libc.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

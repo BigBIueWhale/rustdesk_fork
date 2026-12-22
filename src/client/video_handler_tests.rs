@@ -204,7 +204,10 @@ mod worker_tests {
     use hbb_common::message_proto::{DisplayInfo, PeerInfo};
     use std::{
         panic::{catch_unwind, resume_unwind, AssertUnwindSafe},
-        sync::{mpsc, Arc, RwLock},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc, Arc, RwLock,
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -241,6 +244,7 @@ mod worker_tests {
             receiver,
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
+            Default::default(),
             move |display, rgb, _, _| {
                 assert_eq!(display, 0);
                 published.send((rgb.w, rgb.h, rgb.raw.len())).expect("RGB callback");
@@ -248,6 +252,7 @@ mod worker_tests {
                     first = false;
                     released.recv_timeout(Duration::from_secs(5)).expect("release callback");
                 }
+                Ok(())
             },
         );
 
@@ -346,5 +351,70 @@ mod worker_tests {
         let (unsupported, recovered) = decode_failure_schedule(false);
         assert!(!unsupported, "corrupt input permanently disabled the initialized codec");
         assert!(recovered, "current-error refresh did not restore RGB output");
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_shown_is_explained_once_and_not_asked_for_again() {
+        let session = Session::<ViewerPipelineUi>::default();
+        session.lc.write().unwrap().peer_info =
+            Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
+        let (refresh_sender, refreshes) = viewer_video_refresh_channel();
+        *session.video_refresh_sender.write().unwrap() = Some(refresh_sender);
+        let (sender, receiver) = video_mailbox();
+        let (published, publication) = mpsc::channel();
+        let (refuse, refused) = mpsc::channel();
+        let wanted_memory = Arc::new(AtomicUsize::new(0));
+        let worker = start_video_thread(
+            session.clone(),
+            0,
+            receiver,
+            Arc::new(RwLock::new(None)),
+            Arc::new(RwLock::new(None)),
+            wanted_memory.clone(),
+            move |_, rgb, _, _| match refused.try_recv() {
+                Ok(error) => Err(error),
+                Err(_) => {
+                    published.send((rgb.w, rgb.h)).unwrap();
+                    Ok(())
+                }
+            },
+        );
+        let (visible, _) = visible_and_hidden_frames();
+        let mut generation = 0;
+        let mut send = |key| {
+            generation += 1;
+            let mut frame = visible.clone();
+            frame.generation = generation;
+            sender.admit_received_frame(frame, key, Instant::now())
+        };
+        let sentence = || session.ui_handler.message_box().unwrap_or_default();
+        let waits = || sender.shared.state.lock().unwrap().awaiting_keyframe;
+
+        for (boxes, error, text, waits_for_memory) in [
+            (1, scrap::Error::NoMemory { missing: 5 }, "not enough memory to show display {1}", true),
+            (2, scrap::Error::FrameTooLarge, "resolution of display {1} is too high", false),
+        ] {
+            // The host starts its encoder anew for others, and the picture is as large as before.
+            for _ in 0..3 {
+                refuse.send(match error {
+                    scrap::Error::NoMemory { missing } => scrap::Error::NoMemory { missing },
+                    _ => scrap::Error::FrameTooLarge,
+                }).unwrap();
+                assert_eq!(send(true), VideoFrameAdmission::Queued);
+                wait_until(|| sentence().contains(text) && waits());
+                assert_eq!(wanted_memory.load(Ordering::Relaxed) > 5, waits_for_memory);
+                // The frames that refer to it are dropped in silence.
+                assert_eq!(send(false), VideoFrameAdmission::AwaitingKeyframe);
+            }
+            assert_eq!(session.ui_handler.message_boxes(), boxes);
+            // Now it fits.
+            assert_eq!(send(true), VideoFrameAdmission::Queued);
+            assert_eq!(publication.recv_timeout(Duration::from_secs(2)), Ok((WIDTH, HEIGHT)));
+            wait_until(|| sentence().is_empty());
+            assert_eq!(wanted_memory.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(refreshes.try_recv(), None);
+        sender.close();
+        worker.join().unwrap();
     }
 }

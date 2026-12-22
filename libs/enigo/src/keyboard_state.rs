@@ -74,7 +74,8 @@ pub struct KeyboardState {
 }
 
 impl KeyboardState {
-    pub(crate) fn from_parts(modifiers: [bool; 8], caps_lock: bool, num_lock: NumLockState) -> Self {
+    /// The modifiers are in the order of `ModifierKey`.
+    pub fn from_parts(modifiers: [bool; 8], caps_lock: bool, num_lock: NumLockState) -> Self {
         let mut bits = 0;
         for (index, down) in modifiers.iter().enumerate() {
             if *down {

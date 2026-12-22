@@ -65,9 +65,9 @@ use windows::{
         },
         Storage::FileSystem::{
             CreateFileW, FILE_CREATE_PIPE_INSTANCE, FILE_FLAGS_AND_ATTRIBUTES,
-            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_DATA,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
-            SYNCHRONIZE,
+            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+            FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_WRITE_DATA, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, SYNCHRONIZE,
         },
         System::{
             Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
@@ -883,12 +883,9 @@ fn create_restricted_dacl(
 
 fn pipe_access_rights(for_input: bool) -> (u32, u32) {
     let server_access = FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0 | FILE_CREATE_PIPE_INSTANCE.0;
-    let client_access = if for_input {
-        FILE_WRITE_DATA.0 | SYNCHRONIZE.0
-    } else {
-        FILE_READ_DATA.0 | SYNCHRONIZE.0
-    };
-    (server_access, client_access)
+    let data = if for_input { FILE_WRITE_DATA.0 } else { FILE_READ_DATA.0 };
+    // CreateFileW asks for these two whatever its caller wants.
+    (server_access, data | FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0)
 }
 
 /// Create a synchronous named pipe restricted to SYSTEM and the token's logon session.
@@ -1838,13 +1835,15 @@ mod tests {
 
         let (server_access, helper_write) = pipe_access_rights(true);
         assert_eq!(server_access, required_server_access);
-        assert_eq!(helper_write, FILE_WRITE_DATA.0 | SYNCHRONIZE.0);
+        assert_eq!(helper_write & FILE_WRITE_DATA.0, FILE_WRITE_DATA.0);
+        assert_eq!(helper_write & FILE_READ_DATA.0, 0);
         assert_eq!(helper_write & FILE_APPEND_DATA.0, 0);
         assert_eq!(helper_write & FILE_CREATE_PIPE_INSTANCE.0, 0);
 
         let (server_access, helper_read) = pipe_access_rights(false);
         assert_eq!(server_access, required_server_access);
-        assert_eq!(helper_read, FILE_READ_DATA.0 | SYNCHRONIZE.0);
+        assert_eq!(helper_read & FILE_READ_DATA.0, FILE_READ_DATA.0);
+        assert_eq!(helper_read & FILE_WRITE_DATA.0, 0);
         assert_eq!(helper_read & FILE_APPEND_DATA.0, 0);
         assert_eq!(helper_read & FILE_CREATE_PIPE_INSTANCE.0, 0);
     }
@@ -1873,7 +1872,8 @@ mod tests {
 
     fn connected_test_pipe(for_input: bool) -> Result<(File, File)> {
         let token = current_process_token()?;
-        let server_sid = get_user_sid_from_token(token.handle())?;
+        // As in the product, so the client has the rights of a helper and not those of the server.
+        let server_sid = system_sid()?;
         let pipe_name = test_pipe_name();
         let server = OwnedHandle::new(create_named_pipe_server_for_principals(
             &pipe_name,

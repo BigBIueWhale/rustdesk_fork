@@ -387,7 +387,8 @@ Everything here is read only. A legitimate Apple computer is needed.
 ## Android
 
 **Used** in an emulator with Android 14, as a viewer of a Linux computer: first start, connecting with address and password,
-typing with the keyboard on the screen, clicking, text by copy and paste in both directions, and receiving a folder and a file.
+typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
+paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
 
 **Works by reading**, and compiled:
 

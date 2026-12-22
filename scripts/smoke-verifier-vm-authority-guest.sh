@@ -12068,7 +12068,7 @@ run_flutter_model_tests() {
              "$(( ${#model_test_count} + 1 ))" ] \
         || fail 'focused Flutter model-test count is malformed'
     if [ "$FLUTTER_TEST_PROFILE" = models ]; then
-        expected_result="suites=30 tests=$model_test_count"
+        expected_result="suites=31 tests=$model_test_count"
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
@@ -12779,7 +12779,7 @@ run_flutter_model_tests() {
                         test/rgba_presenter_test.dart
                         test/display_view_test.dart
                         test/owned_image_paint_test.dart
-                        test/cm_file_owner_test.dart
+                        test/cm_file_owner_test.dart test/touch_gestures_together_test.dart
                         test/input_modifier_utils_test.dart
                         test/blockable_overlay_test.dart
                         test/custom_cursor_registry_test.dart
@@ -12790,7 +12790,7 @@ run_flutter_model_tests() {
                         test/terminal_output_decoder_test.dart
                         test/terminal_model_lifecycle_test.dart
                     )
-                    [ "${#tests[@]}" -eq 30 ]
+                    [ "${#tests[@]}" -eq 31 ]
                     test_budget=900s
                 fi
                 test_name_filter=()
@@ -13729,7 +13729,7 @@ run_flutter_model_tests() {
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=31 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \

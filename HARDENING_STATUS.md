@@ -580,6 +580,7 @@ This is where a mistake is most likely. In order of who can reach them:
 | A hostile host | libyuv | the sizes of the decoded frame | Unused code deleted, overflows corrected. |
 | A hostile host | opus | one or two channels, fixed rates, 4 KiB per packet | No hole found. |
 | A peer, any side | zstd | size of the result and of the window | The decoders for old formats are not compiled. |
+| Windows programs | our `libs/clipboard/src/dropped_files.rs` (copied files) | the size of the clipboard's block | tested on Linux; its caller in C is only read |
 | Programs, any side | `libs/arboard` (clipboard) | formats, sizes and time; pictures are decoded in Rust | tested on Linux |
 | A hostile host | our copy of xterm | 1 MiB per message, 32 MiB waiting | tested with random output |
 | A hostile host | the window system, by the shape of the pointer | 1,024 pixels per side, 4,096 after scaling | read |
@@ -589,7 +590,6 @@ No byte of a peer reaches the picture decoders of Flutter.
 **Open.**
 
 - zstd 1.5.6 can put up to 64 KiB of old memory into its output. The new version is chosen and not yet taken over.
-- `wf_cliprdr.c` trusts the list of files that another Windows program puts on the clipboard. Use `DragQueryFileW`.
 - Nobody has fed damaged input to protobuf, xterm and the picture decoders on purpose.
 - `libs/scrap/src/common/mediacodec.rs`, `hwcodec.rs` and `vram.rs` are in no build. Delete or replace them.
 - The databases for known holes in Rust and Dart packages have expired and must be fetched again. Neither scanner looks at Git

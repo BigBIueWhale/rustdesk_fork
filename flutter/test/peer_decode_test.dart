@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:desktop_multi_window/src/channels.dart' show miltiWindowChannel;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,7 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show desktopType, DesktopType;
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/chat_page.dart'
-    show chatSendButtonBuilder;
+    show ChatInput, ChatMessages;
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 // Compile the tunnel page against the freshly generated bridge in this shard.
@@ -152,17 +151,7 @@ class _DraftChat extends ChatModel {
 
 Future<void> _mountDraftToolbar(WidgetTester tester, _DraftChat model) async {
   await tester.pumpWidget(MaterialApp(
-    home: Scaffold(
-      body: InputToolbar(
-        currentUser: model.me,
-        onSend: model.send,
-        inputOptions: InputOptions(
-          focusNode: model.inputNode,
-          textController: model.textController,
-          sendButtonBuilder: chatSendButtonBuilder(model, color: Colors.blue),
-        ),
-      ),
-    ),
+    home: Scaffold(body: ChatInput(model)),
   ));
 }
 
@@ -792,6 +781,38 @@ void main() {
       expect(delivery.windowCalls, isEmpty);
     });
   }
+
+  testWidgets('chat shows both sides, each day once, and the way back down',
+      (tester) async {
+    debugPrint = tester.binding.debugPrintOverride;
+    final me = ChatUser(id: 'me');
+    final peer = ChatUser(id: 'peer');
+    final messages = [
+      for (var i = 0; i < 60; i++)
+        ChatMessage(
+          user: i.isEven ? me : peer,
+          text: 'message $i\nhttps://example.org',
+          createdAt: DateTime.utc(2026, 1, i < 58 ? 1 : 2, 12),
+        )
+    ].reversed.toList();
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: ChatMessages(messages: messages, me: me))));
+    final own = tester.getRect(find.textContaining('message 58'));
+    final other = tester.getRect(find.textContaining('message 59'));
+    expect(own.left, greaterThan(other.left));
+    expect(other.top, greaterThan(own.top));
+    expect(find.textContaining('Jan 2'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward), findsNothing);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 900));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('message 59'), findsNothing);
+    await tester.tap(find.byIcon(Icons.arrow_downward));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('message 59'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_downward), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final direction in ['incoming', 'outgoing']) {
     testWidgets('chat draft clears accepted $direction sends at both inputs',

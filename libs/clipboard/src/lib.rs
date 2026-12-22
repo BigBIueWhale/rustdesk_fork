@@ -26,6 +26,8 @@ mod exchange;
 mod paste_names;
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 mod copied_files;
+#[cfg(any(windows, test))]
+mod dropped_files;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",

@@ -58,11 +58,10 @@ sodiumoxide = "0.2"
 regex = "1.11"
 chrono = "0.4"
 libc = "0.2"
-dlopen = "0.1"
 toml = "0.7"
 uuid = { version = "1.16", features = ["v4"] }
 # new sysinfo issue: https://github.com/rustdesk/rustdesk/pull/6330#issuecomment-2270871442
-sysinfo = { git = "https://github.com/rustdesk-org/sysinfo", branch = "rlim_max" }
+sysinfo = { git = "https://github.com/rustdesk-org/sysinfo", branch = "rlim_max", default-features = false }
 thiserror = "1.0"
 base64 = "0.22"
 sha2 = "0.10"

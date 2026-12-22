@@ -371,6 +371,9 @@ sessions take no keys.
   (tested on Linux; the notice has not been seen on Windows)
 - A paste that the other computer does not serve ends at once. A Windows program can read any length of a pasted file at once.
   (tested on Linux; the part in C is only type-checked)
+- Many small files of a pasted folder come without a pause between them: when a program reads them in their order, up to 32 are
+  asked for ahead, also from an older computer. A slow line gets fewer, because the picture uses it too. (tested on Linux with
+  the mount and a computer that answers late; on Windows only type-checked)
 - On Linux, copied files are found under any name, also with `%`, `#` or `?` in it, and in all forms in which programs write
   their list. (tested with an emulated X server, not with the file managers themselves)
 
@@ -438,8 +441,6 @@ sessions take no keys.
 **Open.**
 
 - The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
-- Each file of a pasted folder is asked for only when the one before it has come, so many small files take one way there and
-  back each. A transfer in the file manager does not wait.
 - A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
 - If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
   meanwhile. That version does not tell that there is one.

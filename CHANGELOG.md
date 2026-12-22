@@ -14,8 +14,9 @@ all sessions of the old one. A damaged settings file does not lose the password.
 **When the network goes away.** The window says so within seconds, and nothing that you type meanwhile is carried out later. As soon as the network
 is back, the session goes on where it was: picture, files, terminal, tunnels, a call.
 
-**Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have
-any size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question.
+**Files.** Copying works to and from every place that the account may use: FAT, exFAT, NTFS, network drives, linked folders. Folders can have any
+size and depth. One bad file no longer ends the job, an interrupted copy goes on, and nothing is replaced without a question. Thousands of small
+files no longer wait for each other, also over a slow connection.
 
 **Copy and paste.** Clips up to 256 MiB, any number of files, what you had copied on your own computer before connecting, and from one remote
 computer to the next. A large clip no longer ends the session. A paste waits for the copy that belongs to it. Before several lines go to a

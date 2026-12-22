@@ -9,6 +9,7 @@ use crate::{
     admit_peer_message, copied_files, dropped_files,
     exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
     paste_names::{adapt_descriptor_names, ToldNames},
+    read_ahead::{listed_sizes, Pastes, Request, Step},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
     ERR_CODE_SERVER_FUNCTION_NONE, RESPONSE_FAIL,
@@ -25,7 +26,12 @@ use std::{
     path::{Path, PathBuf},
     result::Result,
     sync::Mutex,
+    time::Instant,
 };
+
+/// A request for a piece of a file, and an answer that has one.
+const FILECONTENTS_RANGE: i32 = 2;
+const CB_RESPONSE_OK: i32 = 1;
 
 // only used error code will be recorded here
 /// success
@@ -640,6 +646,7 @@ impl CliprdrServiceContext for CliprdrClientContext {
     fn release_files(&mut self, conn_id: i32) {
         LEFT_OUT.lock().unwrap().remove(&conn_id);
         TOLD_NAMES.lock().unwrap().forget(conn_id);
+        PASTES.lock().unwrap().forget(conn_id);
         unsafe { release_cliprdr_files(self, conn_id as u32) }
     }
 }
@@ -649,6 +656,8 @@ lazy_static::lazy_static! {
     /// been told.
     static ref LEFT_OUT: Mutex<HashMap<i32, (LeftOut, bool)>> = Default::default();
     static ref TOLD_NAMES: Mutex<ToldNames> = Default::default();
+    /// Files that are asked for before the program that pastes reads them.
+    static ref PASTES: Mutex<Pastes> = Default::default();
 }
 
 /// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
@@ -860,6 +869,8 @@ pub fn server_clip_file(
                     (RESPONSE_FAIL, Vec::new())
                 }
             };
+            // The numbers of the next requests are places in this list.
+            PASTES.lock().unwrap().begin(conn_id, listed_sizes(&format_data));
             ret = server_format_data_response(context, conn_id, msg_flags, format_data);
             log::debug!(
                 "server_format_data_response called, conn_id {}, msg_flags: {}, return {}",
@@ -912,13 +923,19 @@ pub fn server_clip_file(
             requested_data,
         } => {
             log::debug!("server_file_contents_response called");
-            ret = server_file_contents_response(
-                context,
-                conn_id,
-                msg_flags,
-                stream_id,
-                requested_data,
-            );
+            let has_content = msg_flags != RESPONSE_FAIL;
+            let mut content = Some(requested_data).filter(|_| has_content);
+            let steps = PASTES.lock().unwrap().take(conn_id, stream_id, &mut content, Instant::now());
+            ret = match steps {
+                Some(steps) => unsafe { go_on_with_paste(context, conn_id, steps) },
+                None => server_file_contents_response(
+                    context,
+                    conn_id,
+                    msg_flags,
+                    stream_id,
+                    content.unwrap_or_default(),
+                ),
+            };
             log::debug!("server_file_contents_response called, conn_id {}, msg_flags {}, stream_id {}, return {}",
                 conn_id,
                 msg_flags,
@@ -1112,14 +1129,62 @@ pub fn server_file_contents_request(
     }
 }
 
+/// Asks for files and gives the C code what is here for it. Returns whether that was possible for the first step, which is
+/// the one that the C code waits for.
+///
+/// # Safety
+/// `context` is valid. The C code guards what an answer changes with a lock of its own, because answers come on another
+/// thread than requests.
+unsafe fn go_on_with_paste(context: *mut CliprdrClientContext, conn_id: i32, steps: Vec<Step>) -> u32 {
+    let mut result = CHANNEL_RC_OK;
+    for (place, step) in steps.into_iter().enumerate() {
+        let done = match step {
+            Step::Give(stream_id, content) => file_contents_response(context, conn_id, CB_RESPONSE_OK, stream_id, content),
+            Step::Ask(Request { index, length, stream_id }, offset) => {
+                let request = ClipboardFile::FileContentsRequest {
+                    stream_id,
+                    list_index: index,
+                    dw_flags: FILECONTENTS_RANGE,
+                    n_position_low: offset as i32,
+                    n_position_high: (offset >> 32) as i32,
+                    cb_requested: length,
+                    have_clip_data_id: false,
+                    clip_data_id: 0,
+                };
+                match send_data(conn_id, request) {
+                    Ok(()) => CHANNEL_RC_OK,
+                    Err(error) => {
+                        log::error!("failed to send file contents request: {error:?}");
+                        PASTES.lock().unwrap().give_up(conn_id);
+                        ERR_CODE_SEND_MSG
+                    }
+                }
+            }
+        };
+        if place == 0 { result = done; }
+        if done != CHANNEL_RC_OK { break; }
+    }
+    result
+}
+
 pub fn server_file_contents_response(
     context: &mut CliprdrClientContext,
     conn_id: i32,
     msg_flags: i32,
     stream_id: i32,
+    requested_data: Vec<u8>,
+) -> u32 {
+    unsafe { file_contents_response(context, conn_id, msg_flags, stream_id, requested_data) }
+}
+
+unsafe fn file_contents_response(
+    context: *mut CliprdrClientContext,
+    conn_id: i32,
+    msg_flags: i32,
+    stream_id: i32,
     mut requested_data: Vec<u8>,
 ) -> u32 {
-    unsafe {
+    {
         let file_contents_response = CLIPRDR_FILE_CONTENTS_RESPONSE {
             connID: conn_id as UINT32,
             msgType: 0 as UINT16,
@@ -1129,7 +1194,7 @@ pub fn server_file_contents_response(
             cbRequested: requested_data.len() as UINT32,
             requestedData: requested_data.as_mut_ptr(),
         };
-        if let Some(f) = context.ServerFileContentsResponse {
+        if let Some(f) = (*context).ServerFileContentsResponse {
             f(context, &file_contents_response)
         } else {
             ERR_CODE_SERVER_FUNCTION_NONE
@@ -1341,7 +1406,7 @@ extern "C" fn client_format_data_response(
 }
 
 extern "C" fn client_file_contents_request(
-    _context: *mut CliprdrClientContext,
+    context: *mut CliprdrClientContext,
     file_contents_request: *const CLIPRDR_FILE_CONTENTS_REQUEST,
 ) -> UINT {
     // TODO: support huge file?
@@ -1373,6 +1438,12 @@ extern "C" fn client_file_contents_request(
         cb_requested = (*file_contents_request).cbRequested as i32;
         have_clip_data_id = (*file_contents_request).haveClipDataId == TRUE;
         clip_data_id = (*file_contents_request).clipDataId as i32;
+    }
+    if dw_flags == FILECONTENTS_RANGE {
+        let offset = u64::from(n_position_high as u32) << 32 | u64::from(n_position_low as u32);
+        let request = Request { index: list_index, length: cb_requested, stream_id };
+        let steps = PASTES.lock().unwrap().ask(conn_id, request, offset, Instant::now());
+        return unsafe { go_on_with_paste(context, conn_id, steps) };
     }
     let data = ClipboardFile::FileContentsRequest {
         stream_id,

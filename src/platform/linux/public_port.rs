@@ -4,8 +4,14 @@ use super::{
     connections::Reception, descriptors::Question, service_child::ServiceChild,
     systemd::ServiceNotification,
 };
-use crate::{direct_service::door::{self, Door}, platform::restarts::Silence};
-use hbb_common::{config::Config, log};
+use crate::{
+    direct_service::{
+        door::{self, Door},
+        get_direct_port,
+    },
+    platform::restarts::Silence,
+};
+use hbb_common::{config::Config, log, public_port::is_right};
 use std::{
     io,
     net::TcpListener,
@@ -29,7 +35,8 @@ pub(super) struct PublicPort {
 }
 
 impl PublicPort {
-    /// `stored` is the port that systemd has kept while the service started again.
+    /// `stored` is the port that systemd has kept while the service started again. After an update it
+    /// can be another one than is wanted now.
     pub(super) fn new(stored: Option<TcpListener>) -> io::Result<Self> {
         let now = Instant::now();
         let door = Door::with(stored);
@@ -60,6 +67,7 @@ impl PublicPort {
         if now >= self.next_search {
             self.next_search = now + SEARCH_EVERY;
             Config::find_missing_password();
+            self.replace_wrong_port(now, systemd);
         }
         let state = self.door.state();
         if self
@@ -92,6 +100,32 @@ impl PublicPort {
         }
         self.next_look = now + LOOK_EVERY;
         self.hangs(child, now)
+    }
+
+    /// Closes a port that is not the right one any more, here and in the store of systemd.
+    fn replace_wrong_port(&mut self, now: Instant, systemd: &mut ServiceNotification) {
+        let is_wrong = |listener: &Arc<TcpListener>| {
+            let address = listener.local_addr();
+            address.map_or(true, |address| !is_right(address, get_direct_port()))
+        };
+        if self.door.listener().is_some_and(is_wrong) {
+            log::info!("The public port is opened anew, for IPv4 and IPv6");
+            self.door.reopen(now);
+            self.port_changed(systemd);
+        }
+    }
+
+    /// Before the programs of other accounts start, which could take the port.
+    pub(super) fn open_first(&mut self, systemd: &mut ServiceNotification) {
+        self.replace_wrong_port(Instant::now(), systemd);
+        loop {
+            self.look_after(None, systemd);
+            if !self.door.is_reopening(Instant::now()) {
+                break;
+            }
+            // systemd and the reception still have a copy of the former one.
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     fn port_changed(&self, systemd: &mut ServiceNotification) {

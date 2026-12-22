@@ -1212,6 +1212,7 @@ PEER_DATA_TESTS = {
     "chat draft survives reused id at both send inputs",
     "chat draft survives invalid generation at both send inputs",
     "chat draft survives disconnected client at both send inputs",
+    "chat shows both sides, each day once, and the way back down",
     "chat draft clears accepted incoming sends at both inputs",
     "chat draft clears accepted outgoing sends at both inputs",
     "chat send refuses missing client before bridge dispatch",

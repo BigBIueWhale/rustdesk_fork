@@ -6,10 +6,7 @@ use crate::{
 use flutter_rust_bridge::StreamSink;
 use scrap::picture_memory::Held;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use hbb_common::dlopen::{
-    symbor::{Library, Symbol},
-    Error as LibError,
-};
+use hbb_common::libloading::{Library, Symbol};
 use hbb_common::{
     anyhow::anyhow, bail, config::LocalConfig, get_version_number, log, message_proto::*,
     rendezvous_proto::ConnType, ResultType,
@@ -18,7 +15,7 @@ use serde::Serialize;
 use serde_json::json;
 #[cfg(windows)]
 use std::ffi::CStr;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(target_os = "linux")]
 use std::io::{Error as IoError, ErrorKind as IoErrorKind};
 #[cfg(any(target_os = "android", test))]
 use std::sync::{mpsc, Condvar, Mutex};
@@ -184,18 +181,18 @@ fn remote_cursor_rgba_for_ui(cd: &CursorData) -> Option<Vec<u8>> {
 
 #[cfg(target_os = "windows")]
 lazy_static::lazy_static! {
-    pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: Result<Library, LibError> = load_plugin_in_app_path("texture_rgba_renderer_plugin.dll");
+    pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: ResultType<Library> = load_plugin_in_app_path("texture_rgba_renderer_plugin.dll");
 }
 
 #[cfg(target_os = "linux")]
 lazy_static::lazy_static! {
-    pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: Result<Library, LibError> =
-        load_linux_texture_plugin();
+    pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: ResultType<Library> = load_linux_texture_plugin();
 }
 
 #[cfg(target_os = "macos")]
 lazy_static::lazy_static! {
-    pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: Result<Library, LibError> = Library::open_self();
+    pub static ref TEXTURE_RGBA_RENDERER_PLUGIN: ResultType<Library> =
+        Ok(hbb_common::libloading::os::unix::Library::this().into());
 }
 
 #[cfg(target_os = "linux")]
@@ -227,10 +224,9 @@ fn linux_texture_plugin_path(executable: &std::path::Path) -> std::io::Result<st
 }
 
 #[cfg(target_os = "linux")]
-fn load_linux_texture_plugin() -> Result<Library, LibError> {
-    let executable = std::env::current_exe().map_err(LibError::OpeningLibraryError)?;
-    let path = linux_texture_plugin_path(&executable).map_err(LibError::OpeningLibraryError)?;
-    Library::open(path)
+fn load_linux_texture_plugin() -> ResultType<Library> {
+    let path = linux_texture_plugin_path(&std::env::current_exe()?)?;
+    Ok(unsafe { Library::new(path) }?)
 }
 
 #[cfg(all(target_os = "linux", test))]
@@ -264,31 +260,16 @@ mod linux_texture_plugin_path_tests {
 // Move this function into `src/platform/windows.rs` if there're more calls to load plugins.
 // Load dll with full path.
 #[cfg(target_os = "windows")]
-fn load_plugin_in_app_path(dll_name: &str) -> Result<Library, LibError> {
-    match std::env::current_exe() {
-        Ok(exe_file) => {
-            if let Some(cur_dir) = exe_file.parent() {
-                let full_path = cur_dir.join(dll_name);
-                if !full_path.exists() {
-                    Err(LibError::OpeningLibraryError(IoError::new(
-                        IoErrorKind::NotFound,
-                        format!("{} not found", dll_name),
-                    )))
-                } else {
-                    Library::open(full_path)
-                }
-            } else {
-                Err(LibError::OpeningLibraryError(IoError::new(
-                    IoErrorKind::Other,
-                    format!(
-                        "Invalid exe parent for {}",
-                        exe_file.to_string_lossy().as_ref()
-                    ),
-                )))
-            }
-        }
-        Err(e) => Err(LibError::OpeningLibraryError(e)),
+fn load_plugin_in_app_path(dll_name: &str) -> ResultType<Library> {
+    let executable = std::env::current_exe()?;
+    let Some(directory) = executable.parent() else {
+        bail!("Invalid exe parent for {}", executable.display());
+    };
+    let path = directory.join(dll_name);
+    if !path.exists() {
+        bail!("{dll_name} not found");
     }
+    Ok(unsafe { Library::new(path) }?)
 }
 
 /// FFI for rustdesk core's main entry.
@@ -1293,8 +1274,8 @@ impl Default for VideoRenderer {
         let on_rgba_func = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
             Ok(lib) => {
                 let find_sym_res = unsafe {
-                    lib.symbol::<FlutterRgbaRendererPluginTryOnRgba>(
-                        "FlutterRgbaRendererPluginTryOnRgba",
+                    lib.get::<FlutterRgbaRendererPluginTryOnRgba>(
+                        b"FlutterRgbaRendererPluginTryOnRgba\0",
                     )
                 };
                 match find_sym_res {
@@ -1316,8 +1297,8 @@ impl Default for VideoRenderer {
         let notify_pending_func = match &*TEXTURE_RGBA_RENDERER_PLUGIN {
             Ok(lib) => {
                 let find_sym_res = unsafe {
-                    lib.symbol::<FlutterRgbaRendererPluginTryNotifyPending>(
-                        "FlutterRgbaRendererPluginTryNotifyPending",
+                    lib.get::<FlutterRgbaRendererPluginTryNotifyPending>(
+                        b"FlutterRgbaRendererPluginTryNotifyPending\0",
                     )
                 };
                 match find_sym_res {

@@ -13,6 +13,11 @@
 //! grows with the number of guessers of his kind. One address can try some 2,900 passwords a day, 200
 //! of them together some 29,000, and 5,000 of them 720,000, and each of them the first twenty faster.
 //!
+//! With IPv6, a /48 network counts as one address, because anybody can get one for nothing. That alone
+//! would help neither the owner whose neighbours in it guess, nor against somebody who has a /32 with
+//! its 65,536 of them. So a /56, which is what a household gets, has two guesses of its own while the
+//! rest of its /48 waits, and a /32 in which many guess becomes one address, except for those who do.
+//!
 //! A ticket opens nothing, it only gives the right to try. It goes over the network in the clear.
 //! Whoever steals one can use up its guesses, and the viewer counts for its address then. A change of
 //! the password makes the tickets worthless, so nobody who knew the former one is ahead of others.
@@ -29,7 +34,7 @@ use hbb_common::{
 };
 use std::{
     collections::HashMap,
-    net::IpAddr,
+    net::{IpAddr, Ipv6Addr},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -46,17 +51,56 @@ const FORGOTTEN_AFTER: Duration = Duration::from_secs(24 * 3600);
 const TIDY_EVERY: Duration = Duration::from_secs(600);
 /// Only a proof with a wrong password makes an entry.
 const MOST_ENTRIES: usize = 1 << 18;
+/// What a household can try in a day while others in its /48 network guess, and how many households can
+/// do so. Together they add some 8,000 guesses a day at most.
+const FREE_GUESSES_OF_A_HOME: u32 = 2;
+const MOST_HOMES: u32 = 4096;
+/// So many guessing networks of one provider make all its others one source.
+const MOST_NETWORKS_OF_A_PROVIDER: u32 = 200;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Guesser {
     /// A viewer with a ticket, by the name in it.
     Viewer([u8; NAME_BYTES]),
+    /// An IPv4 address or an IPv6 /48.
     Address(IpAddr),
+    /// An IPv6 /56, only while the /48 around it waits.
+    Home(Ipv6Addr),
+    /// An IPv6 /32, for those of its networks that have not guessed yet.
+    Provider(Ipv6Addr),
 }
 
 impl Guesser {
-    fn kind(self) -> usize {
-        usize::from(matches!(self, Self::Address(_)))
+    /// The first `bits` of an IPv6 address.
+    pub(super) fn network(address: Ipv6Addr, bits: u32) -> Ipv6Addr {
+        let rest = 128 - bits;
+        Ipv6Addr::from(u128::from(address) >> rest << rest)
+    }
+
+    pub(super) fn provider(self) -> Option<Self> {
+        match self {
+            Self::Address(IpAddr::V6(address)) | Self::Home(address) => {
+                Some(Self::Provider(Self::network(address, 32)))
+            }
+            _ => None,
+        }
+    }
+
+    fn free_guesses(self) -> u32 {
+        match self {
+            Self::Home(_) => FREE_GUESSES_OF_A_HOME,
+            _ => FREE_GUESSES,
+        }
+    }
+
+    /// Whose pauses become longer by this one, if it guesses.
+    fn kind(self) -> Option<usize> {
+        match self {
+            Self::Viewer(_) => Some(0),
+            Self::Address(_) | Self::Provider(_) => Some(1),
+            // It guesses twice, and is part of an address that is counted.
+            Self::Home(_) => None,
+        }
     }
 }
 
@@ -70,25 +114,73 @@ struct Guesses {
     wrong: HashMap<Guesser, Wrong>,
     /// How many viewers, and how many addresses, have used up their free guesses.
     paused: [u32; 2],
+    /// How many homes have guessed, and how many networks of each provider have used up their free
+    /// guesses.
+    homes: u32,
+    of_provider: HashMap<Guesser, u32>,
     tidied: Option<Instant>,
 }
 
 impl Guesses {
     /// How long the guesser still has to wait, or `None` if it may try.
     fn pause(&self, guesser: Guesser, now: Instant) -> Option<Duration> {
-        let wrong = self.wrong.get(&guesser)?;
-        if wrong.guesses < FREE_GUESSES {
+        let is_home = matches!(guesser, Guesser::Home(_));
+        let Some(wrong) = self.wrong.get(&guesser) else {
+            return (is_home && self.homes >= MOST_HOMES).then_some(LONGEST_PAUSE);
+        };
+        if wrong.guesses < guesser.free_guesses() {
             return None;
         }
-        let pause = match wrong.guesses {
-            ..=MISTAKES => SHORTEST_PAUSE,
-            _ => {
-                (PAUSE_FOR_EACH * self.paused[guesser.kind()]).clamp(SHORTEST_PAUSE, LONGEST_PAUSE)
+        let pause = match (guesser.kind(), wrong.guesses) {
+            (None, _) => FORGOTTEN_AFTER,
+            (_, ..=MISTAKES) => SHORTEST_PAUSE,
+            (Some(kind), _) => {
+                (PAUSE_FOR_EACH * self.paused[kind]).clamp(SHORTEST_PAUSE, LONGEST_PAUSE)
             }
         };
         pause
             .checked_sub(now.duration_since(wrong.last))
             .filter(|rest| !rest.is_zero())
+    }
+
+    fn has_used_up_free_guesses(&self, guesser: Guesser) -> bool {
+        let wrong = self.wrong.get(&guesser);
+        wrong.is_some_and(|wrong| wrong.guesses >= guesser.free_guesses())
+    }
+
+    /// `source`, or its provider if so many others of that one guess that this one is no longer
+    /// believed to be somebody else.
+    fn alone_or_with_others(&self, source: Guesser) -> Guesser {
+        let guessing = |provider| self.of_provider.get(&provider).copied().unwrap_or_default();
+        match source.provider() {
+            Some(provider)
+                if matches!(source, Guesser::Address(_))
+                    && guessing(provider) >= MOST_NETWORKS_OF_A_PROVIDER
+                    && !self.has_used_up_free_guesses(source) =>
+            {
+                provider
+            }
+            _ => source,
+        }
+    }
+
+    /// Who an attempt counts for: the first who may try, or the shortest pause of all.
+    fn choose(
+        &self,
+        viewer: Option<Guesser>,
+        source: Guesser,
+        home: Option<Guesser>,
+        now: Instant,
+    ) -> Result<Guesser, Duration> {
+        let source = self.alone_or_with_others(source);
+        let mut shortest = LONGEST_PAUSE;
+        for guesser in viewer.into_iter().chain([source]).chain(home) {
+            match self.pause(guesser, now) {
+                None => return Ok(guesser),
+                Some(pause) => shortest = shortest.min(pause),
+            }
+        }
+        Err(shortest)
     }
 
     fn was_wrong(&mut self, guesser: Guesser, now: Instant) {
@@ -112,14 +204,36 @@ impl Guesses {
     }
 
     fn set(&mut self, guesser: Guesser, wrong: Option<Wrong>) {
-        let is_paused = |wrong: &Wrong| u32::from(wrong.guesses >= FREE_GUESSES);
-        let paused = &mut self.paused[guesser.kind()];
-        *paused += wrong.as_ref().map_or(0, is_paused);
+        self.count(guesser, wrong.as_ref(), true);
         let before = match wrong {
             Some(wrong) => self.wrong.insert(guesser, wrong),
             None => self.wrong.remove(&guesser),
         };
-        *paused -= before.as_ref().map_or(0, is_paused);
+        self.count(guesser, before.as_ref(), false);
+    }
+
+    /// Adds an entry to the numbers, or takes it away.
+    fn count(&mut self, guesser: Guesser, wrong: Option<&Wrong>, adds: bool) {
+        let Some(wrong) = wrong else {
+            return;
+        };
+        let change = |number: &mut u32| {
+            *number = if adds { *number + 1 } else { *number - 1 };
+        };
+        let Some(kind) = guesser.kind() else {
+            return change(&mut self.homes);
+        };
+        if wrong.guesses < FREE_GUESSES {
+            return;
+        }
+        change(&mut self.paused[kind]);
+        if let Some(provider) = guesser.provider() {
+            let networks = self.of_provider.entry(provider).or_default();
+            change(networks);
+            if *networks == 0 {
+                self.of_provider.remove(&provider);
+            }
+        }
     }
 
     fn tidy(&mut self, now: Instant) {
@@ -130,34 +244,35 @@ impl Guesses {
             let middle = ages.len() / 2;
             forgotten = forgotten.min(*ages.select_nth_unstable(middle).1);
         }
-        self.wrong
-            .retain(|_, wrong| now.duration_since(wrong.last) < forgotten);
-        self.paused = [0; 2];
-        for (guesser, wrong) in &self.wrong {
-            self.paused[guesser.kind()] += u32::from(wrong.guesses >= FREE_GUESSES);
+        let mut wrong = std::mem::take(&mut self.wrong);
+        wrong.retain(|_, wrong| now.duration_since(wrong.last) < forgotten);
+        *self = Self {
+            tidied: Some(now),
+            ..Self::default()
+        };
+        for (guesser, wrong) in &wrong {
+            self.count(*guesser, Some(wrong), true);
         }
-        self.tidied = Some(now);
+        self.wrong = wrong;
     }
 }
 
 static GUESSES: OnceLock<Mutex<Guesses>> = OnceLock::new();
 
-/// Who a connection from `address` counts for, or how long it has to wait.
-pub fn guesser(address: Guesser, ticket: Option<&Ticket>) -> Result<Guesser, Duration> {
+/// Who a connection counts for, or how long it has to wait. `source` and `home` are what its address
+/// says.
+pub fn guesser(
+    source: Guesser,
+    home: Option<Guesser>,
+    ticket: Option<&Ticket>,
+) -> Result<Guesser, Duration> {
     let viewer = ticket.and_then(name_in).map(Guesser::Viewer);
     let guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
-    let mut shortest = LONGEST_PAUSE;
-    for guesser in viewer.into_iter().chain([address]) {
-        match guesses.pause(guesser, Instant::now()) {
-            None => return Ok(guesser),
-            Some(pause) => shortest = shortest.min(pause),
-        }
-    }
-    Err(shortest)
+    guesses.choose(viewer, source, home, Instant::now())
 }
 
 /// Checks a proof, or returns how long `guesser` has to wait if it has used up its guesses since it
-/// was answered.
+/// was answered. Others of its provider can have used up theirs since, too.
 ///
 /// Nobody else checks one at the same time. A guesser could otherwise open a thousand connections
 /// first and learn a thousand results before the first one counts.
@@ -166,6 +281,7 @@ pub fn check<T>(
     check: impl FnOnce() -> Result<T, HandshakeError>,
 ) -> Result<Result<T, HandshakeError>, Duration> {
     let mut guesses = GUESSES.get_or_init(Default::default).lock().unwrap();
+    let guesser = guesses.alone_or_with_others(guesser);
     if let Some(pause) = guesses.pause(guesser, Instant::now()) {
         return Err(pause);
     }
@@ -360,6 +476,80 @@ mod tests {
         assert!(guesses.wrong.is_empty() && guesses.paused == [0; 2]);
     }
 
+    /// Network `index` of a provider, and its home `home`.
+    fn network(provider: u16, index: u16) -> Guesser {
+        Guesser::Address(Ipv6Addr::new(0x2a01, provider, index, 0, 0, 0, 0, 0).into())
+    }
+
+    fn home(provider: u16, index: u16, home: u16) -> Guesser {
+        Guesser::Home(Ipv6Addr::new(0x2a01, provider, index, home << 8, 0, 0, 0, 0))
+    }
+
+    fn use_up(guesses: &mut Guesses, guesser: Guesser, now: Instant) {
+        while !paused(guesses, guesser, now) {
+            guesses.was_wrong(guesser, now);
+        }
+    }
+
+    #[test]
+    fn a_neighbour_in_the_same_48_does_not_keep_a_new_viewer_out() {
+        let mut guesses = Guesses::default();
+        let now = Instant::now();
+        let (net, owner) = (network(1, 7), home(1, 7, 9));
+        assert_eq!(guesses.choose(None, net, Some(owner), now), Ok(net));
+        use_up(&mut guesses, net, now);
+        // The owner mistypes once, and then he does not.
+        for _ in 0..FREE_GUESSES_OF_A_HOME {
+            assert_eq!(guesses.choose(None, net, Some(owner), now), Ok(owner));
+            guesses.was_wrong(owner, now);
+        }
+        assert_eq!(guesses.choose(None, net, Some(owner), now), Err(SHORTEST_PAUSE));
+        let next_day = now + FORGOTTEN_AFTER;
+        assert!(!paused(&guesses, owner, next_day));
+        // Homes make nobody's pause longer.
+        assert_eq!(guesses.paused, [0, 1]);
+
+        // All homes together get a few thousand guesses a day.
+        let mut tried = 0;
+        for index in 0..100 {
+            for number in 0..256 {
+                let home = home(2, index, number);
+                while !paused(&guesses, home, now) {
+                    guesses.was_wrong(home, now);
+                    tried += 1;
+                }
+            }
+        }
+        assert_eq!(tried, (MOST_HOMES - 1) * FREE_GUESSES_OF_A_HOME);
+        guesses.tidy(next_day);
+        assert_eq!(guesses.homes, 0);
+    }
+
+    #[test]
+    fn the_networks_of_one_provider_become_one_source_when_many_of_them_guess() {
+        let mut guesses = Guesses::default();
+        let now = Instant::now();
+        let provider = network(1, 0).provider().unwrap();
+        let mut tried = 0;
+        for index in 0..=u16::MAX {
+            while let Ok(guesser) = guesses.choose(None, network(1, index), None, now) {
+                guesses.was_wrong(guesser, now);
+                tried += 1;
+            }
+        }
+        assert_eq!(tried, (MOST_NETWORKS_OF_A_PROVIDER + 1) * FREE_GUESSES);
+        assert_eq!(guesses.of_provider[&provider], MOST_NETWORKS_OF_A_PROVIDER);
+        // Those who guess wait on their own, and other providers are not concerned.
+        assert_eq!(guesses.alone_or_with_others(network(1, 5)), network(1, 5));
+        assert_eq!(guesses.alone_or_with_others(network(1, 5000)), provider);
+        assert_eq!(guesses.choose(None, network(2, 1), None, now), Ok(network(2, 1)));
+        // With the right password, one of them guesses no more.
+        guesses.was_right(network(1, 5));
+        assert_eq!(guesses.alone_or_with_others(network(1, 5000)), network(1, 5000));
+        guesses.tidy(now + FORGOTTEN_AFTER);
+        assert!(guesses.of_provider.is_empty() && guesses.wrong.is_empty());
+    }
+
     #[test]
     fn a_thousand_connections_at_once_have_no_more_guesses_than_one() {
         let guesser = address(77);
@@ -392,25 +582,25 @@ mod tests {
         let neighbour = address(0x100_0009);
         let ticket = new_ticket().unwrap();
         assert_ne!(ticket, new_ticket().unwrap());
-        let viewer = guesser(neighbour, Some(&ticket)).unwrap();
+        let viewer = guesser(neighbour, None, Some(&ticket)).unwrap();
         assert!(matches!(viewer, Guesser::Viewer(name) if name == ticket[..NAME_BYTES]));
 
-        let of_the_address = guesser(neighbour, None).unwrap();
+        let of_the_address = guesser(neighbour, None, None).unwrap();
         for _ in 0..FREE_GUESSES {
             let result = check::<()>(of_the_address, || Err(HandshakeError::Confirmation));
             assert_eq!(result, Ok(Err(HandshakeError::Confirmation)));
         }
-        let pause = guesser(neighbour, None).unwrap_err();
+        let pause = guesser(neighbour, None, None).unwrap_err();
         assert!(pause <= SHORTEST_PAUSE && pause > SHORTEST_PAUSE - Duration::from_secs(5));
-        assert_eq!(guesser(neighbour, Some(&ticket)), Ok(viewer));
+        assert_eq!(guesser(neighbour, None, Some(&ticket)), Ok(viewer));
         // Its own wrong passwords only make it one of the address.
         for _ in 0..FREE_GUESSES {
             let result = check::<()>(viewer, || Err(HandshakeError::Confirmation));
             assert_eq!(result, Ok(Err(HandshakeError::Confirmation)));
         }
-        assert!(guesser(neighbour, Some(&ticket)).is_err());
+        assert!(guesser(neighbour, None, Some(&ticket)).is_err());
         let elsewhere = address(0x100_000a);
-        assert_eq!(guesser(elsewhere, Some(&ticket)), Ok(elsewhere));
+        assert_eq!(guesser(elsewhere, None, Some(&ticket)), Ok(elsewhere));
         clear_password();
     }
 

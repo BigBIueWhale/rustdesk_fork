@@ -827,7 +827,8 @@ pub(crate) async fn authenticate_tcp_stream(
             bail!(DISPLACED);
         };
         let greeting = greeting.map_err(refused_handshake)?;
-        let guesser = match guesses::guesser(stranger.source(), greeting.ticket.as_ref()) {
+        let (source, home) = (stranger.source(), stranger.home());
+        let guesser = match guesses::guesser(source, home, greeting.ticket.as_ref()) {
             Ok(guesser) => guesser,
             Err(pause) => {
                 note_security_event(SecurityEvent::RateLimited, addr.ip());
@@ -886,8 +887,8 @@ pub(crate) async fn authenticate_tcp_stream(
         stranger.stay();
         // A viewer that has a ticket keeps it. It stores the new one, and connects often.
         let ticket = match guesser {
-            guesses::Guesser::Address(_) => guesses::new_ticket(),
             guesses::Guesser::Viewer(_) => None,
+            _ => guesses::new_ticket(),
         };
         let (keys, _) = confirmation
             .send(&mut stream, ticket)

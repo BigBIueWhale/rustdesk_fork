@@ -1926,8 +1926,7 @@ stage_flutter_test_inputs() {
     stage_pub_cache
 }
 
-# Everything in ./online/inputs that a change of FLUTTER_VERSION replaces, except the Gradle home, which needs the
-# native Android libraries as well. It never removes an input: a person moves superseded ones aside first.
+# Everything in ./online/inputs that a change of FLUTTER_VERSION replaces. It never removes an input: a person moves superseded ones aside first.
 stage_flutter_inputs() {
     local superseded
     superseded="$(/usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
@@ -1942,7 +1941,7 @@ stage_flutter_inputs() {
     stage_windows_engine
     stage_flutter_pub_cache
     verify_online_glob_cardinality
-    log "the inputs of Flutter $FLUTTER_VERSION are complete; stage the Gradle home next"
+    log "the inputs of Flutter $FLUTTER_VERSION are complete"
 }
 
 prepare_android_emulator_candidate_root() {
@@ -2022,7 +2021,6 @@ stage_android_build_inputs() {
     stage_android_ndk
     stage_cargo_ndk
     stage_android_sdk
-    stage_gradle
     log "canonical Android producer outputs are acquired and individually checked; no-NIC workload transport remains separate"
 }
 
@@ -6000,7 +5998,7 @@ stage_android_ndk() {
 }
 
 # ── cargo-ndk (R-B7): the JNI cross-compile orchestrator, staged ───────────────────
-# ndk_arm64.sh runs `cargo ndk ... build` to cross-compile librustdesk.so for android;
+# `scripts/fast check android` runs it to type-check the library for Android;
 # cargo-ndk is NOT in the main cargo-vendor set, so `cargo install` it HERE (networked) in
 # the android-builder image with the pinned rust — exactly as upstream's android job does
 # (`cargo install cargo-ndk --version <pin> --locked`). A host-target tool → ./online/inputs/cargo-ndk-tool.
@@ -6172,17 +6170,10 @@ stage_android_sdk() {
     log "Android SDK checked, sealed, and published without broad online authority"
 }
 
-# ── The warm gradle cache (R-B7): GRADLE_USER_HOME, populated by ONE online apk build ──
-# `flutter build apk` drives gradle, which downloads the gradle distribution + the AGP/kotlin/
-# plugin deps from google()/mavenCentral()/gradlePluginPortal(); the offline build_apk
-# (--network=none) cannot. Populate the cache HERE (the ONE networked step) by running the SAME
-# shared android build flow online (APK_MODE=warm, scripts/android-apk-build.sh). The producer
-# writes one guest-local /outputs/gradle-home and never mounts the durable candidate. JVM archive
-# inputs that cannot be safely memory-mapped through virtiofs are independently validated,
-# a guest-local projection of the exact SDK closure, nested read-only over /online.
-# After the container terminates, the transaction revalidates those inputs and imports the quiescent
-# output into private same-filesystem staging. build_apk later projects the Gradle cache into private
-# writable execution state whose tracked init authority enables offline mode.
+# ── The exact source for a run of Gradle ──
+# Only --maintenance-discover-gradle-dependencies runs Gradle with a network, to learn which files a new version needs.
+# It works on a private copy of the commit and of the Android SDK. The files for the build itself come from
+# scripts/fetch-android-inputs.
 prepare_gradle_source() {
     local archive_attribute_status=0 invalid_tree_entry current
     if [ -n "${GRADLE_SOURCE_AUTHORITY:-}" ]; then
@@ -6360,132 +6351,6 @@ retire_gradle_source_build() {
     GRADLE_SOURCE_BUILD=""
 }
 
-gradle_output_tool() {
-    [ -n "${GRADLE_SOURCE_AUTHORITY:-}" ] \
-        || die "Gradle output authority requires the exact source snapshot"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/online-gradle-output.py" "$@"
-}
-
-gradle_output_semantic_args() {
-    printf '%s\0' \
-        --gradle-version "$ANDROID_GRADLE_WRAPPER" \
-        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_BIN" \
-        --build-tools "$ANDROID_BUILD_TOOLS" \
-        --compile-sdk "$ANDROID_COMPILE_SDK"
-}
-
-retire_gradle_output_staging() {
-    local staging="$1" staging_id="$2" disposition archived
-    disposition="$(
-        gradle_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-    )" || die "cannot reconcile private Gradle output staging"
-    log "Gradle output staging reconciliation: $disposition"
-    if [ "$disposition" = replaced ] || [ "$disposition" = replaced-staged ]; then
-        prepare_retired_online_input_root
-        archived="$(
-            gradle_output_tool archive-replaced \
-                --online "$ONLINE_DIR" --staging "$staging" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID"
-        )" || die "cannot archive the completed Gradle replacement record"
-        [ -d "$archived" ] && [ ! -L "$archived" ] \
-            || die "Gradle replacement-record archive is not one real directory"
-        [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-            || die "Gradle replacement-record archival left online staging"
-        retire_archived_online_input "$archived" "completed Gradle replacement"
-        retire_empty_online_input_root
-        log "Displaced Gradle output and its completed replacement record were exactly retired"
-        return 0
-    fi
-    case "$disposition" in
-        unpublished|published|unselected-while-occupied|replacement-prepared) ;;
-        *) die "unknown Gradle output reconciliation disposition: $disposition" ;;
-    esac
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Gradle output staging traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private Gradle output staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private Gradle output staging survived retirement"
-    retire_empty_online_input_root_if_present
-}
-
-recover_gradle_output_staging() {
-    local stale=() staging staging_id
-    reconcile_retired_online_input_archives
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name '.rustdesk-gradle-warm.*' -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved Gradle output staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_gradle_output_staging "$staging" "$staging_id"
-    done
-}
-
-prepare_gradle_output_staging() {
-    local semantic_args=("$@")
-    GRADLE_OUTPUT_STAGING="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-gradle-warm.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private Gradle output staging"
-    GRADLE_OUTPUT_STAGING_ID="$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_OUTPUT_STAGING")"
-    readonly GRADLE_OUTPUT_STAGING GRADLE_OUTPUT_STAGING_ID
-    if ! gradle_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$GRADLE_OUTPUT_STAGING" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        "${semantic_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-            --root "$GRADLE_OUTPUT_STAGING" \
-            --expected-identity "$GRADLE_OUTPUT_STAGING_ID" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed Gradle output preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-            --remove-private-root "$GRADLE_OUTPUT_STAGING" \
-            --expected-identity "$GRADLE_OUTPUT_STAGING_ID" \
-            || die "failed Gradle output preparation left non-retirable private staging"
-        die "cannot prepare private Gradle output staging"
-    fi
-    GRADLE_OUTPUT_CACHE_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$GRADLE_OUTPUT_STAGING/gradle-home"
-    )"
-    readonly GRADLE_OUTPUT_CACHE_ID
-}
-
-restore_gradle_output_traversal() {
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$GRADLE_OUTPUT_STAGING/gradle-home" \
-        --expected-identity "$GRADLE_OUTPUT_CACHE_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private Gradle cache output traversal"
-}
-
-prepare_gradle_producer_output() {
-    GRADLE_PRODUCER_OUTPUT="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_FETCH_TMP/gradle-producer.XXXXXXXXXX"
-    )" || die "cannot create private guest-local Gradle producer output"
-    GRADLE_PRODUCER_OUTPUT_ID="$(
-        /usr/bin/stat -c '%d:%i' -- "$GRADLE_PRODUCER_OUTPUT"
-    )" || die "cannot identify private guest-local Gradle producer output"
-    [ "${GRADLE_PRODUCER_OUTPUT_ID%%:*}" != "$(/usr/bin/stat -c '%d' -- "$ONLINE_DIR")" ] \
-        || die "Gradle producer output is not guest-local storage"
-    readonly GRADLE_PRODUCER_OUTPUT GRADLE_PRODUCER_OUTPUT_ID
-}
-
 rewrite_android_sdk_cmdline_archive_arg() {
     local output_name="$1" replacement="$2"
     shift 2
@@ -6569,182 +6434,6 @@ retire_gradle_jvm_input_projections() {
         || die "cannot retire guest-local Android SDK projection"
     [ ! -e "$GRADLE_SDK_PROJECTION_ROOT" ] && [ ! -L "$GRADLE_SDK_PROJECTION_ROOT" ] \
         || die "guest-local Android SDK projection survived retirement"
-}
-
-retire_gradle_producer_output() {
-    [ -d "$GRADLE_PRODUCER_OUTPUT" ] && [ ! -L "$GRADLE_PRODUCER_OUTPUT" ] \
-        && [ "$(/usr/bin/stat -c '%d:%i' -- "$GRADLE_PRODUCER_OUTPUT")" = "$GRADLE_PRODUCER_OUTPUT_ID" ] \
-        || die "guest-local Gradle producer-output identity changed before retirement"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/restore-private-directory-modes.py" \
-        --root "$GRADLE_PRODUCER_OUTPUT" \
-        --expected-identity "$GRADLE_PRODUCER_OUTPUT_ID" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore guest-local Gradle producer-output traversal"
-    /usr/bin/python3 -I -S \
-        "$GRADLE_SOURCE_AUTHORITY/scripts/verify-private-tree-closure.py" \
-        --remove-private-root "$GRADLE_PRODUCER_OUTPUT" \
-        --expected-identity "$GRADLE_PRODUCER_OUTPUT_ID" \
-        || die "cannot retire guest-local Gradle producer output"
-    [ ! -e "$GRADLE_PRODUCER_OUTPUT" ] && [ ! -L "$GRADLE_PRODUCER_OUTPUT" ] \
-        || die "guest-local Gradle producer output survived retirement"
-}
-
-stage_gradle() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    local status=0 source_status=0 jvm_input_status=0 producer_status=0 import_status=0 output_status=0 publication_status=0
-    local lock_fd semantic_args=() sdk_args=() pub_cache_mounts=()
-    local producer_receipt="" producer_receipt_after="" receipt="" digest="" current=0 replace_existing=0
-    local producer_device="" producer_inode=""
-    require_online_fetch_builder_image android-builder "$builder"
-    assert_online_fetch_source_tools
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for Gradle output serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Gradle output transaction already owns the online root"
-    [ -d "$ONLINE_DIR/android-sdk/build-tools" ] || die "android SDK not staged — stage_android_sdk must run first"
-    [ -x "$ONLINE_DIR/cargo-ndk-tool/bin/cargo-ndk" ] || die "cargo-ndk not staged — stage_cargo_ndk must run first"
-    prepare_gradle_source
-    recover_gradle_output_staging
-    mapfile -d '' semantic_args < <(gradle_output_semantic_args)
-    mapfile -d '' sdk_args < <(android_sdk_output_args "$builder")
-    android_sdk_output_tool check-complete \
-        --online "$ONLINE_DIR" "${sdk_args[@]}" \
-        || die "exact Android SDK input is incomplete, stale, or unsafe"
-    if [ -e "$ONLINE_DIR/gradle-home" ] || [ -L "$ONLINE_DIR/gradle-home" ]; then
-        if gradle_output_tool check-complete \
-            --online "$ONLINE_DIR" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            "${semantic_args[@]}"
-        then
-            current=1
-        else
-            replace_existing=1
-            log "existing Gradle cache is stale or semantically incomplete; preparing one verified replacement"
-        fi
-    fi
-    if [ "$current" -eq 1 ]; then
-        retire_gradle_source_build
-        "$FLOCK_BIN" --unlock "$lock_fd" \
-            || die "cannot release the Gradle output transaction lock"
-        exec {lock_fd}<&-
-        log "gradle cache already warm and semantically verified, skipping"
-        return 0
-    fi
-    prepare_gradle_output_staging "${semantic_args[@]}"
-    prepare_gradle_jvm_input_projections "${sdk_args[@]}"
-    prepare_gradle_producer_output
-    IFS=: read -r producer_device producer_inode <<<"$GRADLE_PRODUCER_OUTPUT_ID"
-    [[ "$producer_device" =~ ^[0-9]+$ ]] && [[ "$producer_inode" =~ ^[1-9][0-9]*$ ]] \
-        || die "guest-local Gradle producer-output identity is malformed"
-    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache \
-        "$ONLINE_FETCH_UID" "$ONLINE_FETCH_GID")
-    log "warming Gradle into guest-local private output; the durable candidate, exact SDK, and ./online/inputs remain outside producer write authority"
-    online_docker_run \
-        --env APK_MODE=warm \
-        --env RUSTDESK_GRADLE_WARM_HOME=/outputs/gradle-home \
-        --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
-        --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
-        --mount "type=bind,source=$GRADLE_SOURCE_BUILD,target=/src" \
-        --mount "type=bind,source=$GRADLE_SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly" \
-        --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/online/android-sdk,readonly,bind-recursive=disabled" \
-        "${pub_cache_mounts[@]}" \
-        --mount "type=bind,source=$GRADLE_PRODUCER_OUTPUT,target=/outputs/gradle-home" \
-        --workdir /src \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc /authority/android-apk-build.sh \
-        || status=$?
-    (verify_gradle_source_unchanged) || source_status=$?
-    retire_gradle_source_build
-    verify_gradle_jvm_input_projections "${sdk_args[@]}" || jvm_input_status=$?
-    retire_gradle_jvm_input_projections
-    producer_receipt="$(
-        gradle_output_tool verify-producer \
-            --online "$ONLINE_DIR" --staging "$GRADLE_OUTPUT_STAGING" \
-            --producer-output "$GRADLE_PRODUCER_OUTPUT" \
-            --producer-device "$producer_device" --producer-inode "$producer_inode" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            "${semantic_args[@]}"
-    )" || producer_status=$?
-    if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-        && [ "$jvm_input_status" -eq 0 ] && [ "$producer_status" -eq 0 ]; then
-        if /usr/bin/find "$GRADLE_OUTPUT_STAGING/gradle-home" -mindepth 1 -print -quit \
-            | /usr/bin/grep -q .
-        then
-            echo "[FATAL] durable Gradle candidate was not empty before trusted import" >&2
-            import_status=1
-        else
-            /usr/bin/cp --recursive --no-dereference --preserve=mode,timestamps \
-                --no-preserve=ownership,xattr \
-                -- "$GRADLE_PRODUCER_OUTPUT"/. "$GRADLE_OUTPUT_STAGING/gradle-home"/ \
-                || import_status=$?
-        fi
-    else
-        import_status=1
-    fi
-    producer_receipt_after="$(
-        gradle_output_tool verify-producer \
-            --online "$ONLINE_DIR" --staging "$GRADLE_OUTPUT_STAGING" \
-            --producer-output "$GRADLE_PRODUCER_OUTPUT" \
-            --producer-device "$producer_device" --producer-inode "$producer_inode" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            "${semantic_args[@]}"
-    )" || producer_status=$?
-    if [ "$producer_receipt" != "$producer_receipt_after" ]; then
-        echo "[FATAL] guest-local Gradle producer output changed across trusted import" >&2
-        producer_status=1
-    fi
-    retire_gradle_producer_output
-    restore_gradle_output_traversal
-    receipt="$(
-        gradle_output_tool verify \
-            --online "$ONLINE_DIR" --staging "$GRADLE_OUTPUT_STAGING" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            "${semantic_args[@]}"
-    )" || output_status=$?
-    if [[ "$receipt" =~ ^sha256=([0-9a-f]{64})$ ]]; then
-        digest="${BASH_REMATCH[1]}"
-    else
-        output_status=1
-    fi
-    if [ "$receipt" != "$producer_receipt" ]; then
-        echo "[FATAL] durable Gradle candidate differs from the validated guest-local producer output" >&2
-        output_status=1
-    fi
-    if [ "$status" -eq 0 ] && [ "$source_status" -eq 0 ] \
-        && [ "$jvm_input_status" -eq 0 ] \
-        && [ "$producer_status" -eq 0 ] && [ "$import_status" -eq 0 ] \
-        && [ "$output_status" -eq 0 ]; then
-        if [ "$replace_existing" -eq 1 ]; then
-            prepare_retired_online_input_root
-            gradle_output_tool replace \
-                --online "$ONLINE_DIR" --staging "$GRADLE_OUTPUT_STAGING" \
-                --retired-root "$RETIRED_ONLINE_INPUT_ROOT" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${semantic_args[@]}" \
-                --expected-digest "$digest" \
-                || publication_status=$?
-        else
-            gradle_output_tool publish \
-                --online "$ONLINE_DIR" --staging "$GRADLE_OUTPUT_STAGING" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${semantic_args[@]}" \
-                --expected-digest "$digest" \
-                || publication_status=$?
-        fi
-    fi
-    retire_gradle_output_staging "$GRADLE_OUTPUT_STAGING" "$GRADLE_OUTPUT_STAGING_ID"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the Gradle output transaction lock"
-    exec {lock_fd}<&-
-    [ "$source_status" -eq 0 ] || die "networked Gradle source postcondition failed"
-    [ "$jvm_input_status" -eq 0 ] || die "networked Gradle JVM-input projection postcondition failed"
-    [ "$producer_status" -eq 0 ] || die "networked Gradle producer-output postcondition failed"
-    [ "$import_status" -eq 0 ] || die "networked Gradle trusted import failed"
-    [ "$output_status" -eq 0 ] || die "networked Gradle output postcondition failed"
-    [ "$status" -eq 0 ] || die "networked Gradle warming failed"
-    [ "$publication_status" -eq 0 ] || die "networked Gradle output publication failed"
-    log "gradle cache warmed ($(du -sh "$ONLINE_DIR/gradle-home" 2>/dev/null | cut -f1))"
 }
 
 # ── The windows flutter ENGINE (precache --windows): ~780MB of windows-x64{,-profile,-release} ──
@@ -7661,7 +7350,6 @@ main() {
     stage_android_ndk
     stage_cargo_ndk
     stage_android_sdk
-    stage_gradle
     stage_windows_check_inputs
     stage_windows_golden_inputs
     stage_windows_engine

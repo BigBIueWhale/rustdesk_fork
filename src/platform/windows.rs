@@ -3396,43 +3396,24 @@ fn windows_command_line(exe: &Path, arg: &[&str]) -> ResultType<Vec<u16>> {
     Ok(command_line)
 }
 
-fn validate_windows_user_helper_launch_token(role: &str, launch_token: &str) -> ResultType<()> {
-    let mut decoded = crate::decode64(launch_token)
-        .map_err(|err| anyhow!("Invalid {role} launch token: {err}"))?;
-    let valid = decoded.len() == hbb_common::sodiumoxide::crypto::auth::hmacsha256::KEYBYTES;
-    decoded.fill(0);
-    if !valid {
-        bail!("Invalid {role} launch token length");
-    }
-    Ok(())
-}
-
-fn windows_whiteboard_launch_environment(launch_token: &str) -> ResultType<Vec<(OsString, OsString)>> {
-    let parent = OsString::from(std::process::id().to_string());
-    validate_windows_user_helper_launch_token("whiteboard", launch_token)?;
-    Ok(vec![
+fn windows_whiteboard_launch_environment(postfix: &str) -> Vec<(OsString, OsString)> {
+    vec![
         (
-            OsString::from(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV),
-            OsString::from(launch_token),
+            OsString::from(crate::common::WHITEBOARD_ENDPOINT_ENV),
+            OsString::from(postfix),
         ),
         (
             OsString::from(crate::common::WHITEBOARD_LAUNCH_PARENT_ENV),
-            parent,
+            OsString::from(std::process::id().to_string()),
         ),
-    ])
+    ]
 }
 
 fn windows_connection_manager_launch_environment(
-    launch_token: &str,
     parent: ipc::WindowsProcessIdentityKey,
     parent_handle: Option<HANDLE>,
 ) -> ResultType<Vec<(OsString, OsString)>> {
-    validate_windows_user_helper_launch_token("connection-manager", launch_token)?;
     let mut environment = vec![
-        (
-            OsString::from(crate::common::CM_LAUNCH_TOKEN_ENV),
-            OsString::from(launch_token),
-        ),
         (
             OsString::from(crate::common::CM_LAUNCH_PARENT_ENV),
             OsString::from(parent.pid.to_string()),
@@ -3499,20 +3480,16 @@ mod process_launch_tests {
 
     #[test]
     fn windows_user_helper_launch_shape_is_typed_and_exact() {
-        let launch_token = crate::encode64([7u8; 32]);
+        let postfix = ipc::new_whiteboard_endpoint_postfix();
         let parent = OsString::from(std::process::id().to_string());
 
         let parent_identity = ipc::current_windows_process_identity_key().unwrap();
         let environment =
-            windows_connection_manager_launch_environment(&launch_token, parent_identity, None)
+            windows_connection_manager_launch_environment(parent_identity, None)
                 .unwrap();
         assert_eq!(
             environment,
             vec![
-                (
-                    OsString::from(crate::common::CM_LAUNCH_TOKEN_ENV),
-                    OsString::from(&launch_token),
-                ),
                 (
                     OsString::from(crate::common::CM_LAUNCH_PARENT_ENV),
                     OsString::from(parent_identity.pid.to_string()),
@@ -3529,7 +3506,6 @@ mod process_launch_tests {
         );
         let inherited_parent = 7usize as HANDLE;
         let inherited_environment = windows_connection_manager_launch_environment(
-            &launch_token,
             parent_identity,
             Some(inherited_parent),
         )
@@ -3542,27 +3518,19 @@ mod process_launch_tests {
             ))
         );
 
-        let environment = windows_whiteboard_launch_environment(&launch_token).unwrap();
+        let environment = windows_whiteboard_launch_environment(&postfix);
         assert_eq!(
             environment,
             vec![
                 (
-                    OsString::from(crate::common::WHITEBOARD_LAUNCH_TOKEN_ENV),
-                    OsString::from(&launch_token),
+                    OsString::from(crate::common::WHITEBOARD_ENDPOINT_ENV),
+                    OsString::from(&postfix),
                 ),
                 (
                     OsString::from(crate::common::WHITEBOARD_LAUNCH_PARENT_ENV),
                     parent,
                 ),
             ]
-        );
-
-        assert!(
-            windows_connection_manager_launch_environment("", parent_identity, None).is_err()
-        );
-        assert!(
-            windows_whiteboard_launch_environment(&crate::encode64([0u8; 31]))
-            .is_err()
         );
     }
 }
@@ -3758,8 +3726,8 @@ impl WindowsWhiteboardProcess {
     }
 }
 
-pub(crate) fn launch_whiteboard_user_helper(launch_token: &str) -> ResultType<WindowsWhiteboardProcess> {
-    let environment = windows_whiteboard_launch_environment(launch_token)?;
+pub(crate) fn launch_whiteboard_user_helper(postfix: &str) -> ResultType<WindowsWhiteboardProcess> {
+    let environment = windows_whiteboard_launch_environment(postfix);
     let exe = std::env::current_exe()?;
     let job = create_windows_service_process_job(false)?;
     let launched = if is_root() {
@@ -3789,9 +3757,7 @@ pub(crate) fn launch_whiteboard_user_helper(launch_token: &str) -> ResultType<Wi
     Ok(owned)
 }
 
-pub(crate) fn run_connection_manager_user_helper(
-    launch_token: &str,
-) -> ResultType<WindowsConnectionManagerProcess> {
+pub(crate) fn run_connection_manager_user_helper() -> ResultType<WindowsConnectionManagerProcess> {
     let parent = ipc::current_windows_process_identity_key().map_err(|err| {
         anyhow!("Failed to identify the Windows connection-manager owner: {err:#}")
     })?;
@@ -3803,7 +3769,6 @@ pub(crate) fn run_connection_manager_user_helper(
         None
     };
     let envs = windows_connection_manager_launch_environment(
-        launch_token,
         parent,
         inherited_parent
             .as_ref()

@@ -16,19 +16,19 @@ becomes a sentence under "works" or disappears.
 ## Current verdict
 
 No current version is ready for release on any system. The Linux package builds, installs and works between two
-computers. For Windows and Android there is no finished current program yet, and nobody has tried a current one on
-macOS or iOS.
+computers. The Android app builds and works in an emulator, in both roles. For Windows there is no finished current program
+yet, and nobody has tried a current one on macOS or iOS.
 
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
-| Android, arm64 | compiled (type check of the Rust code) | the same | The Kotlin and Dart parts built once without the native library. No complete app. |
+| Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: a Windows installer and an Android app of the current source; the open points marked
+The next steps are, in this order: a Windows installer of the current source, and the Android app on a real phone; the open points marked
 **first** below; the lost functions that have been decided; then everything else.
 
 ## What has been used
@@ -323,8 +323,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
-  sockets: a server process that does not confirm the change is replaced. (tested with real processes of one account; an
-  installed service has not run with this)
+  sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - The service holds the public port open while a password is set and passes the same socket to every server process. Whoever
   connects while one is being replaced, as at the login or after a crash, waits for the next, and no other program can take
   the port in between. A server process that has not served it for a minute is replaced. If another program had the port
@@ -332,14 +331,16 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   processes; an installed service has not run with this)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
-  recording in the program. It also stays behind a text console where nobody has logged in. (tested)
+  recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
+  tested)
 - The server process starts as root and gives root up as its first step. Programs of the desktop's user cannot stop it before
   that, which would have held up the service for good. Stopped later, it goes on after ten seconds. (tested as root with a
-  second account; an installed service has not run with this)
+  second account; installed services start it this way)
 - Root can always change the password, also while somebody holds every other place with prompts that he does not answer.
   (tested for the places, not with real prompts)
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
-- The kernel ends the server process when the service ends, however that happens. (tested)
+- The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
+  lets its owner in. (tested with an installed service)
 - systemd starts the service again whatever ended it, also after `pkill rustdesk` by root, and when its loop has not turned for
   five minutes. Only `systemctl stop` ends it for longer. (read)
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
@@ -347,7 +348,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
   the terminal.
 - Another local account can neither stop logins nor the start of the server, nor read the password. The server process cannot
-  be inspected by programs of the desktop's account. (tested)
+  be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
@@ -357,8 +358,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
-  not run.
+- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
+  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
@@ -443,7 +444,11 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 ## Android
 
-**Works by reading, with the code compiled, except where it says "used".**
+**Used** in an emulator with Android 14, as a viewer of a Linux computer: first start, connecting with address and password,
+typing with the keyboard on the screen and with a connected one, tap, double tap, long press and two fingers, text by copy and
+paste in both directions, and receiving a folder and a file. Installing it over an older test version keeps the settings.
+
+**Works by reading, with the code compiled, except where it says "used":**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
@@ -464,7 +469,7 @@ Everything here is read only. A legitimate Apple computer is needed.
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
+**Open: in an emulator and on a phone** sending files, swiping the app away, changing
 the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
 and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
@@ -486,6 +491,9 @@ app over a dangerous button, and twenty crashes of the entry in a row.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.
+- The app counts a touch that another program makes, such as Android's service for remote control, as two fingers
+  (`AccessibilityListener` in `flutter/lib/common.dart`). Whoever controls a phone and uses RustDesk on it to control a third
+  computer gets a right click for each tap. It was made for an old fault of Flutter; if that is gone, delete it.
 
 ## Data on the disk
 
@@ -564,14 +572,16 @@ measured.
 - `scripts/fast` compiles and tests a worktree in seconds, without a VM and without a network: Rust for Linux, Windows and Android,
   the bridge to Dart, and the Flutter tests. The tests that open ports, install or start the program run in VMs
   ([`scripts/README.md`](scripts/README.md)).
-- `scripts/build deb` builds the Debian package from a commit and compares two builds.
+- `scripts/build deb` and `scripts/build apk` build the Debian package and the Android app from a commit and compare two builds.
 - libsodium, libvpx, libyuv and opus are compiled from pinned source in about a minute, for Linux and Android.
 - Every download is pinned by its SHA-256. Gradle refuses files that are not in its list.
 - Package versions grow with each release, so updates install and older ones are refused.
 
 **Open.**
 
-- **First.** The Android build stops in Gradle. The Windows build has not been started.
+- **First.** The Windows build has not been started.
+- The modes of the VM launcher for the Android emulator and for the Kotlin tests read an old Gradle cache and cannot run. An emulator
+  runs in a VM of 6 GiB; they should use the app of `scripts/build apk-x86_64` and the downloads of `scripts/fetch-android-inputs`.
 - The patched Flutter engine for Linux is not built with the present Flutter version, so the package uses the stock one. Its faults
   are listed under "Windows of the program".
 - The programs can be built on one computer only, because the scripts expect their files at a fixed place

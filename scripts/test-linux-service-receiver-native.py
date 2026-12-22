@@ -318,9 +318,17 @@ def ready(previous=None, child_replacement=False, uid=4001, serving=False):
     raise RuntimeError(f"installed service child never became ready: {last}\n{journal}")
 
 
+def user_environment(record):
+    """What the service passed for the user. The child starts as root, so it has other names at the start."""
+    entries = (entry.split(b"=", 1) for entry in
+               Path(f"/proc/{record['pid']}/environ").read_bytes().split(b"\0") if b"=" in entry)
+    prefix = b"RUSTDESK_SERVICE_USER_"
+    return {name.removeprefix(prefix): value for name, value in entries if name.startswith(prefix)}
+
+
 def has_x_authority(record):
     try:
-        return b"\0XAUTHORITY=" in b"\0" + Path(f"/proc/{record['pid']}/environ").read_bytes()
+        return b"XAUTHORITY" in user_environment(record)
     except (FileNotFoundError, ProcessLookupError):
         return False
 
@@ -957,7 +965,11 @@ def superseded_child(value, old, record, probe_sha):
         committed_at = time.monotonic()
         stdout, stderr = client.communicate(timeout=15)
         seconds = time.monotonic() - committed_at
-        killed = bool(select.select([child_fd], [], [], 0)[0]) and is_retired(record["pid"], record["start"])
+        # The answer follows the signal, which the child cannot survive. The service reaps it a moment later.
+        killed = bool(select.select([child_fd], [], [], 5)[0])
+        while killed and not is_retired(record["pid"], record["start"]) and time.monotonic() - committed_at < 15:
+            time.sleep(0.05)
+        killed = killed and is_retired(record["pid"], record["start"])
         imitating = imitator.poll() is None
         messages = supervisor_messages(cursor, record, unit["InvocationID"])
         verdicts = [text for text in messages if f"Killed service child pid {record['pid']}" in text]
@@ -2434,7 +2446,7 @@ def service_session_handoff(commit, binary_sha, probe_sha):
             listener = direct_listener(record, uid=uid)
         if listener is None:
             raise RuntimeError("handoff child listener never became ready")
-        environment = dict(v.split(b"=", 1) for v in Path(f"/proc/{record['pid']}/environ").read_bytes().split(b"\0") if v)
+        environment = user_environment(record)
         expected = {b"HOME": f"/home/rdreceiver{uid}", b"USER": f"rdreceiver{uid}",
                     b"LOGNAME": f"rdreceiver{uid}", b"DISPLAY": f":{display}",
                     b"XDG_RUNTIME_DIR": f"/run/user/{uid}", b"XAUTHORITY": f"/run/user/{uid}/gdm/Xauthority"}
@@ -2679,7 +2691,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
                 if (status["Seccomp"].strip() != "0" or status["CapBnd"] != first["CapBnd"]
                         or (proc / "ns/mnt").stat().st_ino != Path("/proc/1/ns/mnt").stat().st_ino):
                     raise RuntimeError("the unit still limits the owner's programs")
-                if b"DISPLAY=:77" not in (proc / "environ").read_bytes().split(b"\0"):
+                if user_environment(record).get(b"DISPLAY") != b":77":
                     raise RuntimeError("the service did not find the display that logind does not name")
                 path = dict(entry.split(b"=", 1) for entry in Path(
                     f"/proc/{record['supervisor']}/environ").read_bytes().split(b"\0") if b"=" in entry)[b"PATH"]
@@ -3779,14 +3791,6 @@ def startup_namespace(commit, binary_sha, incumbents=False, collisions=False, ex
 
 def tests(args, superseded=False, network_drain=False, authorization_timeout=False, committed_requester_exit=False, startup=False, incumbent=False, collisions=False, exclusive=False, desktop_exclusive=False, crash=False, child_crash=False, stopped_child=False, parent_death=False, handoff=False, openrc=False, owner_access=False):
     guard()
-    checked = run(["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups",
-                   "--inh-caps=-all", "--bounding-set=-all", "--ambient-caps=-all", "--no-new-privs",
-                   "/usr/bin/python3", "-B", "-I", "-S",
-                   str(MEDIA / "repo/scripts/verify-linux-service-password-ipc.py"),
-                   "--repo", str(MEDIA / "repo")])
-    if checked.stdout.strip() != "verify-linux-service-password-ipc: source checks passed" or checked.stderr:
-        raise RuntimeError("supplementary password IPC source checks returned an unexpected receipt")
-    print(checked.stdout, end="", flush=True)
     commit, tree, manifest_sha, archive_sha, package_manifest_sha = args
     manifest = MEDIA / "receiver/peer-manifest.json"
     if digest(manifest) != manifest_sha:

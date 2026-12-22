@@ -245,7 +245,7 @@ case "$#:${8:-}" in
         [[ "${13}" = --clipboard || "${13}" = --whiteboard-presentation \
             || "${13}" = --whiteboard-display-lifetime || "${13}" = --whiteboard-client \
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
-            || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
+            || "${13}" = --installer-package || "${13}" = --windows-service-protocol \
             || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
             || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
@@ -260,9 +260,6 @@ case "$#:${8:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=named-tests
         NAMED_TEST_ARGUMENTS=("${@:14}")
-        ;;
-    12:--android-rust-target-check)
-        MODE=android-rust-target-check
         ;;
     12:--flutter-model-tests)
         MODE=flutter-model-tests
@@ -302,9 +299,6 @@ case "$#:${8:-}" in
         [ "${13}" = --storage-key-tests ] || exit 2
         MODE=android-emulator-boot
         ANDROID_STORAGE_TESTS=1
-        ;;
-    12:--android-emulator-app)
-        MODE=android-emulator-app
         ;;
     17:--android-emulator-runtime)
         [ "${17}" = recents ] || [ "${17}" = backup-transfer ] || exit 2
@@ -445,7 +439,7 @@ case "$#:${8:-}" in
         MODE=rust-audit
         ;;
     *)
-        echo 'usage: smoke-verifier-vm-authority-guest.sh DOCKER_TGZ ENTRY_PREFLIGHT VERSION SIZE SHA256 KERNEL_RELEASE ROOT_UUID [--hbb-common-fs SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --cpace-recovery-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --linux-pa-authority-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --linux-service-uid-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-rust-lifecycle-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-rust-target-check SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --flutter-model-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-owner-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-peer-build SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-emulator-boot SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-emulator-app SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-emulator-runtime SOURCE_ARCHIVE HARNESS_COMMIT HARNESS_TREE SOURCE_ARCHIVE_SHA256 ARTIFACT_COMMIT ARTIFACT_TREE APK_SHA256 TEST_APK_SHA256 recents | --android-emulator-runtime SOURCE_ARCHIVE HARNESS_COMMIT HARNESS_TREE SOURCE_ARCHIVE_SHA256 ARTIFACT_COMMIT ARTIFACT_TREE APK_SHA256 TEST_APK_SHA256 {peer-lifecycle|controlled-cm|storage-reload} PEER_COMMIT PEER_TREE PEER_MANIFEST_SHA256 | --apple-conform SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --linux-flutter-app-build SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 CONTEXT | --linux-flutter-app-replay SOURCE_ARCHIVE HARNESS_COMMIT HARNESS_TREE SOURCE_ARCHIVE_SHA256 APP_COMMIT APP_TREE APP_RECIPE_SHA256 APP_MANIFEST_SHA256 CONTEXT | --dart-audit SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 IMAGE_ARCHIVE | --rust-audit SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 IMAGE_ARCHIVE | --debian-systemd-lifecycle DEV_CHECK_ARCHIVE DEB DEB_SHA256 COMMIT]' >&2
+        echo 'usage: smoke-verifier-vm-authority-guest.sh DOCKER_TGZ ENTRY_PREFLIGHT VERSION SIZE SHA256 KERNEL_RELEASE ROOT_UUID [--hbb-common-fs SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --cpace-recovery-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --linux-pa-authority-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --linux-service-uid-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-rust-lifecycle-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --flutter-model-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-owner-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-peer-build SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-emulator-boot SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --android-emulator-runtime SOURCE_ARCHIVE HARNESS_COMMIT HARNESS_TREE SOURCE_ARCHIVE_SHA256 ARTIFACT_COMMIT ARTIFACT_TREE APK_SHA256 TEST_APK_SHA256 recents | --android-emulator-runtime SOURCE_ARCHIVE HARNESS_COMMIT HARNESS_TREE SOURCE_ARCHIVE_SHA256 ARTIFACT_COMMIT ARTIFACT_TREE APK_SHA256 TEST_APK_SHA256 {peer-lifecycle|controlled-cm|storage-reload} PEER_COMMIT PEER_TREE PEER_MANIFEST_SHA256 | --apple-conform SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 | --linux-flutter-app-build SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 CONTEXT | --linux-flutter-app-replay SOURCE_ARCHIVE HARNESS_COMMIT HARNESS_TREE SOURCE_ARCHIVE_SHA256 APP_COMMIT APP_TREE APP_RECIPE_SHA256 APP_MANIFEST_SHA256 CONTEXT | --dart-audit SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 IMAGE_ARCHIVE | --rust-audit SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256 IMAGE_ARCHIVE | --debian-systemd-lifecycle DEV_CHECK_ARCHIVE DEB DEB_SHA256 COMMIT]' >&2
         echo 'The seven base arguments also accept --android-execution-probe, --android-runtime-log-tests, --fixed-archive-tests, or --linux-flutter-artifact-tests.' >&2
         echo 'CM file integration replay accepts --cm-file-replay SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256.' >&2
         echo 'The focused Flutter queue shard appends --frame-queue to --flutter-model-tests SOURCE_ARCHIVE COMMIT TREE SOURCE_ARCHIVE_SHA256.' >&2
@@ -1428,7 +1422,6 @@ special = {mode: mode for mode in ('ledger-token-count', 'cpace-recovery-tests',
                                   'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
                                   'fixed-archive-tests', 'debian-package-tests')}
 special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'authority-smoke',
-                'android-emulator-app': 'android-app',
                 'android-emulator-runtime': 'android-replay',
                 'linux-ipc-parent-tests': 'linux-service-uid-tests',
                 'windows-service-result-tests': 'fixed-archive-tests',
@@ -4667,8 +4660,6 @@ run_focused_rust_tests() {
             linux_process_identity_tests::kernel_cmdline_preserves_empty_argument_positions
             linux_process_identity_tests::kernel_role_argv_bounds_refuse_before_argument_allocation
             linux_process_identity_tests::kernel_process_identity_preserves_non_utf8_argv_bytes
-            linux_process_identity_tests::kernel_role_environment_rejects_invalid_utf8_without_rewriting_values
-            linux_process_identity_tests::kernel_role_environment_rejects_duplicate_keys
             linux_process_identity_tests::kernel_task_name_bytes_do_not_change_process_identity
         )
     else
@@ -4850,39 +4841,6 @@ run_focused_rust_tests() {
                 installer_package::tests::compression_and_length_patch_failures_are_returned
                 tests::accepts_only_windows_installer_success_statuses
                 tests::setup_command_line_is_closed
-            )
-        elif [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            container_name=rustdesk-linux-password-admission-tests
-            source_fingerprints+=(src/platform/linux.rs libs/hbb_common/src/platform/linux.rs)
-            required_tests=(
-                ipc::test::linux_password_admission_shutdown_refuses_outstanding_authorization
-                ipc::test::linux_password_admission_rechecks_lookup_deadline_after_waiting_for_lock
-                ipc::test::linux_password_admission_denials_do_not_consume_replay_capacity
-                ipc::test::linux_password_admission_evicts_only_completed_replay_entries
-                ipc::test::linux_admitted_replay_after_lost_response_uses_terminal_result
-                ipc::test::linux_password_commit_has_one_owner_and_one_recovery_claimant
-                ipc::test::linux_admitted_unresolved_replay_recovers_without_new_authorization
-                ipc::password::tests::request_wire_golden_values
-                ipc::password::tests::request_header_rejects_every_noncanonical_field
-                ipc::password::tests::credential_replica_headers_are_kind_bound_and_exact_length
-                ipc::password::tests::credential_snapshot_transport_is_operation_bound_and_half_closed
-                ipc::password::tests::credential_snapshot_rejects_the_wrong_operation
-                ipc::password::tests::request_rejects_invalid_utf8_missing_and_trailing_data
-                ipc::password::tests::inbound_password_keeps_one_fixed_allocation
-                ipc::password::tests::sensitive_password_retries_share_the_originating_allocation
-                ipc::password::tests::sensitive_password_constant_time_comparison_matches_equal_bytes_only
-                ipc::password::tests::explicit_erasure_overwrites_origin_and_inbound_storage
-                ipc::password::tests::status_wire_is_fixed_canonical_and_operation_bound
-                ipc::password::tests::acknowledgement_wire_is_fixed_canonical_and_operation_bound
-                ipc::password::tests::unix_request_parser_accepts_every_fragmentation_boundary
-                ipc::password::tests::unix_request_parser_rejects_eof_at_every_offset
-                ipc::password::tests::unix_request_parser_times_out_without_abandoning_partial_input
-                ipc::password::tests::unix_send_classifies_preflight_and_started_write_failures
-                ipc::password::tests::unix_mutation_never_sends_a_header_before_readiness
-                ipc::password::tests::unix_mutation_readiness_rejects_invalid_and_truncated_frames
-                ipc::password::tests::unix_mutation_readiness_handles_every_fragmentation_boundary
-                ipc::password::tests::unix_mutation_round_trip_preserves_empty_maximum_and_authorization
-                ipc::password::tests::unix_status_parser_handles_fragmentation_eof_and_timeout
             )
         elif [ "$RUST_TEST_PROFILE" = clipboard ]; then
             memory=5g
@@ -7066,7 +7024,6 @@ run_focused_rust_tests() {
                         fi
                         ;;
                     linux-ipc-parent-tests)
-                        python3 -B -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
                         python3 -B -I -S /source/scripts/run-linux-ipc-parent-tests.py build
                         python3 -B -I -S /source/scripts/run-linux-ipc-listener-tests.py build
                         ;;
@@ -7076,7 +7033,6 @@ run_focused_rust_tests() {
                         /cargo-target/notification-tests --test-threads=1 --color never
                         ;;
                     linux-service-uid-tests)
-                        python3 -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
                         python3 -I -S /source/scripts/run-trusted-executable-tests.py /source
                         ;;
                     android-rust-lifecycle-tests)
@@ -7360,7 +7316,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                                 "$helper_artifact_sha" "$helper_executable"
                             python3 -I -S /source/scripts/run-whiteboard-helper-probe.py "$helper_executable"
                             [ "$(sha256sum "$helper_executable" | cut -d " " -f 1)" = "$helper_artifact_sha" ]
-                            printf "WHITEBOARD_HELPER_ARTIFACT=pass sha256=%s executable=%s cases=8 unchanged=before-after\n" \
+                            printf "WHITEBOARD_HELPER_ARTIFACT=pass sha256=%s executable=%s cases=5 unchanged=before-after\n" \
                                 "$helper_artifact_sha" "$helper_executable"
                             exit 0
                         fi
@@ -7403,29 +7359,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                         done
                         [ -n "$clipboard_executable" ] || exit 95
                         clipboard_artifact_sha="$(sha256sum "$clipboard_executable" | cut -d " " -f 1)"
-                        if [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-                            printf "LINUX_PASSWORD_ADMISSION_ARTIFACT_BEFORE=sha256=%s executable=%s\n" \
-                                "$clipboard_artifact_sha" "$clipboard_executable"
-                            /usr/bin/timeout --signal=TERM --kill-after=5s 15s \
-                                "$clipboard_executable" ipc::test::linux_password_admission_ --color never --test-threads=1
-                            [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            for admission_case in \
-                                linux_admitted_replay_after_lost_response_uses_terminal_result \
-                                linux_password_commit_has_one_owner_and_one_recovery_claimant \
-                                linux_admitted_unresolved_replay_recovers_without_new_authorization; do
-                                /usr/bin/timeout --signal=TERM --kill-after=5s 10s \
-                                    "$clipboard_executable" "ipc::test::$admission_case" \
-                                    --exact --color never --test-threads=1
-                                [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            done
-                            /usr/bin/timeout --signal=TERM --kill-after=5s 15s \
-                                "$clipboard_executable" ipc::password::tests:: --color never --test-threads=1
-                            [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            python3 -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
-                            printf "LINUX_PASSWORD_ADMISSION_ARTIFACT=pass sha256=%s executable=%s tests=28 groups=5 unchanged=before-between-after\n" \
-                                "$clipboard_artifact_sha" "$clipboard_executable"
-                            exit 0
-                        fi
                         [[ "$clipboard_artifact_sha" =~ ^[0-9a-f]{64}$ ]]
                         if [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
                             printf "INPUT_LIFETIME_ARTIFACT_BEFORE=sha256=%s executable=%s\n" \
@@ -7509,7 +7442,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             [ "$screenshot_status" -eq 0 ] || exit "$screenshot_status"
                             exit 0
                         fi
-                        python3 -I -S /source/scripts/verify-linux-service-password-ipc.py --repo /source
                         cargo test --offline --locked --lib --features linux-pkg-config \
                             ipc::uid_policy::tests::r_s11e60_ --color never -- --test-threads=1
                         cargo test --offline --locked --lib --features linux-pkg-config \
@@ -7677,7 +7609,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = installer-package ]; then
         printf 'INSTALLER_PACKAGE_PROFILE=installer-package stage=container-start tests=18 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
-        printf 'WHITEBOARD_HELPER_PROFILE=whiteboard-helper-lifetime stage=container-start cases=8 bridge=absent backend=x11\n'
+        printf 'WHITEBOARD_HELPER_PROFILE=whiteboard-helper-lifetime stage=container-start cases=5 bridge=absent backend=x11\n'
     fi
     if [ "$MODE" = android-rust-lifecycle-tests ] \
         && [[ "$RUST_TEST_PROFILE" = clipboard-filetime || "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = video-qos-controller || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout ]]; then
@@ -8009,14 +7941,8 @@ PY
             && grep -Fxq 'LINUX_KERNEL_LIFETIME=pass live=preserved stopped=preserved zombie=refused reaped=refused children=joined' "$output" \
             && grep -Fxq 'LINUX_KERNEL_GROUP=pass exited_leader=preserved exited_group=refused children=joined descriptors=retired' "$output" \
             || fail 'Linux kernel identity behavior differs'
-        grep -Fxq 'LINUX_KERNEL_ENV=pass invalid_reads=2 snapshots_refused=2 controls=5 children=6 mutation=kernel-observed children_state=joined' "$output" \
-            || fail 'Linux role environment validation differs'
-        grep -Fxq 'LINUX_KERNEL_ENV_DUP=pass duplicate_cases=5 healthy=1 children=6 entries=kernel-observed selected_only=true children_state=joined' "$output" \
-            || fail 'Linux duplicate authority environment validation differs'
         grep -Fxq 'LINUX_KERNEL_COMM=pass cases=8 healthy=4 invalid_utf8=4 unicode_truncation=observed identity=preserved parent=preserved children=joined' "$output" \
             || fail 'Linux task-name encoding changed numeric process identity'
-        grep -Fxq 'verify-linux-service-password-ipc: source checks passed' "$output" \
-            || { tail -n 200 "$output" >&2; fail 'password IPC source guard did not pass'; }
         [ -f "$target_root/uid-policy-tests" ] && [ ! -L "$target_root/uid-policy-tests" ] \
             && [ "$(stat -c '%u:%g:%h' -- "$target_root/uid-policy-tests")" = 1000:1000:1 ] \
             || fail 'compiled UID-policy test artifact metadata differs'
@@ -8574,10 +8500,10 @@ PY
             || fail 'installer package artifact or supplementary source receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = whiteboard-helper-lifetime ]; then
         [ "${#result_lines[@]}" -eq 0 ] || fail 'helper probe unexpectedly reported Rust unit tests'
-        [ "$(grep -Ec '^WHITEBOARD_HELPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/whiteboard-helper-probe cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^WHITEBOARD_HELPER_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/whiteboard-helper-probe cases=5 unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WHITEBOARD_HELPER_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'native helper artifact receipt is absent, malformed or duplicated'
-        [ "$(grep -Fxc 'WHITEBOARD_HELPER_NATIVE=pass cases=8 cli=core-main parent=kernel-admitted wrong_parent=preproof-eof listener=retired-before-proof helper=normal-exit worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=preproof-retired client_phase=retained-before-exit xvfb=joined' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc 'WHITEBOARD_HELPER_NATIVE=pass cases=5 cli=core-main parent=kernel-admitted wrong_parent=eof listener=retired-at-connect helper=normal-exit worker=absent-before-exit window=badwindow-before-exit reconnect=refused address=rebindable overlay=two-owner-clear window_close=authenticated-cancel creator_thread=joined-live parent_exit=retired client_phase=retained-before-exit xvfb=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WHITEBOARD_HELPER_NATIVE=' "$output")" -eq 1 ] \
             || fail 'native helper behavior/cleanup receipt differs'
         [ "$(grep -Fxc 'WHITEBOARD_CLIENT_PHASE=pass generation=retained-before-helper-exit producer=global-registration pixels=two-owner-clear cleanup=production-reap task=joined' "$output")" -eq 1 ] \
@@ -8617,7 +8543,7 @@ PY
             && [ "$(grep -Fxc 'WHITEBOARD_CLIENT_PROCESS_ROOT_JOINED worker=desktop-ipc outcome=ok thread=joined' "$output")" -eq 8 ] \
             && [ "$(grep -Fxc 'WHITEBOARD_CLIENT_IPC_PANIC_JOINED outcome=failed thread=joined parent=alive' "$output")" -eq 1 ] \
             || fail 'native desktop IPC resource-root receipts differ'
-        for helper_case in creator-thread shutdown bad-proof proof-timeout proof-close stream-close window-close parent-exit; do
+        for helper_case in creator-thread shutdown stream-close window-close parent-exit; do
             [ "$(grep -Ec "^WHITEBOARD_HELPER_DONE case=$helper_case pid=[1-9][0-9]* status=0$" "$output")" -eq 1 ] \
                 || fail "native helper case did not complete: $helper_case"
             [ "$(grep -Ec "^WHITEBOARD_HELPER_RETURNED case=$helper_case pid=[1-9][0-9]* alive=true worker=absent stream=retired$" "$output")" -eq 1 ] \
@@ -8626,14 +8552,12 @@ PY
         [ "$(grep -Fc 'WHITEBOARD_HELPER_DONE ' "$output")" -eq 8 ] \
             && [ "$(grep -Fc 'WHITEBOARD_HELPER_RETURNED ' "$output")" -eq 8 ] \
             || fail 'native helper completion count differs'
-        [ "$(grep -Fxc 'WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live proof=mutual pixels=two-owner-clear' "$output")" -eq 1 ] \
+        [ "$(grep -Fxc 'WHITEBOARD_HELPER_CREATOR=pass thread=joined owner=alive helper=live pixels=two-owner-clear' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'WHITEBOARD_HELPER_PARENT=pass owner=normal-exit helper=alive-at-cli-return worker=joined child=adopted-reaped' "$output")" -eq 1 ] \
             || fail 'native parent-process lifetime observations differ'
     else
         expected_groups=17
-        if [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            expected_groups=5
-        elif [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
+        if [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
             expected_groups=4
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
             expected_groups=3
@@ -8655,7 +8579,7 @@ PY
             [ "$(grep -Fxc 'WHITEBOARD_DISPLAY_NATIVE=pass backend=x11 pixels=server-readback owners=2 clear=exact-owner startup=missing-launch worker=joined terminal=before-and-after-proxy-once event_loop=retired window=destroyed-before-return state_tests=3 native_tests=2 xvfb=joined' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'WHITEBOARD_DISPLAY_NATIVE=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard behavior/cleanup receipt differs'
-            [ "$(grep -Fxc 'WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=preproof-eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0' "$output")" -eq 1 ] \
+            [ "$(grep -Fxc 'WHITEBOARD_LISTENER_CANCEL=pass transport=unix-abstract readiness=kernel-connect unauthorized=eof worker=joined reconnect=refused address=rebindable filesystem=absent generations=32 fd_delta=0' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard listener cancellation receipt differs'
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
@@ -8684,10 +8608,6 @@ PY
                 && [ "$(grep -Fxc 'INPUT_RELEASE_NATIVE=pass cases=16 shared_owners=2 prior_owner_retirement=no-events final_owner_release=exact-key foreign_key=preserved keyboard_state=unavailable ordinary_admission=refused registry=retired descriptors=retired whole_app=false' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'INPUT_RELEASE_X11=pass server=owned network=none endpoint=absent cleanup=joined' "$output")" -eq 1 ] \
                 || fail 'native input-release observations differ'
-        elif [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            [ "$(grep -Ec '^LINUX_PASSWORD_ADMISSION_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=28 groups=5 unchanged=before-between-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'LINUX_PASSWORD_ADMISSION_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'Linux password admission artifact receipt differs'
         elif [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
             [ "$(grep -Ec '^WHITEBOARD_CLIENT_STATE_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=9 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'WHITEBOARD_CLIENT_STATE_ARTIFACT=' "$output")" -eq 1 ] \
@@ -8720,8 +8640,6 @@ PY
                     && [ "$(grep -Fc "${label}_DECODE_ARTIFACT=" "$output")" -eq 1 ] \
                     || fail 'compressed-data test artifact receipt is absent, malformed or duplicated'
             done
-            grep -Fxq 'verify-linux-service-password-ipc: source checks passed' "$output" \
-                || { tail -n 200 "$output" >&2; fail 'password IPC source guard did not pass'; }
         fi
     fi
     if [ "$HBB_FUSE_READ_TESTS" -eq 1 ]; then
@@ -8925,7 +8843,7 @@ PY
     umount "$sealed_root" || fail 'cannot retire the sealed focused-test input mount'
     SEALED_INPUTS_MOUNTED=0
     if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = integration ]; then
-        grep -E '^test ipc::uid_policy::tests::r_s11e60_.* \.\.\. ok$|^verify-linux-service-password-ipc: source checks passed$' "$output"
+        grep -E '^test ipc::uid_policy::tests::r_s11e60_.* \.\.\. ok$' "$output"
     elif [ "$MODE" = linux-systemd-notification-tests ]; then
         grep -E '^test systemd::tests::.* \.\.\. ok$' "$output"
     fi
@@ -9330,7 +9248,7 @@ PY
             grep -E '^WHITEBOARD_HELPER_(ARTIFACT_BEFORE|ARTIFACT|BUILD|NATIVE|READY|RETURNED|DONE|OVERLAY|WRONG_PARENT|CREATOR|PARENT)[= ]' "$output"
             grep -E '^WHITEBOARD_CLIENT_(READY|STATE|OBSERVED|REAPED|IDLE|CLEANUP|PHASE|REPLACEMENT|WITHDRAWAL|WINDOW_CLOSE|HELPER_CLOSE|HELPER_LOSS_READY|CRASH_REAPED|HELPER_LOSS|ROOT_STOP|ROOT_JOIN|ROOT_SHUTDOWN|PARENT_LOSS|PARENT_LOSS_READY|PARENT_LOSS_OBSERVED|PARENT_LOSS_REAPED|LAUNCH_BLOCKED|LAUNCH_DROPPED|LAUNCH_FINISHED|LAUNCH_OWNER_LOSS_DONE|LAUNCH_OWNER_LOSS|OWNER_LOSS_READY|OWNER_LOSS_DROPPED|OWNER_LOSS_FINISHED|OWNER_LOSS_OBSERVED|OWNER_LOSS_DONE|OWNER_LOSS|PROCESS_ROOT_[A-Z_]+|PROCESS_ROOT)[= ]' "$output"
             grep -E '^WHITEBOARD_CLIENT_IPC_PANIC[_A-Z]*[= ]' "$output"
-            printf 'WHITEBOARD_HELPER_VM=pass commit=%s tree=%s cases=8 target=linux-x86_64 scope=production-whiteboard-core-cli-authenticated-overlay-and-finality rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'WHITEBOARD_HELPER_VM=pass commit=%s tree=%s cases=5 target=linux-x86_64 scope=production-whiteboard-core-cli-authenticated-overlay-and-finality rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = whiteboard-display-lifetime ]; then
@@ -9338,13 +9256,6 @@ PY
             grep -E '^WHITEBOARD_LISTENER_CANCEL=' "$output"
             grep -E '^test whiteboard::(event_lifecycle|server|linux)::tests::r_s11hn_.* \.\.\. ok$' "$output"
             printf 'WHITEBOARD_DISPLAY_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-whiteboard-lifecycle-listener-and-x11-pixels rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = linux-password-admission ]; then
-            grep -E '^LINUX_PASSWORD_ADMISSION_ARTIFACT(_BEFORE)?=' "$output"
-            grep -E '^test ipc::test::linux_(password|admitted).* \.\.\. ok$' "$output"
-            grep -E '^test ipc::password::tests::.* \.\.\. ok$' "$output"
-            printf 'LINUX_PASSWORD_ADMISSION_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-linux-password-coordinator-and-raw-transport installed=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = whiteboard-client ]; then
@@ -9405,212 +9316,6 @@ PY
                 "$DEB_BUILDER_CONFIG_ID" "$image_index" "$image_config"
         fi
     fi
-}
-
-run_android_rust_target_check() {
-    local inputs=/mnt/rustdesk-sealed-inputs
-    local source_root=$ROOT/android-rust-target-source
-    local online_mount=$source_root/online/inputs
-    local output=$ROOT/android-rust-target-check.out
-    local builder_archive=$inputs/build-images/android-builder.docker.tar.gz
-    local source_archive_sha source_tree_before source_tree_after
-    local input_mount_options online_mount_options load_output workload_status=0
-    local entry_count focused_input_verification_count
-    local expected_entry="VERIFIER_VM_ENTRY_AUTHORITY=pass uid=1000 gid=1000 network=none docker=$EXPECTED_VERSION channel=guest-unix peer=pid-bound config=root-readonly daemon=vm-root"
-    local -a git_builder=(
-        setpriv --reuid=1000 --regid=1000 --clear-groups
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-        GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
-        GIT_NO_REPLACE_OBJECTS=1
-    )
-
-    [[ "$RUST_TEST_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android Rust target-check source commit is malformed'
-    [[ "$RUST_TEST_SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android Rust target-check source tree is malformed'
-    [[ "$RUST_TEST_SOURCE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android Rust target-check source archive digest is malformed'
-    [ -f "$RUST_TEST_SOURCE_ARCHIVE" ] && [ ! -L "$RUST_TEST_SOURCE_ARCHIVE" ] \
-        && [ "$(stat -c '%u:%g:%a:%h' -- "$RUST_TEST_SOURCE_ARCHIVE")" = \
-             4000:4000:400:1 ] \
-        || fail 'Android Rust target-check source archive metadata differs'
-    source_archive_sha="$(sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | awk '{ print $1 }')"
-    [ "$source_archive_sha" = "$RUST_TEST_SOURCE_ARCHIVE_SHA256" ] \
-        || fail 'Android Rust target-check source archive digest differs'
-
-    rm -rf -- "$source_root"
-    mkdir "$source_root"
-    tar -xf "$RUST_TEST_SOURCE_ARCHIVE" --no-same-owner --no-same-permissions \
-        -C "$source_root" \
-        || fail 'cannot extract the exact Android Rust target-check source archive'
-    [ -z "$(find "$source_root" -xdev \
-        \( ! -type d -a ! -type f \) -print -quit)" ] \
-        || fail 'Android Rust target-check source archive contains a special entry'
-    chown -R 1000:1000 "$source_root"
-    chmod -R u=rwX,go=rX "$source_root"
-    [ "$(sha256sum "$source_root/scripts/smoke-verifier-vm-authority-guest.sh" \
-              | awk '{ print $1 }')" = \
-      "$(sha256sum "${BASH_SOURCE[0]}" | awk '{ print $1 }')" ] \
-        || fail 'Android Rust target-check source archive differs from its guest bootstrap'
-    [ "$(stat -c '%u:%g:%a:%h' -- \
-            "$source_root/scripts/android-rust-check.sh" \
-            "$source_root/scripts/android-apk-build.sh" \
-            "$source_root/scripts/verify-vm-entry-preflight.sh" \
-            "$source_root/scripts/verify-android-build-source.py" \
-            "$source_root/scripts/verify-private-tree-closure.py" \
-            "$source_root/scripts/offline-image-provenance.py" \
-            "$source_root/scripts/online-input-provenance.py")" = \
-      $'1000:1000:755:1\n1000:1000:755:1\n1000:1000:755:1\n1000:1000:755:1\n1000:1000:755:1\n1000:1000:755:1\n1000:1000:755:1' ] \
-        || fail 'Android Rust target-check production entry metadata differs'
-
-    "${git_builder[@]}" /usr/bin/git -c core.hooksPath=/dev/null \
-        -c init.defaultBranch=master -C "$source_root" init -q \
-        || fail 'cannot initialize the exact Android Rust target-check Git index'
-    "${git_builder[@]}" /usr/bin/git -c core.hooksPath=/dev/null \
-        -C "$source_root" add -f -- . \
-        || fail 'cannot index the exact Android Rust target-check source'
-    source_tree_before="$(
-        "${git_builder[@]}" /usr/bin/git -c core.hooksPath=/dev/null \
-            -C "$source_root" write-tree
-    )" || fail 'cannot resolve the Android Rust target-check source tree'
-    [ "$source_tree_before" = "$RUST_TEST_SOURCE_TREE" ] \
-        || fail 'Android Rust target-check reconstructed source tree differs'
-
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid rustdesk-sealed-inputs "$inputs" \
-        || fail 'cannot mount the sealed Android Rust target-check input authority'
-    SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
-        || fail 'sealed Android Rust target-check input mount is absent'
-    case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed Android Rust target-check inputs are writable' ;; esac
-    case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed Android Rust target-check inputs permit devices' ;; esac
-    case ",$input_mount_options," in *,nosuid,*) ;; *) fail 'sealed Android Rust target-check inputs permit set-user-ID execution' ;; esac
-    case ",$input_mount_options," in
-        *,noexec,*) fail 'sealed Android Rust target-check inputs forbid the authenticated toolchain' ;;
-    esac
-
-    install -d -o 1000 -g 1000 -m 0755 -- "$source_root/online" "$online_mount"
-    mount --bind "$inputs" "$online_mount" \
-        || fail 'cannot project the sealed closure into the Android Rust target-check source'
-    ANDROID_RUST_ONLINE_MOUNTED=1
-    mount -o remount,bind,ro,nodev,nosuid "$online_mount" \
-        || fail 'cannot make the Android Rust target-check input projection read-only'
-    online_mount_options="$(findmnt -n -o OPTIONS --target "$online_mount")" \
-        || fail 'Android Rust target-check input projection is absent'
-    case ",$online_mount_options," in *,ro,*) ;; *) fail 'Android Rust target-check input projection is writable' ;; esac
-    case ",$online_mount_options," in *,nodev,*) ;; *) fail 'Android Rust target-check input projection permits devices' ;; esac
-    case ",$online_mount_options," in *,nosuid,*) ;; *) fail 'Android Rust target-check input projection permits set-user-ID execution' ;; esac
-    case ",$online_mount_options," in
-        *,noexec,*) fail 'Android Rust target-check input projection forbids the authenticated toolchain' ;;
-    esac
-
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$builder_archive")" = \
-      "1000:1000:400:1:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
-        && [ "$(sha256sum "$builder_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Android-builder image archive differs'
-    load_output="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$VERIFY_REPO/scripts/offline-image-provenance.py" verify-load \
-                --archive "$builder_archive" \
-                --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-                --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-                --role android-builder \
-                --expected-id "$ANDROID_BUILDER_IMAGE_ID" \
-                --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-                --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-                --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-                --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-                --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-                --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-                --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-                --config-id "$ANDROID_BUILDER_CONFIG_ID" \
-                --manifest-id "$ANDROID_BUILDER_MANIFEST_ID"
-    )" || fail 'certified Android-builder image verification/load failed'
-    [ "$load_output" = "loaded and verified android-builder $ANDROID_BUILDER_IMAGE_ID" ] \
-        || fail "Android-builder image receipt differs: $load_output"
-
-    if /bin/bash "$source_root/scripts/android-rust-check.sh" --focused-target-check \
-        >"$ROOT/root-android-rust-target.out" \
-        2>"$ROOT/root-android-rust-target.err"; then
-        fail 'VM root passed the Android Rust target-check entry'
-    fi
-    [ ! -s "$ROOT/root-android-rust-target.out" ] \
-        || fail 'root Android Rust target-check refusal produced standard output'
-    [ "$(<"$ROOT/root-android-rust-target.err")" = \
-      'Android Rust release check refuses host or container-root execution' ] \
-        || fail 'root Android Rust target-check refusal diagnostic differs'
-    if setpriv --reuid=4001 --regid=4001 --clear-groups \
-        /bin/bash "$source_root/scripts/android-rust-check.sh" --focused-target-check \
-        >"$ROOT/foreign-android-rust-target.out" \
-        2>"$ROOT/foreign-android-rust-target.err"; then
-        fail 'foreign principal passed the Android Rust target-check entry'
-    fi
-    [ ! -s "$ROOT/foreign-android-rust-target.out" ] \
-        || fail 'foreign Android Rust target-check refusal produced standard output'
-    [ "$(<"$ROOT/foreign-android-rust-target.err")" = \
-      'verifier-VM entry preflight: VM Docker channel metadata differs' ] \
-        || fail 'foreign Android Rust target-check refusal diagnostic differs'
-
-    set +e
-    setpriv --reuid=1000 --regid=1000 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-        /bin/bash "$source_root/scripts/android-rust-check.sh" --focused-target-check \
-        >"$output" 2>&1
-    workload_status=$?
-    set -e
-    [ "$workload_status" -eq 0 ] \
-        || { tail -n 240 "$output" >&2; fail "Android Rust target check exited with status $workload_status"; }
-    [ "$(stat -c '%s' -- "$output")" -le 16777216 ] \
-        || fail 'Android Rust target-check output exceeds its bound'
-    entry_count="$(grep -Fxc "$expected_entry" "$output")"
-    [ "$entry_count" -ge 1 ] \
-        && [ "$(grep -Fc 'VERIFIER_VM_ENTRY_AUTHORITY=' "$output")" -eq "$entry_count" ] \
-        || { tail -n 240 "$output" >&2; fail 'Android Rust target-check entry-authority receipts differ'; }
-    [ "$(grep -Fxc 'ANDROID-RUST-CHECK: aarch64 Android Rust library is GREEN' "$output")" -eq 1 ] \
-        || { tail -n 240 "$output" >&2; fail 'Android Rust target-check production verdict is absent or duplicated'; }
-    [ "$(grep -Fc 'R-B10 canary: build confirmed network-isolated (offline compile stage).' "$output")" -ge 1 ] \
-        || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not execute its offline network canary'; }
-    focused_input_verification_count="$(grep -Fxc "ANDROID_RUST_FOCUSED_INPUTS=verified vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 pub_cache=$SHA256_PUB_CACHE_CLOSURE_V1" "$output")"
-    [ "$focused_input_verification_count" -eq 2 ] \
-        || { tail -n 240 "$output" >&2; fail 'Android Rust target check did not verify its focused Android inputs before and after execution'; }
-    [ -z "$("$CLIENT" --host "unix://$SOCK" ps -aq)" ] \
-        || fail 'Android Rust target check left a container'
-    "$CLIENT" --host "unix://$SOCK" image rm "$ANDROID_BUILDER_CONFIG_ID" >/dev/null \
-        || fail 'Android Rust target-check image could not be retired'
-    [ -z "$("$CLIENT" --host "unix://$SOCK" image ls -aq)" ] \
-        || fail 'Android Rust target check left an image'
-
-    source_tree_after="$(
-        "${git_builder[@]}" /usr/bin/git -c core.hooksPath=/dev/null \
-            -C "$source_root" write-tree
-    )" || fail 'cannot re-resolve the Android Rust target-check source tree'
-    [ "$source_tree_after" = "$source_tree_before" ] \
-        && [ "$source_tree_after" = "$RUST_TEST_SOURCE_TREE" ] \
-        || fail 'Android Rust target-check Git index changed during execution'
-    "${git_builder[@]}" /usr/bin/git -c core.hooksPath=/dev/null \
-        -C "$source_root" diff-files --quiet -- \
-        || fail 'Android Rust target-check tracked source changed during execution'
-    [ "$(sha256sum "$RUST_TEST_SOURCE_ARCHIVE" | awk '{ print $1 }')" = \
-      "$source_archive_sha" ] \
-        || fail 'Android Rust target-check source archive changed during execution'
-
-    stop_docker_authority
-    umount "$online_mount" \
-        || fail 'cannot retire the Android Rust target-check input projection'
-    ANDROID_RUST_ONLINE_MOUNTED=0
-    umount "$inputs" \
-        || fail 'cannot retire the sealed Android Rust target-check input mount'
-    SEALED_INPUTS_MOUNTED=0
-    printf '%s\n' "$expected_entry"
-    printf 'ANDROID-RUST-CHECK: aarch64 Android Rust library is GREEN\n'
-    printf 'ANDROID_RUST_TARGET_VM=pass commit=%s tree=%s target=aarch64-linux-android profile=focused-target-check builder_index=%s builder_runtime=%s vendor=%s pub_cache=%s uid=1000 gid=1000 root=refused foreign=refused vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed offline_canary=pass cleanup=joined\n' \
-        "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
-        "$ANDROID_BUILDER_IMAGE_ID" "$ANDROID_BUILDER_CONFIG_ID" \
-        "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$SHA256_PUB_CACHE_CLOSURE_V1"
 }
 
 stage_android_owner_kotlin_jar() {
@@ -10790,327 +10495,6 @@ PY
         "$DEV_CHECK_IMAGE_ID" "$DEV_CHECK_IMAGE_CONFIG_ID"
 }
 
-run_android_emulator_app() {
-    local inputs=/mnt/rustdesk-sealed-inputs
-    local artifact_output=/mnt/rustdesk-android-artifact-output
-    local artifact_destination=android-x86_64-test
-    local source_root=$ROOT/android-emulator-app-source
-    local source_copy=$ROOT/android-emulator-app-exact-source.tar
-    local online_mount=$source_root/online
-    local output=$ROOT/android-emulator-app.out
-    local emulator_archive=$inputs/candidates/android-emulator/emulator-linux_x64-${ANDROID_EMULATOR_ARCHIVE_BUILD}.zip
-    local system_archive=$inputs/candidates/android-emulator/x86_64-${ANDROID_EMULATOR_SYSTEM_IMAGE_API}_r${ANDROID_EMULATOR_SYSTEM_IMAGE_ARCHIVE_REVISION}.zip
-    local x86_std=$inputs/candidates/android-emulator/rust-std-1.75-x86_64-linux-android.tar.xz
-    local x86_vcpkg=$inputs/candidates/android-emulator/vcpkg/installed/x64-android
-    local adb=$inputs/inputs/android-sdk/platform-tools/adb
-    local builder_archive=$inputs/inputs/build-images/android-builder.docker.tar.gz
-    local runtime_archive=$inputs/inputs/verifier-images/devcheck.docker.tar.gz
-    local source_archive_sha input_mount_options online_mount_options artifact_mount_options
-    local builder_load runtime_load workload_status=0 source_before
-    local apk_receipt test_receipt renderer_receipt smoke_receipt runtime_receipt prepared_receipt
-    local check_receipt apk_sha256 test_sha256
-    local -a git_builder=(
-        setpriv --reuid=1000 --regid=1000 --clear-groups
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-        GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0
-        GIT_NO_REPLACE_OBJECTS=1
-    )
-
-    [[ "$ANDROID_EMULATOR_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android emulator app source commit is malformed'
-    [[ "$ANDROID_EMULATOR_SOURCE_TREE" =~ ^[0-9a-f]{40}$ ]] \
-        || fail 'Android emulator app source tree is malformed'
-    [[ "$ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]] \
-        || fail 'Android emulator app source archive digest is malformed'
-    [ -f "$ANDROID_EMULATOR_SOURCE_ARCHIVE" ] \
-        && [ ! -L "$ANDROID_EMULATOR_SOURCE_ARCHIVE" ] \
-        && [ "$(stat -c '%u:%g:%a:%h' -- "$ANDROID_EMULATOR_SOURCE_ARCHIVE")" = \
-             4000:4000:400:1 ] \
-        || fail 'Android emulator app source archive metadata differs'
-    source_archive_sha="$(sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | awk '{ print $1 }')"
-    [ "$source_archive_sha" = "$ANDROID_EMULATOR_SOURCE_ARCHIVE_SHA256" ] \
-        || fail 'Android emulator app source archive digest differs'
-
-    rm -rf -- "$source_root"
-    mkdir "$source_root"
-    tar -xf "$ANDROID_EMULATOR_SOURCE_ARCHIVE" \
-        --no-same-owner --no-same-permissions -C "$source_root" \
-        || fail 'cannot extract the exact Android emulator app source archive'
-    [ -z "$(find "$source_root" -xdev \
-        \( ! -type d -a ! -type f \) -print -quit)" ] \
-        || fail 'Android emulator app source archive contains a non-file entry'
-    chown -R 1000:1000 "$source_root"
-    "${git_builder[@]}" /usr/bin/git -c init.defaultBranch=master \
-        -C "$source_root" init -q \
-        || fail 'cannot initialize the Android emulator app source index'
-    "${git_builder[@]}" /usr/bin/git -C "$source_root" add -f -- . \
-        || fail 'cannot index the exact Android emulator app source'
-    [ "$("${git_builder[@]}" /usr/bin/git -C "$source_root" write-tree)" = \
-      "$ANDROID_EMULATOR_SOURCE_TREE" ] \
-        || fail 'Android emulator app source archive tree differs from the admitted commit'
-    rm -rf -- "$source_root/.git"
-    [ "$(stat -c '%u:%g:%a:%h' -- \
-        "$source_root/scripts/android-emulator-app-check.sh" \
-        "$source_root/scripts/android-apk-build.sh" \
-        "$source_root/scripts/smoke-android-emulator-boot.sh" \
-        "$source_root/scripts/verify-android-emulator-apk.py" \
-        "$source_root/scripts/publish-artifact-result.py")" = \
-      $'1000:1000:700:1\n1000:1000:700:1\n1000:1000:700:1\n1000:1000:700:1\n1000:1000:700:1' ] \
-        || fail 'Android emulator app workload metadata differs'
-    source_before="$source_archive_sha:$(sha256sum \
-        "$source_root/scripts/pins.env" \
-        "$source_root/scripts/android-emulator-app-check.sh" \
-        "$source_root/scripts/android-apk-build.sh" \
-        "$source_root/scripts/smoke-android-emulator-boot.sh" \
-        "$source_root/scripts/verify-android-emulator-apk.py" \
-        "$source_root/scripts/publish-artifact-result.py")"
-
-    install -o 1000 -g 1000 -m 0400 -- \
-        "$ANDROID_EMULATOR_SOURCE_ARCHIVE" "$source_copy"
-    [ "$(sha256sum "$source_copy" | awk '{ print $1 }')" = "$source_archive_sha" ] \
-        || fail 'private Android emulator app source copy differs'
-
-    mkdir "$inputs"
-    mount -t virtiofs -o ro,nodev,nosuid rustdesk-sealed-inputs "$inputs" \
-        || fail 'cannot mount the sealed Android emulator app input authority'
-    SEALED_INPUTS_MOUNTED=1
-    input_mount_options="$(findmnt -n -o OPTIONS --target "$inputs")" \
-        || fail 'sealed Android emulator app input mount is absent'
-    case ",$input_mount_options," in *,ro,*) ;; *) fail 'sealed Android emulator app inputs are writable' ;; esac
-    case ",$input_mount_options," in *,nodev,*) ;; *) fail 'sealed Android emulator app inputs permit devices' ;; esac
-    case ",$input_mount_options," in *,nosuid,*) ;; *) fail 'sealed Android emulator app inputs permit set-user-ID execution' ;; esac
-    case ",$input_mount_options," in
-        *,noexec,*) fail 'sealed Android emulator app build inputs unexpectedly forbid the authenticated toolchain' ;;
-    esac
-
-    mkdir "$artifact_output"
-    chown 1000:1000 "$artifact_output"
-    mount -t virtiofs -o rw,nodev,nosuid,noexec \
-        rustdesk-android-artifact-output "$artifact_output" \
-        || fail 'cannot mount the writable Android artifact output authority'
-    ANDROID_ARTIFACT_OUTPUT_MOUNTED=1
-    artifact_mount_options="$(findmnt -n -o OPTIONS --target "$artifact_output")" \
-        || fail 'Android artifact output mount is absent'
-    case ",$artifact_mount_options," in *,rw,*) ;; *) fail 'Android artifact output is read-only' ;; esac
-    case ",$artifact_mount_options," in *,nodev,*) ;; *) fail 'Android artifact output permits devices' ;; esac
-    case ",$artifact_mount_options," in *,nosuid,*) ;; *) fail 'Android artifact output permits set-user-ID execution' ;; esac
-    case ",$artifact_mount_options," in *,noexec,*) ;; *) fail 'Android artifact output permits direct execution' ;; esac
-    [ "$(stat -c '%u:%g:%a' -- "$artifact_output")" = 1000:1000:700 ] \
-        || fail 'Android artifact output metadata differs'
-    [ -z "$(find "$artifact_output" -mindepth 1 -maxdepth 1 -print -quit)" ] \
-        || fail 'Android artifact output was not empty at handoff'
-
-    mkdir "$online_mount"
-    chown 1000:1000 "$online_mount"
-    mount --bind "$inputs" "$online_mount" \
-        || fail 'cannot project the sealed closure into the Android emulator app source'
-    ANDROID_EMULATOR_ONLINE_MOUNTED=1
-    mount -o remount,bind,ro,nodev,nosuid "$online_mount" \
-        || fail 'cannot make the Android emulator app input projection read-only'
-    online_mount_options="$(findmnt -n -o OPTIONS --target "$online_mount")" \
-        || fail 'Android emulator app input projection is absent'
-    case ",$online_mount_options," in *,ro,*) ;; *) fail 'Android emulator app input projection is writable' ;; esac
-    case ",$online_mount_options," in *,nodev,*) ;; *) fail 'Android emulator app input projection permits devices' ;; esac
-    case ",$online_mount_options," in *,nosuid,*) ;; *) fail 'Android emulator app input projection permits set-user-ID execution' ;; esac
-    case ",$online_mount_options," in
-        *,noexec,*) fail 'Android emulator app build projection unexpectedly forbids the authenticated toolchain' ;;
-    esac
-
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$emulator_archive")" = \
-      "1000:1000:400:1:$SIZE_ANDROID_EMULATOR_LINUX_X64" ] \
-        && [ "$(sha256sum "$emulator_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_EMULATOR_LINUX_X64" ] \
-        || fail 'sealed Android emulator archive differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$system_archive")" = \
-      "1000:1000:400:1:$SIZE_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64" ] \
-        && [ "$(sha256sum "$system_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_EMULATOR_SYSTEM_IMAGE_X86_64" ] \
-        || fail 'sealed Android system-image archive differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$x86_std")" = \
-      "1000:1000:400:1:$SIZE_RUST_STD_ANDROID_X86_64_1_75" ] \
-        && [ "$(sha256sum "$x86_std" | awk '{ print $1 }')" = \
-             "$SHA256_RUST_STD_ANDROID_X86_64_1_75" ] \
-        || fail 'sealed x86_64 Android Rust std differs'
-    python3 -I -S "$source_root/scripts/online-input-provenance.py" verify-subtree \
-        --tree "$x86_vcpkg" \
-        --expected "$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" \
-        || fail 'sealed x86_64 Android vcpkg closure differs'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$adb")" = \
-      "1000:1000:555:1:$SIZE_ANDROID_PLATFORM_TOOLS_ADB_37_0_1" ] \
-        && [ "$(sha256sum "$adb" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_PLATFORM_TOOLS_ADB_37_0_1" ] \
-        || fail 'sealed Android adb executable differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$builder_archive")" = \
-      "1000:1000:400:1:$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" ] \
-        && [ "$(sha256sum "$builder_archive" | awk '{ print $1 }')" = \
-             "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Android-builder archive differs for app execution'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$runtime_archive")" = \
-      "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$runtime_archive" | awk '{ print $1 }')" = \
-             "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'sealed Android runtime archive differs for app execution'
-
-    builder_load="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$builder_archive" \
-                --archive-sha "$SHA256_ANDROID_BUILDER_IMAGE_ARCHIVE" \
-                --archive-size "$ANDROID_BUILDER_IMAGE_ARCHIVE_SIZE" \
-                --role android-builder \
-                --expected-id "$ANDROID_BUILDER_IMAGE_ID" \
-                --base "ubuntu:24.04@${SHA256_BASEIMAGE_UBUNTU_2404}" \
-                --dockerfile-sha "$SHA256_ANDROID_BUILDER_CERTIFICATION_DOCKERFILE" \
-                --recipe-sha "$SHA256_ANDROID_BUILDER_DOCKERFILE" \
-                --dpkg-sha "$SHA256_ANDROID_BUILDER_DPKG_MANIFEST" \
-                --bootstrap-image-id "$ANDROID_BUILDER_BOOTSTRAP_IMAGE_ID" \
-                --bootstrap-manifest-id "$ANDROID_BUILDER_BOOTSTRAP_MANIFEST_ID" \
-                --source-date-epoch "$SOURCE_DATE_EPOCH_PIN" \
-                --config-id "$ANDROID_BUILDER_CONFIG_ID" \
-                --manifest-id "$ANDROID_BUILDER_MANIFEST_ID"
-    )" || fail 'certified Android-builder image verification/load failed for app execution'
-    [ "$builder_load" = "loaded and verified android-builder $ANDROID_BUILDER_IMAGE_ID" ] \
-        || fail "Android-builder image receipt differs for app execution: $builder_load"
-    runtime_load="$(
-        setpriv --reuid=1000 --regid=1000 --clear-groups \
-            env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/nonexistent \
-            DOCKER_HOST="unix://$SOCK" DOCKER_CONFIG="$CONFIG_ROOT" \
-            python3 -I -S "$OFFLINE_IMAGE_PROVENANCE" verify-load \
-                --archive "$runtime_archive" \
-                --archive-sha "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" \
-                --archive-size "$SIZE_DEV_CHECK_IMAGE_ARCHIVE" \
-                --role devcheck \
-                --expected-id "$DEV_CHECK_IMAGE_ID" \
-                --base "rust:1.75-slim@${DEV_CHECK_BASE_IMAGE_ID}" \
-                --dockerfile-sha "$SHA256_DEV_CHECK_DOCKERFILE" \
-                --dpkg-sha "$SHA256_DEV_CHECK_DPKG_MANIFEST" \
-                --cargo-sha "$SHA256_DEV_CHECK_CARGO" \
-                --rustc-sha "$SHA256_DEV_CHECK_RUSTC" \
-                --debian-snapshot "$DEV_CHECK_DEBIAN_SNAPSHOT" \
-                --security-snapshot "$DEV_CHECK_SECURITY_SNAPSHOT" \
-                --source-date-epoch "$DEV_CHECK_SOURCE_DATE_EPOCH" \
-                --config-id "$DEV_CHECK_IMAGE_CONFIG_ID" \
-                --manifest-id "$DEV_CHECK_IMAGE_MANIFEST_ID"
-    )" || fail 'certified Android runtime image verification/load failed for app execution'
-    [ "$runtime_load" = "loaded and verified devcheck $DEV_CHECK_IMAGE_ID" ] \
-        || fail "Android runtime image receipt differs for app execution: $runtime_load"
-
-    set +e
-    setpriv --reuid=1000 --regid=1000 --clear-groups \
-        env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-        /bin/bash "$source_root/scripts/android-emulator-app-check.sh" \
-        "$source_copy" "$source_archive_sha" \
-        "$artifact_output" "$artifact_destination" >"$output" 2>&1
-    workload_status=$?
-    set -e
-    [ "$workload_status" -eq 0 ] \
-        || { tail -n 320 "$output" >&2; fail "Android emulator app check exited with status $workload_status"; }
-    [ "$(stat -c '%s' -- "$output")" -le 2097152 ] \
-        || fail 'Android emulator app-check output exceeds its bound'
-    apk_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_APK=pass sha256=[0-9a-f]{64} package=com\.carriez\.flutter_hbb abi=x86_64 native_libraries=[1-9][0-9]* signer=[0-9A-F]{64} signing=test-only$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator APK receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_APK=' "$output")" -eq 1 ] \
-        || fail 'Android emulator APK receipt is duplicated'
-    test_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_INSTRUMENTATION_PACKAGE=pass sha256=[0-9a-f]{64} package=com\.carriez\.flutter_hbb\.test signer=[0-9A-F]{64} dex=present$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android instrumentation package receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_INSTRUMENTATION_PACKAGE=' "$output")" -eq 1 ] \
-        || fail 'Android instrumentation package receipt is duplicated'
-    renderer_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_RENDERER=pass requested=swiftshader observed=swiftshader angle=(present|absent) gles_sha256=[0-9a-f]{64}$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android renderer receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_RENDERER=' "$output")" -eq 1 ] \
-        || fail 'Android renderer receipt is duplicated'
-    smoke_receipt="$(grep -Fx \
-        'ANDROID_EMULATOR_INSTRUMENTATION_SMOKE=pass target=com.carriez.flutter_hbb runner=ControlledCmStopInstrumentation process=main result=ok' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android instrumentation process smoke is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_INSTRUMENTATION_SMOKE=' "$output")" -eq 1 ] \
-        || fail 'Android instrumentation process smoke is duplicated'
-    runtime_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_APP=pass emulator=37\.1\.11 api=34 abi=x86_64 package=com\.carriez\.flutter_hbb activity=MainActivity launch_wait=(ok|timeout) state=resumed process=stable-five-seconds apk_sha256=[0-9a-f]{64} signing=test-only acceleration=kvm-nested gpu=swiftshader framebuffer=(480x800|800x480) selinux=Enforcing vm_network=none container_network=none cleanup=joined$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator app runtime receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_APP=' "$output")" -eq 1 ] \
-        || fail 'Android emulator app runtime receipt is duplicated'
-    prepared_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_ARTIFACT_PREPARED=pass pending=\.android-x86_64-test-output-pending-[0-9a-f]{64} destination=android-x86_64-test apk_sha256=[0-9a-f]{64} test_sha256=[0-9a-f]{64} signing=test-only publication=atomic-no-clobber$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator artifact preparation receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_ARTIFACT_PREPARED=' "$output")" -eq 1 ] \
-        || fail 'Android emulator artifact preparation receipt is duplicated'
-    check_receipt="$(grep -E \
-        '^ANDROID_EMULATOR_APP_CHECK=pass apk_sha256=[0-9a-f]{64} artifact=prepared-test-only source=exact-archive target=x86_64-linux-android builder=sha256:[0-9a-f]{64} runtime=sha256:[0-9a-f]{64} vm_network=none container_network=none inputs=readonly cleanup=joined$' \
-        "$output")" \
-        || { tail -n 320 "$output" >&2; fail 'Android emulator app-check receipt is absent'; }
-    [ "$(grep -c '^ANDROID_EMULATOR_APP_CHECK=' "$output")" -eq 1 ] \
-        || fail 'Android emulator app-check receipt is duplicated'
-    [[ "$apk_receipt" =~ sha256=([0-9a-f]{64}) ]] \
-        || fail 'Android emulator APK receipt digest is malformed'
-    apk_sha256=${BASH_REMATCH[1]}
-    [[ "$test_receipt" =~ sha256=([0-9a-f]{64}) ]] \
-        || fail 'Android instrumentation package receipt digest is malformed'
-    test_sha256=${BASH_REMATCH[1]}
-    case "$runtime_receipt|$prepared_receipt|$check_receipt" in
-        *"apk_sha256=$apk_sha256"*"apk_sha256=$apk_sha256"*"apk_sha256=$apk_sha256"*) ;;
-        *) fail 'Android emulator app receipts do not identify one APK digest' ;;
-    esac
-    case "$prepared_receipt" in
-        *"test_sha256=$test_sha256"*) ;;
-        *) fail 'Android artifact preparation does not identify the installed test APK' ;;
-    esac
-
-    "$CLIENT" --host "unix://$SOCK" image rm "$ANDROID_BUILDER_CONFIG_ID" >/dev/null \
-        || fail 'Android app builder image could not be retired'
-    "$CLIENT" --host "unix://$SOCK" image rm "$DEV_CHECK_IMAGE_CONFIG_ID" >/dev/null \
-        || fail 'Android app runtime image could not be retired'
-    [ -z "$("$CLIENT" --host "unix://$SOCK" image ls -aq)" ] \
-        || fail 'Android emulator app check left an image'
-
-    [ "$source_before" = \
-      "$source_archive_sha:$(sha256sum \
-          "$source_root/scripts/pins.env" \
-          "$source_root/scripts/android-emulator-app-check.sh" \
-          "$source_root/scripts/android-apk-build.sh" \
-          "$source_root/scripts/smoke-android-emulator-boot.sh" \
-          "$source_root/scripts/verify-android-emulator-apk.py" \
-          "$source_root/scripts/publish-artifact-result.py")" ] \
-        || fail 'Android emulator app source inputs changed during execution'
-    [ "$(sha256sum "$ANDROID_EMULATOR_SOURCE_ARCHIVE" | awk '{ print $1 }')" = \
-      "$source_archive_sha" ] \
-        || fail 'Android emulator app source archive changed during execution'
-    [ "$(sha256sum "$source_copy" | awk '{ print $1 }')" = "$source_archive_sha" ] \
-        || fail 'private Android emulator app source copy changed during execution'
-
-    umount "$online_mount" \
-        || fail 'cannot retire the Android emulator app input projection'
-    ANDROID_EMULATOR_ONLINE_MOUNTED=0
-    stop_docker_authority
-    umount "$inputs" \
-        || fail 'cannot retire the sealed Android emulator app input mount'
-    SEALED_INPUTS_MOUNTED=0
-    umount "$artifact_output" \
-        || fail 'cannot retire the Android artifact output mount'
-    ANDROID_ARTIFACT_OUTPUT_MOUNTED=0
-    printf '%s\n' "$apk_receipt" "$test_receipt" "$renderer_receipt" \
-        "$smoke_receipt" "$runtime_receipt" \
-        "$prepared_receipt" "$check_receipt"
-    grep -E '^ANDROID_BACKUP_APK_(CASE|CHECK)=|^ok Android APK manifest authority:' \
-        "$output" || fail 'Android backup validation details are absent'
-    printf 'ANDROID_EMULATOR_APP_VM=pass commit=%s tree=%s target=x86_64-linux-android emulator=%s api=%s builder_index=%s builder_runtime=%s runtime_index=%s runtime_config=%s apk_sha256=%s signing=test-only artifact=prepared-test-only output=writable-landlocked uid=1000 gid=1000 vm_network=none container_network=none inputs=readonly-landlocked source=exact-pushed cleanup=joined\n' \
-        "$ANDROID_EMULATOR_SOURCE_COMMIT" "$ANDROID_EMULATOR_SOURCE_TREE" \
-        "$ANDROID_EMULATOR_VERSION" "$ANDROID_EMULATOR_SYSTEM_IMAGE_API" \
-        "$ANDROID_BUILDER_IMAGE_ID" "$ANDROID_BUILDER_CONFIG_ID" \
-        "$DEV_CHECK_IMAGE_ID" "$DEV_CHECK_IMAGE_CONFIG_ID" "$apk_sha256"
-}
-
 forward_android_runtime_progress() {
     local line
     while IFS= read -r line || [ -n "$line" ]; do
@@ -11317,7 +10701,6 @@ run_android_emulator_runtime() {
         android-peer-network.py android-peer-input.py flutter-peer-netem.py \
         android-peer-audio.py pa-runtime-fixture.sh verify-pa-runtime-candidate.py \
         android-peer-artifact.py \
-        online-gradle-output.py \
         AndroidRecentsDismiss.java \
         AndroidEmulatorFrameObserver.java \
         android-emulator-frame-observer-dependencies.tsv \
@@ -11362,7 +10745,6 @@ run_android_emulator_runtime() {
         "$source_root/scripts/smoke-xvfb-prepare.sh" \
         "$source_root/scripts/smoke-ready.sh" \
         "$source_root/scripts/online-input-provenance.py" \
-        "$source_root/scripts/online-gradle-output.py" \
         "$source_root/scripts/flutter-peer-source-x11.c" \
         "$source_root/scripts/build-x11-frame-source.py" \
         "$source_root/scripts/smoke-bind-loopback.c" \
@@ -12064,7 +11446,6 @@ run_android_emulator_runtime() {
           "$source_root/scripts/smoke-xvfb-prepare.sh" \
           "$source_root/scripts/smoke-ready.sh" \
           "$source_root/scripts/online-input-provenance.py" \
-          "$source_root/scripts/online-gradle-output.py" \
           "$source_root/scripts/flutter-peer-source-x11.c" \
           "$source_root/scripts/build-x11-frame-source.py" \
           "$source_root/scripts/smoke-bind-loopback.c" \
@@ -12570,18 +11951,10 @@ run_flutter_model_tests() {
              "$(( ${#model_test_count} + 1 ))" ] \
         || fail 'focused Flutter model-test count is malformed'
     if [ "$FLUTTER_TEST_PROFILE" = models ]; then
-        expected_result="suites=30 tests=$model_test_count"
+        expected_result="suites=31 tests=$model_test_count"
     fi
     chown -R 1000:1000 "$source_root" "$work_root"
     chmod 0700 "$work_root"
-
-    if [ "$FLUTTER_TEST_PROFILE" = credential-dialog ]; then
-        setpriv --reuid=1000 --regid=1000 --clear-groups --no-new-privs \
-            env -i PATH=/usr/bin:/bin HOME=/nonexistent LC_ALL=C \
-            /usr/bin/python3 -B -I -S \
-                "$source_root/scripts/verify-linux-service-password-ipc.py" --repo "$source_root" \
-            || fail 'supplementary password IPC source checks failed'
-    fi
 
     mkdir "$sealed_root"
     mount -t virtiofs -o ro,nodev,nosuid,noexec rustdesk-sealed-inputs "$sealed_root" \
@@ -13281,7 +12654,7 @@ run_flutter_model_tests() {
                         test/rgba_presenter_test.dart
                         test/display_view_test.dart
                         test/owned_image_paint_test.dart
-                        test/cm_file_owner_test.dart
+                        test/cm_file_owner_test.dart test/touch_gestures_together_test.dart
                         test/input_modifier_utils_test.dart
                         test/blockable_overlay_test.dart
                         test/custom_cursor_registry_test.dart
@@ -13292,7 +12665,7 @@ run_flutter_model_tests() {
                         test/terminal_output_decoder_test.dart
                         test/terminal_model_lifecycle_test.dart
                     )
-                    [ "${#tests[@]}" -eq 30 ]
+                    [ "${#tests[@]}" -eq 31 ]
                     test_budget=900s
                 fi
                 test_name_filter=()
@@ -14231,7 +13604,7 @@ run_flutter_model_tests() {
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
             "$SHA256_PUB_CACHE_CLOSURE_V1" "$DEB_BUILDER_IMAGE_ID" "$DEB_BUILDER_CONFIG_ID"
     else
-        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=30 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
+        printf 'FLUTTER_MODEL_TESTS_VM=pass commit=%s tree=%s suites=31 tests=%s flutter='"$FLUTTER_VERSION"' rust=1.75.0 llvm=15.0.6 frb=%s cargo_vendor=%s pub_cache=%s builder_index=%s builder_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none root=readonly caps=none nnp=on apparmor=docker-default evidence=generated-bridge-model-tests cleanup=joined\n' \
             "$FLUTTER_SOURCE_COMMIT" "$FLUTTER_SOURCE_TREE" "$model_test_count" \
             "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
             "$SHA256_CARGO_VENDOR_CLOSURE_V1" \
@@ -14992,11 +14365,9 @@ cleanup() {
         APPLE_VENDOR_MOUNTED=0
     fi
     if [ "$ANDROID_RUST_ONLINE_MOUNTED" -eq 1 ]; then
-        umount "$ROOT/android-rust-target-source/online/inputs" 2>/dev/null || status=1
         ANDROID_RUST_ONLINE_MOUNTED=0
     fi
     if [ "$ANDROID_EMULATOR_ONLINE_MOUNTED" -eq 1 ]; then
-        umount "$ROOT/android-emulator-app-source/online" 2>/dev/null || status=1
         ANDROID_EMULATOR_ONLINE_MOUNTED=0
     fi
     if [ "$ANDROID_EMULATOR_RUNTIME_ONLINE_MOUNTED" -eq 1 ]; then
@@ -15092,8 +14463,6 @@ for verify_source in \
     frb-codegen.sh smoke-server.sh \
     audit.sh rust-audit-policy.py Dockerfile.audit \
     gen-android-keystore.sh android-keystore-generate.sh \
-    build-android.sh android-apk-build.sh \
-    test-android-gradle-cache.sh \
     stage-debian-systemd-runtime-libs.sh \
     smoke-debian-systemd-lifecycle-guest.sh \
     smoke-debian-systemd-loginctl.sh \
@@ -15107,10 +14476,8 @@ for verify_source in \
     online-fetch.sh online-fetch-vm.sh online-fetch-vm-guest.sh \
     verify-online-fetch-vm-entry.sh \
     launch-landlocked-virtiofsd.py \
-    online-pub-cache-output.py online-gradle-output.py \
-    android-gradle-cache.py \
-    android-rust-check.sh \
-    smoke-android-emulator-boot.sh android-peer-soak.py android-emulator-app-check.sh \
+    online-pub-cache-output.py \
+    smoke-android-emulator-boot.sh android-peer-soak.py \
     android-emulator-runtime-check.sh AndroidRecentsDismiss.java \
     verify-android-emulator-apk.py \
     verify-android-apk-manifest.py publish-artifact-result.py \
@@ -15125,9 +14492,6 @@ for verify_source in \
     [ -f "$verify_path" ] && [ ! -L "$verify_path" ] \
         || fail "main verifier entry source is absent or ambiguous: $verify_source"
 done
-[ -f "$VERIFY_REPO/flutter/android/gradle/wrapper/gradle-wrapper.properties" ] \
-    && [ ! -L "$VERIFY_REPO/flutter/android/gradle/wrapper/gradle-wrapper.properties" ] \
-    || fail 'Gradle wrapper authority input is absent or ambiguous'
 for repository_source in requirements.html HARDENING_STATUS.md; do
     [ -f "$VERIFY_REPO/$repository_source" ] && [ ! -L "$VERIFY_REPO/$repository_source" ] \
         || fail "FRB source-gate input is absent or ambiguous: $repository_source"
@@ -15265,12 +14629,10 @@ if [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ] \
    || [ "$MODE" = linux-service-uid-tests ] \
    || [ "$MODE" = linux-systemd-notification-tests ] || [ "$MODE" = linux-ipc-parent-tests ] \
    || [ "$MODE" = android-rust-lifecycle-tests ] \
-   || [ "$MODE" = android-rust-target-check ] \
    || [ "$MODE" = flutter-model-tests ] \
    || [ "$MODE" = android-owner-tests ] \
    || [ "$MODE" = android-peer-build ] || [ "$MODE" = cm-file-replay ] \
    || [ "$MODE" = android-emulator-boot ] \
-   || [ "$MODE" = android-emulator-app ] \
    || [ "$MODE" = android-emulator-runtime ] \
    || [ "$MODE" = flutter-peer-presentation ] \
    || [ "$MODE" = rust-audit ] \
@@ -15570,11 +14932,6 @@ if [ "$MODE" = android-rust-lifecycle-tests ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-rust-target-check ]; then
-    run_android_rust_target_check
-    exit 0
-fi
-
 if [ "$MODE" = host-network-tests ]; then
     run_host_network_tests
     exit 0
@@ -15605,7 +14962,7 @@ if [ "$MODE" = android-owner-tests ]; then
     exit 0
 fi
 
-if [ "$MODE" = android-emulator-boot ] || [ "$MODE" = android-emulator-app ] \
+if [ "$MODE" = android-emulator-boot ] \
    || [ "$MODE" = android-emulator-runtime ]; then
     provision_android_kvm
 fi
@@ -15622,11 +14979,6 @@ fi
 
 if [ "$MODE" = android-emulator-boot ]; then
     run_android_emulator_boot
-    exit 0
-fi
-
-if [ "$MODE" = android-emulator-app ]; then
-    run_android_emulator_app
     exit 0
 fi
 

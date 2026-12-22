@@ -705,7 +705,7 @@ echo "== (3b-iv-a) custom-client app-name is a constrained system identifier (R-
 # operation-bound finality; they are not variants of the serde/main/service protocols.
 echo "== (3b-iii) bounded closed main IPC transactions (R-S11/R-S11g) =="
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_protocol_rejects_global_data_frames --color never
-"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_authority_keeps_service_owned_mutations_closed --color never
+"${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::an_installed_server_takes_settings_but_no_password_and_no_recording_policy --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::main_option_mutation_is_single_key_and_receiver_effective --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::test::privileged_and_main_connections_use_bounded_frame_codecs --color never
 "${RUN[@]}" cargo test --lib --features linux-pkg-config ipc::password::tests --color never
@@ -760,8 +760,6 @@ grep -q 'Data::Config((' src/ipc.rs && r_s11="$r_s11 config-write-shape-present"
 grep -q 'send_config(' src/ipc.rs && r_s11="$r_s11 generic-send-config-present"
 grep -q 'set_config_async' src/ipc.rs && r_s11="$r_s11 generic-set-config-async-present"
 grep -q 'pub async fn set_config' src/ipc.rs && r_s11="$r_s11 generic-set-config-present"
-grep -q 'current_process_allows_main_channel_options_write()' src/ipc.rs              || r_s11="$r_s11 options-authority-not-gated"
-grep -q 'fn allows_main_channel_voice_call_input_write' src/ipc.rs                     || r_s11="$r_s11 voice-input-authority-helper-missing"
 grep -q 'Socks(Option' src/ipc.rs && r_s11="$r_s11 socks-ipc-variant-present"
 grep -q 'Data::Socks' src/ipc.rs && r_s11="$r_s11 socks-ipc-reference-present"
 if verify_scan_capture "$VERIFY_TMP/rd_verify_hwcodec_ipc" -rInE 'CheckHwcodec|HwCodecConfig|notify_server_to_check_hwcodec|get_hwcodec_config_from_server|client_get_hwcodec_config_thread|hwcodec_process|--check-hwcodec-config|start_check_process\(|check_available_hwcodec\(|HwCodecConfig::' \
@@ -4260,15 +4258,13 @@ done
 if [ -n "$r_s11b4" ]; then echo "  FAIL R-S11b-4 config/PRS secrecy boundary:$r_s11b4"; rc=1; else
   echo "  ok  R-S11b-4/R-S11b-4e ordinary main IPC exports only receiver-derived password status, purpose-specific service snapshots remain nonpersistent, and TOML/raw stores share owner-proved durable Unix or protected-DACL Windows transactions"; fi
 
-# (3b-iii-d) R-S11b-3a/R-S11b-3d: service-owned machine policy is not an ordinary
-# main IPC policy write or a UI-side privileged registry write. One option write carries one allowlisted
+# (3b-iii-d) R-S11b-3d: Windows session sharing is not an ordinary main IPC write or a UI-side
+# privileged registry write. One option write carries one allowlisted
 # key/value and returns the receiver-derived effective value; there is no whole-map mutation or caller-trusted
 # cache replacement. Windows share_rdp is a typed _service action committed by the LocalSystem service.
-echo "== (3b-iii-d) service-owned policy writes reject ordinary IPC (R-S11b-3a/R-S11b-3d) =="
+echo "== (3b-iii-d) single settings over ordinary IPC, session sharing over the service (R-S11b-3d) =="
 r_s11b3=
-grep -q 'allows_main_channel_options_write' src/ipc.rs                                || r_s11b3="$r_s11b3 options-policy-missing"
 grep -q 'MainIpcRequest::SetOption(value)' src/ipc.rs                                 || r_s11b3="$r_s11b3 option-main-gate-missing"
-grep -q 'current_process_allows_main_channel_options_write()' src/ipc.rs              || r_s11b3="$r_s11b3 options-handler-gate-missing"
 grep -qF '(OPTION_KEY, "")' libs/hbb_common/src/config.rs                             || r_s11b3="$r_s11b3 trust-anchor-option-not-pinned-empty"
 grep -qF '(OPTION_PROXY_USERNAME, "")' libs/hbb_common/src/config.rs                  || r_s11b3="$r_s11b3 proxy-username-not-pinned-empty"
 grep -qF '(OPTION_PROXY_PASSWORD, "")' libs/hbb_common/src/config.rs                  || r_s11b3="$r_s11b3 proxy-password-not-pinned-empty"
@@ -4352,7 +4348,7 @@ for token in \
 done
 grep -q 'ipc::test::main_option_mutation_is_single_key_and_receiver_effective' scripts/verify.sh || r_s11b3="$r_s11b3 focused-single-option-test-missing"
 if [ -n "$r_s11b3" ]; then echo "  FAIL R-S11b-3 service-owned policy IPC closure:$r_s11b3"; rc=1; else
-  echo "  ok  R-S11b-3/R-S11b-3n/R-S11b-3o service-owned --server rejects option writes; every live mutation is one allowlisted key with receiver-effective ACK/cache state and no whole-map bridge or shared config writer; Windows share_rdp remains only a typed elevated _service action"; fi
+  echo "  ok  R-S11b-3/R-S11b-3n/R-S11b-3o every live mutation is one allowlisted key with receiver-effective ACK/cache state and no whole-map bridge or shared config writer; Windows share_rdp remains only a typed elevated _service action"; fi
 
 # (3b-iii-d2) R-S11e-23: the current MSI owns the only uninstall-registry namespace that may
 # classify this Windows installation or store service-owned RDP session-sharing policy. Retired

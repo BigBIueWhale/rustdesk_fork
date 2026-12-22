@@ -169,13 +169,31 @@ impl Kwin for KscreenDoctor {
     }
 }
 
-/// Whether what an earlier session has left behind was looked for, or a viewer of this process has changed something since.
+/// Whether what an earlier session has left behind was looked for, or a viewer of this process wants a mode. The end of its
+/// session gives the monitor its own one back then.
 static IS_RECOVERED: Mutex<bool> = Mutex::new(false);
 
 pub(super) fn change_resolution(connector: &str, width: usize, height: usize) -> ResultType<()> {
     let mut is_recovered = IS_RECOVERED.lock().unwrap();
     *is_recovered = true;
     change_size(&KscreenDoctor, &mut Formers::load()?, connector, [width as i32, height as i32])
+}
+
+/// The resolution that this monitor has without viewers. After a session that was cut off, it can still have another one.
+pub(super) fn own_resolution(connector: &str) -> ResultType<Resolution> {
+    let mut is_recovered = IS_RECOVERED.lock().unwrap();
+    let own = own_size(&KscreenDoctor, &mut Formers::load()?, connector)?;
+    *is_recovered = true;
+    Ok(resolution(own))
+}
+
+fn own_size(kwin: &impl Kwin, formers: &mut Formers, connector: &str) -> ResultType<[i32; 2]> {
+    let desktop = kwin.desktop()?;
+    let output = output(&desktop, connector)?;
+    let now = output.mode()?;
+    let original = formers.original(output, now.timing());
+    let own = output.modes.iter().find(|mode| Some(mode.timing()) == original);
+    Ok(output.size(own.unwrap_or(now)))
 }
 
 /// Gives a monitor back its own mode if the session that had changed it was cut off.
@@ -441,6 +459,27 @@ mod tests {
         assert!(computer.change(Mood::Obeys, VIEWER));
         assert!(!computer.change(Mood::Refuses, OWN));
         assert_eq!(computer.restart(), '1');
+    }
+
+    #[test]
+    fn a_viewer_that_is_back_before_the_recovery_does_not_make_its_mode_the_own_one() {
+        let computer = Computer::new("back");
+        let own = || own_size(&computer.kwin, &mut Formers::at(computer.path.clone()), "DP-1").unwrap();
+        assert_eq!(own(), OWN);
+        assert!(computer.change(Mood::Obeys, VIEWER));
+        // The computer starts again. The viewer asks for the same mode or for another one, and its session ends in order.
+        for size in [VIEWER, SMALL] {
+            let back = own();
+            assert_eq!(back, OWN);
+            assert!(computer.change(Mood::Obeys, size));
+            assert_eq!(own(), OWN);
+            assert!(computer.change(Mood::Obeys, back));
+            assert_eq!(computer.kwin.mode.get(), '1');
+            assert!(computer.is_forgotten());
+            assert!(computer.change(Mood::Obeys, VIEWER));
+        }
+        // As the viewer sees it, for a monitor on its side.
+        assert_eq!(own_size(&computer.kwin, &mut Formers::at(computer.path.clone()), "HDMI-1").unwrap(), [1080, 1920]);
     }
 
     #[test]

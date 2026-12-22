@@ -57,6 +57,7 @@ No independent expert has reviewed the cryptography.
 | You want to | Read |
 | --- | --- |
 | install, set up, update or remove it | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| wake a sleeping computer | [docs/WAKE-ON-LAN.md](docs/WAKE-ON-LAN.md) |
 | control a phone | [docs/ANDROID-SERVER.md](docs/ANDROID-SERVER.md) |
 | check a package before you install it | [docs/RELEASE-VERIFICATION.md](docs/RELEASE-VERIFICATION.md) |
 | build it, or run its tests | [scripts/README.md](scripts/README.md) |

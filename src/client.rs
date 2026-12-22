@@ -90,6 +90,7 @@ pub mod io_loop;
 pub mod recording;
 pub mod screenshot;
 pub(crate) mod network_return;
+pub(crate) mod wake;
 mod silence;
 pub(crate) use silence::is_new_input;
 #[cfg(test)]
@@ -132,6 +133,8 @@ pub const LOGIN_MSG_DESKTOP_SESSION_NOT_READY_PASSWORD_WRONG: &str =
     "Desktop session not ready, password wrong";
 pub const LOGIN_MSG_PASSWORD_WRONG: &str = "Wrong Password";
 pub const LOGIN_MSG_OFFLINE: &str = "Offline";
+pub(crate) const LOGIN_MSG_OTHER_VIDEO_PROTOCOL: &str =
+    "Incompatible remote video protocol. Upgrade both RustDesk peers.";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
 pub const SCRAP_X11_REQUIRED: &str = "x11 expected";
 pub const SCRAP_X11_REF_URL: &str = "";
@@ -763,61 +766,65 @@ impl Client {
         let thread = match std::thread::Builder::new()
             .name("rustdesk-viewer-clipboard".to_owned())
             .spawn(move || {
-                // The desktop is asked here, so that no session waits for one that hangs. It may answer later.
-                let mut pause = Duration::from_secs(3);
-                let mut is_late = false;
-                let (_subscription, rx_cb_result) = loop {
-                    if worker_stop_requested.load(Ordering::Acquire) {
-                        return;
-                    }
-                    match clipboard_listener::subscribe(Self::CLIENT_CLIPBOARD_NAME.to_owned()) {
-                        Ok(subscription) => break subscription,
-                        Err(e) => log::error!("Nobody tells of copies here, next try in {pause:?}: {e}"),
-                    }
-                    is_late = true;
-                    let end = std::time::Instant::now() + pause;
-                    while std::time::Instant::now() < end && !worker_stop_requested.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(CLIPBOARD_INTERVAL));
-                    }
-                    pause = (pause * 2).min(Duration::from_secs(60));
-                };
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
                     is_announced: false,
                     #[cfg(not(feature = "flutter"))]
                     client_clip_ctx: context,
                 };
-
-                if let Some(tx_started) = tx_started {
-                    if tx_started.send(()).is_err() {
-                        log::debug!("client clipboard start observer retired before notification");
-                    }
-                }
-                if is_late {
-                    // The clip that the user has brought could not be read at the start of the session.
-                    handler.check_clipboard();
-                }
-                loop {
-                    if worker_stop_requested.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match rx_cb_result.recv_timeout(Duration::from_millis(CLIPBOARD_INTERVAL)) {
-                        Some(CallbackResult::Next) => {
-                            if worker_stop_requested.load(Ordering::Acquire) {
-                                break;
+                let is_over = || worker_stop_requested.load(Ordering::Acquire);
+                let mut tx_started = tx_started;
+                const PAUSE: Duration = Duration::from_secs(3);
+                let mut pause = PAUSE;
+                let mut is_late = false;
+                // The desktop is asked here, so that no session waits for one that hangs. It may answer later, and a listener that
+                // has failed gets a successor.
+                'sessions: while !is_over() {
+                    match clipboard_listener::subscribe(Self::CLIENT_CLIPBOARD_NAME.to_owned()) {
+                        Ok((_subscription, rx_cb_result)) => {
+                            if let Some(tx_started) = tx_started.take() {
+                                if tx_started.send(()).is_err() {
+                                    log::debug!("client clipboard start observer retired before notification");
+                                }
                             }
-                            handler.check_clipboard();
+                            if is_late {
+                                // Nobody has told of what was copied until now.
+                                handler.check_clipboard();
+                            }
+                            let begin = std::time::Instant::now();
+                            loop {
+                                let result = rx_cb_result.recv_timeout(Duration::from_millis(CLIPBOARD_INTERVAL));
+                                if is_over() {
+                                    break 'sessions;
+                                }
+                                match result {
+                                    Some(CallbackResult::Next) => handler.check_clipboard(),
+                                    Some(CallbackResult::Stop) => {
+                                        log::debug!("Clipboard listener stopped");
+                                        break 'sessions;
+                                    }
+                                    Some(CallbackResult::StopWithError(err)) => {
+                                        log::error!("Clipboard listener stopped with error: {}", err);
+                                        break;
+                                    }
+                                    None => {}
+                                }
+                            }
+                            // Its connection to the desktop may have ended as well.
+                            handler.ctx = None;
+                            if begin.elapsed() > Duration::from_secs(60) {
+                                pause = PAUSE;
+                            }
                         }
-                        Some(CallbackResult::Stop) => {
-                            log::debug!("Clipboard listener stopped");
-                            break;
-                        }
-                        Some(CallbackResult::StopWithError(err)) => {
-                            log::error!("Clipboard listener stopped with error: {}", err);
-                            break;
-                        }
-                        None => {}
+                        Err(e) => log::error!("Failed to subscribe clipboard listener: {e}"),
                     }
+                    is_late = true;
+                    log::info!("Nobody tells of copies here. The next try is in {pause:?}");
+                    let end = std::time::Instant::now() + pause;
+                    while std::time::Instant::now() < end && !is_over() {
+                        std::thread::sleep(Duration::from_millis(CLIPBOARD_INTERVAL));
+                    }
+                    pause = (pause * 2).min(Duration::from_secs(60));
                 }
                 log::info!("Stop client clipboard loop");
             }) {
@@ -1599,6 +1606,10 @@ pub(crate) struct LostProofs {
 }
 
 impl LostProofs {
+    pub(crate) const NONE: Self = Self {
+        full: None,
+        filled: None,
+    };
     /// On a train the network goes away in the middle of the exchange, again and again.
     const STORE: u32 = 20;
     const ONE_MORE_AFTER: Duration = Duration::from_secs(30);
@@ -1897,6 +1908,14 @@ impl LoginConfigHandler {
             saved.store(&self.id)?;
         }
         Ok(())
+    }
+
+    /// How to wake this computer once it sleeps.
+    pub(crate) fn remember_network_cards(&mut self, named: &NetworkCards) {
+        let cards = hbb_common::wake::remember(&self.config.network_cards, named);
+        if cards != self.config.network_cards {
+            self.update_config_or_log(|config| config.network_cards = cards.clone());
+        }
     }
 
     fn update_config_or_log(&mut self, change: impl Fn(&mut PeerConfig)) {

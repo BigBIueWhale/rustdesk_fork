@@ -75,6 +75,11 @@ const PRIVACY_MODE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_VIEWER_FILE_WRITES: usize = 256;
 const MAX_PENDING_VIEWER_FILE_WRITE_BYTES: usize = hbb_common::cpace::MAX_SESSION_PACKET * 2;
 const VIEWER_FILE_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often the list of the transfers is saved while they run.
+const SAVE_TRANSFERS_INTERVAL: Duration = Duration::from_secs(5);
+/// Each selected file is a transfer, and there can be thousands of small ones. To save the list for each of them
+/// takes longer than to transfer them.
+const SAVE_ENDED_TRANSFERS_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 const CLIPBOARD_RESPONSE_FAIL: i32 = 0x2;
 
@@ -462,7 +467,7 @@ struct ViewerFileWriteReservation {
 
 struct ViewerFileWriteCompletion {
     context: Option<ViewerFileWriteContext>,
-    result: Result<(), String>,
+    result: Result<(), FileFlowFailure>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -549,7 +554,7 @@ async fn inspect_viewer_download_digest(
     digest: &FileTransferDigest,
     peer_supports_resume: bool,
 ) -> Result<(DigestCheckResult, PathBuf), String> {
-    job.inspect_receive_digest(digest, peer_supports_resume && job.is_resume).await
+    job.inspect_receive_digest(digest, peer_supports_resume).await
         .map_err(|error| fs::explain(&error, fs::Task::Write))
 }
 
@@ -558,7 +563,23 @@ struct ViewerFileWriteTracker {
     pending_bytes: usize,
     limits: ViewerFileWriteLimits,
     contexts: HashMap<u64, (ViewerFileWriteContext, usize)>,
-    completions: FuturesUnordered<BoxFuture<'static, (u64, Result<(), String>)>>,
+    completions: FuturesUnordered<BoxFuture<'static, (u64, Result<(), FileFlowFailure>)>>,
+}
+
+/// Why the file transfer of this session cannot go on.
+#[derive(Debug, Eq, PartialEq)]
+enum FileFlowFailure {
+    /// The viewer connects again, and the jobs go on where they were.
+    ConnectionLost(String),
+    Fault(String),
+}
+
+impl From<String> for FileFlowFailure {
+    fn from(error: String) -> Self { Self::Fault(error) }
+}
+
+impl From<&str> for FileFlowFailure {
+    fn from(error: &str) -> Self { Self::Fault(error.to_owned()) }
 }
 
 impl ViewerFileWriteTracker {
@@ -630,7 +651,7 @@ impl ViewerFileWriteTracker {
                     }
                     Err(_) => Err("transport writer completion timed out".to_owned()),
                 };
-                (id, result)
+                (id, result.map_err(FileFlowFailure::ConnectionLost))
             }
             .boxed(),
         );
@@ -669,13 +690,13 @@ impl ViewerFileWriteTracker {
                     Some(pending_bytes) => self.pending_bytes = pending_bytes,
                     None => {
                         self.pending_bytes = 0;
-                        result = Err("viewer file writer byte accounting underflowed".to_owned());
+                        result = Err("viewer file writer byte accounting underflowed".into());
                     }
                 }
                 Some(context)
             }
             None => {
-                result = Err("viewer file writer completion identity was not pending".to_owned());
+                result = Err("viewer file writer completion identity was not pending".into());
                 None
             }
         };
@@ -689,6 +710,39 @@ impl ViewerFileWriteTracker {
             .drain()
             .map(|(_, (context, _))| context)
             .collect()
+    }
+}
+
+/// The right to load and save the list of the transfers of a peer. A second window to the same computer must
+/// not start the ones that run in the first, and must not replace their list.
+struct TransferList {
+    peer: String,
+    claim: u64,
+}
+
+/// The session that has the list of each peer, and the number of its claim.
+static TRANSFER_LISTS: std::sync::Mutex<Vec<(String, u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+impl TransferList {
+    /// The next connection of the same session can come before the last one has ended.
+    fn claim(peer: String, session: u64) -> Option<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut lists = TRANSFER_LISTS.lock().unwrap();
+        if lists.iter().any(|(owned, owner, _)| *owned == peer && *owner != session) { return None; }
+        lists.retain(|(owned, _, _)| *owned != peer);
+        let claim = NEXT.fetch_add(1, Ordering::Relaxed);
+        lists.push((peer.clone(), session, claim));
+        Some(Self { peer, claim })
+    }
+
+    fn is_current(&self) -> bool {
+        TRANSFER_LISTS.lock().unwrap().iter().any(|(peer, _, claim)| *peer == self.peer && *claim == self.claim)
+    }
+}
+
+impl Drop for TransferList {
+    fn drop(&mut self) {
+        TRANSFER_LISTS.lock().unwrap().retain(|(_, _, claim)| *claim != self.claim);
     }
 }
 
@@ -736,6 +790,15 @@ pub struct Remote<T: InvokeUiSession> {
     timer: crate::RustDeskInterval,
     last_update_jobs_status: (Instant, HashMap<i32, u64>),
     is_connected: bool,
+    transfers_saved: Instant,
+    transfers_unsaved: bool,
+    transfer_list: Option<TransferList>,
+    /// What was in this list when this connection began.
+    saved_transfers: Vec<fs::TransferJobMeta>,
+    /// Tells the downloads of this connection from those of another one, and from what a server receives.
+    file_connection: i32,
+    /// What the host could not save, of uploads that are being confirmed at this moment.
+    failures_to_note: HashMap<i32, Vec<(i32, String)>>,
     first_frame: bool,
     /// Since when the session has been up, with a picture if it shows one.
     up_since: Option<Instant>,
@@ -761,7 +824,7 @@ pub struct Remote<T: InvokeUiSession> {
     pending_screenshot_requests: PendingScreenshotRequests,
     pending_privacy_mode_request: Option<PendingPrivacyModeRequest>,
     file_writes: ViewerFileWriteTracker,
-    file_flow_failure: Option<(ViewerFileWriteContext, String)>,
+    file_flow_failure: Option<(ViewerFileWriteContext, FileFlowFailure)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1221,6 +1284,15 @@ impl<T: InvokeUiSession> Remote<T> {
             timer: crate::rustdesk_interval(time::interval(SEC30)),
             last_update_jobs_status: (Instant::now(), Default::default()),
             is_connected: false,
+            transfers_saved: Instant::now(),
+            transfers_unsaved: false,
+            transfer_list: None,
+            saved_transfers: Vec::new(),
+            file_connection: {
+                static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+                NEXT.fetch_sub(1, Ordering::Relaxed)
+            },
+            failures_to_note: HashMap::new(),
             first_frame: false,
             up_since: None,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -1257,7 +1329,7 @@ impl<T: InvokeUiSession> Remote<T> {
         peer: &mut Stream,
         message: &Message,
         context: ViewerFileWriteContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), FileFlowFailure> {
         let payload_bytes = usize::try_from(message.compute_size())
             .map_err(|_| "viewer file message size does not fit usize".to_owned())?;
         let retained_bytes = payload_bytes
@@ -1269,16 +1341,16 @@ impl<T: InvokeUiSession> Remote<T> {
             Err(err) => {
                 let cancel_result = file_writes.cancel(reservation);
                 return match cancel_result {
-                    Ok(_) => Err(format!(
+                    Ok(_) => Err(FileFlowFailure::ConnectionLost(format!(
                         "failed to admit file message to transport writer: {err}"
-                    )),
-                    Err(cancel_err) => Err(format!(
+                    ))),
+                    Err(cancel_err) => Err(FileFlowFailure::Fault(format!(
                         "failed to admit file message to transport writer: {err}; {cancel_err}"
-                    )),
+                    ))),
                 };
             }
         };
-        file_writes.attach(reservation, receipt)
+        Ok(file_writes.attach(reservation, receipt)?)
     }
 
     fn file_message_context(message: &Message) -> Option<ViewerFileWriteContext> {
@@ -1348,7 +1420,7 @@ impl<T: InvokeUiSession> Remote<T> {
         read_jobs: &mut Vec<fs::TransferJob>,
         peer: &mut Stream,
         context: ViewerFileWriteContext,
-    ) -> Result<(), String> {
+    ) -> Result<(), FileFlowFailure> {
         // Reserve before the common producer admits its one possible maximum-size session packet.
         let reservation = file_writes.reserve(context, hbb_common::cpace::MAX_SESSION_PACKET)?;
         let receipt = match fs::handle_read_jobs(read_jobs, peer).await {
@@ -1357,36 +1429,32 @@ impl<T: InvokeUiSession> Remote<T> {
                 return match file_writes.cancel(reservation) {
                     Ok(Some(_)) => Ok(()),
                     Ok(None) => Err(
-                        "file transfer writer reservation disappeared before cancellation"
-                            .to_owned(),
+                        "file transfer writer reservation disappeared before cancellation".into(),
                     ),
-                    Err(err) => Err(err),
+                    Err(err) => Err(err.into()),
                 };
             }
             Err(err) => {
                 let cancel_result = file_writes.cancel(reservation);
                 return match cancel_result {
-                    Ok(_) => Err(err.to_string()),
-                    Err(cancel_err) => Err(format!(
+                    // An error of a file ends its job and not this step.
+                    Ok(_) => Err(FileFlowFailure::ConnectionLost(err.to_string())),
+                    Err(cancel_err) => Err(FileFlowFailure::Fault(format!(
                         "file transfer producer failed: {err}; {cancel_err}"
-                    )),
+                    ))),
                 };
             }
         };
-        file_writes.attach(reservation, receipt)
+        Ok(file_writes.attach(reservation, receipt)?)
     }
 
     fn record_file_flow_failure(
         &mut self,
         context: ViewerFileWriteContext,
-        error: impl Into<String>,
+        error: impl Into<FileFlowFailure>,
     ) -> bool {
         let error = error.into();
-        log::error!(
-            "viewer {} failed before peer operation completion: {}",
-            context.operation,
-            error
-        );
+        log::error!("viewer {} failed before peer operation completion: {error:?}", context.operation);
         if self.file_flow_failure.is_none() {
             self.file_flow_failure = Some((context, error));
         }
@@ -1397,6 +1465,17 @@ impl<T: InvokeUiSession> Remote<T> {
         let pending = self.file_writes.retire();
         let Some((failed, error)) = self.file_flow_failure.take() else {
             return;
+        };
+        let error = match error {
+            FileFlowFailure::Fault(error) => error,
+            FileFlowFailure::ConnectionLost(_) => {
+                // The transfers are saved and go on after the reconnect. A deletion is not repeated by itself.
+                self.handler.connection_error("Timeout", true);
+                for id in self.remove_jobs.keys() {
+                    self.handler.job_error(*id, "Timeout".to_owned(), -1);
+                }
+                return;
+            }
         };
         let message = format!(
             "{} failed before peer operation completion: {}",
@@ -1789,6 +1868,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                         break;
                                     }
                                 }
+                                let mut changed_names = Vec::new();
+                                for job in &mut self.read_jobs {
+                                    if job.take_new_totals() {
+                                        Self::show_totals(&self.handler, job);
+                                        changed_names.push((job.id(), job.take_changed_names()));
+                                    }
+                                }
+                                for (id, changed) in changed_names { self.note_changed_names(id, changed); }
                                 self.update_jobs_status();
                             } else {
                                 self.timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
@@ -1811,6 +1898,23 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                             fps_instant = Instant::now();
                             self.show_settings_notice();
+                            if self.transfers_unsaved { self.save_transfers(); }
+                            // A connection can be dead without a notice.
+                            let mut failed = Vec::new();
+                            for job in &mut self.write_jobs {
+                                if let Err(error) = job.tick().await {
+                                    failed.push((job.id(), job.file_num(), fs::explain(&error, fs::Task::Write)));
+                                }
+                            }
+                            let mut goes_on = true;
+                            for (id, file_num, error) in failed {
+                                goes_on = goes_on && self.fail_download(id, file_num, error, &mut peer).await;
+                            }
+                            let waiting: Vec<_> = self.write_jobs.iter().filter_map(fs::TransferJob::waiting_digest).collect();
+                            for digest in waiting {
+                                goes_on = goes_on && self.take_download_digest(digest, &mut peer).await;
+                            }
+                            if !goes_on { break; }
                             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                             self.announce_waiting_files(&mut peer).await;
                             let mut speed = self.data_count.swap(0, Ordering::Relaxed);
@@ -2059,6 +2163,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn handle_job_status(&mut self, id: i32, file_num: i32, err: Option<String>) {
+        let is_transfer = !self.remove_jobs.contains_key(&id);
         if let Some(job) = self.remove_jobs.get_mut(&id) {
             if job.no_confirm {
                 let file_num = (file_num + 1) as usize;
@@ -2097,6 +2202,8 @@ impl<T: InvokeUiSession> Remote<T> {
         } else {
             self.handler.job_done(id, file_num);
         }
+        // Whatever happens to this program now, a transfer that has ended does not start again.
+        if is_transfer { self.transfers_changed(); }
     }
 
     async fn join_workers(workers: Vec<(&'static str, std::thread::JoinHandle<()>)>) {
@@ -2352,13 +2459,7 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
-                // The user has ended the session on purpose: what arrived of an unfinished file is
-                // removed. After a lost connection it stays, and the next one can continue there.
-                for job in &mut self.write_jobs {
-                    if let Err(error) = job.retire_current_file_state() {
-                        log::warn!("cannot remove an unfinished file: {error}");
-                    }
-                }
+                // The transfers are saved, and what has arrived of an unfinished file stays for them.
                 self.send_close_reason(peer, "").await;
                 return false;
             }
@@ -2511,7 +2612,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         include_hidden,
                         is_download,
                     };
-                    match self.new_transfer_job(transfer) {
+                    let saved = self.saved_transfer(&transfer);
+                    match self.new_transfer_job(transfer, saved).await {
                         Ok(mut job) => {
                             job.is_last_job = true;
                             self.add_transfer_job(job, is_download);
@@ -2554,6 +2656,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     if remember {
                         job.set_overwrite_strategy(Some(need_override));
                     }
+                    let offset = std::mem::take(&mut job.resume_offset);
+                    if need_override && offset > 0 {
+                        return self.prepare_file_confirmation(id, !is_upload, file_num, offset);
+                    }
                 }
                 let request = FileTransferSendConfirmRequest {
                     id,
@@ -2590,6 +2696,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         id,
                         path: path.clone(),
                         include_hidden,
+                        piece: true,
                         ..Default::default()
                     });
                     msg_out.set_file_action(file_action);
@@ -2599,15 +2706,10 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.remove_jobs
                         .insert(id, RemoveJob::new(Vec::new(), path, sep, is_remote));
                 } else {
-                    match fs::get_recursive_files(&path, include_hidden) {
-                        Ok(entries) => {
-                            self.handler.update_folder_files(
-                                id,
-                                &entries,
-                                path.clone(),
-                                !is_remote,
-                                false,
-                            );
+                    match fs::list_to_remove(id, path.clone(), include_hidden, true) {
+                        Ok(list) => {
+                            let (entries, more) = (list.entries, list.piece.more);
+                            self.handler.update_folder_files(id, &entries, path.clone(), !is_remote, more);
                             self.remove_jobs
                                 .insert(id, RemoveJob::new(entries, path, sep, is_remote));
                         }
@@ -2621,6 +2723,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if !self.cancel_transfer_job(id, peer).await {
                     return false;
                 }
+                self.save_transfers();
             }
             Data::RemoveDir((id, path)) => {
                 let mut msg_out = Message::new();
@@ -2828,6 +2931,10 @@ impl<T: InvokeUiSession> Remote<T> {
         handler.job_progress(job.id(), file_num, speed, job.finished_size() as f64);
     }
 
+    fn show_totals(handler: &Session<T>, job: &fs::TransferJob) {
+        handler.update_job_totals(job.id(), job.end_of_files(), job.total_size(), !job.list_goes_on());
+    }
+
     fn update_jobs_status(&mut self) {
         let elapsed = self.last_update_jobs_status.0.elapsed().as_millis() as i32;
         if elapsed >= 1000 {
@@ -2848,6 +2955,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             self.last_update_jobs_status.0 = Instant::now();
+            if self.transfers_saved.elapsed() >= SAVE_TRANSFERS_INTERVAL { self.save_transfers(); }
         }
     }
 
@@ -2882,6 +2990,122 @@ impl<T: InvokeUiSession> Remote<T> {
         sent
     }
 
+    /// The host announces the next file of a download.
+    async fn take_download_digest(&mut self, digest: FileTransferDigest, peer: &mut Stream) -> bool {
+        let peer_ver = self.handler.lc.read().unwrap().version;
+        let peer_supports_resume =
+            crate::is_support_file_transfer_resume_num(peer_ver);
+        let inspected = {
+            let Some(job) = fs::get_job(digest.id, &mut self.write_jobs)
+            else {
+                return true;
+            };
+            inspect_viewer_download_digest(
+                job,
+                &digest,
+                peer_supports_resume,
+            ).await
+        };
+        let (result, write_path) = match inspected {
+            Ok(inspected) => inspected,
+            Err(error) => {
+                return self.fail_download(digest.id, digest.file_num, error, peer).await;
+            }
+        };
+        let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) else {
+            let context = ViewerFileWriteContext::control(
+                Some(digest.id),
+                digest.file_num,
+                "inspect download digest",
+            );
+            return self.record_file_flow_failure(
+                context,
+                "download job disappeared after digest inspection",
+            );
+        };
+        match result {
+            DigestCheckResult::NeedConfirm(digest) => {
+                let mut overwrite_strategy =
+                    job.default_overwrite_strategy();
+                let mut offset = 0;
+                if let Some(overwrite) = job.continues(&digest, true) {
+                    overwrite_strategy = Some(overwrite);
+                }
+                if digest.is_identical { offset = digest.transferred_size; }
+                job.resume_offset = offset;
+                if let Some(overwrite) = overwrite_strategy {
+                    if overwrite {
+                        return self.prepare_file_confirmation(digest.id, true, digest.file_num, offset);
+                    }
+                    let request = FileTransferSendConfirmRequest {
+                        id: digest.id,
+                        file_num: digest.file_num,
+                        union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
+                        ..Default::default()
+                    };
+                    let confirmation = job.confirm(&request).await.map(|()| request);
+                    let req = match confirmation {
+                        Ok(req) => req,
+                        Err(error) => {
+                            let error =
+                                retire_viewer_receive_job_after_failure(
+                                    &mut self.write_jobs,
+                                    digest.id,
+                                    error.to_string(),
+                                );
+                            return self.record_file_flow_failure(
+                                ViewerFileWriteContext::control(
+                                    Some(digest.id),
+                                    digest.file_num,
+                                    "confirm peer upload",
+                                ),
+                                error,
+                            );
+                        }
+                    };
+                    let msg = new_send_confirm(req);
+                    if !self.send_tracked_file_action(peer, &msg).await {
+                        return false;
+                    }
+                } else {
+                    self.handler.override_file_confirm(
+                        digest.id,
+                        digest.file_num,
+                        write_path.to_string_lossy().into_owned(),
+                        false,
+                    );
+                }
+            }
+            DigestCheckResult::Refused => {
+                let msg = new_send_confirm(FileTransferSendConfirmRequest {
+                    id: digest.id,
+                    file_num: digest.file_num,
+                    union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
+                    ..Default::default()
+                });
+                if !self.send_tracked_file_action(peer, &msg).await {
+                    return false;
+                }
+            }
+            // The next status tick asks again.
+            DigestCheckResult::InUse => {}
+            DigestCheckResult::NoSuchFile => {
+                let req = match job.confirm_with_offset(digest.file_num, 0).await {
+                    Ok(req) => req,
+                    Err(error) => {
+                        return self.fail_download(
+                            digest.id, digest.file_num, fs::explain(&error, fs::Task::Write), peer).await;
+                    }
+                };
+                let msg = new_send_confirm(req);
+                if !self.send_tracked_file_action(peer, &msg).await {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Ends one download, whose job may be gone already. The connection and the other jobs go on.
     async fn fail_download(&mut self, id: i32, file_num: i32, error: String, peer: &mut Stream) -> bool {
         let error = if fs::get_job(id, &mut self.write_jobs).is_some() {
@@ -2896,8 +3120,28 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
+    /// A transfer has begun or ended. As long as others go on, the list can wait for the next status tick.
+    fn transfers_changed(&mut self) {
+        let is_waiting = self.transfers.metas(false).chain(self.transfers.metas(true)).next().is_some();
+        let is_busy = is_waiting || !self.read_jobs.is_empty() || !self.write_jobs.is_empty();
+        self.transfers_unsaved = true;
+        if !is_busy || self.transfers_saved.elapsed() >= SAVE_ENDED_TRANSFERS_INTERVAL { self.save_transfers(); }
+    }
+
+    /// Saves the list of the transfers, so that they go on even if this program ends without a notice.
+    fn save_transfers(&mut self) {
+        self.transfers_saved = Instant::now();
+        self.transfers_unsaved = false;
+        let saved = self.transfer_checkpoint().and_then(|transfers| match transfers {
+            Some(transfers) => self.handler.lc.write().unwrap().save_transfer(transfers),
+            None => Ok(()),
+        });
+        if let Err(error) = saved { log::warn!("cannot save the list of the transfers: {error}"); }
+    }
+
     pub fn transfer_checkpoint(&self) -> hbb_common::ResultType<Option<TransferSerde>> {
-        if !self.is_connected {
+        // A desktop session to the same computer knows nothing about them.
+        if !self.is_connected || !self.transfer_list.as_ref().is_some_and(TransferList::is_current) {
             return Ok(None);
         }
         let mut transfer_metas = TransferSerde::default();
@@ -2945,6 +3189,15 @@ impl<T: InvokeUiSession> Remote<T> {
         is_new
     }
 
+    /// What is saved about a transfer that is started again. The window knows only a part of it.
+    fn saved_transfer(&self, transfer: &NewTransfer) -> Option<fs::TransferJobMeta> {
+        let known = transfer.meta();
+        self.saved_transfers.iter().find(|saved| {
+            (&saved.remote, &saved.to, saved.show_hidden, saved.file_num, saved.is_remote)
+                == (&known.remote, &known.to, known.show_hidden, known.file_num, known.is_remote)
+        }).cloned()
+    }
+
     /// Cancelled uploads and downloads whose workers have not finished yet.
     fn retiring_transfers(&self) -> (usize, usize) {
         let retiring = |pending: &fs::FileConfirmations| pending.len() - pending.metas().count();
@@ -2965,9 +3218,12 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    fn new_transfer_job(
+    /// Lists what the user sends, or only the first files if there are many and the host takes the others
+    /// later. `saved` is what an earlier attempt has left.
+    async fn new_transfer_job(
         &mut self,
         transfer: NewTransfer,
+        saved: Option<fs::TransferJobMeta>,
     ) -> hbb_common::ResultType<fs::TransferJob> {
         let NewTransfer {
             id,
@@ -2980,32 +3236,38 @@ impl<T: InvokeUiSession> Remote<T> {
         } = transfer;
         let changed = self.handler.changed_destination(&path, &to, is_download);
         self.note_changed_names(id, changed);
-        let od = can_enable_overwrite_detection(self.handler.lc.read().unwrap().version);
-        if is_download {
-            return Ok(fs::TransferJob::new_write(
-                id,
-                r#type,
-                path,
-                PathBuf::from(to),
-                file_num,
-                include_hidden,
-                is_download,
-                od,
-            ));
-        }
-        let job = fs::TransferJob::new_read(
-            id,
-            r#type,
-            to,
-            PathBuf::from(&path),
-            file_num,
-            include_hidden,
-            is_download,
-            od,
-        )?;
-        log::debug!("job {id} uploads {} files", job.files().len());
-        self.handler
-            .update_folder_files(id, job.files(), path, true, true);
+        let (od, in_pieces) = {
+            let lc = self.handler.lc.read().unwrap();
+            (can_enable_overwrite_detection(lc.version), lc.takes_file_lists_in_pieces())
+        };
+        let mut job = if is_download {
+            let mut job = fs::TransferJob::new_write(id, r#type, path, PathBuf::from(to), file_num, include_hidden,
+                is_download, od);
+            job.conn_id = self.file_connection;
+            job
+        } else {
+            let styles = self.handler.path_styles(false);
+            let start_at = saved.as_ref().map(|saved| saved.start_at.clone()).unwrap_or_default();
+            // For an older host, the job finds the number again. The folder can have fewer files now.
+            let file_num = match &saved {
+                Some(saved) if !in_pieces && !saved.start_here.is_empty() => 0,
+                _ => file_num,
+            };
+            let mut job = tokio::task::spawn_blocking(move || {
+                let path = PathBuf::from(path);
+                if in_pieces {
+                    let pieces = fs::Pieces { styles, start_at };
+                    fs::TransferJob::new_read_in_pieces(id, r#type, to, path, file_num, include_hidden, false, od, pieces)
+                } else {
+                    fs::TransferJob::new_read(id, r#type, to, path, file_num, include_hidden, false, od)
+                }
+            }).await??;
+            job.keeps_until_answer = true;
+            log::debug!("job {id} uploads {} files at first", job.files().len());
+            Self::show_totals(&self.handler, &job);
+            job
+        };
+        if let Some(saved) = saved { job.restore(&saved); }
         Ok(job)
     }
 
@@ -3028,11 +3290,17 @@ impl<T: InvokeUiSession> Remote<T> {
         let request = match transfer {
             QueuedTransfer::New(transfer) => {
                 let is_download = transfer.is_download;
-                self.new_transfer_job(transfer).and_then(|job| {
-                    let request = self.transfer_request(&job, is_download)?;
-                    self.add_transfer_job(job, is_download);
-                    Ok(request)
-                })
+                match self.new_transfer_job(transfer, None).await {
+                    Ok(mut job) => {
+                        let request = self.transfer_request(&mut job, is_download);
+                        if request.is_ok() {
+                            self.add_transfer_job(job, is_download);
+                            self.transfers_changed();
+                        }
+                        request
+                    }
+                    Err(error) => Err(error),
+                }
             }
             QueuedTransfer::Resume { id, is_download } => {
                 let jobs = if is_download {
@@ -3048,11 +3316,14 @@ impl<T: InvokeUiSession> Remote<T> {
                     return true;
                 };
                 let jobs = if is_download {
-                    &self.write_jobs
+                    &mut self.write_jobs
                 } else {
-                    &self.read_jobs
+                    &mut self.read_jobs
                 };
-                self.transfer_request(&jobs[index], is_download)
+                let mut job = jobs.remove(index);
+                let request = self.transfer_request(&mut job, is_download);
+                self.add_transfer_job(job, is_download);
+                request
             }
         };
         match request {
@@ -3071,33 +3342,25 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Asks the host to send or to take the files of `job`, and tells which names that changes.
     fn transfer_request(
         &self,
-        job: &fs::TransferJob,
+        job: &mut fs::TransferJob,
         is_download: bool,
     ) -> hbb_common::ResultType<(Message, Option<ChangedNames>)> {
         if is_download {
-            let request = fs::new_send(
-                job.id(),
-                job.r#type,
-                job.remote.clone(),
-                job.file_num,
-                job.show_hidden,
-            );
+            let start_at = job.gen_meta().start_at;
+            let request = fs::new_send(job.id(), job.r#type, job.remote.clone(), job.file_num, job.show_hidden, start_at);
             return Ok((request, None));
         }
-        let mut files = job.files().clone();
-        let changed = self.handler.adapt_transferred_files(&mut files, false)?;
-        #[cfg(windows)]
-        if self.handler.peer_platform() != "Windows" {
-            // peer is not windows, need transform \ to /
-            fs::transform_windows_path(&mut files);
+        let mut list = job.list_for_receiver();
+        let mut changed = job.take_changed_names();
+        if list.piece.is_none() {
+            changed = self.handler.adapt_transferred_files(&mut list.entries, false)?;
+            #[cfg(windows)]
+            if self.handler.peer_platform() != "Windows" {
+                // peer is not windows, need transform \ to /
+                fs::transform_windows_path(&mut list.entries);
+            }
         }
-        let request = fs::new_receive(
-            job.id(),
-            job.remote.clone(),
-            job.file_num,
-            files,
-            job.total_size(),
-        );
+        let request = fs::new_receive(job.id(), job.remote.clone(), job.file_num, list, job.total_size(), job.age());
         Ok((request, changed))
     }
 
@@ -3138,6 +3401,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     let mut error = "file job ID was reused during confirmation".to_owned();
                     append_receive_cleanup_failure(&mut error, &mut job);
                     return self.record_file_flow_failure(context, error);
+                }
+                for (file_num, failure) in self.failures_to_note.remove(&job.id()).unwrap_or_default() {
+                    job.note_failure(file_num, &failure);
                 }
                 if receiving { self.write_jobs.push(job); }
                 else {
@@ -3670,7 +3936,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         if self.handler.is_file_transfer() {
-                            self.handler.load_last_jobs();
+                            let session = self.handler.lc.read().unwrap().session_id;
+                            self.transfer_list = TransferList::claim(self.handler.get_id(), session);
+                            if self.transfer_list.is_some() {
+                                let saved = self.handler.lc.read().unwrap().saved_transfers().unwrap_or_default();
+                                self.saved_transfers = saved.read_jobs.iter().chain(&saved.write_jobs)
+                                    .filter_map(|job| serde_json::from_str(job).ok()).collect();
+                                self.handler.load_last_jobs();
+                            }
                         }
 
                         self.is_connected = true;
@@ -3743,13 +4016,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                     "file list arrived during pending confirmation",
                                 );
                             }
-                            let mut entries = fd.entries.to_vec();
+                            let (mut entries, piece) = (fd.entries, fd.piece.into_option());
                             #[cfg(not(windows))]
                             {
                                 if self.handler.peer_platform() == "Windows" {
                                     fs::transform_windows_path(&mut entries);
                                 }
                             }
+                            let more = piece.as_ref().map_or(false, |piece| piece.more);
                             // We cannot call cancel_transfer_job/handle_job_status while holding
                             // a mutable borrow from fs::get_job(&mut self.write_jobs), so defer
                             // the error handling until after the borrow scope ends.
@@ -3757,24 +4031,22 @@ impl<T: InvokeUiSession> Remote<T> {
                             let mut changed_names = None;
                             if let Some(job) = fs::get_job(fd.id, &mut self.write_jobs) {
                                 log::info!("job {} lists {} files", fd.id, entries.len());
-                                if let Err(err) = self
-                                    .handler
-                                    .adapt_transferred_files(&mut entries, true)
-                                    .and_then(|changed| {
+                                // With pieces, the host has adapted the names already.
+                                let adapted = if piece.is_some() { Ok(None) }
+                                    else { self.handler.adapt_transferred_files(&mut entries, true) };
+                                let taken = match adapted {
+                                    Ok(changed) => {
                                         changed_names = changed;
-                                        job.set_files(entries)
-                                    })
-                                {
-                                    set_files_err = Some(err.to_string());
-                                } else {
-                                    job.set_finished_size_on_resume();
-                                    self.handler.update_folder_files(
-                                        fd.id,
-                                        job.files(),
-                                        fd.path,
-                                        false,
-                                        false,
-                                    );
+                                        job.take_list(entries, piece).await
+                                    }
+                                    Err(error) => Err(error),
+                                };
+                                match taken {
+                                    Err(err) => set_files_err = Some(fs::explain(&err, fs::Task::Write)),
+                                    Ok(()) => {
+                                        changed_names = changed_names.or_else(|| job.take_changed_names());
+                                        Self::show_totals(&self.handler, job);
+                                    }
                                 }
                             } else if let Some(job) = self.remove_jobs.get_mut(&fd.id) {
                                 if !job.is_remote {
@@ -3789,10 +4061,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 // The peer performs these deletions, so its names stay as sent.
                                 job.files = entries;
                                 self.handler
-                                    .update_folder_files(fd.id, &job.files, fd.path, false, false);
+                                    .update_folder_files(fd.id, &job.files, fd.path, false, more);
                             } else {
                                 self.handler
-                                    .update_folder_files(fd.id, &entries, fd.path, false, false);
+                                    .update_folder_files(fd.id, &entries, fd.path, false, more);
                             }
                             self.note_changed_names(fd.id, changed_names);
                             if let Some(err) = set_files_err {
@@ -3817,19 +4089,19 @@ impl<T: InvokeUiSession> Remote<T> {
                                 );
                             }
                             if digest.is_upload {
+                                let host_tells = self.handler.lc.read().unwrap().takes_file_lists_in_pieces();
                                 if let Some(job) = fs::get_job(digest.id, &mut self.read_jobs) {
-                                    if let Some(file) = job.files().get(digest.file_num as usize) {
+                                    if let Some(file) = job.file(digest.file_num) {
                                         let read_path =
                                             get_string(&fs::TransferJob::join(job.path(), &file.name));
                                         let mut overwrite_strategy =
                                             job.default_overwrite_strategy();
                                         let mut offset = 0;
-                                        if digest.is_identical && job.is_resume {
-                                            if digest.transferred_size > 0 {
-                                                overwrite_strategy = Some(true);
-                                                offset = digest.transferred_size;
-                                            }
+                                        if let Some(overwrite) = job.continues(&digest, host_tells) {
+                                            overwrite_strategy = Some(overwrite);
                                         }
+                                        if digest.is_identical { offset = digest.transferred_size; }
+                                        job.resume_offset = offset;
                                         if let Some(overwrite) = overwrite_strategy {
                                             if overwrite {
                                                 return self.prepare_file_confirmation(digest.id, false, digest.file_num, offset);
@@ -3874,117 +4146,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 }
                             } else {
-                                let peer_ver = self.handler.lc.read().unwrap().version;
-                                let peer_supports_resume =
-                                    crate::is_support_file_transfer_resume_num(peer_ver);
-                                let inspected = {
-                                    let Some(job) = fs::get_job(digest.id, &mut self.write_jobs)
-                                    else {
-                                        return true;
-                                    };
-                                    inspect_viewer_download_digest(
-                                        job,
-                                        &digest,
-                                        peer_supports_resume,
-                                    ).await
-                                };
-                                let (result, write_path) = match inspected {
-                                    Ok(inspected) => inspected,
-                                    Err(error) => {
-                                        return self.fail_download(digest.id, digest.file_num, error, peer).await;
-                                    }
-                                };
-                                let Some(job) = fs::get_job(digest.id, &mut self.write_jobs) else {
-                                    let context = ViewerFileWriteContext::control(
-                                        Some(digest.id),
-                                        digest.file_num,
-                                        "inspect download digest",
-                                    );
-                                    return self.record_file_flow_failure(
-                                        context,
-                                        "download job disappeared after digest inspection",
-                                    );
-                                };
-                                match result {
-                                    DigestCheckResult::NeedConfirm(digest) => {
-                                        let mut overwrite_strategy =
-                                            job.default_overwrite_strategy();
-                                        let mut offset = 0;
-                                        if digest.is_identical
-                                            && job.is_resume
-                                            && digest.transferred_size > 0
-                                        {
-                                            overwrite_strategy = Some(true);
-                                            offset = digest.transferred_size;
-                                        }
-                                        if let Some(overwrite) = overwrite_strategy {
-                                            if overwrite {
-                                                return self.prepare_file_confirmation(digest.id, true, digest.file_num, offset);
-                                            }
-                                            let request = FileTransferSendConfirmRequest {
-                                                id: digest.id,
-                                                file_num: digest.file_num,
-                                                union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
-                                                ..Default::default()
-                                            };
-                                            let confirmation = job.confirm(&request).await.map(|()| request);
-                                            let req = match confirmation {
-                                                Ok(req) => req,
-                                                Err(error) => {
-                                                    let error =
-                                                        retire_viewer_receive_job_after_failure(
-                                                            &mut self.write_jobs,
-                                                            digest.id,
-                                                            error.to_string(),
-                                                        );
-                                                    return self.record_file_flow_failure(
-                                                        ViewerFileWriteContext::control(
-                                                            Some(digest.id),
-                                                            digest.file_num,
-                                                            "confirm peer upload",
-                                                        ),
-                                                        error,
-                                                    );
-                                                }
-                                            };
-                                            let msg = new_send_confirm(req);
-                                            if !self.send_tracked_file_action(peer, &msg).await {
-                                                return false;
-                                            }
-                                        } else {
-                                            self.handler.override_file_confirm(
-                                                digest.id,
-                                                digest.file_num,
-                                                write_path.to_string_lossy().into_owned(),
-                                                false,
-                                            );
-                                        }
-                                    }
-                                    DigestCheckResult::Refused => {
-                                        let msg = new_send_confirm(FileTransferSendConfirmRequest {
-                                            id: digest.id,
-                                            file_num: digest.file_num,
-                                            union: Some(file_transfer_send_confirm_request::Union::Skip(true)),
-                                            ..Default::default()
-                                        });
-                                        if !self.send_tracked_file_action(peer, &msg).await {
-                                            return false;
-                                        }
-                                    }
-                                    DigestCheckResult::NoSuchFile => {
-                                        let req = match job.confirm_with_offset(digest.file_num, 0).await {
-                                            Ok(req) => req,
-                                            Err(error) => {
-                                                return self.fail_download(
-                                                    digest.id, digest.file_num, fs::explain(&error, fs::Task::Write), peer).await;
-                                            }
-                                        };
-                                        let msg = new_send_confirm(req);
-                                        if !self.send_tracked_file_action(peer, &msg).await {
-                                            return false;
-                                        }
-                                    }
-                                }
+                                return self.take_download_digest(digest, peer).await;
                             }
                         }
                         Some(file_response::Union::Block(block)) => {
@@ -4010,7 +4172,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Done(d))
                             if self.read_confirmations.contains(d.id)
-                                || self.read_jobs.iter().any(|job| job.id() == d.id) =>
+                                || self.read_jobs.iter().any(|job| job.id() == d.id && !job.awaits_answer()) =>
                         {
                             // Only this computer knows when it has sent everything.
                             log::warn!("the host ended upload {} too early", d.id);
@@ -4043,6 +4205,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                             Some(error)
                                         }
                                     }
+                                } else if let Some(job) = fs::remove_job(d.id, &mut self.read_jobs) {
+                                    job.earlier_failures().with(None)
                                 } else if self.ended_jobs.contains(&d.id) {
                                     return true;
                                 } else {
@@ -4068,6 +4232,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 if let Err(error) = job.skip_received_file(e.file_num, &e.error).await {
                                     return self.fail_download(e.id, e.file_num, error.to_string(), peer).await;
                                 }
+                            } else if let Some(job) = fs::get_job(e.id, &mut self.read_jobs) {
+                                job.note_failure(e.file_num, &e.error);
+                            } else if self.read_confirmations.contains(e.id) {
+                                let failures = self.failures_to_note.entry(e.id).or_default();
+                                if failures.len() < 100 { failures.push((e.file_num, e.error)); }
                             }
                         }
                         Some(file_response::Union::Error(e)) if self.ended_jobs.contains(&e.id) => {
@@ -4090,7 +4259,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                     );
                                 }
                                 self.ended_jobs.insert(e.id);
-                            } else if fs::remove_job(e.id, &mut self.read_jobs).is_some() {
+                            } else if let Some(job) = fs::remove_job(e.id, &mut self.read_jobs) {
+                                error = job.earlier_failures().with(Some(error)).unwrap_or_default();
                                 self.ended_jobs.insert(e.id);
                             }
                             self.handle_job_status(e.id, e.file_num, Some(error));
@@ -5249,10 +5419,7 @@ mod tests {
             .unwrap();
         let completed = tracker.next().await.unwrap();
         assert_eq!(completed.context, Some(failed_context));
-        assert!(completed
-            .result
-            .unwrap_err()
-            .contains("test writer failure"));
+        assert!(matches!(completed.result, Err(FileFlowFailure::ConnectionLost(error)) if error.contains("test writer failure")));
 
         let canceled_context = ViewerFileWriteContext::control(Some(11), 4, "canceled receipt");
         let reservation = tracker.reserve(canceled_context.clone(), 4).unwrap();
@@ -5261,10 +5428,7 @@ mod tests {
         drop(completion);
         let completed = tracker.next().await.unwrap();
         assert_eq!(completed.context, Some(canceled_context));
-        assert!(completed
-            .result
-            .unwrap_err()
-            .contains("retired before exact completion"));
+        assert!(matches!(completed.result, Err(FileFlowFailure::ConnectionLost(error)) if error.contains("retired before exact completion")));
 
         let retained_context = ViewerFileWriteContext::transfer_data(Some(6), 9);
         let reservation = tracker.reserve(retained_context.clone(), 4).unwrap();
@@ -5286,7 +5450,7 @@ mod tests {
 
         let completed = tracker.next().await.unwrap();
         assert_eq!(completed.context, Some(context));
-        assert!(completed.result.unwrap_err().contains("timed out"));
+        assert!(matches!(completed.result, Err(FileFlowFailure::ConnectionLost(error)) if error.contains("timed out")));
         assert!(tracker.is_empty());
     }
 
@@ -5568,7 +5732,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r_s11fj_download_digest_refuses_size_changed_after_listing() {
+    async fn r_s11fj_download_digest_takes_the_size_that_a_file_has_now() {
         let temp = ViewerFileTestDir::new();
         let mut entry = FileEntry::new();
         entry.name = "incoming.bin".to_owned();
@@ -5593,13 +5757,10 @@ mod tests {
             ..Default::default()
         };
 
-        let error = match inspect_viewer_download_digest(&mut job, &digest, false).await {
-            Ok(_) => panic!("a changed source size must not enter the destination inspection"),
-            Err(error) => error,
-        };
-        assert!(error.contains("does not match listed file size"));
-        assert!(crate::receive_test::part(&temp.path, "incoming.bin").is_none());
-        assert_eq!(job.file_num(), 0);
+        // A file can grow or shrink between its listing and its turn.
+        assert!(matches!(inspect_viewer_download_digest(&mut job, &digest, false).await.unwrap().0,
+            DigestCheckResult::NoSuchFile));
+        assert_eq!((job.file_num(), job.files()[0].size, job.total_size()), (0, 9, 9));
     }
 
     #[test]

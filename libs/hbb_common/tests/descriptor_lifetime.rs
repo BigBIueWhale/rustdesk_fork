@@ -1,7 +1,7 @@
 #[cfg(target_os = "linux")]
 mod linux {
     use hbb_common::fs::{self as product, JobType, TransferJob};
-    use hbb_common::message_proto::FileTransferDigest;
+    use hbb_common::message_proto::{FileEntry, FileTransferDigest};
     use std::{
         collections::BTreeSet,
         fs::{self, DirBuilder, File},
@@ -35,9 +35,13 @@ mod linux {
             }
             good &= result;
         }
-        let inspected = matches!(product::inspect_write_destination(false, root.join("file"),
-            &FileTransferDigest { file_size: 4, ..Default::default() }),
-            Ok(product::DigestCheckResult::NeedConfirm(_)));
+        let inspected = async {
+            let mut job = TransferJob::new_write(1, JobType::Generic, String::new(), root.to_owned(), 0, true, false, true)
+                .with_files(vec![FileEntry { name: "file".to_owned(), size: 4, ..Default::default() }])?;
+            let digest = FileTransferDigest { id: 1, file_size: 4, ..Default::default() };
+            Ok::<_, anyhow::Error>(matches!(job.inspect_receive_digest(&digest, false).await?.0,
+                product::DigestCheckResult::NeedConfirm(_)))
+        }.await.unwrap_or(false);
         let preserved = fs::read(root.join("file")).map(|bytes| bytes == b"data").unwrap_or(false);
         let receive = inspected && preserved;
         if report {

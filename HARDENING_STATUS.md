@@ -52,8 +52,6 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 
 What was found there and is still wrong:
 
-- **First.** A network loss during a file transfer ends the transfer with an error instead of continuing it. Started
-  again, it asks for each file that is there already.
 
 Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
 covered the Connect button.
@@ -236,8 +234,18 @@ sessions take no keys.
 
 - Receiving into every place that the account may write to: any file system, sticks, network drives, linked folders. A file
   arrives under a temporary name beside its destination and gets its name when it is complete.
-- Folders of any size and depth. A file that cannot be read or saved is skipped and named at the end; the rest arrives.
-- An interrupted file continues where it stopped, after a comparison of its content.
+- Folders of any size and depth, also whole drives: they are listed in pieces while they are copied, so the first file moves
+  at once, and the display says "10000+" until the total is known. An older version still sends one list of at most about
+  325,000 files. A file that cannot be read or saved is skipped and named at the end; the rest arrives.
+- A transfer goes on by itself after a lost network, a closed window, a crash or a restart, also when files at the source
+  come, change and disappear meanwhile. A test breaks 200 transfers at random places, by either side: each file that was
+  there all the time arrives whole and once, or is named. What has arrived of an unfinished file stays beside its
+  destination for up to 14 days. Only cancelling the transfer, or an error of the file itself, removes it. (tested, not yet
+  used)
+- Small files are written to the drive in groups. After a power failure, a file that has its name has its content.
+- A file that appears under the same name during a transfer stays, and the new one becomes `name (1)`. A transfer that goes on
+  by itself does not replace what was changed at the destination since it began, also after "overwrite all": such a file
+  stays and is named at the end. (tested)
 - A file replaces another one only after a confirmation. A hostile computer cannot choose where a file lands, and it can read
   only files that the user has offered.
 - A transfer as root is safe beside other local accounts: links and temporary files of others are not used.
@@ -252,7 +260,11 @@ sessions take no keys.
 
 **Open.**
 
-- Folders with more than about 325,000 files do not fit into the one message that lists them.
+- The window cannot show a single folder with more than about 325,000 entries, but it can copy one.
+- A file that a program rewrites in place while it is sent arrives as a mix of both versions, as in any copy.
+- If the receiving computer has an older version, a file that goes on in its middle can replace one that appeared there
+  meanwhile. That version does not tell that there is one.
+- A transfer that is cancelled while there is no connection leaves its unfinished file for up to 14 days.
 - Links inside of a folder are not sent, and nothing says so. The report at the end should count them.
 - A stick or network drive on a Linux computer can refuse names such as `12:30.log`. These files are left out and named. They
   should get another name, as on Windows.
@@ -416,33 +428,46 @@ Everything here is read only. A legitimate Apple computer is needed.
 
 ## Android
 
-**Works by reading, with the Rust code compiled.** Nothing of the current app has run.
+**Works by reading, with the code compiled, except where it says "used".**
 
 - *Safe against other apps.* Only one small entry is exported. It takes a link of at most 512 characters, runs in its own
   process and holds nothing. Links and dangerous buttons refuse taps through a foreign window.
-- *Safe against a peer.* Without a granted screen capture a peer can neither see nor type, so it cannot tap through Android's
-  own consent. A peer writes only to shared storage, not to the private files of the app.
+- *Without anybody beside it.* After a restart, a crash, a kill or an update of the app the service comes back by itself.
+  After repeated crashes the pauses grow. Only a person ends it, with Stop or in Android's list of active apps, and that holds over
+  a restart and an update. While Android gives no screen capture, Input Control shows the screen,
+  about three pictures per second (one on Android 11) and without sound. Connecting turns the screen on; without input it gets dim. So the owner can
+  unlock the phone and answer Android's question about the capture from afar. (used on Android 14 in an emulator, controlled
+  from Linux: restart, crashes, update, a locked phone with a PIN; changes were visible after 0.2 to 0.8 seconds. A kill for
+  memory, the dimming and that Stop holds are only read.)
+- *A peer is the owner.* Whoever has proved the password may tap whatever he sees. A peer writes only to shared storage, not to
+  the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
-- *Service.* The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
-  end of a session each finish on their own. If the service ends without being asked to, a notice says so.
+- *Service.* The permanent notification names who is connected. The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
+  end of a session each finish on their own. If Android does not let the service start again, a notice says so.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
 **Open: a complete app, and then in an emulator and on a phone** connecting in both directions, swiping the app away, changing
-the network, restarting, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files. And the attacks: a peer that taps while Android's question is shown, broken data
-sent to the exported entry, a window of another app over a dangerous button, and twenty crashes of the entry in a row.
+the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
+and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
+app over a dangerous button, and twenty crashes of the entry in a row.
 
 **Open, missing for an unattended phone:**
 
-- **First.** After a restart, a crash and, from Android 15 on, after the screen was locked, the picture comes back only when
-  somebody at the phone answers Android's question. The rule that keeps a peer away from that question stops only somebody who
-  has the password already. Whether the owner may answer it remotely has to be weighed again.
-- **First.** After a crash the service does not start again by itself; only a restart of the phone or a person brings it back.
-  With the exemption from battery saving, which the app asks for, Android would allow it.
-- The screen of a controlled phone stays on only while RustDesk is in front.
+- **First.** After a restart, a phone with a PIN cannot be reached until somebody has unlocked it once. Android allows a program
+  to run before that (direct boot). The stored value of the password would then have to lie where the PIN does not protect it.
+- From Android 16 on, only a person at the phone can allow the fast capture: Android ignores the tap of an accessibility
+  service on that button. A notice on the phone offers it. From Android 15 on, locking the screen ends the capture. Without a screen lock it goes on. (read)
+- From Android 13 on, the field for the PIN is black in every picture, and typed digits probably do not reach it. The owner has to
+  tap the digits without seeing them. (read; the emulator shows the field, because it is a test version of Android)
+- Android's Advanced Protection on Android 17 switches Input Control off. (read)
+- Without the exemption from battery saving, the service comes back only after a restart or an update. Without Input Control,
+  Android turns the app off when nobody has opened it for some months, unless a person allows otherwise. The page asks for both.
+  Some makers end apps in ways of their own. (read)
+- Not tried yet: a consent that is used only hours later (Android 14 and later let it expire after five minutes, unless the app
+  prepares for it, which it now does), two crashes of a library in a row, and whether Stop holds.
 - A call from an app in the background records silence, because the service lacks the type `microphone`.
 - The service holds the processor awake all the time, also without a connection.
 - An app with hostile controls can hold the main thread for about 12 seconds for one key on Android 11 and 12.

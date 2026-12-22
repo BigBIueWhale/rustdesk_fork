@@ -1548,7 +1548,7 @@ class AndroidPermissionManager {
     gFFI.invokeMethod(AndroidChannel.kStartAction, action);
   }
 
-  /// MainActivity.requestPermission supports the four permissions in consts.dart.
+  /// MainActivity.requestPermission supports the five of them in consts.dart.
   static Future<bool> request(String type) async {
     if (isDesktop || isWeb) {
       return true;

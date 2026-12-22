@@ -989,6 +989,109 @@ void main() {
     ]);
   });
 
+  testWidgets('a large folder is deleted in pieces', (tester) async {
+    for (final keep in [false, true]) {
+      late BuildContext context;
+      await tester.pumpWidget(MaterialApp(
+          home: Builder(builder: (value) {
+        context = value;
+        return const SizedBox.shrink();
+      })));
+      final session = const Uuid().v4obj();
+      final manager = _DialogHarness(context);
+      var nextJobId = 0;
+      final present = ['a', 'b', 'c', 'd', 'e'];
+      final calls = <String>[];
+      late FileFetcher fileFetcher;
+      final jobController = JobController(() => session, () => manager,
+          isCurrentSession: (actual) => actual == session,
+          nextJobId: () => ++nextJobId);
+      fileFetcher = FileFetcher(() => session,
+          requests: FileFetcherRequests(
+            readDirectory: (actual, path, _) async {
+              fileFetcher.tryCompleteTask(actual,
+                  jsonEncode({'id': 0, 'path': path, 'entries': []}), 'true');
+            },
+            readLocalDirectory: (_, path, __) async =>
+                jsonEncode({'id': 0, 'path': path, 'entries': []}),
+            readEmptyDirectories: (_, __, ___) async {},
+            readDirectoryTree: (actual, id, path, _, __) async {
+              calls.add('list');
+              fileFetcher.tryCompleteTask(
+                  actual,
+                  jsonEncode({
+                    'id': id,
+                    'path': path,
+                    'more': present.length > 2,
+                    'entries': [
+                      for (final name in present.take(2))
+                        {
+                          'entry_type': 4,
+                          'name': name,
+                          'size': 1,
+                          'modified_time': 1
+                        }
+                    ]
+                  }),
+                  'true');
+            },
+          ));
+      final controller = FileController(
+        isLocal: true,
+        getSessionID: () => session,
+        getDialogManager: () => manager,
+        isCurrentSession: (actual) => actual == session,
+        getPeerPlatform: () => 'Linux',
+        comparePeerVersion: (_) => 1,
+        jobController: jobController,
+        fileFetcher: fileFetcher,
+        getOtherSideDirectoryData: () =>
+            DirectoryData(FileDirectory(), DirectoryOptions()),
+        translateText: _identityTranslate,
+        requests: _controllerRequests(
+          removeFile: (actual, id, path, _, fileNum) async {
+            calls.add('$path $fileNum');
+            present.remove(path.split('/').last);
+            scheduleMicrotask(() => jobController.jobDone(
+                {'id': '$id', 'file_num': '$fileNum', 'speed': '0'}, actual));
+          },
+          removeEmptyDirectories: (_, __, path, ___) async =>
+              calls.add('folder $path'),
+        ),
+      );
+      controller.directory.value.path = '/local';
+      final folder = Entry()
+        ..entryType = 0
+        ..name = 'large'
+        ..path = '/local/large';
+      final removal = controller.removeAction(
+          SelectedItems(isLocal: true)..add(folder));
+      await manager.opened.future;
+      await tester.pump();
+      // The answer holds for all files, also for those of the next pieces.
+      final content = manager.dialog.content as Column;
+      (content.children.last as CheckboxListTile).onChanged!(true);
+      await (keep ? manager.dialog.onCancel! : manager.dialog.onSubmit!).call();
+      await removal;
+      expect(
+          calls,
+          keep
+              ? ['list']
+              : [
+                  'list',
+                  '/local/large/a 0',
+                  '/local/large/b 1',
+                  'list',
+                  '/local/large/c 2',
+                  '/local/large/d 3',
+                  'list',
+                  '/local/large/e 4',
+                  'folder /local/large',
+                ]);
+      if (!keep) expect(jobController.jobTable.single.fileCount, 5);
+    }
+  });
+
   testWidgets('directory-link deletion is one leaf command', (tester) async {
     late BuildContext context;
     await tester.pumpWidget(MaterialApp(

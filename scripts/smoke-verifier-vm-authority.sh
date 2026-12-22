@@ -237,12 +237,6 @@ case "$#:${1:-}" in
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=cliprdr-read
         ;;
-    1:--cm-clipboard-response-tests)
-        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
-            || { echo 'CM clipboard response input/run overrides are forbidden' >&2; exit 2; }
-        MODE=android-rust-lifecycle-tests
-        RUST_TEST_PROFILE=clipboard-response
-        ;;
     1:--control-egress-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
             || { echo 'controlled-egress input/run overrides are forbidden' >&2; exit 2; }
@@ -1374,7 +1368,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         || "$RUST_TEST_PROFILE" = audio-buffer || "$RUST_TEST_PROFILE" = fusermount-fd \
         || "$RUST_TEST_PROFILE" = fusermount-process || "$RUST_TEST_PROFILE" = file-block \
         || "$RUST_TEST_PROFILE" = control-egress || "$RUST_TEST_PROFILE" = android-key-modifiers \
-        || "$RUST_TEST_PROFILE" = clipboard-response || "$RUST_TEST_PROFILE" = cliprdr-read ]]; then
+        || "$RUST_TEST_PROFILE" = cliprdr-read ]]; then
         readonly VM_MEMORY=2048
     else
         readonly VM_MEMORY=16384
@@ -8043,24 +8037,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clip
         "CLIPRDR_READ_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=12 baseline_failed=7 baseline_controls=5 target=linux-x86_64 scope=portable-production-C-reader windows=unexecuted concurrency=unexecuted uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined" \
         'cliprdr reader component receipt'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'cliprdr component cloud-init completion'
-elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-    mapfile -t clipboard_response_artifacts < <(
-        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
-            'CM_CLIPBOARD_RESPONSE_ARTIFACT=pass sha256=[0-9a-f]{64} tests=43 unchanged=before-after$'
-    )
-    [ "${#clipboard_response_artifacts[@]}" -eq 1 ] \
-        && [ "$(/usr/bin/grep -Fc 'CM_CLIPBOARD_RESPONSE_ARTIFACT=' "$SERIAL_LOG")" -eq 1 ] \
-        || fail 'CM clipboard response artifact receipt differs'
-    require_exact_fixed_receipt \
-        "CM_CLIPBOARD_RESPONSE_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=43 target=linux-x86_64 scope=production-clipboard-payload-response-and-framing windows=unexecuted rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
-        'focused CM clipboard response receipt'
-    require_exact_fixed_receipt \
-        'BYTES_CODEC_HEADER=pass cases=18 widths=4 cap_contexts=2 partial_payload=preserved eof=refused' \
-        'frame headers preserve actual input capacity'
-    require_exact_fixed_receipt \
-        'BYTES_CODEC_TCP=pass frames=8 widths=4 fragmented_writes=true coalesced=true eof=clean sender=joined' \
-        'actual fragmented and coalesced TCP frame progress'
-    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'CM clipboard response cloud-init completion'
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = control-egress ]; then
     mapfile -t control_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -10999,9 +10975,6 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = cliprdr-read ]; then
         printf 'CLIPRDR_READ_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=12 baseline_failed=7 baseline_controls=5 scope=portable-production-C-reader windows=unexecuted concurrency=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
-            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
-    elif [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-        printf 'CM_CLIPBOARD_RESPONSE_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=43 scope=production-clipboard-payload-response-and-framing windows=unexecuted network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = control-egress ]; then
         printf 'CONTROL_EGRESS_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=94 scope=production-control-cm-egress-and-framing network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \

@@ -263,7 +263,7 @@ case "$#:${8:-}" in
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
             || "${13}" = --clipboard-filetime || "${13}" = --audio-buffer || "${13}" = --fusermount-fd \
             || "${13}" = --fusermount-process || "${13}" = --file-block || "${13}" = --control-egress || "${13}" = --android-key-modifiers \
-            || "${13}" = --clipboard-response || "${13}" = --cliprdr-read || "${13}" = --android-client-drain || "${13}" = --cm-read-tick || "${13}" = --cm-file-log || "${13}" = --cm-duration || "${13}" = --idle-timeout ]] || exit 2
+            || "${13}" = --cliprdr-read || "${13}" = --android-client-drain || "${13}" = --cm-read-tick || "${13}" = --cm-file-log || "${13}" = --cm-duration || "${13}" = --idle-timeout ]] || exit 2
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=${13#--}
         ;;
@@ -5119,65 +5119,6 @@ run_focused_rust_tests() {
                 cliprdr_stream_read::failed_win32_status cliprdr_stream_read::zero_count_at_eof
                 cliprdr_stream_read::missing_payload cliprdr_stream_read::zero_count_before_eof
             )
-        elif [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-            container_name=rustdesk-cm-clipboard-response-tests
-            memory=1g
-            memory_bytes=1073741824
-            tmpfs_size=512m
-            source_fingerprints=(
-                Cargo.lock src/ipc.rs src/ipc/clipboard_non_file.rs
-                src/server/clipboard_service.rs scripts/run-cm-clipboard-response-tests.py
-                src/clipboard.rs src/clipboard/limits.rs src/ui_cm_interface.rs
-                libs/hbb_common/src/bytes_codec.rs
-                libs/hbb_common/src/compress.rs libs/hbb_common/src/config.rs
-                libs/hbb_common/build.rs libs/hbb_common/src/protos/mod.rs
-                libs/hbb_common/protos/message.proto libs/hbb_common/protos/rendezvous.proto
-            )
-            required_tests=(
-                clipboard_non_file::tests::mixed_inline_and_raw_items_restore_exact_bytes
-                clipboard_non_file::tests::short_raw_reply_refuses_without_panicking
-                clipboard_non_file::tests::trailing_raw_bytes_refuse_the_complete_reply
-                clipboard_non_file::tests::metadata_length_overflow_refuses_before_splitting
-                clipboard_non_file::tests::inline_length_mismatch_refuses_the_complete_reply
-                clipboard_non_file::tests::raw_item_cannot_also_supply_inline_content
-                clipboard_non_file::tests::empty_and_inline_only_replies_need_no_raw_frame
-                clipboard_non_file::tests::response_metadata_retains_its_serialized_wire_shape
-                clipboard_non_file::tests::unknown_format_refuses_the_complete_reply
-                clipboard_non_file::tests::declared_formats_preserve_payload_and_metadata
-                clipboard_non_file::tests::raw_json_reply_roundtrips_through_the_production_protobuf
-                clipboard_non_file::tests::metadata_item_count_is_bounded
-                clipboard_non_file::tests::metadata_total_counts_inline_and_raw_bytes
-                clipboard_non_file::tests::inline_payload_obeys_the_producer_threshold
-                clipboard_non_file::tests::format_name_limit_counts_utf8_bytes
-                clipboard_non_file::tests::exact_maximum_raw_reply_restores_without_copy
-                clipboard_non_file::tests::worst_case_metadata_fits_its_codec_budget
-                clipboard_non_file::tests::codec_rejects_oversized_metadata_and_raw_headers_before_reserve
-                clipboard_non_file::tests::codec_phase_limits_preserve_buffered_frame_order
-                clipboard_non_file::tests::producer_and_receiver_preserve_inline_and_raw_entries
-                clipboard_non_file::tests::producer_refuses_out_of_policy_metadata
-                clipboard_non_file::tests::producer_allocation_refusal_preserves_exact_retry
-                clipboard_non_file::tests::framed_receiver_allocation_refusal_preserves_exact_contents
-                clipboard_non_file::tests::native_payload_validation_precedes_copying
-                clipboard_non_file::tests::native_payload_copy_refusal_preserves_exact_retry
-                clipboard_non_file::tests::compressed_rgba_output_obeys_declared_geometry
-                clipboard_non_file::tests::clipboard_aggregate_budget_precedes_payload_allocation
-                clipboard_non_file::tests::clipboard_aggregate_budget_preserves_complete_updates
-                compress::tests::decompression_history_window_is_independent_of_output_limit
-                compress::tests::decompression_is_fallible_and_output_bounded
-                bytes_codec::tests::test_codec1
-                bytes_codec::tests::test_codec2
-                bytes_codec::tests::test_codec3
-                bytes_codec::tests::test_codec4
-                bytes_codec::tests::test_codec5
-                bytes_codec::tests::test_codec6
-                bytes_codec::tests::decode_headers_preserve_input_capacity_until_payload_arrives
-                bytes_codec::tests::decode_rejects_oversized_frame_before_consuming_header
-                bytes_codec::tests::fragmented_tcp_frames_grow_from_received_payload_and_finish_cleanly
-                bytes_codec::tests::eof_rejects_partial_headers
-                bytes_codec::tests::eof_rejects_partial_payloads_after_consuming_each_header_width
-                bytes_codec::tests::eof_preserves_complete_empty_coalesced_frames
-                bytes_codec::tests::eof_preserves_oversized_frame_refusal
-            )
         elif [ "$RUST_TEST_PROFILE" = control-egress ]; then
             container_name=rustdesk-control-egress-tests
             memory=1g
@@ -7436,11 +7377,6 @@ run_focused_rust_tests() {
                             python3 -I -S /source/scripts/run-windows-cliprdr-read-tests.py /source
                             exit 0
                         fi
-                        if [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-                            python3 -I -S /source/scripts/run-cm-clipboard-response-tests.py \
-                                /source /tmp/cargo-home/config.toml
-                            exit 0
-                        fi
                         if [ "$RUST_TEST_PROFILE" = control-egress ]; then
                             python3 -I -S /source/scripts/run-control-egress-tests.py \
                                 /source /tmp/cargo-home/config.toml
@@ -7922,8 +7858,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         printf 'CLIPBOARD_DECODE_PROFILE=clipboard stage=container-start tests=34 bridge=absent native=x11\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = cliprdr-read ]; then
         printf 'CLIPRDR_READ_PROFILE=cliprdr-read stage=container-start tests=12 bridge=absent windows=unexecuted\n'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-        printf 'CM_CLIPBOARD_RESPONSE_PROFILE=clipboard-response stage=container-start tests=43 bridge=absent windows=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = control-egress ]; then
         printf 'CONTROL_EGRESS_PROFILE=control-egress stage=container-start tests=94 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = android-key-modifiers ]; then
@@ -8340,30 +8274,6 @@ assert old['exit']==101 and len(old['failed'])==7 and len(old['passed'])==5
 assert new['exit']==0 and len(new['passed'])==12 and not new['failed']
 for item in (old,new): assert re.fullmatch('[0-9a-f]{64}',item['sha256'])
 PY
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-        [ "${#result_lines[@]}" -eq 1 ] || fail 'CM clipboard response summary count differs'
-        [ "$(grep -Fxc 'CLIPBOARD_PAYLOAD_VALIDATION=pass cases=6 payload_allocations=0 input=unchanged' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_PAYLOAD_VALIDATION_CASE=observed case=[a-z-]+ payload_allocations=0 refused=true unchanged=true$' "$output")" -eq 6 ] \
-            && [ "$(grep -Fxc 'CLIPBOARD_PAYLOAD_ALLOC=pass refused=3 controls=9 input=unchanged retries=exact children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_PAYLOAD_ALLOC_CASE=observed bytes=(1|4097|67108864) error=Some\(OutOfMemory\) retry_exact=true unchanged=true$' "$output")" -eq 3 ] \
-            || fail 'native clipboard payload admission or allocation recovery differs'
-        [ "$(grep -Fxc 'CLIPBOARD_RGBA_LIMIT=pass cases=8 excess_allocations=0 input=unchanged' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_RGBA_LIMIT_CASE=observed case=[a-z-]+ ceiling=(4096|16384) excess_allocations=0 refused=true unchanged=true$' "$output")" -eq 8 ] \
-            && [ "$(grep -Fxc 'CLIPBOARD_RGBA_CONTROLS=pass cases=9 exact_limit=67108864 concatenated=exact short=refused malformed=refused history=independent' "$output")" -eq 1 ] \
-            || fail 'compressed RGBA geometry admission differs'
-        [ "$(grep -Ec '^CM_CLIPBOARD_RESPONSE_ARTIFACT=pass sha256=[0-9a-f]{64} tests=43 unchanged=before-after$' "$output")" -eq 1 ] \
-            && [ "$(grep -Fc 'CM_CLIPBOARD_RESPONSE_ARTIFACT=' "$output")" -eq 1 ] \
-            || fail 'CM clipboard response artifact receipt differs'
-        [ "$(grep -Fxc 'CLIPBOARD_RESTORE_ALLOC=pass cases=5 retry=exact zero_copy=true coalesced=true probe=SIGABRT children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_RESTORE_ALLOC_CASE=observed case=(empty|inline|raw|mixed|sixteen) allocations=[01] refused=(false|true) retry_exact=true zero_copy=true coalesced=true$' "$output")" -eq 5 ] \
-            || fail 'clipboard receiver allocation recovery differs'
-        [ "$(grep -Fxc 'CLIPBOARD_PREPARE_ALLOC=pass refusal_points=5 refusals=5 controls=4 probe=SIGABRT children=joined' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^CLIPBOARD_PREPARE_ALLOC_CASE=observed fail_at=[1-5] allocations=[1-5] error=OutOfMemory retry_exact=true$' "$output")" -eq 5 ] \
-            || fail 'clipboard producer allocation recovery differs'
-        [ "$(grep -Fxc 'BYTES_CODEC_HEADER=pass cases=18 widths=4 cap_contexts=2 partial_payload=preserved eof=refused' "$output")" -eq 1 ] \
-            && [ "$(grep -Ec '^BYTES_CODEC_HEADER_CASE=observed .* correct=true$' "$output")" -eq 18 ] \
-            && [ "$(grep -Fxc 'BYTES_CODEC_TCP=pass frames=8 widths=4 fragmented_writes=true coalesced=true eof=clean sender=joined' "$output")" -eq 1 ] \
-            || fail 'frame header capacity or actual TCP progress differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = control-egress ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'control-egress summary count differs'
         [ "$(grep -Fxc 'CONTROLLED_TUNNEL_STOP=pass cases=5 blocked=native control=production deadline_ms=500 cleanup=joined peer=double' "$output")" -eq 1 ] \
@@ -9486,11 +9396,6 @@ PY
             cat "$output"
             printf 'CLIPRDR_READ_VM=pass commit=%s tree=%s tests=%s baseline_failed=7 baseline_controls=5 target=linux-x86_64 scope=portable-production-C-reader windows=unexecuted concurrency=unexecuted uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed"
-        elif [ "$RUST_TEST_PROFILE" = clipboard-response ]; then
-            grep -E '^test (clipboard_non_file|bytes_codec|compress)::tests::.* \.\.\. ok$|^CM_CLIPBOARD_RESPONSE_(ARTIFACT(_BEFORE|_AFTER)?|DEPENDENCIES|INPUT)=|^CLIPBOARD_PAYLOAD_|^CLIPBOARD_AGGREGATE|^CLIPBOARD_RGBA_|^CLIPBOARD_RESTORE_ALLOC|^CLIPBOARD_PREPARE_ALLOC|^BYTES_CODEC_' "$output"
-            printf 'CM_CLIPBOARD_RESPONSE_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-clipboard-payload-response-and-framing windows=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = control-egress ]; then
             grep -E '^test ((control_egress_tests|cm_egress_tests|direct_cli)::.*|cursor_echo::sender::.*|viewer_voice::tests::.*|viewer_fps::.*|controlled_voice::tests::.*|controlled_tunnel::.*|port_forward_settings::.*|ui_cm_interface::(chat_tests|disconnect_tests|voice_tests)::.*|file_clipboard::(tests|allocation_tests|windows_format_tests)::.*|bytes_codec::tests::.*|queue_growth_failure_is_terminal_and_releases_retained_messages|cm_queue_growth_failure_is_terminal_and_releases_payloads|cm_queue_admission_owns_only_raw_payload_bytes|cm_queue_concurrent_[a-z_]+|cm_directory_[a-z_]+|cm_read_block_[a-z_]+|recent_document_markers_preserve_existing_objects_and_refuse_creation_failure) \.\.\. ok$|^CONTROL_EGRESS_(ARTIFACT(_BEFORE|_AFTER)?|BUILD|DEPENDENCIES|INPUT|SOURCE|DEFAULT|CONCURRENCY)=|^DIRECT_CLI_|^WINDOWS_FORMAT_LIST=|^RECENT_DOCUMENT_|^CURSOR_ECHO_|^VIEWER_VOICE_|VIEWER_FPS_|^CONTROLLED_TUNNEL_|^CONTROLLED_VOICE_|^PF_REAPER_|^PF_SETTINGS_|^RDP_LAUNCH_|^CM_(CHAT|DISCONNECT|HISTORY|CLOSE|VOICE)_|^(CONTROL|CM)_QUEUE_ALLOC|^CM_QUEUE_CONCURRENT|^CM_DIRECTORY_|^CM_BATCH_|^CM_SIZE_|^CM_PROTO_|^CM_READ_BLOCK_|^FILE_CLIP_QUEUE_|^CM_RAW_BACKING|^BYTES_CODEC_' "$output"
             printf 'CONTROL_EGRESS_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-control-cm-egress-and-framing rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \

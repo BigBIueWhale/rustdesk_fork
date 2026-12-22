@@ -2230,6 +2230,22 @@ pub fn main_is_share_rdp() -> SyncReturn<bool> {
     SyncReturn(is_share_rdp())
 }
 
+/// Whether the password of the service has to be changed in the window for administrators. Only on Windows.
+pub fn main_needs_administrator_window() -> bool {
+    #[cfg(windows)]
+    return is_installed() && !crate::ipc::current_process_is_administrator().unwrap_or(false);
+    #[cfg(not(windows))]
+    false
+}
+
+/// Opens it after Windows has asked. Returns false if the person at the screen does not agree.
+pub fn main_open_administrator_window() -> Result<bool> {
+    #[cfg(windows)]
+    return Ok(crate::platform::windows::open_administrator_window()?);
+    #[cfg(not(windows))]
+    Ok(false)
+}
+
 pub fn main_can_request_share_rdp_change() -> bool {
     can_request_share_rdp_change()
 }

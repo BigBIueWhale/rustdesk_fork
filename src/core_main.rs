@@ -311,6 +311,12 @@ pub fn core_main() -> Option<Vec<String>> {
     if _is_flutter_invoke_new_connection {
         return core_main_invoke_new_connection(std::env::args());
     }
+    #[cfg(windows)]
+    if args.first().is_some_and(|argument| argument == crate::platform::windows::ADMINISTRATOR_WINDOW)
+        && !crate::ipc::current_process_is_administrator().unwrap_or(false)
+    {
+        return None;
+    }
     if args.len() > 0 {
         if args[0] == "--version" {
             // Upstream/machine contract: print ONLY the app/wire/package version (numeric), verbatim.

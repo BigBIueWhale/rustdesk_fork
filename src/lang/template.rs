@@ -169,6 +169,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Enter your password", ""),
         ("Logging in...", ""),
         ("Enable RDP session sharing", ""),
+        ("Administrator rights are needed for this.", ""),
         ("Enable direct IP access", ""),
         ("Rename", ""),
         ("Space", ""),

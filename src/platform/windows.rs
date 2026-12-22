@@ -4770,12 +4770,69 @@ pub fn get_user_token(session_id: u32, as_user: bool) -> HANDLE {
 /// service-owned RDP-session-sharing change. This is presentation state only;
 /// the service reauthenticates the exact requester generation before mutation.
 pub fn can_request_service_owned_share_rdp_change() -> ResultType<bool> {
-    if std::env::args_os().nth(1).is_some() {
+    if std::env::args_os().nth(1).is_some_and(|argument| argument != ADMINISTRATOR_WINDOW) {
         return Ok(false);
     }
     installed_package_executable()?;
     require_current_exe_is_fixed_service_runtime()?;
-    is_elevated(None)
+    Ok(true)
+}
+
+/// `rustdesk --administrator-window` is the window for what only administrators may change: the password of the
+/// service, and whether it shares RDP sessions. No program without these rights can read what is typed into it, or
+/// type into it. So it takes nothing from the program that opens it.
+pub(crate) const ADMINISTRATOR_WINDOW: &str = "--administrator-window";
+
+/// Lets Windows ask the person at the screen for administrator rights, and opens that window with them. Returns
+/// whether they were given.
+pub fn open_administrator_window() -> ResultType<bool> {
+    use windows::Win32::{
+        Foundation::ERROR_CANCELLED,
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE},
+        UI::{
+            Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
+            WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL},
+        },
+    };
+
+    require_current_exe_is_fixed_service_runtime()?;
+    let program = std::env::current_exe()?;
+    let directory = program.parent().ok_or_else(|| anyhow!("our program is in no directory"))?;
+    let [verb, arguments] = ["runas", ADMINISTRATOR_WINDOW].map(wide_string);
+    let [program, directory] = [&program, directory].map(|path| wide_string(&path.to_string_lossy()));
+    let info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC,
+        // Otherwise the question may wait in the taskbar.
+        hwnd: unsafe { GetForegroundWindow() },
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(program.as_ptr()),
+        lpParameters: PCWSTR(arguments.as_ptr()),
+        lpDirectory: PCWSTR(directory.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // A thread of its own, because this one may use COM in another way.
+    struct Request(SHELLEXECUTEINFOW);
+    unsafe impl Send for Request {}
+    let mut request = Request(info);
+    let started = std::thread::scope(|scope| {
+        let request = &mut request;
+        let worker = scope.spawn(move || {
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            let started = unsafe { ShellExecuteExW(&mut request.0) };
+            if com.is_ok() {
+                unsafe { CoUninitialize() };
+            }
+            started
+        });
+        worker.join().map_err(|_| anyhow!("the thread that asks for administrator rights ended"))
+    })?;
+    match started {
+        Ok(()) => Ok(true),
+        Err(err) if windows_error_is(&err, ERROR_CANCELLED) => Ok(false),
+        Err(err) => bail!("Windows does not open the window for administrators: {err}"),
+    }
 }
 
 pub fn is_elevated(process_id: Option<DWORD>) -> ResultType<bool> {

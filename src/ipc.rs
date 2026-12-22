@@ -102,7 +102,7 @@ use ipc_auth::{
 };
 #[cfg(windows)]
 pub(crate) use ipc_auth::{
-    authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
+    current_process_is_administrator, authenticate_windows_sensitive_pipe_server, authorize_windows_sensitive_pipe_client,
     authorize_windows_service_control_requester, authorize_windows_service_credential_requester,
     ensure_windows_ipc_server_matches_current, ensure_windows_service_main_server_pid,
     preauthorize_windows_sensitive_pipe_client, windows_ipc_admits_logged_on_user,

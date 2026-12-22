@@ -70,8 +70,8 @@ use windows::{
         },
         Security::{
             Authorization::ConvertSidToStringSidW, GetTokenInformation, RevertToSelf,
-            TokenElevation, TokenGroups, TokenSessionId, TokenUser, PSID, SID_AND_ATTRIBUTES,
-            TOKEN_ELEVATION, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
+            TokenGroups, TokenSessionId, TokenUser, PSID, SID_AND_ATTRIBUTES,
+            TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
         },
         System::{
             Pipes::{
@@ -122,6 +122,8 @@ const SE_GROUP_LOGON_ID: u32 = 0xc000_0000;
 const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
 #[cfg(windows)]
 const INTERACTIVE_USERS_SID: &str = "S-1-5-4";
+#[cfg(windows)]
+const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 #[cfg(windows)]
 const WINDOWS_PROCESS_IDENTITY_CACHE_CAPACITY: usize = 128;
 #[cfg(windows)]
@@ -283,7 +285,7 @@ pub(crate) struct WindowsServiceShutdownRequester {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct WindowsLiveTokenAuthority {
     is_local_system: bool,
-    is_elevated: bool,
+    is_administrator: bool,
     session_id: u32,
 }
 
@@ -1015,6 +1017,21 @@ pub(crate) fn windows_ipc_listener_sddl(postfix: &str) -> ResultType<String> {
 }
 
 #[cfg(windows)]
+impl WindowsSensitivePipeSecurity {
+    /// The password of the service may come from any administrator in the session at the screen. When a standard
+    /// user is logged on there and somebody enters the name of an administrator, our program runs as that one.
+    fn admits(&self, client: &WindowsLiveTokenProof, require_administrator: bool) -> bool {
+        self.expected_client_principal.as_ref().map_or(false, |logged_on| {
+            if require_administrator {
+                client.authority.is_administrator && client.principal.session_id == logged_on.session_id
+            } else {
+                client.principal == *logged_on
+            }
+        })
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn windows_sensitive_pipe_security(
     postfix: &str,
 ) -> ResultType<WindowsSensitivePipeSecurity> {
@@ -1121,6 +1138,8 @@ fn windows_ipc_dacl_sids_for_postfix(postfix: &str) -> ResultType<WindowsIpcDacl
     // Only LocalSystem can ask who is logged on, and only the endpoints that user talks to need
     // the answer. Nobody being logged on is ordinary; the listener asks again when that changes.
     if is_local_system && windows_ipc_admits_logged_on_user(postfix) {
+        // An administrator can be another account than the one that is logged on.
+        client_sids.insert(ADMINISTRATORS_SID.to_owned());
         if let Some(session_id) = windows_ipc_client_session(postfix) {
             match active_session_user_token(session_id) {
                 Ok(token) => {
@@ -1272,17 +1291,19 @@ fn token_user_sid_string(token: HANDLE) -> ResultType<String> {
     sid_to_string(token_user.User.Sid)
 }
 
+/// Whether the token has the rights of an administrator now. A process that was not started as administrator has the
+/// group only to be refused. `TokenIsElevated` says less: it is also set for the members of other groups.
 #[cfg(windows)]
-fn token_is_elevated(token: HANDLE) -> ResultType<bool> {
-    let buffer = token_information_buffer(token, TokenElevation)?;
-    if buffer.len() < std::mem::size_of::<TOKEN_ELEVATION>() {
-        bail!(
-            "GetTokenInformation(TokenElevation) returned a short buffer: {}",
-            buffer.len()
-        );
-    }
-    let elevation = unsafe { std::ptr::read_unaligned(buffer.as_ptr() as *const TOKEN_ELEVATION) };
-    Ok(elevation.TokenIsElevated != 0)
+fn token_is_administrator(token: HANDLE) -> ResultType<bool> {
+    const SE_GROUP_ENABLED: u32 = 4;
+    Ok(token_groups(token)?
+        .iter()
+        .any(|(sid, attributes)| sid == ADMINISTRATORS_SID && attributes & SE_GROUP_ENABLED != 0))
+}
+
+#[cfg(windows)]
+pub(crate) fn current_process_is_administrator() -> ResultType<bool> {
+    token_is_administrator(current_process_token()?.0)
 }
 
 #[cfg(windows)]
@@ -1317,7 +1338,7 @@ fn windows_live_token_proof(token: HANDLE) -> ResultType<WindowsLiveTokenProof> 
     Ok(WindowsLiveTokenProof {
         authority: WindowsLiveTokenAuthority {
             is_local_system: principal.user_sid == LOCAL_SYSTEM_SID,
-            is_elevated: token_is_elevated(token)?,
+            is_administrator: token_is_administrator(token)?,
             session_id: principal.session_id,
         },
         principal,
@@ -1334,6 +1355,14 @@ fn windows_token_authority_matches_sas_session(
 
 #[cfg(windows)]
 fn token_logon_sid_string(token: HANDLE) -> ResultType<Option<String>> {
+    let groups = token_groups(token)?;
+    let logon = groups.into_iter().find(|(_, attributes)| attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID);
+    Ok(logon.map(|(sid, _)| sid))
+}
+
+/// The groups of a token with their attributes.
+#[cfg(windows)]
+fn token_groups(token: HANDLE) -> ResultType<Vec<(String, u32)>> {
     let buffer = token_information_buffer(token, TokenGroups)?;
     if buffer.len() < std::mem::size_of::<TOKEN_GROUPS>() {
         bail!(
@@ -1360,13 +1389,12 @@ fn token_logon_sid_string(token: HANDLE) -> ResultType<Option<String>> {
             buffer.len()
         );
     }
-    for index in 0..group_count {
-        let group = unsafe { std::ptr::read_unaligned(groups.add(index)) };
-        if (group.Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID {
-            return sid_to_string(group.Sid).map(Some);
-        }
-    }
-    Ok(None)
+    (0..group_count)
+        .map(|index| {
+            let group = unsafe { std::ptr::read_unaligned(groups.add(index)) };
+            Ok((sid_to_string(group.Sid)?, group.Attributes))
+        })
+        .collect()
 }
 
 #[cfg(windows)]
@@ -1429,7 +1457,7 @@ pub(crate) fn ensure_windows_ipc_server_matches_current(
 ) -> ResultType<()> {
     // Only administrators can look at the process behind a pipe of the service, and only they can create a name
     // where these pipes are. So for everybody else the name is the proof.
-    if super::is_windows_service_pipe(path) && !crate::platform::windows::is_elevated(None)? {
+    if super::is_windows_service_pipe(path) && !current_process_is_administrator()? {
         return Ok(());
     }
     let server_pid = windows_named_pipe_server_pid(client)?;
@@ -1575,7 +1603,7 @@ pub(crate) struct WindowsSensitivePipeClientProof {
     process_token: WindowsLiveTokenProof,
     pipe_token: WindowsLiveTokenProof,
     security: WindowsSensitivePipeSecurity,
-    require_elevated: bool,
+    require_administrator: bool,
     postfix: &'static str,
 }
 
@@ -1602,17 +1630,8 @@ impl WindowsSensitivePipeClientProof {
         if current_security != self.security {
             bail!("Windows sensitive IPC endpoint principal or session changed before admission");
         }
-        let expected_principal = current_security
-            .expected_client_principal
-            .as_ref()
-            .ok_or_else(|| {
-                anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal")
-            })?;
-        let authority_allowed = process_token.principal == *expected_principal
-            && pipe_token.principal == *expected_principal
-            && process_token == pipe_token
-            && (!self.require_elevated
-                || (process_token.authority.is_elevated && pipe_token.authority.is_elevated));
+        let authority_allowed =
+            process_token == pipe_token && current_security.admits(&process_token, self.require_administrator);
         if process_token != self.process_token
             || pipe_token != self.pipe_token
             || !authority_allowed
@@ -1661,7 +1680,7 @@ pub(crate) fn preauthorize_windows_sensitive_pipe_client(
         deadline,
         "Windows sensitive IPC client preauthorization",
     )?;
-    let require_elevated = match postfix {
+    let require_administrator = match postfix {
         super::password::USER_PASSWORD_IPC_POSTFIX => false,
         super::password::SERVICE_PASSWORD_IPC_POSTFIX => true,
         _ => bail!("Unsupported Windows sensitive IPC server endpoint"),
@@ -1671,16 +1690,10 @@ pub(crate) fn preauthorize_windows_sensitive_pipe_client(
             "Windows sensitive IPC endpoint principal or session changed before preauthorization"
         );
     }
-    let expected_principal = security
-        .expected_client_principal
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal"))?;
     let process = WindowsPeerProcess::open(windows_named_pipe_client_pid(pipe)?)?;
     // First who asks. Only then the command line, which the process can keep in a file that hangs.
     let process_token = process.live_token_proof()?;
-    if process_token.principal != *expected_principal
-        || (require_elevated && !process_token.authority.is_elevated)
-    {
+    if !security.admits(&process_token, require_administrator) {
         bail!("Windows sensitive IPC client process token is not authorized for the endpoint");
     }
     let identity = process.fresh_identity()?;
@@ -1698,7 +1711,7 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
     deadline: Instant,
 ) -> ResultType<WindowsSensitivePipeClientProof> {
     windows_sensitive_auth_deadline_live(deadline, "Windows sensitive IPC client authorization")?;
-    let require_elevated = match postfix {
+    let require_administrator = match postfix {
         super::password::USER_PASSWORD_IPC_POSTFIX => false,
         super::password::SERVICE_PASSWORD_IPC_POSTFIX => true,
         _ => bail!("Unsupported Windows sensitive IPC server endpoint"),
@@ -1706,21 +1719,13 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
     if windows_sensitive_pipe_security_at_deadline(postfix, deadline)? != *security {
         bail!("Windows sensitive IPC endpoint principal or session changed before authorization");
     }
-    let expected_principal = security
-        .expected_client_principal
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Windows sensitive IPC endpoint has no active principal"))?;
     let process = WindowsPeerProcess::open(windows_named_pipe_client_pid(pipe)?)?;
     let identity = process.immutable_identity()?;
     ensure_windows_identity_matches_current(&identity, postfix)?;
     require_windows_sensitive_password_client_role(&identity)?;
     let process_token = process.live_token_proof()?;
     let pipe_token = windows_named_pipe_client_token_proof(pipe, deadline)?;
-    let authority_allowed = process_token.principal == *expected_principal
-        && pipe_token.principal == *expected_principal
-        && process_token == pipe_token
-        && (!require_elevated
-            || (process_token.authority.is_elevated && pipe_token.authority.is_elevated));
+    let authority_allowed = process_token == pipe_token && security.admits(&process_token, require_administrator);
     if !authority_allowed {
         bail!("Windows sensitive IPC client token does not match the endpoint DACL principal");
     }
@@ -1731,7 +1736,7 @@ pub(crate) fn authorize_windows_sensitive_pipe_client(
         process_token,
         pipe_token,
         security: security.clone(),
-        require_elevated,
+        require_administrator,
         postfix,
     };
     proof.revalidate(pipe, deadline)?;
@@ -3524,30 +3529,30 @@ pub(crate) fn log_rejected_windows_ipc_connection(
     peer_session_id: Option<u32>,
     expected_session_id: Option<u32>,
     peer_is_system: Option<bool>,
-    peer_is_elevated: Option<bool>,
+    peer_is_administrator: Option<bool>,
 ) {
     static LOG_THROTTLE: OnceLock<Mutex<UnauthorizedIpcLogThrottle>> = OnceLock::new();
     throttled_unauthorized_ipc_log(&LOG_THROTTLE, |suppressed| {
         if suppressed > 0 {
             log::warn!(
-                "Rejected unauthorized connection on ipc channel: postfix={}, peer_pid={:?}, peer_session_id={:?}, expected_session_id={:?}, peer_is_system={:?}, peer_is_elevated={:?} (suppressed {} similar events)",
+                "Rejected unauthorized connection on ipc channel: postfix={}, peer_pid={:?}, peer_session_id={:?}, expected_session_id={:?}, peer_is_system={:?}, peer_is_administrator={:?} (suppressed {} similar events)",
                 postfix,
                 peer_pid,
                 peer_session_id,
                 expected_session_id,
                 peer_is_system,
-                peer_is_elevated,
+                peer_is_administrator,
                 suppressed
             );
         } else {
             log::warn!(
-                "Rejected unauthorized connection on ipc channel: postfix={}, peer_pid={:?}, peer_session_id={:?}, expected_session_id={:?}, peer_is_system={:?}, peer_is_elevated={:?}",
+                "Rejected unauthorized connection on ipc channel: postfix={}, peer_pid={:?}, peer_session_id={:?}, expected_session_id={:?}, peer_is_system={:?}, peer_is_administrator={:?}",
                 postfix,
                 peer_pid,
                 peer_session_id,
                 expected_session_id,
                 peer_is_system,
-                peer_is_elevated
+                peer_is_administrator
             );
         }
     });
@@ -3905,14 +3910,14 @@ fn authorize_windows_session_current_exe_ipc_connection(
     };
     let peer_session_id = authority.map(|value| value.session_id);
     let peer_is_system = authority.map(|value| value.is_local_system);
-    let peer_is_elevated = authority.map(|value| value.is_elevated);
+    let peer_is_administrator = authority.map(|value| value.is_administrator);
     let authorized = process.is_some()
         && authority.is_some()
         && (is_allowed_windows_session_scoped_peer(
             peer_is_system.unwrap_or(false),
             peer_session_id,
             server_session_id,
-        ) || peer_is_elevated.unwrap_or(false));
+        ) || peer_is_administrator.unwrap_or(false));
     if !authorized {
         log_rejected_windows_ipc_connection(
             postfix,
@@ -3920,7 +3925,7 @@ fn authorize_windows_session_current_exe_ipc_connection(
             peer_session_id,
             server_session_id,
             peer_is_system,
-            peer_is_elevated,
+            peer_is_administrator,
         );
         return false;
     }
@@ -4306,9 +4311,9 @@ pub(crate) fn authorize_windows_service_owned_share_rdp_requester(
         );
         return None;
     }
-    if !pipe_token.authority.is_elevated {
+    if !pipe_token.authority.is_administrator {
         log::warn!(
-            "Rejected Windows service-owned RDP policy requester with a non-elevated token: peer_pid={peer_pid}"
+            "Rejected Windows service-owned RDP policy requester that is no administrator: peer_pid={peer_pid}"
         );
         return None;
     }
@@ -4387,8 +4392,8 @@ impl WindowsServiceOwnedShareRdpRequester {
         if pipe_token != self.token || process_token != self.token {
             bail!("Windows service-owned RDP policy requester token changed before commit");
         }
-        if !pipe_token.authority.is_elevated {
-            bail!("Windows service-owned RDP policy requester is no longer elevated");
+        if !pipe_token.authority.is_administrator {
+            bail!("Windows service-owned RDP policy requester is no longer an administrator");
         }
         if stream.peer_pid() != Some(peer_pid) {
             bail!("Windows service-owned RDP policy requester pipe changed before commit");
@@ -4472,6 +4477,7 @@ fn windows_identity_is_sensitive_password_client(
     windows_process_argv_is_exact(&identity.argv, &[])
         || windows_identity_has_exact_role(identity, &["--password"])
         || windows_identity_has_exact_role(identity, &["--password-stdin"])
+        || windows_identity_has_exact_role(identity, &[crate::platform::windows::ADMINISTRATOR_WINDOW])
 }
 
 #[cfg(target_os = "windows")]
@@ -4479,6 +4485,7 @@ fn windows_identity_is_service_owned_share_rdp_client(
     identity: &WindowsProcessImmutableIdentity,
 ) -> bool {
     windows_identity_has_exact_role(identity, &[])
+        || windows_identity_has_exact_role(identity, &[crate::platform::windows::ADMINISTRATOR_WINDOW])
 }
 
 #[cfg(target_os = "windows")]
@@ -5168,12 +5175,12 @@ mod tests {
     fn windows_sas_token_authority_requires_local_system_in_exact_session() {
         let valid = super::WindowsLiveTokenAuthority {
             is_local_system: true,
-            is_elevated: true,
+            is_administrator: true,
             session_id: 7,
         };
         let user = super::WindowsLiveTokenAuthority {
             is_local_system: false,
-            is_elevated: true,
+            is_administrator: true,
             session_id: 7,
         };
         assert!(super::windows_token_authority_matches_sas_session(valid, 7));
@@ -5181,6 +5188,29 @@ mod tests {
             valid, 8
         ));
         assert!(!super::windows_token_authority_matches_sas_session(user, 7));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn windows_service_password_comes_from_any_administrator_at_the_screen() {
+        let client = |user: &str, session_id, is_administrator| super::WindowsLiveTokenProof {
+            authority: super::WindowsLiveTokenAuthority { is_local_system: false, is_administrator, session_id },
+            principal: super::WindowsTokenPrincipal { user_sid: user.to_owned(), logon_sid: None, session_id },
+        };
+        let mut security = super::WindowsSensitivePipeSecurity {
+            sddl: String::new(),
+            expected_client_principal: Some(client("logged on", 2, false).principal),
+            expected_session_id: Some(2),
+        };
+        assert!(security.admits(&client("logged on", 2, true), true));
+        assert!(security.admits(&client("administrator", 2, true), true));
+        assert!(!security.admits(&client("logged on", 2, false), true));
+        assert!(!security.admits(&client("administrator", 3, true), true));
+        // The password of a server that belongs to a user comes from this user only.
+        assert!(security.admits(&client("logged on", 2, false), false));
+        assert!(!security.admits(&client("administrator", 2, true), false));
+        security.expected_client_principal = None;
+        assert!(!security.admits(&client("administrator", 2, true), true));
     }
 
     #[test]

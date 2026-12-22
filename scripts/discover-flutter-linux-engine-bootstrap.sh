@@ -19,14 +19,19 @@ case "$#:${1:-}" in
 esac
 # shellcheck source=scripts/pins.env
 source "$SCRIPT_DIR/pins.env"
+ENGINE_SOURCES="$REPO/online/candidates"
+SDK_DIRECTORY="$ENGINE_SOURCES/flutter-presentation"
+# stage-next-engine-sources.sh runs all stages in one VM and pins each one's output for the next.
+[ -z "${RUSTDESK_ENGINE_STAGE_PINS:-}" ] || source "$RUSTDESK_ENGINE_STAGE_PINS"
+readonly ENGINE_SOURCES SDK_DIRECTORY
 readonly UID_NUMBER="$(/usr/bin/id -u)"
 readonly GID_NUMBER="$(/usr/bin/id -g)"
 if [ "$MODE" = discovery ]; then
-    INPUT="$REPO/online/candidates/flutter-presentation/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
-    INPUT_PARENT="$REPO/online/candidates/flutter-presentation"
+    INPUT="$SDK_DIRECTORY/flutter-${FLUTTER_PRESENTATION_CANDIDATE_VERSION}.tar.xz"
+    INPUT_PARENT="$SDK_DIRECTORY"
     INPUT_DEST=/sdk.tar.xz
     INPUT_SIZE=$SIZE_FLUTTER_PRESENTATION_CANDIDATE
-    OUTPUT="$REPO/online/candidates/flutter-linux-engine-bootstrap"
+    OUTPUT="$ENGINE_SOURCES/flutter-linux-engine-bootstrap"
     HELPER="$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py"
     PHASE=discovery
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
@@ -34,11 +39,11 @@ if [ "$MODE" = discovery ]; then
         --sdk-size "$SIZE_FLUTTER_PRESENTATION_CANDIDATE"
         --sdk-sha256 "$SHA256_FLUTTER_PRESENTATION_CANDIDATE")
 elif [ "$MODE" = sysroots ]; then
-    INPUT_PARENT="$REPO/online/candidates/flutter-linux-engine-graph"
+    INPUT_PARENT="$ENGINE_SOURCES/flutter-linux-engine-graph"
     INPUT="$INPUT_PARENT/manifest.json"
     INPUT_DEST=/graph-manifest.json
     INPUT_SIZE=$SIZE_FLUTTER_ENGINE_GRAPH_MANIFEST
-    OUTPUT="$REPO/online/candidates/flutter-linux-engine-sysroots"
+    OUTPUT="$ENGINE_SOURCES/flutter-linux-engine-sysroots"
     HELPER="$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py"
     PHASE=sysroots
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
@@ -55,11 +60,11 @@ elif [ "$MODE" = sysroots ]; then
         --riscv64-size "$SIZE_FLUTTER_ENGINE_SYSROOT_RISCV64"
         --riscv64-sha256 "$SHA256_FLUTTER_ENGINE_SYSROOT_RISCV64")
 else
-    INPUT="$REPO/online/candidates/flutter-linux-engine-bootstrap/discovery.json"
-    INPUT_PARENT="$REPO/online/candidates/flutter-linux-engine-bootstrap"
+    INPUT="$ENGINE_SOURCES/flutter-linux-engine-bootstrap/discovery.json"
+    INPUT_PARENT="$ENGINE_SOURCES/flutter-linux-engine-bootstrap"
     INPUT_DEST=/discovery.json
     INPUT_SIZE=$SIZE_FLUTTER_ENGINE_BOOTSTRAP_DISCOVERY
-    OUTPUT="$REPO/online/candidates/flutter-linux-engine-bootstrap-tools"
+    OUTPUT="$ENGINE_SOURCES/flutter-linux-engine-bootstrap-tools"
     HELPER="$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py"
     PHASE=acquire
     ARGUMENTS=(--source-commit "$RUSTDESK_ONLINE_FETCH_VM_SOURCE_COMMIT"
@@ -78,12 +83,12 @@ else
             --tools-manifest-sha256 "$SHA256_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST")
     fi
     if [ "$MODE" = graph ] || [ "$MODE" = git-metadata ]; then
-        OUTPUT="$REPO/online/candidates/flutter-linux-engine-graph"
+        OUTPUT="$ENGINE_SOURCES/flutter-linux-engine-graph"
         HELPER="$SCRIPT_DIR/stage-flutter-linux-engine-graph.py"
         PHASE=graph
         ARGUMENTS+=(--epoch "$SOURCE_DATE_EPOCH_PIN")
         if [ "$MODE" = git-metadata ]; then
-            OUTPUT="$REPO/online/candidates/flutter-linux-engine-git-metadata"
+            OUTPUT="$ENGINE_SOURCES/flutter-linux-engine-git-metadata"
             PHASE=git-metadata
             ARGUMENTS+=(--graph-source-commit "$FLUTTER_ENGINE_GRAPH_SOURCE_COMMIT"
                 --graph-manifest-size "$SIZE_FLUTTER_ENGINE_GRAPH_MANIFEST"
@@ -152,7 +157,7 @@ if [ "$MODE" = probe ]; then
 else
     [ ! -e "$OUTPUT" ] && [ ! -L "$OUTPUT" ] || fail 'discovery output is already occupied'
 fi
-for root in "$REPO/online/candidates" "$INPUT_PARENT"; do
+for root in "$ENGINE_SOURCES" "$INPUT_PARENT"; do
     [ -d "$root" ] && [ ! -L "$root" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$root")" = "$UID_NUMBER:$GID_NUMBER:700" ] \
         || fail 'candidate parent authority differs'
@@ -165,13 +170,13 @@ if [ "$MODE" = graph ] || [ "$MODE" = git-metadata ]; then
     COMMON_HELPER="$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py"
 fi
 if [ "$MODE" = graph ]; then
-    TOOLS="$REPO/online/candidates/flutter-linux-engine-bootstrap-tools"
+    TOOLS="$ENGINE_SOURCES/flutter-linux-engine-bootstrap-tools"
     [ -d "$TOOLS" ] && [ ! -L "$TOOLS" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$TOOLS")" = "$UID_NUMBER:$GID_NUMBER:700" ] \
         || fail 'sealed graph bootstrap input is absent or ambiguous'
 fi
 if [ "$MODE" = git-metadata ]; then
-    graph_root="$REPO/online/candidates/flutter-linux-engine-graph"
+    graph_root="$ENGINE_SOURCES/flutter-linux-engine-graph"
     GRAPH_MANIFEST="$graph_root/manifest.json"
     [ -d "$graph_root" ] && [ ! -L "$graph_root" ] \
         && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$graph_root")" = "$UID_NUMBER:$GID_NUMBER:700" ] \

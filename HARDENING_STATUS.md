@@ -116,9 +116,10 @@ directions.
   address and 720,000 from 5,000 addresses. An IPv6 network of the size /48 counts as one address, and
   so does the rest of a whole provider when 200 of its networks guess. A household (/56) keeps two guesses a day when its
   neighbours use up all others. A viewer that has proved the password once has a ticket: it comes first in
-  line, and only its own mistakes count against it. The ticket opens nothing, and it ends with the password. It crosses the
-  network in the clear. A flood of whoever has seen it does not keep the owner out: a ticket goes ahead of the others 16 times at
-  once and then once in 64 turns, and otherwise its connections wait like those without one. (tested)
+  line, and the wrong passwords of others at its address do not count against it. The ticket opens nothing, and it ends with the
+  password. It crosses the network in the clear. Whoever has seen it can use up its guesses, and the viewer counts for its address
+  then. A flood with it does not keep the owner out: a ticket goes ahead of the others 16 times at once and then once in 64 turns,
+  and otherwise its connections wait like those without one. (tested)
 - A new password that strangers try first is refused, with the reason and an offer of a random one: common words with a
   year or a few digits, rows of keys, the name of the computer or its user (`src/password_rules.rs`). Nothing but the
   dialog, `--password` and `--password-stdin` applies this, so a weak password in use keeps working. The desktop

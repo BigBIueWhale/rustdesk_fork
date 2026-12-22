@@ -963,6 +963,7 @@ impl ClientClipboardHandler {
                         ),
                         Err(e) => {
                             log::error!("Failed to list clipboard files: {}", e);
+                            clipboard::tell_unreadable_copy(true, &e);
                             return false;
                         }
                     }

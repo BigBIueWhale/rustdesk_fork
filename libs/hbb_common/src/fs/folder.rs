@@ -242,6 +242,11 @@ impl Folder {
 #[cfg(unix)]
 fn create_new_file(folder: &File, name: &std::ffi::CStr) -> io::Result<File> {
     use std::os::unix::io::{AsRawFd, FromRawFd};
+    #[cfg(test)]
+    if super::tests::DRIVE_REFUSES_NAMES.load(std::sync::atomic::Ordering::SeqCst)
+        && name.to_bytes().iter().any(|byte| *byte < 32 || b"<>:\"|?*\\".contains(byte)) {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
     let fd = unsafe {
         libc::openat(folder.as_raw_fd(), name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL
             | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY, 0o666 as libc::c_uint)

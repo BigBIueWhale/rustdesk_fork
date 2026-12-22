@@ -1,5 +1,5 @@
 use super::local_file::LocalFile;
-use crate::{platform::unix::local_file::construct_file_list, ClipboardFile, CliprdrError};
+use crate::{platform::unix::local_file::construct_file_list, ClipboardFile, CliprdrError, LeftOut};
 use hbb_common::{
     bytes::{BufMut, BytesMut},
     log,
@@ -33,6 +33,7 @@ enum FileContentsRequest {
 pub struct ClipFiles {
     file_list: Vec<LocalFile>,
     files_pdu: Vec<u8>,
+    left_out: LeftOut,
 }
 
 impl ClipFiles {
@@ -41,16 +42,21 @@ impl ClipFiles {
             .iter()
             .map(|s| PathBuf::from(s))
             .collect::<Vec<_>>();
-        let mut files = Self {
-            file_list: construct_file_list(&clipboard_paths)?,
-            files_pdu: Vec::new(),
-        };
+        let (file_list, left_out) = construct_file_list(&clipboard_paths)?;
+        let mut files = Self { file_list, files_pdu: Vec::new(), left_out };
         files.build_file_list_pdu()?;
         Ok(files)
     }
 
     pub fn file_list_pdu(&self) -> Vec<u8> {
         self.files_pdu.clone()
+    }
+
+    /// What the user has to know when he pastes this, once. Some computers ask for the list after each copy, so
+    /// only a request for the content of a file means a paste, unless there are only folders.
+    pub fn take_left_out(&mut self, is_list_request: bool) -> Option<LeftOut> {
+        if self.left_out.is_empty() || is_list_request && self.file_list.iter().any(|file| !file.is_dir) { return None; }
+        Some(std::mem::take(&mut self.left_out))
     }
 
     fn build_file_list_pdu(&mut self) -> Result<(), CliprdrError> {
@@ -267,6 +273,7 @@ mod tests {
         let mut files = super::ClipFiles {
             file_list: vec![good, bad],
             files_pdu: b"previous complete PDU".to_vec(),
+            left_out: Default::default(),
         };
         assert!(files.build_file_list_pdu().is_err());
         assert_eq!(files.files_pdu, b"previous complete PDU");

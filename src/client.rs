@@ -313,8 +313,6 @@ impl ClipboardLeaseSet {
 #[cfg(not(target_os = "ios"))]
 struct ClientClipboardWorker {
     stop_requested: Arc<AtomicBool>,
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    subscription: clipboard_listener::ClipboardSubscription,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -753,16 +751,6 @@ impl Client {
         let context = state.pending_start.take()?;
         #[cfg(feature = "flutter")]
         let _ = context;
-        let (subscription, rx_cb_result) =
-            match clipboard_listener::subscribe(Self::CLIENT_CLIPBOARD_NAME.to_owned()) {
-                Ok(subscription) => subscription,
-                Err(e) => {
-                    log::error!("Failed to subscribe clipboard listener: {}", e);
-                    state.pending_start = Some(context);
-                    return None;
-                }
-            };
-
         let (tx_started, rx_started) = if report_started {
             let (sender, receiver) = unbounded_channel();
             (Some(sender), Some(receiver))
@@ -775,6 +763,24 @@ impl Client {
         let thread = match std::thread::Builder::new()
             .name("rustdesk-viewer-clipboard".to_owned())
             .spawn(move || {
+                // The desktop is asked here, so that no session waits for one that hangs. It may answer later.
+                let mut pause = Duration::from_secs(3);
+                let mut is_late = false;
+                let (_subscription, rx_cb_result) = loop {
+                    if worker_stop_requested.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match clipboard_listener::subscribe(Self::CLIENT_CLIPBOARD_NAME.to_owned()) {
+                        Ok(subscription) => break subscription,
+                        Err(e) => log::error!("Nobody tells of copies here, next try in {pause:?}: {e}"),
+                    }
+                    is_late = true;
+                    let end = std::time::Instant::now() + pause;
+                    while std::time::Instant::now() < end && !worker_stop_requested.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(CLIPBOARD_INTERVAL));
+                    }
+                    pause = (pause * 2).min(Duration::from_secs(60));
+                };
                 let mut handler = ClientClipboardHandler {
                     ctx: None,
                     is_announced: false,
@@ -786,6 +792,10 @@ impl Client {
                     if tx_started.send(()).is_err() {
                         log::debug!("client clipboard start observer retired before notification");
                     }
+                }
+                if is_late {
+                    // The clip that the user has brought could not be read at the start of the session.
+                    handler.check_clipboard();
                 }
                 loop {
                     if worker_stop_requested.load(Ordering::Acquire) {
@@ -819,7 +829,6 @@ impl Client {
         };
         state.worker = Some(ClientClipboardWorker {
             stop_requested,
-            subscription,
             thread,
         });
         rx_started
@@ -863,8 +872,6 @@ impl Client {
         let worker = state.worker.take()?;
         worker.stop_requested.store(true, Ordering::Release);
         state.worker_transition = true;
-        #[cfg(not(target_os = "android"))]
-        worker.subscription.close();
         Some(worker)
     }
 

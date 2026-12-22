@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import termios
+import threading
 import time
 import tomllib
 import uuid
@@ -707,7 +708,7 @@ def observe_admin_supervisor_shutdown(client, agent, terminal, start, record, be
         if (status["Uid"].split() != ["0"] * 4 or not (supervisor / "exe").samefile(PRIMARY)
                 or (supervisor / "cmdline").read_bytes().split(b"\0")[1:] != [b"--service", b""]
                 or properties.get("MainPID") != str(record["supervisor"])
-                or properties.get("ControlGroup") != cgroup or properties.get("KillMode") != "mixed"
+                or properties.get("ControlGroup") != cgroup or properties.get("KillMode") != "process"
                 or properties.get("Restart") != "on-failure" or re.fullmatch(r"[0-9a-f]{32}", invocation) is None
                 or (supervisor / "cgroup").read_text() != "0::" + cgroup + "\n"
                 or (helper / "cgroup").read_text() != (supervisor / "cgroup").read_text()
@@ -1147,7 +1148,7 @@ def admitted_password_shutdown(value, record, fail_convergence=False, unit_stop=
                 ["/usr/bin/systemctl", "show", "rustdesk.service",
                  "--property=MainPID,ActiveState,SubState,KillMode,Type,NotifyAccess,TimeoutStopUSec,NRestarts"]).stdout.splitlines())
             if stop_properties != {"MainPID": str(record["supervisor"]), "ActiveState": "deactivating",
-                                   "SubState": "stop-sigterm", "KillMode": "mixed", "Type": "notify",
+                                   "SubState": "stop-sigterm", "KillMode": "process", "Type": "notify",
                                    "NotifyAccess": "main", "TimeoutStopUSec": "30s",
                                    "NRestarts": properties["NRestarts"]}:
                 raise RuntimeError("normal stop did not retain the notified supervisor past the original timeout")
@@ -3462,8 +3463,9 @@ def service_limiter(commit, binary_sha, probe_sha):
           "fixture=installed-layout unit=shipped logind=actual generation=unchanged credential=preserved cleanup=joined", flush=True)
 
 
-def flood_service_sockets():
-    """Any local account may connect to the sockets of the root service. Do it as fast as possible."""
+def flood_service_sockets(blocking):
+    """Any local account may connect to the sockets of the root service. Do it as fast as possible, or wait for a
+    place in the full queue with many threads, which the kernel wakes in turn."""
     guard_flood = Path("/run/rustdesk-verifier-vm").lstat()
     if os.geteuid() != 4002 or guard_flood.st_uid != 0:
         raise RuntimeError("the flood runs only as the other account of the owned VM")
@@ -3473,6 +3475,24 @@ def flood_service_sockets():
              for name in ("_service", "_service_password", "_service_credential")]
     counts = {"connected": 0, "full": 0, "absent": 0}
     held = []
+
+    def wait_in_line(path):
+        while True:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                try:
+                    peer.connect(path)
+                    counts["connected"] += 1
+                except OSError:
+                    counts["absent"] += 1
+                    time.sleep(0.001)
+
+    if blocking:
+        for path in paths * 64:
+            threading.Thread(target=wait_in_line, args=(path,), daemon=True).start()
+        while not stopped:
+            time.sleep(0.05)
+        print(json.dumps(counts), flush=True)
+        os._exit(0)
     while not stopped:
         for path in paths:
             peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -3524,9 +3544,9 @@ def service_owner_access(commit, binary_sha, probe_sha):
         return result.stdout, time.monotonic() - began
 
     try:
-        floods = [subprocess.Popen([*other, "/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)),
-                                    "--flood-service-sockets"], env=ENV, stdout=subprocess.PIPE)
-                  for _ in range(4)]
+        floods = [subprocess.Popen([*other, "/usr/bin/python3", "-B", "-I", "-S", str(Path(__file__)), way],
+                                   env=ENV, stdout=subprocess.PIPE)
+                  for way in ("--flood-service-sockets", "--wait-for-service-sockets") for _ in range(3)]
         for cycle in range(3):
             run(["/usr/bin/systemctl", "start", "rustdesk.service"], timeout=60)
             record = ready()
@@ -3589,7 +3609,7 @@ def service_owner_access(commit, binary_sha, probe_sha):
         sudoers.unlink()
         dump_setting.write_text(dump_setting_before)
     print(f"LINUX_SERVICE_OWNER_ACCESS_NATIVE=pass starts=3 logins=15 sudo=root mount=visible-on-desktop "
-          f"netlink=allowed ipv6=allowed flood=4 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
+          f"netlink=allowed ipv6=allowed flood=6 suid_dumpable=2 display=found source={commit} binary_sha256={binary_sha} "
           f"probe_sha256={probe_sha} fixture=installed-layout unit=shipped cleanup=joined", flush=True)
 
 
@@ -5106,7 +5126,9 @@ if __name__ == "__main__":
     elif len(sys.argv) == 7 and sys.argv[-1] == "--openrc":
         tests(sys.argv[1:6], openrc=True)
     elif sys.argv[1:] == ["--flood-service-sockets"]:
-        flood_service_sockets()
+        flood_service_sockets(blocking=False)
+    elif sys.argv[1:] == ["--wait-for-service-sockets"]:
+        flood_service_sockets(blocking=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--owner-access":
         tests(sys.argv[1:6], owner_access=True)
     elif len(sys.argv) == 7 and sys.argv[-1] == "--limiter":

@@ -5132,7 +5132,7 @@ for forbidden in \
     r_s11e45="$r_s11e45 current-image-lifecycle-authority-present:$forbidden"
   fi
 done
-grep -qF 'match crate::run_me(vec!["--tray"]) {' <<<"$server_tray_launch" \
+grep -qF 'match crate::common::run_me_with_env_and_parent_death(' <<<"$server_tray_launch" \
   || r_s11e45="$r_s11e45 exact-tray-launch-missing"
 if grep -qF 'stop_tray_processes' <<<"$server_tray_launch"; then
   r_s11e45="$r_s11e45 server-still-signals-tray"
@@ -5180,7 +5180,7 @@ done
 for binding in \
   'if linux_user_session_ui_allowed(crate::platform::is_root()) {' \
   'hbb_common::allow_err!(crate::platform::check_autostart_config());' \
-  'match crate::run_me(vec!["--tray"]) {'; do
+  'match crate::common::run_me_with_env_and_parent_death('; do
   grep -qF "$binding" <<<"$server_tray_launch" || r_s11e46="$r_s11e46 server-tray-principal-guard-missing"
 done
 for binding in \
@@ -8840,7 +8840,6 @@ if grep -q 'rm -rf /root/.config/rustdesk' res/DEBIAN/postrm; then
   r_s11c10j="$r_s11c10j postrm:lowercase-only-root-config-purge"
 fi
 grep -q 'init-system-helpers' build.py                         || r_s11c10j="$r_s11c10j deb-control:no-init-system-helpers-dep"
-grep -qE '^KillMode=mixed$' res/rustdesk.service       || r_s11c10j="$r_s11c10j unit:not-supervisor-led"
 grep -qE '^Type=notify$' res/rustdesk.service || r_s11c10j="$r_s11c10j unit:no-notification-lifetime"
 grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_s11c10j="$r_s11c10j unit:not-main-only-notification"
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then
@@ -11806,7 +11805,8 @@ else
 fi
 # R-D3a: the owner's terminal and file clipboard are children of the service and inherit every
 # limit of the unit, and a mount namespace hides pasted files from the desktop.
-if grep -nE '^(NoNewPrivileges|CapabilityBoundingSet|AmbientCapabilities|SecureBits|SystemCall[A-Za-z]*|Restrict[A-Za-z]*|Protect[A-Za-z]*|Private[A-Za-z]*|ReadOnlyPaths|ReadWritePaths|InaccessiblePaths|TemporaryFileSystem|Bind[A-Za-z]*Paths|MountFlags|LockPersonality|MemoryDenyWriteExecute|DynamicUser|TasksMax|MemoryHigh|MemoryMax|LimitNPROC|LimitAS)=' res/rustdesk.service; then
+if grep -nE '^(NoNewPrivileges|CapabilityBoundingSet|AmbientCapabilities|SecureBits|SystemCall[A-Za-z]*|Restrict[A-Za-z]*|Protect[A-Za-z]*|Private[A-Za-z]*|ReadOnlyPaths|ReadWritePaths|InaccessiblePaths|TemporaryFileSystem|Bind[A-Za-z]*Paths|MountFlags|LockPersonality|MemoryDenyWriteExecute|DynamicUser|TasksMax|MemoryHigh|MemoryMax|LimitNPROC|LimitAS)=' res/rustdesk.service | grep -vx '[0-9]*:TasksMax=infinity' ||
+   ! grep -qx 'KillMode=process' res/rustdesk.service; then
   echo "  FAIL R-D3a: the service unit limits the owner's terminal or file clipboard"; rc=1
 else
   echo "  ok  R-D3a the service unit does not limit the owner's terminal and file clipboard"
@@ -11831,7 +11831,6 @@ grep -q 'SignalKind::terminate' src/direct_service.rs || r_t9_missing="$r_t9_mis
 grep -q 'own_controlled_server_lifecycle' src/direct_service.rs || r_t9_missing="$r_t9_missing retained-lifecycle-owner"
 grep -q 'is_shutting_down()' src/direct_service.rs    || r_t9_missing="$r_t9_missing accept-stop"
 grep -qE '^TimeoutStopSec=[1-9][0-9]*$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-TimeoutStopSec(must be a positive drain backstop, =0 is infinite)"
-grep -qE '^KillMode=mixed$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-supervisor-led-stop"
 grep -qE '^Type=notify$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-notification-lifetime"
 grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_t9_missing="$r_t9_missing service-main-only-notification"
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then

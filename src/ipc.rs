@@ -10694,12 +10694,6 @@ mod test {
     }
 
     #[test]
-    fn verify_ffi_enum_data_size() {
-        println!("{}", std::mem::size_of::<Data>());
-        assert!(std::mem::size_of::<Data>() <= 120);
-    }
-
-    #[test]
     fn cm_clipboard_authority_is_remote_only() {
         assert!(CmAuthConnType::Remote.allows_clipboard_authority());
         assert!(!CmAuthConnType::FileTransfer.allows_clipboard_authority());

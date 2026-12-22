@@ -11,9 +11,11 @@ StartLimitIntervalSec=0
 Type=notify
 NotifyAccess=main
 ExecStart=/usr/bin/rustdesk --service
-# The supervisor drains admitted IPC before retiring its exact child. Only it
-# receives the initial stop signal; the whole cgroup remains the kill backstop.
-KillMode=mixed
+# A stop ends the supervisor, which drains admitted IPC and retires its server child;
+# the child and its helpers also die with their parent. What the owner has started in
+# the terminal goes on, as with sshd: `apt install ./rustdesk.deb` stops this service
+# and has to live to start it again.
+KillMode=process
 TimeoutStopSec=30
 User=root
 # The portable supervisor protocol owns this directory on every init system. It
@@ -27,6 +29,8 @@ RuntimeDirectoryPreserve=yes
 # The server bounds its own connections, sessions and descriptors (R-T1). The hard
 # limit stays at systemd's usual value for the programs of the owner's terminal.
 LimitNOFILE=8192:524288
+# The owner's programs count as tasks of this service; systemd's default would limit them.
+TasksMax=infinity
 # A program of the terminal that runs out of memory must not end the service.
 OOMPolicy=continue
 Restart=on-failure

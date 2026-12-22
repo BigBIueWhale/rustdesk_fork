@@ -1774,6 +1774,42 @@ pub(crate) fn configure_command_kill_on_parent_death(command: &mut Command) -> s
     Ok(())
 }
 
+const LAST_SIGNAL: c_int = 64;
+
+/// Do the work of a forked child between its fork and its exec while no signal arrives.
+///
+/// Once the child has the UID of the desktop user, that user can signal it, and its memory is still
+/// a copy of the supervisor's. A signal must not make a core of that memory, and it must not run a
+/// handler of the supervisor, which would write to a pipe that both share and stop the service.
+unsafe fn without_signals(work: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    use hbb_common::libc;
+
+    let set_mask = |mask: &libc::sigset_t| match libc::pthread_sigmask(
+        libc::SIG_SETMASK,
+        mask,
+        std::ptr::null_mut(),
+    ) {
+        0 => Ok(()),
+        errno => Err(std::io::Error::from_raw_os_error(errno)),
+    };
+    let mut mask = std::mem::zeroed::<libc::sigset_t>();
+    libc::sigfillset(&mut mask);
+    set_mask(&mask)?;
+    let default = std::mem::zeroed::<libc::sigaction>();
+    for signal in 1..=LAST_SIGNAL {
+        if libc::sigaction(signal, &default, std::ptr::null_mut()) != 0 {
+            let err = std::io::Error::last_os_error();
+            // SIGKILL, SIGSTOP and the signals that libc keeps for itself have no handler here.
+            if err.raw_os_error() != Some(libc::EINVAL) {
+                return Err(err);
+            }
+        }
+    }
+    work()?;
+    libc::sigemptyset(&mut mask);
+    set_mask(&mask)
+}
+
 fn configure_service_child_pre_exec(
     command: &mut Command,
     expected_parent: hbb_common::libc::pid_t,
@@ -1787,43 +1823,44 @@ fn configure_service_child_pre_exec(
     // resolves the complete credential set before registering this hook.
     unsafe {
         command.pre_exec(move || {
-            constrain_service_owned_nonstdio_descriptors(
-                descriptor_upper_bound,
-                ServiceDescriptorDisposition::CloseOnExec,
-            )?;
-            if let Some(credentials) = credentials.as_ref() {
-                syscall_succeeded(hbb_common::libc::syscall(
-                    hbb_common::libc::SYS_setgroups,
-                    credentials.supplementary_groups.len(),
-                    credentials.supplementary_groups.as_ptr(),
-                ))?;
-                syscall_succeeded(hbb_common::libc::syscall(
-                    hbb_common::libc::SYS_setresgid,
-                    credentials.gid,
-                    credentials.gid,
-                    credentials.gid,
-                ))?;
-                syscall_succeeded(hbb_common::libc::syscall(
-                    hbb_common::libc::SYS_setresuid,
-                    credentials.uid,
-                    credentials.uid,
-                    credentials.uid,
-                ))?;
-                // This memory is still a copy of the supervisor's, so no core may be made of it.
-                disable_process_dumps()?;
-            }
-            if let Some(executable_fd) = executable_fd {
-                // Keep the descriptor close-on-exec in the multithreaded parent, then clear
-                // the flag only in this forked child. /proc/self/fd/N cannot be executed
-                // while N is close-on-exec; the final image closes N immediately at entry.
-                clear_descriptor_close_on_exec(executable_fd)?;
-            }
-            if let Some(bootstrap_fd) = bootstrap_fd {
-                clear_descriptor_close_on_exec(bootstrap_fd)?;
-            }
-            // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
-            // children of this process, and it would break `sudo` and `fusermount3` for good.
-            arm_linux_child_parent_death(expected_parent)
+            without_signals(|| {
+                constrain_service_owned_nonstdio_descriptors(
+                    descriptor_upper_bound,
+                    ServiceDescriptorDisposition::CloseOnExec,
+                )?;
+                if let Some(credentials) = credentials.as_ref() {
+                    syscall_succeeded(hbb_common::libc::syscall(
+                        hbb_common::libc::SYS_setgroups,
+                        credentials.supplementary_groups.len(),
+                        credentials.supplementary_groups.as_ptr(),
+                    ))?;
+                    syscall_succeeded(hbb_common::libc::syscall(
+                        hbb_common::libc::SYS_setresgid,
+                        credentials.gid,
+                        credentials.gid,
+                        credentials.gid,
+                    ))?;
+                    syscall_succeeded(hbb_common::libc::syscall(
+                        hbb_common::libc::SYS_setresuid,
+                        credentials.uid,
+                        credentials.uid,
+                        credentials.uid,
+                    ))?;
+                    disable_process_dumps()?;
+                }
+                if let Some(executable_fd) = executable_fd {
+                    // Keep the descriptor close-on-exec in the multithreaded parent, then clear
+                    // the flag only in this forked child. /proc/self/fd/N cannot be executed
+                    // while N is close-on-exec; the final image closes N immediately at entry.
+                    clear_descriptor_close_on_exec(executable_fd)?;
+                }
+                if let Some(bootstrap_fd) = bootstrap_fd {
+                    clear_descriptor_close_on_exec(bootstrap_fd)?;
+                }
+                // No PR_SET_NO_NEW_PRIVS (R-D3a): the owner's terminal and the file clipboard are
+                // children of this process, and it would break `sudo` and `fusermount3` for good.
+                arm_linux_child_parent_death(expected_parent)
+            })
         });
     }
     Ok(())
@@ -3624,6 +3661,33 @@ mod process_cleanup_tests {
     use super::*;
 
     #[test]
+    fn r_s11cb_signals_wait_for_the_end_of_the_work_and_run_no_inherited_handler() {
+        use hbb_common::libc;
+        use std::os::unix::process::ExitStatusExt;
+
+        extern "C" fn survive(_: c_int) {}
+        let handler = survive as extern "C" fn(c_int);
+        let previous = unsafe { libc::signal(libc::SIGUSR2, handler as libc::sighandler_t) };
+        let marker =
+            std::env::temp_dir().join(format!("signals-{}", hbb_common::uuid::Uuid::new_v4()));
+        let path = std::ffi::CString::new(marker.as_os_str().as_bytes()).unwrap();
+        let mut command = Command::new("/bin/true");
+        unsafe {
+            command.pre_exec(move || {
+                without_signals(|| {
+                    libc::raise(libc::SIGUSR2);
+                    // The signal is pending, and the work goes on.
+                    syscall_succeeded(libc::mkdir(path.as_ptr(), 0o700) as c_long)
+                })
+            });
+        }
+        let status = command.status();
+        unsafe { libc::signal(libc::SIGUSR2, previous) };
+        fs::remove_dir(&marker).unwrap();
+        assert_eq!(status.unwrap().signal(), Some(libc::SIGUSR2));
+    }
+
+    #[test]
     fn r_s11cb_service_child_accepts_only_private_dump_settings() {
         for (value, private) in [(-1, false), (0, true), (1, false), (2, true), (3, false)] {
             assert_eq!(suid_dumpable_is_private(value), private, "{value}");
@@ -4849,7 +4913,8 @@ mod process_cleanup_tests {
                     | hbb_common::libc::O_DIRECTORY
                     | hbb_common::libc::O_NOFOLLOW,
             )
-            .open("/proc/self")
+            // Not `/proc/self`, which is a link.
+            .open(format!("/proc/{}", std::process::id()))
             .unwrap();
         assert!(process_shares_selector_namespaces(&process_dir, current));
 

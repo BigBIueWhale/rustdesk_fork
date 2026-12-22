@@ -10,11 +10,11 @@ computer before you update it from afar, for example SSH, or somebody who is the
 
 ## Linux
 
-<!-- Waits for the lane that changes what happens at an update from hardened.1 and .5. -->
+**Do not update from hardened.1 or .5 yet.** The new service does not find the password of these releases, and you would be locked out.
 
 ## Windows
 
-<!-- Replacing hardened.1 to .5 waits for the lane that is trying it. -->
+**Do not update from hardened.1 or .5 yet.** The new setup cannot replace these releases.
 
 The files have no signature, because a certificate costs money every year. So Windows warns you:
 
@@ -68,7 +68,8 @@ permissions again ([how](ANDROID-SERVER.md)).
   several monitors and privacy mode.
 - *Windows:* a computer without a monitor shows no picture. The terminal has no administrator rights.
 - *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN: you enter it without seeing it.
-- *Copy and paste:* what was copied on the other computer before you connected does not come. A path of more than 259 characters is left out.
+- *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has
+  more than 259 characters is left out and named, between all systems, also from Linux to Linux. The file transfer has no such limit.
 - *Slow or far connections:* above a round trip of about half a second, the picture needs up to three seconds after an outage.
 - macOS and iOS are no part of this release.
 

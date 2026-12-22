@@ -89,6 +89,7 @@ struct UserData {
     custom_fps: Option<u32>,
     delay: UserDelay,
     record: bool,
+    silent: bool,
 }
 
 impl UserData {
@@ -344,6 +345,14 @@ impl VideoQoS {
         }
     }
 
+    /// A peer that no longer answers slows down the others only until this is known.
+    pub fn user_silent(&mut self, id: i32, silent: bool) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.silent = silent;
+            self.adjust_fps();
+        }
+    }
+
     pub fn user_network_delay(&mut self, id: i32, delay: u32) {
         let sending_fps = self.fps.min(self.highest_fps());
         let target_ratio = self.latest_quality().ratio();
@@ -567,11 +576,18 @@ impl VideoQoS {
         true
     }
 
+    /// The users that pace the shared capture: those that answer, or all of them if none does.
+    fn pacing_users(&self) -> impl Iterator<Item = &UserData> {
+        let nobody_answers = self.users.values().all(|user| user.silent);
+        self.users
+            .values()
+            .filter(move |user| nobody_answers || !user.silent)
+    }
+
     #[inline]
     fn highest_fps(&self) -> u32 {
         let fps = self
-            .users
-            .values()
+            .pacing_users()
             .map(UserData::requested_fps)
             .filter(|u| *u >= MIN_FPS)
             .min()
@@ -593,8 +609,7 @@ impl VideoQoS {
         if !self.in_vbr_state() {
             return;
         }
-        // Get maximum delay from all users
-        let max_delay = self.users.iter().map(|u| u.1.delay.avg_delay()).max();
+        let max_delay = self.pacing_users().map(|user| user.delay.avg_delay()).max();
         let Some(max_delay) = max_delay else {
             return;
         };
@@ -700,15 +715,16 @@ impl VideoQoS {
     // Adjust fps based on network delay and user response time
     fn adjust_fps(&mut self) {
         let highest_fps = self.highest_fps();
-        // Get minimum fps from all users
         let mut fps = self
-            .users
-            .iter()
-            .map(|u| u.1.delay.fps.unwrap_or(INIT_FPS))
+            .pacing_users()
+            .map(|user| user.delay.fps.unwrap_or(INIT_FPS))
             .min()
             .unwrap_or(INIT_FPS);
 
-        if self.users.iter().any(|u| u.1.delay.pending_delay.is_some()) {
+        if self
+            .pacing_users()
+            .any(|user| user.delay.pending_delay.is_some())
+        {
             if fps > MIN_FPS + 1 {
                 fps = MIN_FPS + 1;
             }
@@ -1348,6 +1364,30 @@ mod tests {
         qos.on_connection_close(7);
         assert_eq!(qos.fps(), FPS);
         assert_eq!(qos.users.len(), 1);
+    }
+
+    #[test]
+    fn a_silent_peer_does_not_pace_the_others() {
+        let mut qos = healthy_pair();
+        store_test_bitrate(&mut qos, 2000);
+        qos.user_custom_fps(7, 5);
+        qos.user_delay_response_elapsed(7, 4000);
+        assert_eq!(qos.fps(), MIN_FPS + 1);
+
+        qos.user_silent(7, true);
+        assert_eq!(qos.fps(), FPS);
+        let ratio = qos.ratio();
+        qos.adjust_ratio(false);
+        assert!(qos.ratio() >= ratio);
+
+        // While nobody answers, there is no reason to send more.
+        qos.user_silent(8, true);
+        assert_eq!(qos.fps(), MIN_FPS + 1);
+        qos.user_silent(8, false);
+        assert_eq!(qos.fps(), FPS);
+        // A peer that is back counts again, with the probe that it still owes.
+        qos.user_silent(7, false);
+        assert_eq!(qos.fps(), MIN_FPS + 1);
     }
 
     #[test]

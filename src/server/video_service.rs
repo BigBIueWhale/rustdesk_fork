@@ -26,6 +26,8 @@ use qos_apply::check_qos;
 mod screenshot_png;
 use screenshot_png::BoundedScreenshotPng;
 use super::incoming_recording::{IncomingRecording, RecordingWorkers};
+#[cfg(test)]
+mod capture_stop_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod incoming_recording_tests;
 #[cfg(all(test, target_os = "linux"))]
@@ -605,6 +607,7 @@ impl VideoFrameAckState {
 struct VideoFrameController {
     key: VideoFrameStreamKey,
     state: Arc<VideoFrameAckState>,
+    is_capturing: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl VideoFrameController {
@@ -631,7 +634,26 @@ impl VideoFrameController {
         }
         controllers.insert(key, Arc::downgrade(&state));
         drop(controllers);
-        Ok(Self { key, state })
+        Ok(Self {
+            key,
+            state,
+            is_capturing: Box::new(|| true),
+        })
+    }
+
+    /// Without this, the capture lasts as long as its run.
+    #[cfg(any(target_os = "android", test))]
+    fn capturing_while(
+        mut self,
+        is_capturing: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.is_capturing = Box::new(is_capturing);
+        self
+    }
+
+    /// Whether what this run has captured may still be sent.
+    fn is_capturing(&self) -> bool {
+        (self.is_capturing)()
     }
 
     fn reset(&self) {
@@ -1123,6 +1145,16 @@ fn get_capturer(
 }
 
 fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
+    #[cfg(target_os = "android")]
+    let screen_capture = if vs.source.is_monitor() {
+        let capture = wait_for_screen_capture(&vs.sp, vs.android_generation)?;
+        if capture.is_none() {
+            return Ok(());
+        }
+        capture
+    } else {
+        None
+    };
     // Reconfiguration completes this capture generation normally. Only failures
     // enter ServiceTmpl's error backoff; all exits retire the generation's owners.
     let mut _raii = Raii::new(vs.sp.name());
@@ -1223,6 +1255,17 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     }
 
     let frame_controller = VideoFrameController::new(source, display_idx)?;
+    // On Android the capture has an owner of its own, who can stop it, and start another one, without
+    // an error in this run.
+    #[cfg(target_os = "android")]
+    let frame_controller = if source.is_monitor() {
+        let generation = vs.android_generation;
+        frame_controller.capturing_while(move || {
+            scrap::android::video_capture_for_generation(generation) == screen_capture
+        })
+    } else {
+        frame_controller
+    };
 
     let start = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
@@ -1251,7 +1294,7 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
         return Ok(());
     };
 
-    while sp.ok() {
+    while sp.ok() && frame_controller.is_capturing() {
         #[cfg(target_os = "linux")]
         if crate::ipc::recording_policy::enabled_for_server()? != record_incoming {
             return Ok(());
@@ -1562,6 +1605,9 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
         let timeout_millis = 3_000u64;
         let wait_begin = Instant::now();
         while wait_begin.elapsed().as_millis() < timeout_millis as _ {
+            if !frame_controller.is_capturing() {
+                return Ok(());
+            }
             if vs.source.is_monitor() {
                 if check_privacy_mode_changed(
                     &sp,
@@ -1786,23 +1832,30 @@ fn get_recorder(
     }
 }
 
+/// Returns the capture that is running, or `None` if the service ends before there is one.
+#[cfg(target_os = "android")]
+fn wait_for_screen_capture(
+    sp: &GenericService,
+    android_generation: u64,
+) -> ResultType<Option<u64>> {
+    // startCapture() in Android enables the frames last.
+    for _ in 0..60 {
+        if !sp.ok() {
+            return Ok(None);
+        }
+        let capture = scrap::android::video_capture_for_generation(android_generation);
+        if capture.is_some() {
+            return Ok(capture);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    bail!("Android does not capture the screen");
+}
+
 #[cfg(target_os = "android")]
 fn check_change_scale(android_generation: u64, hardware: bool) -> ResultType<ControlFlow<()>> {
     use hbb_common::config::keys::OPTION_ENABLE_ANDROID_SOFTWARE_ENCODING_HALF_SCALE as SCALE_SOFT;
 
-    // Raw-video admission is committed at the end of startCapture() in Android.
-    let n = 60; // 3s
-    for i in 0..n {
-        if scrap::android::is_video_raw_enabled_for_generation(android_generation) {
-            log::info!("raw-video generation is enabled");
-            break;
-        }
-        log::info!("wait for start, {i}");
-        std::thread::sleep(Duration::from_millis(50));
-        if i == n - 1 {
-            bail!("Android raw-video generation did not become active");
-        }
-    }
     let screen_size = scrap::android::screen_size_for_generation(android_generation)
         .ok_or_else(|| anyhow!("Android screen generation is inactive"))?;
     let scale_soft = hbb_common::config::option2bool(SCALE_SOFT, &Config::get_option(SCALE_SOFT));
@@ -1887,6 +1940,11 @@ fn handle_one_frame(
             vf.display = display as _;
             if let Some(trace) = presentation_trace.as_mut() {
                 trace.trace_encoded(display, ms, &vf);
+            }
+            // The encoder may still hold a frame from before the stop, or have just been given one
+            // again.
+            if !frame_controller.is_capturing() {
+                return Ok(ControlFlow::Break(()));
             }
             if let (Some(recording), Some(frame)) = (recorder.as_mut(), vf.union.as_ref()) {
                 if let Err(error) = recording.enqueue_frame(frame, width, height) {

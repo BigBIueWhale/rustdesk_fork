@@ -1086,7 +1086,7 @@ pub(crate) fn bind_public_port(
 #[cfg(not(all(windows, feature = "windows-full-peer-presentation-probe")))]
 pub(crate) use public_port::bind as bind_public_port;
 
-fn open_public_port() -> std::io::Result<std::net::TcpListener> {
+pub(crate) fn open_public_port() -> std::io::Result<std::net::TcpListener> {
     public_port::listen(bind_public_port(get_direct_port(), |_| Ok(()))?)
 }
 

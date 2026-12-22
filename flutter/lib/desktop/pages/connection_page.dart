@@ -110,7 +110,7 @@ class _DirectListenerStatusWidgetState
   Future<String> _statusOfPort(bool isReachable) async {
     final port = PublicPort.decode(await bind.mainGetCommon(key: 'public-port'));
     String about(String text, int? number) =>
-        translate(text).replaceAll('{}', '${number ?? ''}');
+        aboutPort(translate, text, number);
     if (!isReachable) {
       return about(
           'Not reachable — another program uses port {}', port?.chosen);

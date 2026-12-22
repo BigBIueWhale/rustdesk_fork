@@ -18,7 +18,9 @@ void main() {
                   saved.add(port);
                   return save(port);
                 },
-                translate: (text) => text,
+                // Like the real one: what stands between the braces is put in.
+                translate: (text) => text.replaceFirstMapped(
+                    RegExp(r'\{(.*?)\}'), (match) => match[1]!),
                 howToBecomeAdministrator: 'Ask somebody.'))));
     await tester.pump();
     return saved;

@@ -32,6 +32,11 @@ class PublicPort {
   }
 }
 
+/// Puts `port` into the braces of `text`. The translation takes it from there: it looks for the text with
+/// empty braces, and would leave nothing of braces that are empty already.
+String aboutPort(String Function(String) translate, String text, int? port) =>
+    translate(text.replaceFirst('{}', '{${port ?? ''}}'));
+
 int? parsePort(String text) {
   final port = int.tryParse(text);
   return port != null && port >= 1 && port <= 65535 ? port : null;
@@ -129,7 +134,7 @@ class _PublicPortSettingState extends State<PublicPortSetting> {
   }
 
   String _about(String text, int port) =>
-      widget.translate(text).replaceAll('{}', port.toString());
+      aboutPort(widget.translate, text, port);
 
   String _messageOf(PublicPortChange outcome) => switch (outcome) {
         PublicPortChange.Open =>

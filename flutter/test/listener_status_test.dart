@@ -27,7 +27,8 @@ class _Binding implements RustdeskImpl {
 
   @override
   String translate({required String name, required String locale, dynamic hint}) =>
-      name;
+      // Like the real one: what stands between the braces is put in.
+      name.replaceFirstMapped(RegExp(r'\{(.*?)\}'), (match) => match[1]!);
 
   @override
   bool isIncomingOnly({dynamic hint}) => false;

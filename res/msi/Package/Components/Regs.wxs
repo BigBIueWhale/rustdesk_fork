@@ -44,7 +44,8 @@
 			<Component Id="Product.Registry.UninstallApp" Guid="6B424EFA-79B2-5CAB-A7AE-5F3E2A03BEB7">
 				<RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" >
 					<RegistryValue Type="string" Name="BuildDate" Value="$(var.BuildDate)" />
-					<RegistryValue Type="string" Name="share_rdp" Value="" />
+					<!-- What the owner has chosen, "true" or "false", survives an update. -->
+					<RegistryValue Type="string" Name="share_rdp" Value="[SHARE_RDP]" />
 					<!-- The next release replaces the product with this code. See Package.wxs. -->
 					<RegistryValue Type="string" Name="HardenedProductCode" Value="[ProductCode]" />
 
@@ -52,6 +53,7 @@
 					<!--$ArpEnd$-->
 				</RegistryKey>
 			</Component>
+
 		</DirectoryRef>
 
 	</Fragment>

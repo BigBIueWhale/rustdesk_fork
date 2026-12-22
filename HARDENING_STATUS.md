@@ -27,9 +27,8 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
 
-The next steps are, in this order: the update from the published releases `hardened.1` and `.5` on Windows with the password kept; the
-finished packages of one commit once more on every system; real devices; the open points marked **first** below; the lost functions that
-have been decided; then everything else.
+The next steps are, in this order: the finished packages of one commit once more on every system; real devices; the open points marked **first**
+below; the lost functions that have been decided; then everything else.
 
 ## What has been used
 
@@ -84,6 +83,18 @@ A Windows 11 and a Debian 12 computer, each controlling the other:
   the password, to take the port and to pretend to be the service: all refused
 - the setup program by double click and without questions, updates from one build of this version to the next, also in the RustDesk
   terminal, and removing it. During an update the computer cannot be reached for 5 to 25 seconds.
+- the update from the published `hardened.1`, installed by its setup program or its MSI, and from the MSI of `hardened.5`, with the new setup
+  program: by hand, without questions, and in the RustDesk terminal of the former release while its server process hung. The password, the
+  options, the choice about Remote Desktop and the port stayed. Nobody could connect for 5 to 10 seconds.
+- the same update with the power cut while no release was installed, in the middle of the installation, and right after it: after the boot the
+  new release ran
+- the same update with a damaged package, a password that could not be read, a server process that ended again and again, and a port that was
+  still reserved: the former release came back by itself, after 5 seconds to 6 minutes, and setup worked when it was started again
+- the same update while another program was being installed, with the firewall service off, with the service stopped, and without a password
+- an ordinary user who starts a repair of the package to bring in a password of his own: Windows refuses, and nothing changes
+- an older setup program over a newer release: it refuses and changes nothing
+- a package that Windows Installer takes for older than the installed files: it reports success and removes the program. Setup notices that and
+  installs once more.
 
 What was found there and is still wrong:
 
@@ -625,8 +636,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 ## Windows
 
-**Works.** What has been used on Windows 11 is listed under "What has been used". Unit tests ran there too, 580 of them, and pass, except two
-about the network that were corrected and have not run again. The rest of this list is read and compiled only.
+**Works.** What has been used on Windows 11 is listed under "What has been used". Unit tests ran there too, more than 600 of them, and pass. The rest of this list is read and compiled only.
 
 - The service ends only when it is stopped. A server process that ends, cannot be started or whose network has not
   turned for a minute is replaced after 1 to 30 seconds. One whose sessions may still work, because only its local IPC is
@@ -655,20 +665,23 @@ about the network that were corrected and have not run again. The rest of this l
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
+- Only the setup program replaces `hardened.1` to `.6`, not the MSI. A service of its own does the work: the new release has to answer a viewer
+  within five minutes, or the former one comes back. It goes on after a power cut and never goes to and fro. (used) After such a way back the
+  former release has no shortcuts and does not open `rustdesk://` links until setup has run again.
+- After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)
 
 **Open.** In this order:
 
-1. **First:** the update from `hardened.1` and `.5`, which are the published releases, with the password kept.
-2. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
+1. Not tried yet: sound to the Windows computer and calls, the file manager, tunnels, recording, several monitors and unplugging the last one, two Windows
    computers with each other, Windows 10, and a real graphics card.
-3. Two builds from the same source, to compare them.
-4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
+2. Two builds from the same source, to compare them.
+3. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
-5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
-6. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+5. A Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
    visible to everybody there, and the program does not get the keys.
-7. If the server process is killed while the wallpaper is hidden, the desktop stays black.
-8. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+6. If the server process is killed while the wallpaper is hidden, the desktop stays black.
+7. A connection manager counts as reached only when it has answered the login. The 45 seconds double after each
    replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
@@ -829,8 +842,8 @@ own with the rights of the app or of the system on a stolen phone gets it withou
 
 - The viewer encrypts remembered passwords with the ID of the computer, which every program on it can read. That is
   obfuscation. On Windows and macOS the system's own key store should hold the key.
-- Passwords that releases up to `hardened.5` stored in the profiles of system accounts on Windows and macOS stay there. A new
-  password makes them useless, unless it is the same.
+- Passwords that releases up to `hardened.5` stored in the profiles of system accounts on macOS stay there, and on Windows a copy in the profile
+  of the user. A new password makes them useless, unless it is the same.
 
 ## Libraries that read foreign data
 

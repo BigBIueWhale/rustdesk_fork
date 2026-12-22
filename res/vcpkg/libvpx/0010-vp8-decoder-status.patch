@@ -1,0 +1,23 @@
+vp8: report a failed change of resolution with a defined error code
+
+Not from upstream, which still returns -1 here as of 98963ebe8. vp8_decode returns vpx_codec_err_t, and -1
+is no value of it. Rust reads the result as an enum, where such a value is undefined behavior. A stream can
+cause it: a key frame with a new size, while memory for its buffers is short.
+
+Every jump to this place comes from vpx_internal_error with VPX_CODEC_MEM_ERROR or VPX_CODEC_CORRUPT_FRAME,
+so the reported code is never VPX_CODEC_OK. The next setjmp block of this function reports its errors in the
+same way.
+
+diff --git a/vp8/vp8_dx_iface.c b/vp8/vp8_dx_iface.c
+--- a/vp8/vp8_dx_iface.c
++++ b/vp8/vp8_dx_iface.c
+@@ -420,8 +420,7 @@
+           ctx->si.w = 0;
+           ctx->si.h = 0;
+           vpx_clear_system_state();
+-          /* same return value as used in vp8dx_receive_compressed_data */
+-          return -1;
++          return update_error_state(ctx, &pbi->common.error);
+         }
+ 
+         pbi->common.error.setjmp = 1;

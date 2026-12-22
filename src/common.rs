@@ -100,6 +100,8 @@ pub const SERVICE_OWNED_SERVER_GENERATION_ENV: &str = "RUSTDESK_SERVICE_OWNED_SE
 pub const SERVICE_OWNED_SERVER_EXECUTABLE_FD_ENV: &str =
     "RUSTDESK_SERVICE_OWNED_SERVER_EXECUTABLE_FD";
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+pub const SERVER_SCREEN_FD_ENV: &str = "RUSTDESK_SERVER_SCREEN_FD";
 pub const SERVICE_OWNED_SERVER_BOOTSTRAP_FD_ENV: &str =
     "RUSTDESK_SERVICE_OWNED_SERVER_BOOTSTRAP_FD";
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -213,12 +215,6 @@ impl Drop for SimpleCallOnReturn {
 }
 
 pub fn global_init() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        if !crate::platform::linux::is_x11() {
-            crate::server::wayland::init();
-        }
-    }
     true
 }
 

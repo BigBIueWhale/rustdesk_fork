@@ -117,10 +117,13 @@ impl Card {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // Whoever opens a card that nobody controls gets the control, and would keep it from the
-        // compositor. This is an error for everybody else.
-        unsafe { libc::ioctl(fd, k::DROP_MASTER as _, 0) };
+        // This succeeds only for the one who controls the card. Then no compositor does, there is
+        // nothing to see, and the card has to be free for the one that comes.
+        let was_master = unsafe { libc::ioctl(fd, k::DROP_MASTER as _, 0) } == 0;
         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        if was_master {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let mut driver = [0u8; 16];
         let mut version = k::Version {
             name_len: driver.len() as u64 - 1,

@@ -8,6 +8,7 @@ mod xrandr_command;
 mod window_focus;
 mod x11_context;
 mod x11_cursor;
+pub(crate) mod wayland;
 use desktop::Desktop;
 use service_child_process::{ServiceChildProcess, ServiceChildProcesses};
 pub use wallpaper::WallPaperRemover;
@@ -107,7 +108,6 @@ const SERVICE_XTERM_256COLOR_PATHS: [&str; 6] = [
 ];
 
 lazy_static::lazy_static! {
-    // R-X12: IS_X11 removed — is_x11() is compile-pinned `true` (no runtime detection cache).
     static ref ACTIVE_USER_LOOKUP_CACHE: std::sync::Mutex<Option<ActiveUserLookupCache>> =
         std::sync::Mutex::new(None);
 }
@@ -154,6 +154,9 @@ fn sleep_millis(millis: u64) {
 }
 
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
+    if !is_x11() {
+        return wayland::cursor_position();
+    }
     match x11_context::with_xdo(|xdo| {
         let mut x: c_int = 0;
         let mut y: c_int = 0;
@@ -180,6 +183,9 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
 }
 
 pub fn set_cursor_pos(x: i32, y: i32) -> bool {
+    if !is_x11() {
+        return false;
+    }
     match x11_context::with_xdo(|xdo| unsafe {
         let ret = libxdo_sys::xdo_move_mouse(xdo.as_ptr() as *const _, x, y);
         if ret != 0 {
@@ -252,10 +258,16 @@ pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
 }
 
 pub fn get_cursor() -> ResultType<Option<u64>> {
+    if !is_x11() {
+        return wayland::cursor_serial();
+    }
     Ok(x11_cursor::capture_serial()?)
 }
 
 pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
+    if !is_x11() {
+        return wayland::take_cursor(hcursor);
+    }
     let image = x11_cursor::take_data(hcursor)?;
     Ok(CursorData {
         id: image.id,
@@ -6236,12 +6248,11 @@ pub fn check_autostart_config() -> ResultType<()> {
     Ok(())
 }
 
-// R-X12 (§8): the capture+input backend is pinned to X11. is_x11() is a compile-time `true` — the §17
-// box is Xorg; the Wayland/pipewire scrap path + the RUSTDESK_FORCED_DISPLAY_SERVER override are
-// removed, so there is no runtime selector. Asserted at startup (direct_service, R-A4).
+/// Whether this process controls an X11 desktop. All others have no Wayland desktop to control, and
+/// their windows use X11.
 #[inline]
 pub fn is_x11() -> bool {
-    true
+    scrap::is_x11()
 }
 
 const SELINUX_ENFORCE_PATHS: [&str; 2] = ["/sys/fs/selinux/enforce", "/selinux/enforce"];

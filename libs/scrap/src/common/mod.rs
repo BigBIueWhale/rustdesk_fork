@@ -13,13 +13,8 @@ cfg_if! {
         mod quartz;
         pub use self::quartz::*;
     } else if #[cfg(x11)] {
-        // R-X12 (§8): the Wayland/pipewire capture path is COMPILED OUT — the scrap `wayland` feature
-        // + `mod wayland` (wayland/pipewire.rs, the xdg-portal ScreenCast / restore-token persistence)
-        // are removed. The linux::Display/Capturer enum stays (X11-only — its WAYLAND variant is cfg'd
-        // out in linux.rs) so the capture call sites are unchanged, and linux::set_map_err is a no-op
-        // (the pipewire error-mapper it installed is gone). X11 is the sole, compile-pinned capture
-        // backend (is_x11() == true, R-X12).
         mod linux;
+        pub mod wayland;
         mod x11;
         pub use self::linux::*;
         pub use self::x11::PixelBuffer;
@@ -254,22 +249,18 @@ pub struct EncodeYuvFormat {
     pub buffer_len: usize,
 }
 
-// R-X12 (§8): the scrap capture backend is pinned to X11 — is_x11() is a compile-time `true`
-// (matches platform::linux::is_x11; the Wayland/pipewire path is compiled out).
+/// The service starts the server process of a Wayland desktop with a link to `rustdesk-screen`, and
+/// that of an X11 desktop without one.
 #[cfg(x11)]
 #[inline]
 pub fn is_x11() -> bool {
-    true
+    !rustdesk_screen::client::is_connected()
 }
 
 #[cfg(x11)]
 #[inline]
 pub fn is_cursor_embedded() -> bool {
-    if is_x11() {
-        x11::IS_CURSOR_EMBEDDED
-    } else {
-        false
-    }
+    x11::IS_CURSOR_EMBEDDED
 }
 
 #[cfg(not(x11))]

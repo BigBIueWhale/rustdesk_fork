@@ -14,7 +14,8 @@ mod rights;
 use card::Card;
 use input::Input;
 use rustdesk_screen::{
-    ask, Displays, Done, Message, Picture, Request, MAX_DESCRIPTORS, NOT_SHOWN, OK, REFUSED, SAME,
+    ask, Answer, Displays, Done, Message, Picture, Request, MAX_DESCRIPTORS, NOT_SHOWN, OK,
+    REFUSED, SAME,
 };
 use std::{
     ffi::CString,
@@ -29,6 +30,10 @@ use std::{
 
 const SOCKET: libc::c_int = libc::STDIN_FILENO;
 const MAX_CARDS: usize = 16;
+/// Compositors that get their devices from `seatd` leave no trace at logind. They have begun after
+/// this time, or else it does not matter for long.
+const UNKNOWN_FIRST: Duration = Duration::from_secs(20);
+const UNKNOWN_AGAIN: Duration = Duration::from_secs(5);
 
 /// Whether the session of our server process is the one on display.
 struct Session {
@@ -63,15 +68,31 @@ impl Session {
                 _ => return false,
             }
         }
-        // `sd_seat_get_active` reads the same file. It is replaced as a whole.
-        let mut seat = String::new();
-        let read = open("/run/systemd/seats/seat0")
-            .and_then(|file| file.take(16 * 1024).read_to_string(&mut seat));
-        read.is_ok()
-            && seat
-                .lines()
-                .any(|line| line.strip_prefix("ACTIVE=") == Some(&self.id))
+        // `sd_seat_get_active` reads the same file.
+        value("/run/systemd/seats/seat0", "ACTIVE=").as_ref() == Some(&self.id)
     }
+
+    /// Whether the compositor controls this card. `None`: it does not get its devices from logind,
+    /// or has not begun yet.
+    fn controls(&self, card: usize) -> Option<bool> {
+        let file = format!("/run/systemd/sessions/{}", self.id);
+        value(&file, "CONTROLLER=")?;
+        let devices = value(&file, "DEVICES=").unwrap_or_default();
+        let card = format!("226:{card}");
+        Some(devices.split_whitespace().any(|device| device == card))
+    }
+}
+
+/// logind replaces its files as a whole, so none is read half written.
+fn value(path: &str, name: &str) -> Option<String> {
+    let mut text = String::new();
+    open(path)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_string(&mut text)
+        .ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix(name))?;
+    Some(line.to_owned())
 }
 
 fn open(path: &str) -> io::Result<File> {
@@ -90,29 +111,33 @@ fn card_path(number: usize) -> String {
 struct Screen {
     session: Session,
     cards: [Option<Card>; MAX_CARDS],
+    /// When a card can be tried that logind does not know about.
+    try_unknown: Instant,
     input: io::Result<Input>,
 }
 
 impl Screen {
-    /// Only while the session is displayed: then the compositor controls its cards already.
+    /// Whoever opens a card that nobody controls gets the control, and for that moment a desktop that
+    /// is just starting cannot have it and may give up. So a card is opened when the compositor has it.
     fn open_cards(&mut self) -> io::Result<()> {
+        let try_unknown = self.try_unknown <= Instant::now();
         let mut result = Err(io::ErrorKind::NotFound.into());
         for (number, card) in self.cards.iter_mut().enumerate() {
-            if card.is_none() {
+            if card.is_none() && self.session.controls(number).unwrap_or(try_unknown) {
                 match Card::open(&card_path(number)) {
                     Ok(opened) => *card = Some(opened),
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     // A card that only computes has no monitors.
-                    Err(err) if err.raw_os_error() == Some(libc::EOPNOTSUPP) => continue,
-                    Err(err) => {
-                        if result.is_err() {
-                            result = Err(err);
-                        }
-                        continue;
-                    }
+                    Err(err) if err.raw_os_error() == Some(libc::EOPNOTSUPP) => {}
+                    Err(err) => result = result.or(Err(err)),
                 }
             }
-            result = Ok(());
+            if card.is_some() {
+                result = Ok(());
+            }
+        }
+        if try_unknown {
+            self.try_unknown = Instant::now() + UNKNOWN_AGAIN;
         }
         result
     }
@@ -203,7 +228,7 @@ impl Screen {
                     Ok(())
                 };
                 answer.status = status(result, OK);
-                send(&answer, &[])
+                send(request, answer, &[])
             }
             ask::PICTURE | ask::POINTER => {
                 let (mut answer, mut buffers) = (Picture::default(), Vec::new());
@@ -217,7 +242,7 @@ impl Screen {
                     buffers.clear();
                 }
                 answer.descriptors = buffers.len() as u32;
-                send(&answer, &buffers)
+                send(request, answer, &buffers)
             }
             _ => {
                 let mut answer = Done::default();
@@ -227,7 +252,7 @@ impl Screen {
                     Ok(())
                 };
                 answer.status = status(result, OK);
-                send(&answer, &[])
+                send(request, answer, &[])
             }
         }
     }
@@ -258,7 +283,8 @@ impl Screen {
     }
 }
 
-fn send(answer: &impl Message, buffers: &[OwnedFd]) -> io::Result<()> {
+fn send(request: &Request, mut answer: impl Answer, buffers: &[OwnedFd]) -> io::Result<()> {
+    answer.set_serial(request.serial);
     const SPACE: usize = MAX_DESCRIPTORS * std::mem::size_of::<libc::c_int>();
     let bytes = answer.bytes();
     let mut part = libc::iovec {
@@ -364,6 +390,7 @@ fn run() -> io::Result<()> {
     let mut screen = Screen {
         session,
         cards: Default::default(),
+        try_unknown: Instant::now() + UNKNOWN_FIRST,
         input,
     };
     let mut look_again: Option<Instant> = None;

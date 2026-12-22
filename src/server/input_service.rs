@@ -2349,6 +2349,10 @@ fn release_capslock() -> ResultType<()> {
 #[cfg(not(target_os = "macos"))]
 #[inline]
 fn simulate_(event_type: &EventType) -> ResultType<()> {
+    #[cfg(target_os = "linux")]
+    if !crate::platform::linux::is_x11() {
+        return crate::platform::linux::wayland::simulate_key(event_type);
+    }
     rdev::simulate(event_type)
         .map_err(|err| hbb_common::anyhow::anyhow!("input dispatch failed: {err:?}"))
 }
@@ -2390,21 +2394,7 @@ fn char_value_to_key(value: u32) -> Key {
 }
 
 fn map_keyboard_mode(evt: &KeyEvent) -> ResultType<()> {
-    // Wayland
-    #[cfg(target_os = "linux")]
-    if !crate::platform::linux::is_x11() {
-        return wayland_send_raw_key(evt.chr() as u16, evt.down);
-    }
-
     sim_rdev_rawkey_position(evt.chr() as _, evt.down)
-}
-
-/// Send raw keycode on Wayland via the active backend (uinput or RemoteDesktop portal).
-/// The keycode is expected to be a Linux keycode (evdev code + 8 for X11 compatibility).
-#[cfg(target_os = "linux")]
-#[inline]
-fn wayland_send_raw_key(_code: u16, _down: bool) -> ResultType<()> {
-    bail!("owned physical input is unavailable outside the pinned X11 backend")
 }
 
 #[cfg(target_os = "macos")]
@@ -2924,15 +2914,7 @@ fn translate_keyboard_mode(
         Some(key_event::Union::Chr(..)) => {
             #[cfg(target_os = "windows")]
             translate_process_code(evt.chr(), evt.down)?;
-            #[cfg(target_os = "linux")]
-            {
-                if !crate::platform::linux::is_x11() {
-                    wayland_send_raw_key(evt.chr() as u16, evt.down)?;
-                } else {
-                    sim_rdev_rawkey_position(evt.chr() as _, evt.down)?;
-                }
-            }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             sim_rdev_rawkey_position(evt.chr() as _, evt.down)?;
         }
         Some(key_event::Union::ControlKey(key)) => {

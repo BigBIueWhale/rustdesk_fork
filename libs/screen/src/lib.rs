@@ -3,6 +3,10 @@
 //! The two share an unnamed socket that keeps the borders of messages. Each request has the same
 //! size and gets one answer at once, in the same order. Buffers come along as descriptors.
 
+#[cfg(target_os = "linux")]
+pub mod client;
+pub mod layout;
+
 pub const MAX_DISPLAYS: usize = 16;
 pub const MAX_PLANES: usize = 8;
 /// Of one buffer: colour, or colour and compression data.
@@ -36,7 +40,8 @@ pub struct Request {
     pub code: u32,
     pub a: u32,
     pub b: u32,
-    pub zero: u32,
+    /// Comes back with the answer.
+    pub serial: u32,
     pub mark: u64,
 }
 
@@ -55,8 +60,10 @@ pub const REFUSED: i32 = -4;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Done {
     pub status: i32,
+    pub serial: u32,
     /// Lit lamps of the keyboard: 1 Num Lock, 2 Caps Lock, 4 Scroll Lock.
     pub lamps: u32,
+    pub zero: u32,
 }
 
 #[repr(C)]
@@ -79,7 +86,9 @@ pub struct Display {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Displays {
     pub status: i32,
+    pub serial: u32,
     pub count: u32,
+    pub zero: u32,
     pub list: [Display; MAX_DISPLAYS],
 }
 
@@ -119,14 +128,16 @@ pub struct Plane {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Picture {
     pub status: i32,
+    pub serial: u32,
     pub display: u32,
     pub width: u32,
     pub height: u32,
+    pub descriptors: u32,
     /// Changes with the picture, never 0.
     pub mark: u64,
+    pub zero: u32,
     /// From the lowest layer to the highest.
     pub count: u32,
-    pub descriptors: u32,
     pub planes: [Plane; MAX_PLANES],
 }
 
@@ -146,17 +157,39 @@ pub unsafe trait Message: Copy + Default {
     }
 }
 
+/// The answers begin in the same way.
+pub trait Answer: Message {
+    fn status(&self) -> i32;
+    fn serial(&self) -> u32;
+    fn set_serial(&mut self, serial: u32);
+}
+
+macro_rules! answers {
+    ($($name:ident),*) => {$(
+        unsafe impl Message for $name {}
+        impl Answer for $name {
+            fn status(&self) -> i32 {
+                self.status
+            }
+            fn serial(&self) -> u32 {
+                self.serial
+            }
+            fn set_serial(&mut self, serial: u32) {
+                self.serial = serial;
+            }
+        }
+    )*};
+}
+
 unsafe impl Message for Request {}
-unsafe impl Message for Done {}
-unsafe impl Message for Displays {}
-unsafe impl Message for Picture {}
+answers!(Done, Displays, Picture);
 
 // A gap between fields would send bytes of the program's memory along.
 const _: () = {
     assert!(std::mem::size_of::<Request>() == 24);
-    assert!(std::mem::size_of::<Done>() == 8);
+    assert!(std::mem::size_of::<Done>() == 16);
     assert!(std::mem::size_of::<Display>() == 40);
-    assert!(std::mem::size_of::<Displays>() == 8 + 40 * MAX_DISPLAYS);
+    assert!(std::mem::size_of::<Displays>() == 16 + 40 * MAX_DISPLAYS);
     assert!(std::mem::size_of::<Plane>() == 18 * 4 + 8 + 12 * 4);
-    assert!(std::mem::size_of::<Picture>() == 32 + 128 * MAX_PLANES);
+    assert!(std::mem::size_of::<Picture>() == 40 + 128 * MAX_PLANES);
 };

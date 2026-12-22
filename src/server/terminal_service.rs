@@ -1,4 +1,5 @@
 use super::*;
+use crate::terminal_flow::{output_cost, OutputWindow};
 use hbb_common::{
     anyhow::{anyhow, Context, Result},
     compress,
@@ -280,6 +281,7 @@ pub(crate) fn is_fatal_authority_error(error: &hbb_common::anyhow::Error) -> boo
 struct TerminalWorkerState {
     fatal_authority: AtomicBool,
     subscriber_id: AtomicI32,
+    output_window: OutputWindow,
 }
 
 impl TerminalWorkerState {
@@ -287,6 +289,7 @@ impl TerminalWorkerState {
         Self {
             fatal_authority: AtomicBool::new(false),
             subscriber_id: AtomicI32::new(-1),
+            output_window: Default::default(),
         }
     }
 
@@ -1243,6 +1246,17 @@ impl TerminalServiceLease {
             .action_tx
             .as_ref()
             .ok_or_else(|| authority_error("Terminal action worker is unavailable"))?;
+        match &action.union {
+            // This may not wait behind an action that takes long.
+            Some(terminal_action::Union::OutputShown(shown)) => {
+                self.worker_state.output_window.mark_shown(shown.total);
+                return Ok(());
+            }
+            Some(terminal_action::Union::Open(open)) if open.reports_shown_output => {
+                self.worker_state.output_window.expect_reports();
+            }
+            _ => {}
+        }
         try_enqueue_terminal_action(sender, &self.worker_state, action)
     }
 
@@ -1428,6 +1442,8 @@ enum TerminalOutputPoll {
 struct TerminalOutputResponse {
     response: TerminalResponse,
     condition: TerminalOutputCondition,
+    /// What it counts in the output window.
+    cost: u64,
 }
 
 struct TerminalSessionPublication {
@@ -1590,6 +1606,10 @@ fn run(sp: TerminalService) -> ResultType<()> {
             thread::sleep(Duration::from_millis(30));
             continue;
         }
+        if sp.worker_state.output_window.is_full() {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         let responses = match poll_terminal_outputs(&proxy, &sp.worker_state)? {
             TerminalOutputPoll::Responses(responses) => responses,
             TerminalOutputPoll::Quiescent => {
@@ -1598,6 +1618,7 @@ fn run(sp: TerminalService) -> ResultType<()> {
             }
         };
         for response in responses {
+            sp.worker_state.output_window.mark_sent(response.cost);
             match send_terminal_response_if_authoritative(
                 &proxy,
                 &sp.sp,
@@ -1910,51 +1931,60 @@ impl Utf8ChunkAccumulator {
     }
 }
 
-/// Try to send data through the output channel with rate-limited drop logging.
-/// Returns `true` if the caller should break out of the read loop (channel disconnected).
-fn try_send_output(
-    output_tx: &mpsc::SyncSender<Vec<u8>>,
-    data: Vec<u8>,
+/// How long the output channel may stay full before output is dropped. A viewer that is slower than the program makes
+/// room much sooner. Without a viewer nobody does, and the program has to go on.
+const OUTPUT_STALL_LIMIT: Duration = Duration::from_secs(5);
+
+/// The reader's end of the output channel of a terminal.
+struct TerminalOutputSender {
+    channel: mpsc::SyncSender<Vec<u8>>,
+    exiting: Arc<AtomicBool>,
     terminal_id: i32,
-    label: &str,
-    drop_count: &mut u64,
-    last_drop_warn: &mut Instant,
-) -> bool {
-    match output_tx.try_send(data) {
-        Ok(_) => {
-            if *drop_count > 0 {
-                log::trace!(
-                    "Terminal {}{} output channel recovered, dropped {} chunks since last report",
-                    terminal_id,
-                    label,
-                    *drop_count
-                );
-                *drop_count = 0;
+    /// Nobody has taken anything for [`OUTPUT_STALL_LIMIT`].
+    stalled: bool,
+    dropped_chunks: u64,
+}
+
+impl TerminalOutputSender {
+    fn new(channel: mpsc::SyncSender<Vec<u8>>, exiting: Arc<AtomicBool>, terminal_id: i32) -> Self {
+        Self { channel, exiting, terminal_id, stalled: false, dropped_chunks: 0 }
+    }
+
+    /// Returns whether the terminal still wants output. While the channel is full, the reader waits, and with it the
+    /// program that writes.
+    fn send(&mut self, mut data: Vec<u8>) -> bool {
+        let started = Instant::now();
+        loop {
+            match self.channel.try_send(data) {
+                Ok(()) => {
+                    if self.stalled {
+                        log::info!(
+                            "Terminal {} is read again; {} chunks of output were dropped",
+                            self.terminal_id,
+                            self.dropped_chunks
+                        );
+                        self.stalled = false;
+                        self.dropped_chunks = 0;
+                    }
+                    return true;
+                }
+                Err(mpsc::TrySendError::Full(unsent)) => {
+                    if self.exiting.load(Ordering::SeqCst) {
+                        return false;
+                    }
+                    if self.stalled || started.elapsed() >= OUTPUT_STALL_LIMIT {
+                        self.stalled = true;
+                        self.dropped_chunks += 1;
+                        return true;
+                    }
+                    data = unsent;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    log::debug!("Terminal {} output channel disconnected", self.terminal_id);
+                    return false;
+                }
             }
-            false
-        }
-        Err(mpsc::TrySendError::Full(_)) => {
-            *drop_count += 1;
-            if last_drop_warn.elapsed() >= Duration::from_secs(5) {
-                log::trace!(
-                    "Terminal {}{} output channel full, dropped {} chunks in last {:?}",
-                    terminal_id,
-                    label,
-                    *drop_count,
-                    last_drop_warn.elapsed()
-                );
-                *drop_count = 0;
-                *last_drop_warn = Instant::now();
-            }
-            false
-        }
-        Err(mpsc::TrySendError::Disconnected(_)) => {
-            log::debug!(
-                "Terminal {}{} output channel disconnected",
-                terminal_id,
-                label
-            );
-            true
         }
     }
 }
@@ -2679,8 +2709,8 @@ impl TerminalServiceProxy {
             // The replay combines output_buffer history and the channel backlog that was
             // already pending at reconnect time so the client can suppress stale xterm
             // query answers without requiring a protobuf schema change.
-            // During disconnect, read_outputs() is not called; channel data can still be lost
-            // if output_rx fills before reconnect drains it.
+            // During disconnect, read_outputs() is not called; output is lost once output_rx is
+            // full, see TerminalOutputSender.
             let mut buffer = session
                 .output_buffer
                 .get_recent(DEFAULT_RECONNECT_BUFFER_BYTES);
@@ -2888,9 +2918,7 @@ impl TerminalServiceProxy {
                 let mut reader = reader;
                 let mut buf = vec![0u8; 4096];
                 let mut utf8_chunks = Utf8ChunkAccumulator::default();
-                let mut drop_count: u64 = 0;
-                // Initialize to > 5s ago so the first drop triggers a warning immediately.
-                let mut last_drop_warn = Instant::now() - Duration::from_secs(6);
+                let mut output = TerminalOutputSender::new(output_tx, exiting.clone(), terminal_id);
                 loop {
                     match reader.read(&mut buf) {
                         Ok(0) => {
@@ -2898,14 +2926,7 @@ impl TerminalServiceProxy {
                             // This branch can be reached when the child process exits on macOS.
                             // But not on Linux and Windows in my tests.
                             if let Some(data) = utf8_chunks.finish() {
-                                let _ = try_send_output(
-                                    &output_tx,
-                                    data,
-                                    terminal_id,
-                                    "",
-                                    &mut drop_count,
-                                    &mut last_drop_warn,
-                                );
+                                output.send(data);
                             }
                             break;
                         }
@@ -2916,21 +2937,7 @@ impl TerminalServiceProxy {
                             let Some(data) = utf8_chunks.push_chunk(buf[..n].to_vec()) else {
                                 continue;
                             };
-                            // Use try_send to avoid blocking the reader thread when channel is full.
-                            // During disconnect, the run loop (sp.ok()) stops and read_outputs() is
-                            // no longer called, so the channel won't be drained. Blocking send would
-                            // deadlock the reader thread in that case.
-                            // Note: data produced during disconnect may be lost if channel fills up,
-                            // since output_buffer is only updated in read_outputs(). The buffer will
-                            // contain history from before the disconnect, not data produced after it.
-                            if try_send_output(
-                                &output_tx,
-                                data,
-                                terminal_id,
-                                "",
-                                &mut drop_count,
-                                &mut last_drop_warn,
-                            ) {
+                            if !output.send(data) {
                                 break;
                             }
                         }
@@ -3096,21 +3103,12 @@ impl TerminalServiceProxy {
             .spawn(move || {
                 let mut buf = vec![0u8; 4096];
                 let mut utf8_chunks = Utf8ChunkAccumulator::default();
-                let mut drop_count: u64 = 0;
-                // Initialize to > 5s ago so the first drop triggers a warning immediately.
-                let mut last_drop_warn = Instant::now() - Duration::from_secs(6);
+                let mut output = TerminalOutputSender::new(output_tx, exiting.clone(), terminal_id);
                 loop {
                     match output_pipe.read(&mut buf) {
                         Ok(0) => {
                             if let Some(data) = utf8_chunks.finish() {
-                                let _ = try_send_output(
-                                    &output_tx,
-                                    data,
-                                    terminal_id,
-                                    " (helper)",
-                                    &mut drop_count,
-                                    &mut last_drop_warn,
-                                );
+                                output.send(data);
                             }
                             // EOF - helper process exited
                             log::debug!("Terminal {} helper output EOF", terminal_id);
@@ -3123,15 +3121,7 @@ impl TerminalServiceProxy {
                             let Some(data) = utf8_chunks.push_chunk(buf[..n].to_vec()) else {
                                 continue;
                             };
-                            // Use try_send to avoid blocking the reader thread (same as direct PTY mode)
-                            if try_send_output(
-                                &output_tx,
-                                data,
-                                terminal_id,
-                                " (helper)",
-                                &mut drop_count,
-                                &mut last_drop_warn,
-                            ) {
+                            if !output.send(data) {
                                 break;
                             }
                         }
@@ -3460,10 +3450,11 @@ impl TerminalServiceProxy {
     fn current_session_output(
         terminal_id: i32,
         expected: &SharedTerminalSession,
-        response: TerminalResponse,
+        data: Vec<u8>,
     ) -> TerminalOutputResponse {
         TerminalOutputResponse {
-            response,
+            cost: output_cost(data.len()),
+            response: Self::create_terminal_output_response(terminal_id, data),
             condition: TerminalOutputCondition::SessionCurrent {
                 terminal_id,
                 expected: expected.clone(),
@@ -3590,7 +3581,7 @@ impl TerminalServiceProxy {
                         responses.push(Self::current_session_output(
                             terminal_id,
                             &session_arc,
-                            Self::create_terminal_output_response(terminal_id, buffer),
+                            buffer,
                         ));
                     }
                 }
@@ -3641,7 +3632,7 @@ impl TerminalServiceProxy {
                     responses.push(Self::current_session_output(
                         terminal_id,
                         &session_arc,
-                        Self::create_terminal_output_response(terminal_id, data),
+                        data,
                     ));
                 }
                 let output_exhaustion_is_observable =
@@ -3675,6 +3666,7 @@ impl TerminalServiceProxy {
                     terminal_id,
                     expected,
                 },
+                cost: output_cost(0),
             });
         }
 
@@ -3685,6 +3677,7 @@ impl TerminalServiceProxy {
 
 #[cfg(test)]
 mod tests {
+    use hbb_common::tokio;
     use super::{
         canonical_service_id, controlled_test_launch_authority, find_utf8_split_point,
         generate_service_id, is_attached, is_fatal_authority_error, monitor_detached_sessions_once,
@@ -4643,6 +4636,26 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_reader_loses_no_output() {
+        let (channel, reader) = std::sync::mpsc::sync_channel(1);
+        let exiting = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut output = super::TerminalOutputSender::new(channel, exiting.clone(), 1);
+        let program = std::thread::spawn(move || {
+            assert!((0..50u8).all(|chunk| output.send(vec![chunk])));
+            output
+        });
+        for chunk in 0..50u8 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            assert_eq!(reader.recv().unwrap(), [chunk]);
+        }
+        let mut output = program.join().unwrap();
+        // A reader that waits must not hold up the end of the terminal.
+        assert!(output.send(vec![0]));
+        exiting.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(!output.send(vec![1]));
+    }
+
+    #[test]
     fn output_poll_batch_is_bounded_during_continuous_refill() {
         let (tx, rx) = std::sync::mpsc::sync_channel(super::CHANNEL_BUFFER_SIZE);
         for _ in 0..super::MAX_OUTPUT_CHUNKS_PER_POLL {
@@ -4921,6 +4934,98 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    /// A program on a real PTY, the queue of the connection, and a viewer that is slower than the program.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_long_output_arrives_whole_at_a_slow_viewer() {
+        use super::connection::{control_egress_channel, ControlEgressItem};
+        use hbb_common::message_proto::{
+            message, terminal_action, terminal_response, TerminalOutputShown,
+        };
+        const LINES: usize = 400_000;
+
+        let portable_pty::PtyPair { master, slave } =
+            portable_pty::native_pty_system().openpty(Default::default()).unwrap();
+        let mut program = portable_pty::CommandBuilder::new("/usr/bin/seq");
+        program.args(["1", &LINES.to_string()]);
+        let child = slave.spawn_command(program).unwrap();
+        drop(slave);
+
+        let mut lease = prepare(
+            generate_service_id(),
+            false,
+            test_launch_authority(TerminalPrincipal::ProcessOwner),
+            None,
+        )
+        .unwrap();
+        let (channel, output_rx) = std::sync::mpsc::sync_channel(super::CHANNEL_BUFFER_SIZE);
+        let mut session = TerminalSession::new(24, 80);
+        let mut output = super::TerminalOutputSender::new(channel, session.exiting.clone(), 1);
+        let mut reader = master.try_clone_reader().unwrap();
+        session.reader_thread = Some(std::thread::spawn(move || {
+            let mut buffer = vec![0; 4096];
+            while let Ok(length @ 1..) = std::io::Read::read(&mut reader, &mut buffer) {
+                if !output.send(buffer[..length].to_vec()) {
+                    break;
+                }
+            }
+        }));
+        session.pid = child.process_id().unwrap();
+        session.child = Some(child);
+        session.output_rx = Some(output_rx);
+        session.pty_master = Some(master);
+        session.output_visible.store(true, std::sync::atomic::Ordering::Release);
+        session.state = SessionState::Active {
+            attachment_generation: lease.attachment_generation,
+            pending_buffer: None,
+            sigwinch: super::SigwinchPhase::Idle,
+        };
+        lease.service.lock().unwrap().sessions.insert(1, TerminalSessionEntry::new(session));
+        lease.worker_state.output_window.expect_reports();
+        lease.validate_for_activation().unwrap();
+        let (sender, mut connection) = control_egress_channel();
+        lease.activate(ConnInner::new(5, Some(sender), None)).unwrap();
+
+        let shown = crate::terminal_flow::ShownOutput::default();
+        let mut text = Vec::new();
+        loop {
+            let limit = std::time::Duration::from_secs(20);
+            let Ok(Some(ControlEgressItem::Message(message))) =
+                tokio::time::timeout(limit, connection.recv()).await
+            else {
+                panic!("nothing more arrives after {} bytes", text.len());
+            };
+            let Some(message::Union::TerminalResponse(response)) = &message.union else {
+                panic!("{message:?}");
+            };
+            match &response.union {
+                Some(terminal_response::Union::Data(data)) => {
+                    let output = if data.compressed {
+                        hbb_common::compress::try_decompress(&data.data).unwrap()
+                    } else {
+                        data.data.to_vec()
+                    };
+                    let cost = super::output_cost(output.len());
+                    shown.hand_over(cost);
+                    text.extend_from_slice(&output);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    shown.mark_shown(cost);
+                    if let Some(total) = shown.take_report() {
+                        let report = TerminalOutputShown { total, ..Default::default() };
+                        let union = Some(terminal_action::Union::OutputShown(report));
+                        lease.enqueue_action(TerminalAction { union, ..Default::default() }).unwrap();
+                    }
+                }
+                Some(terminal_response::Union::Closed(_)) => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        let text = String::from_utf8_lossy(&text);
+        let numbers: Vec<usize> = text.lines().filter_map(|line| line.parse().ok()).collect();
+        let first_gap = numbers.iter().zip(1..).find(|(number, expected)| *number != expected);
+        assert_eq!((numbers.len(), first_gap), (LINES, None));
     }
 
     #[test]

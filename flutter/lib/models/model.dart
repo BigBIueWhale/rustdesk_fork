@@ -3683,7 +3683,7 @@ class CursorData {
       height: targetHeight,
       hotx: (hotxOrigin * scale).clamp(0.0, maxHotX).toDouble(),
       hoty: (hotyOrigin * scale).clamp(0.0, maxHotY).toDouble(),
-      rgbaBytes: rgbaBytes,
+      rgbaBytes: targetWidth * targetHeight * 4,
     );
   }
 
@@ -6309,6 +6309,16 @@ class FFI {
     final model = _terminalModels[terminalId];
     if (model != null) {
       model.handleTerminalResponse(evt);
+    } else {
+      terminalOutputShown(TerminalModel.costOfEvt(evt));
+    }
+  }
+
+  /// Tells the native side that terminal events are dealt with. It reads no more of them from the
+  /// network while too many wait.
+  void terminalOutputShown(int cost) {
+    if (cost > 0) {
+      bind.sessionTerminalOutputShown(sessionId: sessionId, cost: cost);
     }
   }
 }

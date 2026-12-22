@@ -467,7 +467,9 @@ impl InvokeUiSession for ViewerPipelineUi {
     ) {
     }
 
-    fn handle_terminal_response(&self, _response: TerminalResponse) {}
+    fn handle_terminal_response(&self, _response: TerminalResponse) -> u64 {
+        0
+    }
 }
 
 #[test]

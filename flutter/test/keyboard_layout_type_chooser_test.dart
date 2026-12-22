@@ -26,8 +26,8 @@ Future<void> _show(WidgetTester tester, KBChosenCallback save) async {
 
 VoidCallback _press(WidgetTester tester, String type) {
   final changed = tester
-      .widget<Radio<String>>(find.byWidgetPredicate(
-        (widget) => widget is Radio<String> && widget.value == type,
+      .widget<RadioListTile<String>>(find.byWidgetPredicate(
+        (widget) => widget is RadioListTile<String> && widget.value == type,
       ))
       .onChanged!;
   return () => changed(type);

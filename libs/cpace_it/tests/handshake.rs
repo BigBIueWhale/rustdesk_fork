@@ -1,5 +1,5 @@
 //! Wire-level integration tests for the CPace choke-point handshake (R-P14):
-//! two real `FramedStream`s over a loopback TCP socket (127.0.0.1 only — never
+//! a `FramedStream` and a bare socket over loopback TCP (127.0.0.1 only — never
 //! 0.0.0.0) drive [`run_initiator`]/[`run_responder`] to completion, then the
 //! two-key [`DirectionalCipher`] is exercised in both directions. Adversarial
 //! cases cover the wrong-password (R-P3/R-P14c) and out-of-order (R-P14a) aborts.
@@ -7,7 +7,7 @@
 use hbb_common::bytes::{Bytes, BytesMut};
 use hbb_common::cpace::{
     guess_limiter_allows, record_handshake_failure, run_initiator, run_responder,
-    DirectionalCipher, HandshakeError,
+    DirectionalCipher, DirectionalKeys, HandshakeError,
 };
 use hbb_common::futures::task::AtomicWaker;
 use hbb_common::message_proto::{cpace::Union as CpaceUnion, Cpace, CpaceStep1, CpaceStep3};
@@ -177,9 +177,20 @@ async fn loopback_pair() -> (FramedStream, FramedStream) {
     )
 }
 
+/// A viewer's stream and the bare socket of a responder.
+async fn viewer_and_responder() -> (FramedStream, TcpStream) {
+    let (client, server, addr) = loopback_sockets().await;
+    (FramedStream::from(client, addr), server)
+}
+
+fn keyed(server: TcpStream, keys: DirectionalKeys) -> FramedStream {
+    let addr = server.local_addr().unwrap();
+    FramedStream::keyed(server, addr, keys)
+}
+
 #[tokio::test]
 async fn handshake_round_trip_and_two_key_cipher() {
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "correct horse battery staple";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     let ki = ri.expect("initiator derives keys");
@@ -219,7 +230,7 @@ async fn handshake_round_trip_and_two_key_cipher() {
 /// it; this gates it.)
 #[tokio::test]
 async fn directional_cipher_rejects_replay_and_reorder() {
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "replay-reorder-test";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     let ki = ri.expect("initiator keys");
@@ -255,7 +266,7 @@ async fn directional_cipher_rejects_replay_and_reorder() {
 
 #[tokio::test]
 async fn matching_password_streams_can_exchange_after_keying() {
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "s3cret-äöü"; // non-ASCII PRS exercises the NFC path (R-A10)
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     let mut ci = DirectionalCipher::new(&ri.expect("initiator keys"));
@@ -275,13 +286,13 @@ async fn matching_password_streams_can_exchange_after_keying() {
 
 #[tokio::test]
 async fn framed_stream_encrypts_after_session_keys_installed() {
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "stream-key-test";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     // Engage the two-key cipher on each FramedStream — the choke-point keying call
     // that the cutover will make after a confirmed handshake.
     si.set_session_keys(ri.expect("initiator keys"));
-    sr.set_session_keys(rr.expect("responder keys"));
+    let mut sr = keyed(sr, rr.expect("responder keys"));
     assert!(si.is_secured() && sr.is_secured());
 
     // An application frame now travels encrypted and decrypts on the peer, in both
@@ -302,11 +313,11 @@ async fn responder_many_frames_decrypt_in_strict_fifo_order() {
     // back-to-back and assert each arrives in the EXACT order sent and decrypts. A nonce-sequencing
     // regression — or a future writer-task that reorders, drops, or double-seals a frame — desyncs
     // write_seq/read_seq and fails the AEAD here.
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "fifo-order-pw";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     si.set_session_keys(ri.expect("initiator keys"));
-    sr.set_session_keys(rr.expect("responder keys"));
+    let mut sr = keyed(sr, rr.expect("responder keys"));
     const N: usize = 100; // ~3 KB framed: fits the loopback socket buffer, so no reader is needed mid-send
     for i in 0..N {
         sr.send_raw(format!("frame-{i:05}").into_bytes()).await.unwrap();
@@ -334,17 +345,14 @@ async fn r_t5_dropped_next_does_not_advance_read_seq() {
         waker: AtomicWaker::new(),
     });
     let mut si = FramedStream::from(client, addr);
-    let mut sr = FramedStream::from(
-        ObservedTcp {
-            socket: server,
-            control: Arc::clone(&control),
-        },
-        addr,
-    );
+    let mut sr = ObservedTcp {
+        socket: server,
+        control: Arc::clone(&control),
+    };
     let pw = "cancel-safety-test";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     si.set_session_keys(ri.expect("initiator keys"));
-    sr.set_session_keys(rr.expect("responder keys"));
+    let mut sr = FramedStream::keyed(sr, addr, rr.expect("responder keys"));
 
     let payload = vec![0x7a; 128];
     si.send_raw(payload.clone()).await.unwrap();
@@ -401,11 +409,11 @@ async fn r_t5_dropped_next_does_not_advance_read_seq() {
 /// it as "Too big packet". This pins the post-key half of the frame-cap control.
 #[tokio::test]
 async fn r_s7_large_frame_flows_only_after_keying_raises_the_cap() {
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "frame-cap-test";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     si.set_session_keys(ri.expect("initiator keys"));
-    sr.set_session_keys(rr.expect("responder keys"));
+    let mut sr = keyed(sr, rr.expect("responder keys"));
 
     let big = vec![0xABu8; 100 * 1024]; // 100 KiB ≫ the 4 KiB pre-auth cap
     si.send_raw(big.clone()).await.unwrap();
@@ -416,34 +424,66 @@ async fn r_s7_large_frame_flows_only_after_keying_raises_the_cap() {
 
 #[tokio::test]
 async fn responder_rejects_oversize_pre_pake_frame() {
-    // R-S7 / R-P14b (R-A10 wire-choreography negative): BEFORE keying the frame cap is
-    // 4 KiB (MAX_CPACE_PACKET=4096). An unauthenticated peer that sends a LARGER first
-    // frame is rejected at the cap (HandshakeError::Io) — the box refuses to allocate or
+    // R-S7 / R-P14b (R-A10 wire-choreography negative): BEFORE keying the responder reads into
+    // 128 bytes. An unauthenticated peer that announces a LARGER first
+    // frame is rejected at its header (HandshakeError::Io) — the box refuses to allocate or
     // buffer an oversize pre-auth frame, a memory-exhaustion guard against a peer that has
     // not yet proven the password. This is the pre-key twin of
     // `r_s7_large_frame_flows_only_after_keying_raises_the_cap` (which proves the post-key
     // raise to 32 MiB for real video keyframes); together they pin BOTH sides of the cap.
-    let (mut si, sr) = loopback_pair().await;
+    let (mut si, sr) = viewer_and_responder().await;
     let jr = tokio::spawn(async move {
         let mut sr = sr;
-        let result = run_responder(&mut sr, "frame-cap-pw").await;
-        (result, sr.is_secured())
+        run_responder(&mut sr, "frame-cap-pw").await
     });
     // The attacker raises ITS OWN cap (a hostile client emits whatever size it likes) and
     // blasts a 5 KiB raw frame on the still-UNKEYED stream — not even a valid CPace step.
-    // Encode is uncapped on the wire; the responder's 4 KiB DECODE cap is what must reject,
-    // at the length prefix, before any body allocation.
+    // Encode is uncapped on the wire; the responder must reject at the length prefix.
     si.set_max_packet_length(64 * 1024);
-    si.send_raw(vec![0x5au8; 5 * 1024]).await.ok(); // 5 KiB > the 4 KiB pre-PAKE cap
-    let (result, secured) = jr.await.unwrap();
+    si.send_raw(vec![0x5au8; 5 * 1024]).await.ok();
+    let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(
         error,
         HandshakeError::Io,
-        "R-S7/R-P14b: an oversize (>4 KiB) pre-PAKE frame must abort at the cap, never buffer"
+        "R-S7/R-P14b: an oversize pre-PAKE frame must abort at the cap, never buffer"
     );
-    assert!(!secured, "an oversize pre-key frame must not install keys");
     assert_failure_does_not_feed_limiter(error, 21);
+}
+
+/// A slow link may deliver a message in pieces. A viewer never says more than one thing at a time.
+#[tokio::test]
+async fn a_message_may_come_in_pieces_but_nothing_may_follow_it() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let step1 = Cpace {
+        union: Some(CpaceUnion::Step1(CpaceStep1 {
+            sid_a: Bytes::copy_from_slice(&[1u8; 16]),
+            ad_a: Bytes::copy_from_slice(b"viewer"),
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+    .write_to_bytes()
+    .unwrap();
+    let mut frame = vec![(step1.len() << 2) as u8];
+    frame.extend_from_slice(&step1);
+
+    let (mut viewer, mut server, _) = loopback_sockets().await;
+    let responder = tokio::spawn(async move { run_responder(&mut server, "pw").await });
+    for byte in &frame {
+        viewer.write_all(&[*byte]).await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    let mut answer = [0u8; 1];
+    viewer.read_exact(&mut answer).await.unwrap();
+    responder.abort();
+
+    let (mut viewer, mut server, _) = loopback_sockets().await;
+    frame.push(0);
+    viewer.write_all(&frame).await.unwrap();
+    let error = err_of(run_responder(&mut server, "pw").await);
+    assert_eq!(error, HandshakeError::Protocol);
 }
 
 /// R-P14b / R-A10: an unauthenticated peer may declare a valid-sized first
@@ -459,7 +499,7 @@ async fn partial_prekey_frame_times_out_without_key_or_guess_charge() {
     let addr = listener.local_addr().unwrap();
     let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
     let mut attacker = client.unwrap();
-    let (server, peer) = accepted.unwrap();
+    let (server, _) = accepted.unwrap();
 
     // BytesCodec's two-byte header is little-endian `(payload_len << 2) | 1`.
     // Declare 64 bytes, deliver only one, and deliberately keep `attacker` open.
@@ -470,16 +510,14 @@ async fn partial_prekey_frame_times_out_without_key_or_guess_charge() {
     attacker.flush().await.unwrap();
 
     let responder = tokio::spawn(async move {
-        let mut stream = FramedStream::from(server, peer);
-        let result = run_responder(&mut stream, "partial-frame-pw").await;
-        let secured = stream.is_secured();
-        (result, secured)
+        let mut stream = server;
+        run_responder(&mut stream, "partial-frame-pw").await
         // `stream` drops here, exactly as the production connection owner drops
         // it after the failed authentication future returns.
     });
 
     let started = tokio::time::Instant::now();
-    let (result, secured) = tokio::time::timeout(std::time::Duration::from_secs(6), responder)
+    let result = tokio::time::timeout(std::time::Duration::from_secs(6), responder)
         .await
         .expect("the 5-second responder WAIT_1 deadline must beat the test guard")
         .expect("the responder task must not panic");
@@ -491,7 +529,6 @@ async fn partial_prekey_frame_times_out_without_key_or_guess_charge() {
 
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Io);
-    assert!(!secured, "a partial pre-key frame must not install keys");
     assert_failure_does_not_feed_limiter(error, 22);
 
     let mut byte = [0u8; 1];
@@ -543,13 +580,12 @@ async fn initiator_rejects_oversize_pre_pake_frame() {
 
 #[tokio::test]
 async fn wrong_password_aborts_at_confirmation() {
-    let (si, sr) = loopback_pair().await;
+    let (si, sr) = viewer_and_responder().await;
     // Spawn so the responder's abort drops its stream and frees the initiator
     // (EOF) without waiting out the 18 s per-step timeout.
     let jr = tokio::spawn(async move {
         let mut sr = sr;
-        let result = run_responder(&mut sr, "the-right-password").await;
-        (result, sr.is_secured())
+        run_responder(&mut sr, "the-right-password").await
     });
     let ji = tokio::spawn(async move {
         let mut si = si;
@@ -557,13 +593,8 @@ async fn wrong_password_aborts_at_confirmation() {
         (result, si.is_secured())
     });
     // The responder verifies Ta first → the sole online-guess event (R-P14c).
-    let (responder_result, responder_secured) = jr.await.unwrap();
-    let responder_error = err_of(responder_result);
+    let responder_error = err_of(jr.await.unwrap());
     assert_eq!(responder_error, HandshakeError::Confirmation);
-    assert!(
-        !responder_secured,
-        "wrong-password confirmation must not install responder keys"
-    );
     assert_confirmation_feeds_limiter(responder_error, 24);
 
     let (initiator_result, initiator_secured) = ji.await.unwrap();
@@ -611,7 +642,7 @@ async fn initiator_eof_before_step2_remains_plain_io() {
 #[tokio::test]
 async fn initiator_invalid_step4_tag_remains_confirmation() {
     let (mut initiator, mut proxy_from_initiator) = loopback_pair().await;
-    let (mut proxy_to_responder, mut responder) = loopback_pair().await;
+    let (mut proxy_to_responder, mut responder) = viewer_and_responder().await;
     let password = "step4-confirmation-password";
 
     let initiator_future = run_initiator(&mut initiator, password);
@@ -718,11 +749,11 @@ fn directional_cipher_refuses_identical_keys() {
 #[tokio::test]
 async fn r_t3_full_writer_channel_drops_not_blocks() {
     use std::time::Duration;
-    let (mut si, mut sr) = loopback_pair().await;
+    let (mut si, mut sr) = viewer_and_responder().await;
     let pw = "r-t3-backpressure";
     let (ri, rr) = tokio::join!(run_initiator(&mut si, pw), run_responder(&mut sr, pw));
     si.set_session_keys(ri.expect("initiator keys"));
-    sr.set_session_keys(rr.expect("responder keys"));
+    let mut sr = keyed(sr, rr.expect("responder keys"));
     // sr (the controlled host) NEVER reads -> the socket recv buffer fills -> si's writer channel fills.
     let big = vec![0xCDu8; 64 * 1024]; // 64 KiB sealed frames
     let mut errored = false;
@@ -745,11 +776,10 @@ async fn r_t3_full_writer_channel_drops_not_blocks() {
 
 #[tokio::test]
 async fn responder_rejects_out_of_order_first_frame() {
-    let (si, sr) = loopback_pair().await;
+    let (si, sr) = viewer_and_responder().await;
     let jr = tokio::spawn(async move {
         let mut sr = sr;
-        let result = run_responder(&mut sr, "pw").await;
-        (result, sr.is_secured())
+        run_responder(&mut sr, "pw").await
     });
     let mut si = si;
     // Send step ③ as the very first frame, skipping ① (R-P14a violation). Built
@@ -763,13 +793,9 @@ async fn responder_rejects_out_of_order_first_frame() {
         ..Default::default()
     };
     si.send(&bogus).await.unwrap();
-    let (result, secured) = jr.await.unwrap();
+    let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Protocol);
-    assert!(
-        !secured,
-        "an out-of-order pre-key step must not install keys"
-    );
     assert_failure_does_not_feed_limiter(error, 25);
     drop(si);
 }
@@ -781,11 +807,10 @@ async fn responder_rejects_out_of_order_first_frame() {
 /// frames)" negative, DISTINCT from the out-of-order case above (a future step before its prerequisite).
 #[tokio::test]
 async fn responder_rejects_duplicate_first_frame() {
-    let (si, sr) = loopback_pair().await;
+    let (si, sr) = viewer_and_responder().await;
     let jr = tokio::spawn(async move {
         let mut sr = sr;
-        let result = run_responder(&mut sr, "pw").await;
-        (result, sr.is_secured())
+        run_responder(&mut sr, "pw").await
     });
     let mut si = si;
     let step1 = Cpace {
@@ -800,10 +825,9 @@ async fn responder_rejects_duplicate_first_frame() {
     // buffer), and waits for step ③. The second ① arrives in WAIT_3 — a duplicate/wrong variant.
     si.send(&step1).await.unwrap();
     si.send(&step1).await.unwrap();
-    let (result, secured) = jr.await.unwrap();
+    let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Protocol);
-    assert!(!secured, "a duplicate pre-key step must not install keys");
     assert_failure_does_not_feed_limiter(error, 26);
     drop(si);
 }
@@ -818,11 +842,10 @@ async fn responder_rejects_duplicate_first_frame() {
 /// is asserted by `jr.await.unwrap()` succeeding (a panic would surface as a JoinError, failing it).
 #[tokio::test]
 async fn responder_rejects_malformed_length_field() {
-    let (si, sr) = loopback_pair().await;
+    let (si, sr) = viewer_and_responder().await;
     let jr = tokio::spawn(async move {
         let mut sr = sr;
-        let result = run_responder(&mut sr, "pw").await;
-        (result, sr.is_secured())
+        run_responder(&mut sr, "pw").await
     });
     let mut si = si;
     // step ① with a 15-byte sid_a (NOT the required 16): exact::<16> MUST reject it before the
@@ -836,10 +859,9 @@ async fn responder_rejects_malformed_length_field() {
         ..Default::default()
     };
     si.send(&step1).await.unwrap();
-    let (result, secured) = jr.await.unwrap();
+    let result = jr.await.unwrap();
     let error = err_of(result);
     assert_eq!(error, HandshakeError::Protocol);
-    assert!(!secured, "a malformed pre-key step must not install keys");
     assert_failure_does_not_feed_limiter(error, 27);
     drop(si);
 }

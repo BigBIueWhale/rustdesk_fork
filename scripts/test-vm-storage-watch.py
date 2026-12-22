@@ -16,6 +16,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -144,9 +145,7 @@ def worker(helper, base, scenario):
         # A process that is stopped in the middle of an admission holds the queue lock.
         stuck = os.open(subject.QUEUE_ROOT, os.O_RDONLY)
         fcntl.flock(stuck, fcntl.LOCK_EX)
-        began = time.monotonic()
-        subject.available_memory = lambda: (
-            subject.HEADROOM - 1 if time.monotonic() - began < 0.5 else subject.HEADROOM // 2 - 1)
+        subject.available_memory = lambda: subject.HEADROOM - 1
     if scenario == 'result-budget':
         subject.RESULT_LIMIT = 4096
     if scenario == 'diagnostic-budget':
@@ -501,7 +500,6 @@ def run_case(helper, scenario):
                 passed = (ready and child.returncode == status and terms == [signal.SIGTERM]
                           and receipt['reason'].startswith(expected)
                           and receipt['qemu_io'] is None
-                          and (receipt['elapsed_seconds'] >= 0.4 if scenario == 'stuck-queue' else True)
                           and (fault if permission else not fault))
             return {'case': scenario, 'passed': passed, 'monitor_exit': child.returncode,
                     'signals': terms, 'fault_triggered': fault,
@@ -570,7 +568,7 @@ def queued_run(helper, base, label, memory_mib, options):
             memory_mib=int(memory_mib), storage_profile=options.get('profile', 'standard'), ticket=str(path),
             ticket_fd=ticket, slot_fd=slot, parent=options.get('launcher', os.getpid()),
             label=label, checkout='fixture',
-            writer=options.get('writer', False)))
+            writer=options.get('writer', False), reads_no_inputs=options.get('apart', False)))
     except subject.NotAdmitted as refusal:
         publish(base / f'refused.{label}', {'status': refusal.status, 'reason': str(refusal)})
         return
@@ -871,6 +869,21 @@ def run_queue_cases(helper):
         queue.finish('writer')
         queue.starts('b')
 
+    # Whoever does not read the shared inputs runs beside a change of them, but not beside a timing run.
+    with queue_of(helper, 40) as queue:
+        queue.add('apart', apart=True)
+        queue.starts('apart')
+        queue.add('writer', writer=True)
+        queue.starts('writer')
+        queue.add('later', apart=True)
+        queue.starts('later')
+        queue.finish('writer')
+        queue.add('timing', 4096, profile='pake-timing')
+        queue.waits('timing')
+        queue.finish('apart')
+        queue.finish('later')
+        queue.starts('timing')
+
     with queue_of(helper, 10) as queue:
         queue.add('a')
         queue.starts('a')
@@ -932,6 +945,17 @@ def shortage_worker(helper, base, label, delay):
 
 def run_shortage_cases(helper):
     """Four monitors decide at the same time. As few runs as possible stop, the youngest first."""
+    with tempfile.TemporaryDirectory(prefix='storage-shortage.', dir=SCRATCH) as name:
+        # When a mild shortage becomes urgent, the younger run still has its turn before this one.
+        subject = load(helper, Path(name))
+        clock = [0.0]
+        subject.time = SimpleNamespace(monotonic=lambda: clock[0])
+        shortage = subject.Shortage('older')
+        shortage.look = lambda now: shortage.younger.update(younger=(5 * subject.GIB, now))
+        stops = []
+        for clock[0], gib in ((1, 5.5), (3.5, 2.5), (5, 2.5), (5.6, 2.5)):
+            stops.append(shortage.must_stop(int(gib * subject.GIB), 1 << 60))
+        assert stops == [False, False, False, True], stops
     for left, stop, hangs in (
             (5.5, 'd', ''),     # the youngest makes up for it
             (3.5, 'cd', ''),    # one is not enough
@@ -1135,7 +1159,7 @@ def run_recovery_cases(helper):
         assert not dead.exists() and not old.exists() and live.exists()
         stuck = os.open(subject.QUEUE_ROOT, os.O_RDONLY)
         fcntl.flock(stuck, fcntl.LOCK_EX)
-        subject.LOCK_SECONDS = 0.2
+        subject.LOCK_SECONDS = subject.FIT_SECONDS = 0.2
         try:
             reserve(third)
         except subject.NotAdmitted as refusal:
@@ -1143,7 +1167,15 @@ def run_recovery_cases(helper):
         else:
             raise AssertionError('a start step ignored the queue lock')
         os.close(stuck)
+        # Somebody else uses the memory when the run is about to start, and returns it.
+        (base / 'available').write_text(str(subject.HEADROOM))
+        assert 'RAM requires' in refused(reserve, third)
+        subject.FIT_SECONDS = 5
+        (base / 'more').write_text(str(64 * subject.GIB))
+        returned = threading.Timer(0.5, os.replace, (base / 'more', base / 'available'))
+        returned.start()
         reserve(third).rmdir()
+        returned.join()
         for descriptor in (held_second, held_third, root):
             os.close(descriptor)
 

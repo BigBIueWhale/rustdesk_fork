@@ -173,7 +173,7 @@ def storage_limits(profile, memory_mib):
         require(memory_mib == 10240, 'viewer suspension requires its 10 GiB guest')
         # Retained-app, single-lifecycle replay: one GiB beside the bounded overlay.
         return 6 * GIB, 5 * GIB
-    if profile in ('main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'linux-service-uid-tests',
+    if profile in ('main-config-key', 'language-selection', 'windows-pointer', 'linux-resolution-lifetime', 'fusermount-process', 'linux-service-uid-tests',
                    'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                    'debian-package-tests'):
         require(memory_mib == 2048, f'{profile} storage profile requires its 2 GiB guest')
@@ -556,12 +556,18 @@ def outside_jobs():
     return held, sorted(waiters)
 
 
+def disturbs(writer, other):
+    """Whether a run that must be alone cannot be active beside the other one. One that only changes
+    the shared inputs disturbs nobody who said that he does not read them."""
+    return not (writer.get('changes_inputs') and other.get('reads_no_inputs'))
+
+
 def misfit(ticket, tickets, used, available, free):
     """Why this run cannot start beside the active ones, whatever the queue order; or None."""
     active = running(tickets)
-    if any(run['writer'] for run in active):
+    if any(run['writer'] and disturbs(run, ticket) for run in active):
         return 'a run that must be alone is active'
-    if ticket['writer'] and active:
+    if ticket['writer'] and any(disturbs(ticket, run) for run in active):
         return 'it must run alone'
     # A launcher of an older commit does not start beside more than one run.
     limit = ticket.get('max_runs', 2)
@@ -718,6 +724,8 @@ def preflight(args):
             'launcher': args.parent, 'helper': os.getpid(), 'label': args.label,
             'checkout': args.checkout,
             'writer': args.writer or args.storage_profile in ALONE_PROFILES,
+            'changes_inputs': args.writer and args.storage_profile not in ALONE_PROFILES,
+            'reads_no_inputs': args.reads_no_inputs,
             'max_runs': MAX_RUNS,
             'memory': args.memory_mib * MIB + OVERHEAD,
             'disk': scratch_limit + DIAGNOSTIC_LIMIT + RESULT_LIMIT})
@@ -740,7 +748,20 @@ def preflight(args):
 
 
 def require_room(name, disk):
-    """Check once more, before the guest starts, that an admitted run still fits.
+    """Check once more, before the guest starts, that an admitted run still fits. It keeps its
+    place and its reservation for a while if somebody else uses the memory just now."""
+    deadline = time.monotonic() + FIT_SECONDS
+    while True:
+        try:
+            return check_room(name, disk)
+        except NotAdmitted:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(POLL_SECONDS)
+
+
+def check_room(name, disk):
+    """Refuse a run that does not fit any more.
 
     An older run may count what the younger ones use, because they stop first. What a younger
     run may still take is its own risk; what an older one may still take is not available.
@@ -771,43 +792,45 @@ class Shortage:
     """
 
     def __init__(self, name):
-        self.name, self.since, self.guest, self.younger = name, None, True, {}
+        self.name, self.guest, self.younger = name, True, {}
+        self.since = self.urgent_since = None
 
     def look(self, now):
-        """Note which younger guests hold memory, and how much."""
-        try:
-            with queue_lock(0):
-                active = running(read_tickets())
-        except NotAdmitted:
-            # The monitor must not wait for another process. Go on with what is known; if
-            # nothing is, some younger guest may still end the shortage.
-            known = self.younger or {None: (math.inf, now)}
-            self.younger = {name: (amount, now) for name, (amount, _) in known.items()}
-            return
-        self.younger.pop(None, None)
-        names = [run['name'] for run in active]
-        self.guest = resident(active[names.index(self.name)]) > 0
-        for run in active[names.index(self.name) + 1:]:
-            amount = resident(run)
-            if amount:
-                known, _ = self.younger.get(run['name'], (0, now))
-                self.younger[run['name']] = max(known, amount), now
+        """Note which younger guests hold memory, and how much.
+
+        This needs no queue lock. Whoever had to wait for it could miss a guest that is just ending,
+        and stop one run too many. The record of a run does not change once its guest runs.
+        """
+        guests = {}
+        for name in os.listdir(QUEUE_ROOT):
+            try:
+                record = json.loads((QUEUE_ROOT / name).read_bytes())
+            except (FileNotFoundError, ValueError):
+                continue  # gone, or not written completely yet
+            if record['started'] is not None and (amount := resident(record)):
+                guests[name] = (record['started'], name), amount
+        self.guest = self.name in guests
+        for name, (age, amount) in guests.items():
+            if self.guest and age > guests[self.name][0]:
+                known, _ = self.younger.get(name, (0, now))
+                self.younger[name] = max(known, amount), now
 
     def must_stop(self, memory, storage):
         now = time.monotonic()
-        if memory >= HEADROOM and storage >= STORAGE_HEADROOM:
-            self.since = None
+        short = memory < HEADROOM or storage < STORAGE_HEADROOM
+        urgent = memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2
+        # Each has its own clock: nobody has had a turn yet when a shortage becomes urgent.
+        self.since = (self.since or now) if short else None
+        self.urgent_since = (self.urgent_since or now) if urgent else None
+        if not short:
             return False
-        self.since = self.since or now
         self.look(now)
         younger = [amount for amount, seen in self.younger.values() if now - seen < RETURN_SECONDS]
         turns = len(younger) if memory + sum(younger) >= HEADROOM else 0
-        if memory < HEADROOM // 2 or storage < STORAGE_HEADROOM // 2:
-            patience = turns * URGENT_TURN_SECONDS
-        else:
-            patience = SHORTAGE_SECONDS + turns * TURN_SECONDS
         # Without a guest there is nothing to give back; the check before its start will refuse.
-        return self.guest and now - self.since >= patience
+        return self.guest and (
+            now - self.since >= SHORTAGE_SECONDS + turns * TURN_SECONDS
+            or urgent and now - self.urgent_since >= turns * URGENT_TURN_SECONDS)
 
 
 def reserve(args):
@@ -1307,7 +1330,7 @@ def main():
                         choices=('standard', 'hbb-common-fs', 'linux-logind', 'cpace-recovery-tests', 'libyuv-port',
                                  'flutter-credential-dialog', 'flutter-dialog-tests', 'flutter-keyboard-layout', 'flutter-locales', 'flutter-divider', 'flutter-password-fields', 'flutter-file-columns', 'flutter-file-progress', 'flutter-peer-search', 'flutter-audio-input', 'linux-service-build',
                                  'ledger-token-count', 'authority-smoke', 'fixed-archive-tests', 'x11-focus', 'x11-key-input', 'linux-parent-libtest',
-                                 'pake-timing', 'pake-allocation', 'main-config-key', 'language-selection', 'windows-pointer', 'linux-resource-limits', 'linux-resolution-lifetime', 'fusermount-process', 'xrandr-acquisition',
+                                 'pake-timing', 'pake-allocation', 'main-config-key', 'language-selection', 'windows-pointer', 'linux-resolution-lifetime', 'fusermount-process', 'xrandr-acquisition',
                                  'linux-service-uid-tests', 'audio-buffer', 'audio-mailbox', 'file-block', 'control-egress',
                                  'linux-service-receiver', 'linux-flutter-build', 'linux-flutter-replay', 'installer-package',
                                  'linux-flutter-engine-prepare', 'linux-flutter-engine-build',
@@ -1320,6 +1343,7 @@ def main():
     parser.add_argument('--label')
     parser.add_argument('--checkout')
     parser.add_argument('--writer', action='store_true')
+    parser.add_argument('--reads-no-inputs', action='store_true')
     parser.add_argument('--slot-fd', type=int)
     parser.add_argument('--root-fd', type=int)
     parser.add_argument('--workspace')
@@ -1346,6 +1370,9 @@ def main():
         return joined(args.ticket)
     if args.operation == 'bound':
         die_with(args.parent)
+        # Without swap, the kernel ends a process when memory runs out before the monitors could
+        # act. Its first choice must be a guest of ours and not another project's process.
+        Path('/proc/self/oom_score_adj').write_text('1000')
         # Python ignores these two, and an ignored signal would stay ignored across exec.
         for signum in (signal.SIGPIPE, signal.SIGXFSZ):
             signal.signal(signum, signal.SIG_DFL)

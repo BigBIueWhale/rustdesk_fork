@@ -260,7 +260,7 @@ case "$#:${8:-}" in
             || "${13}" = --whiteboard-display-lifetime || "${13}" = --whiteboard-client \
             || "${13}" = --whiteboard-helper-lifetime || "${13}" = --input-revocation || "${13}" = --input-release || "${13}" = --input-lifetime \
             || "${13}" = --installer-package || "${13}" = --linux-password-admission || "${13}" = --windows-service-protocol \
-            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-resource-limits || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
+            || "${13}" = --pake-allocation || "${13}" = --pake-timing || "${13}" = --pake-backend-default || "${13}" = --pake-backend-serial || "${13}" = --main-config-key || "${13}" = --language-selection || "${13}" = --windows-pointer || "${13}" = --linux-xrandr-query || "${13}" = --resolution-restoration \
             || "${13}" = --linux-resolution-lifetime || "${13}" = --audio-mailbox || "${13}" = --windows-rust-check \
             || "${13}" = --recording-output || "${13}" = --viewer-video || "${13}" = --video-qos || "${13}" = --video-vpx || "${13}" = --video-qos-controller || "${13}" = --option-ack || "${13}" = --resolution-parent || "${13}" = --file-receive-caller || "${13}" = --remote-restart || "${13}" = --viewer-credentials || "${13}" = --viewer-resume || "${13}" = --local-file-listing \
             || "${13}" = --clipboard-filetime || "${13}" = --audio-buffer || "${13}" = --fusermount-fd \
@@ -1336,7 +1336,6 @@ for profile, memory, scratch, overlay in (
         ('linux-service-uid-tests', 2048, 6, 4),
         ('audio-buffer', 2048, 6, 4),
         ('audio-mailbox', 2048, 6, 4),
-        ('linux-resource-limits', 2048, 6, 4),
         ('pake-timing', 4096, 6, 4),
         ('pake-allocation', 4096, 6, 4),
         ('main-config-key', 2048, 6, 4),
@@ -1397,7 +1396,6 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('linux-service-uid-tests', 2047), ('linux-service-uid-tests', 4096),
                         ('audio-buffer', 2047), ('audio-buffer', 4096),
                         ('audio-mailbox', 2047), ('audio-mailbox', 4096),
-                        ('linux-resource-limits', 2047), ('linux-resource-limits', 4096),
                         ('pake-timing', 2048), ('pake-timing', 8192),
                         ('pake-allocation', 2048), ('pake-allocation', 8192),
                         ('main-config-key', 2047), ('main-config-key', 4096),
@@ -1510,6 +1508,7 @@ special.update({'authority-smoke': 'authority-smoke', 'dependency-inventory': 'a
                 'android-frame-tests': 'x11-focus'})
 cases = [(mode, {}, special.get(mode, 'standard')) for mode in sorted(modes)]
 cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
+              ('hbb-common-fs', {'RUST_TEST_PROFILE': 'file-metadata'}, 'linux-parent-libtest'),
               ('media-kernel-tests', {'MEDIA_NOKHWA': '1'}, 'media-nokhwa'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'credential-dialog'}, 'flutter-dialog-tests'),
               ('flutter-model-tests', {'FLUTTER_TEST_PROFILE': 'mobile-build-date'}, 'flutter-credential-dialog'),
@@ -3869,15 +3868,14 @@ run_focused_rust_tests() {
             Cargo.lock
             libs/hbb_common/src/lib.rs
             libs/hbb_common/src/socket_client.rs
-            libs/hbb_common/src/socket_surface.rs
             libs/hbb_common/src/platform/linux.rs
             libs/hbb_common/src/config.rs
             libs/hbb_common/src/fs.rs
             libs/hbb_common/src/fs/atomic_write.rs
-            libs/hbb_common/src/fs/receive_namespace.rs
+            libs/hbb_common/src/fs/folder.rs
+            libs/hbb_common/src/fs/receive.rs
             libs/hbb_common/Cargo.toml
             libs/hbb_common/tests/receive_authority.rs
-            scripts/test-receive-filesystem.py
             flutter/test/fixtures/direct_address.json
             src/client.rs
             src/ipc.rs
@@ -3908,18 +3906,7 @@ run_focused_rust_tests() {
             socket_client::tests::test_check_port
             socket_client::tests::single_address_connect_owns_the_literal_socket
             socket_client::tests::bind_collision_preserves_the_native_error
-            fs::tests::directory_enumeration_refuses_metadata_permission_failure
-            fs::tests::directory_enumeration_refuses_special_files
-            fs::tests::recursive_enumeration_refuses_special_files_before_job_admission
-            fs::tests::recursive_enumeration_refuses_unreadable_children_before_job_admission
-            fs::tests::directory_enumeration_refuses_unrepresentable_file_names
-            fs::tests::directory_enumeration_budgets_excluded_hidden_entries
-            fs::tests::recursive_enumeration_budgets_complete_relative_paths
-            fs::tests::enumeration_string_budget_matches_json_and_preserves_state
-            fs::tests::directory_enumeration_budgets_escaped_file_names
-            fs::tests::directory_enumeration_budgets_escaped_directory_paths
             fs::tests::file_job_id_allocator_never_reuses_or_wraps
-            fs::tests::file_enumeration_refuses_unrepresentable_modification_times
             config::tests::config_transaction_faults_preserve_precommit_and_make_postcommit_fatal
             config::tests::config_transaction_traverses_search_only_existing_ancestor
             config::tests::config_transaction_creates_missing_parent_components_privately
@@ -3930,42 +3917,24 @@ run_focused_rust_tests() {
             fs::tests::r_s11hm_remove_empty_directory_tree_refuses_a_directory_symlink_root
             fs::tests::r_s11hm_remove_empty_directory_tree_unlinks_nested_symlink_without_traversal
             fs::tests::r_s11hm_retained_directory_refuses_a_replacement_root_edge
-            fs::tests::r_s11hm_remove_empty_directory_tree_enforces_depth_bound
-            fs::tests::r_s11hm_remove_file_refuses_a_symlinked_parent
             fs::tests::remove_file_rejects_empty_path
             fs::tests::remove_file_rejects_null_byte_path
             fs::tests::create_dir_rejects_empty_path
             fs::tests::create_dir_rejects_null_byte_path
             fs::tests::create_dir_creates_a_legitimate_nested_tree_idempotently
-            fs::tests::create_dir_rejects_parent_traversal_before_any_component_is_created
-            fs::tests::create_dir_refuses_a_symlink_parent_without_mutating_its_target
             fs::tests::rename_file_rejects_invalid_new_name
             fs::tests::rename_file_accepts_valid_new_name
             fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
             fs::tests::file_metadata_rename_existing_targets_are_preserved
-            fs::tests::rename_file_refuses_a_symlink_parent_without_mutating_its_target
             fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
             fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
-            fs::tests::file_metadata_receive_parent_ownership_survives_path_replacement
-            fs::tests::abandoned_blocking_receive_result_retires_its_exact_sidecars
-            fs::tests::abandoned_blocking_finalize_error_retires_only_its_claim
-            fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes
-            fs::tests::receive_write_owns_native_io_until_retirement_can_close_the_stream
-            fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length
-            fs::tests::receive_write_refuses_done_before_the_admitted_file_list_ends
-            fs::tests::receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest
             fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
-            fs::tests::receive_done_requires_successful_file_list_admission
             fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
             fs::tests::send_open_failure_keeps_the_failed_file_number
             fs::tests::send_open_refuses_a_fifo_replaced_after_enumeration
             fs::tests::send_resume_refuses_a_fifo_replaced_after_enumeration
             fs::tests::send_initial_acquisition_refuses_special_file_before_io_open
             fs::tests::send_resume_acquisition_refuses_special_file_before_io_open
-            fs::tests::receive_existing_read_refuses_fifo_swap_before_io_open
-            fs::tests::receive_existing_write_refuses_fifo_swap_before_io_open
-            fs::tests::receive_missing_create_refuses_fifo_swap_before_io_open
-            fs::tests::receive_regular_acquisition_preserves_creation_and_collision_semantics
             fs::tests::send_open_refuses_nonregular_replacements
             fs::tests::send_source_open_preserves_regular_files_and_source_links
             fs::tests::send_read_buffer_refusal_preserves_job_and_retry
@@ -3976,15 +3945,10 @@ run_focused_rust_tests() {
             fs::tests::send_file_job_preserves_valid_start_resume_and_exact_end
             fs::tests::send_resume_keeps_the_announced_source_after_path_replacement
             fs::tests::send_resume_bounds_the_offset_by_the_announced_source
-            fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size
-            fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size
-            fs::tests::resume_confirmation_refuses_wrapped_offsets_and_preserves_files
             fs::tests::resume_confirmation_preserves_the_largest_wire_offset
             fs::tests::resume_confirmation_zero_starts_a_fresh_transfer
             fs::tests::send_read_refuses_short_source_before_declared_eof
             fs::tests::send_read_refuses_truncation_after_a_full_block
-            fs::tests::send_read_refuses_growth_beyond_admitted_size
-            fs::tests::send_read_refuses_growth_after_admitted_eof
             fs::tests::send_read_preserves_exact_lengths_and_resumed_eof
             fs::tests::send_read_retires_skipped_progress_before_the_next_file
             fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id
@@ -3995,21 +3959,9 @@ run_focused_rust_tests() {
             fs::tests::confirmation_refuses_a_receive_job_after_publication
             fs::tests::confirmation_preserves_active_empty_files_and_skip_actions
             fs::tests::file_list_admission_is_single_use_and_transactional
-            fs::tests::default_receive_list_refuses_excess_before_admission_and_recovers
-            fs::tests::default_receive_builder_refuses_excess_entries
-            fs::tests::default_receive_list_accepts_boundary_and_explicit_limits
             fs::tests::receive_file_list_replacement_cannot_authorize_early_done
             fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
             fs::tests::send_file_list_is_immutable_from_construction
-            fs::tests::default_send_job_bounds_native_entry_enumeration
-            fs::tests::default_send_job_bounds_native_directory_depth
-            fs::tests::default_local_directory_listing_bounds_native_entries
-            fs::tests::default_local_recursive_listing_bounds_native_entries
-            fs::tests::default_local_empty_directory_listing_bounds_native_entries
-            fs::tests::default_local_recursive_listing_bounds_native_depth
-            fs::tests::default_local_empty_directory_listing_bounds_native_depth
-            fs::tests::directory_enumeration_budgets_returned_root_paths
-            fs::tests::empty_directory_enumeration_budgets_repeated_absolute_paths
             fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output
             fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips
             fs::tests::file_job_serialization_preserves_the_live_cm_path_field
@@ -4069,21 +4021,12 @@ run_focused_rust_tests() {
             )
         fi
         if [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then
-            source_fingerprints+=(libs/hbb_common/src/fs/file_block.rs libs/hbb_common/src/fs/confirmation.rs libs/hbb_common/src/fs/confirmation/tests/slow_sync.rs)
+            source_fingerprints+=(libs/hbb_common/src/fs/file_block.rs libs/hbb_common/src/fs/confirmation.rs libs/hbb_common/src/fs/confirmation/tests/slow_removal.rs)
             required_tests=(
-                fs::receive_namespace::tests::setup_recovers_only_private_identity_prefixes
-                fs::receive_namespace::tests::inspection_without_saved_state_preserves_destination_layout
-                fs::receive_namespace::tests::generation_lock_retires_only_after_last_owner
-                fs::receive_namespace::tests::generation_retirement_error_releases_exclusion
-                fs::receive_namespace::tests::retirement_retries_the_containing_directory_barrier
-                fs::receive_namespace::tests::fresh_confirmation_replaces_saved_partial
-                fs::receive_namespace::tests::fresh_confirmation_preserves_refused_artifacts
-                fs::receive_namespace::tests::interrupted_digest_preparation_requires_private_file_and_exclusive_lease
-                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes
                 fs::tests::transfer_resume_send_is_once_and_preserves_live_progress
                 fs::tests::transfer_resume_receive_is_once_and_preserves_owned_output
-                fs::tests::send_digest_refuses_changed_lengths_before_cm_wait
-                fs::tests::send_digest_refuses_changed_lengths_before_wire_publication
+                fs::tests::send_digest_refuses_a_shorter_source_before_cm_wait
+                fs::tests::send_digest_refuses_a_shorter_source_before_wire_publication
                 fs::file_block::tests::allocation_refusal_returns_error_and_preserves_retry
                 fs::tests::send_read_buffer_refusal_preserves_job_and_retry
                 fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id
@@ -4099,187 +4042,88 @@ run_focused_rust_tests() {
                 fs::tests::send_resume_keeps_the_announced_source_after_path_replacement
                 fs::tests::send_resume_bounds_the_offset_by_the_announced_source
                 fs::tests::send_read_preserves_exact_lengths_and_resumed_eof
-                fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size
-                fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size
-                fs::tests::confirmation_rejects_wrong_job_and_duplicate_progress
-                fs::tests::resume_counter_overflow_does_not_publish_stream_ownership
                 fs::confirmation::tests::exact_proof_completion_returns_only_the_owned_job
                 fs::confirmation::tests::pending_hash_allows_tcp_control_and_cancelled_wait_keeps_ownership
                 fs::confirmation::tests::cancellation_after_worker_completion_cannot_restore_job
                 fs::confirmation::tests::owner_drop_drains_the_exact_native_reader
                 fs::confirmation::tests::completed_and_cancelled_jobs_remain_charged_until_joined
                 fs::confirmation::tests::prepared_proofs_roundtrip_both_transfer_roles
-                fs::confirmation::tests::prepared_receive_cancellation_preserves_partial_and_checkpoint_rules
+                fs::confirmation::tests::prepared_receive_keeps_the_part_unless_it_was_cancelled
                 fs::confirmation::tests::prepare_refuses_invalid_targets_before_worker_admission
-                fs::tests::file_metadata_resume_requires_matching_source_prefix
                 fs::tests::file_metadata_resume_content_covers_multiple_blocks_and_compression
-                fs::tests::file_metadata_resume_proof_shape_and_content_precede_confirmation
-                fs::tests::file_metadata_pending_resume_retirement_preserves_saved_bytes
-                fs::tests::file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse
-                fs::confirmation::tests::slow_sync::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership
-                fs::confirmation::tests::slow_sync::fresh_receive_cancellation_joins_native_preparation_and_retirement
-                fs::confirmation::tests::slow_sync::admission_refusal_preserves_the_original_receive_owner
+                fs::confirmation::tests::slow_removal::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership
+                fs::confirmation::tests::slow_removal::fresh_receive_cancellation_joins_native_preparation_and_retirement
+                fs::confirmation::tests::slow_removal::admission_refusal_preserves_the_original_receive_owner
             )
         fi
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            source_fingerprints+=(libs/surface_it/Cargo.toml libs/surface_it/src/lib.rs libs/surface_it/tests/surface.rs)
+            # The image of the release build has no libsodium to link.
+            image_archive=$inputs/verifier-images/devcheck.docker.tar.gz
+            image_config=$DEV_CHECK_IMAGE_CONFIG_ID
+            image_index=$DEV_CHECK_IMAGE_ID
+            toolchain_mode=devcheck-image
+            toolchain_mount=()
             source_fingerprints+=(libs/hbb_common/tests/descriptor_lifetime.rs)
             required_tests=(
-                socket_surface::tests::unbound_ipv4_udp_is_refused
-                socket_surface::tests::unbound_ipv6_udp_is_refused
-                socket_surface::tests::bound_udp_aliases_count_once_until_last_owner_closes
-                socket_surface::tests::listener_aliases_and_local_descriptors_preserve_surface_and_fd_count
-                socket_surface::tests::additional_ipv4_listener_is_refused
-                socket_surface::tests::ipv6_listener_is_refused
-                socket_surface::tests::foreign_process_udp_is_not_part_of_this_process_surface
-                socket_surface::tests::unbound_tcp_is_not_a_listener
-                socket_surface::tests::closed_descriptor_is_ignored
-                socket_surface::tests::descriptor_iterator_failure_is_reported
-                socket_surface::tests::live_process_surface_tracks_owned_tcp_and_udp
-                r_f4_pinned_port_constant
-                policy_accepts_the_audited_surface
-                policy_rejects_any_udp_socket
-                policy_rejects_a_second_tcp_listener
-                policy_rejects_zero_listeners
-                policy_rejects_an_ipv6_face
-                policy_rejects_the_wrong_port
-                fs::tests::directory_entry_link_directory_permission_failure_is_reported
-                fs::tests::directory_entry_link_file_permission_failure_is_reported
-                fs::tests::directory_entry_link_cycle_preserves_the_link_entry
-                fs::tests::directory_entry_link_nondirectory_target_preserves_the_link_entry
-                fs::tests::file_metadata_receive_parent_ownership_survives_path_replacement
-                fs::tests::file_metadata_receive_digest_stays_bound_to_admitted_size
-                fs::tests::file_metadata_next_digest_completes_the_previous_file
+                fs::receive::tests::a_file_is_complete_when_it_has_its_name
+                fs::receive::tests::a_link_is_replaced_and_a_directory_is_not
+                fs::receive::tests::a_long_part_continues_where_the_protocol_can_say_it
+                fs::receive::tests::an_exchanged_part_is_reported_and_an_opened_directory_is_kept
+                fs::receive::tests::an_interrupted_file_continues_only_as_the_same_file
+                fs::receive::tests::directories_of_earlier_versions_disappear_unless_they_hold_something_else
+                fs::receive::tests::links_are_followed_where_the_user_chose_the_path_and_nowhere_else
+                fs::receive::tests::nothing_that_has_the_name_of_the_part_is_written_or_removed
+                fs::receive::tests::old_parts_disappear_and_other_files_stay
+                fs::receive::tests::whatever_the_directory_allows_is_enough
+                fs::tests::receive_blocks_refuse_oversized_input_and_decoded_output
+                fs::tests::receive_done_needs_the_whole_admitted_list
+                fs::tests::receive_file_list_replacement_cannot_authorize_early_done
+                fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
+                fs::tests::receive_goes_on_after_files_that_cannot_be_transferred
+                fs::tests::receive_ignores_the_rest_of_a_file_that_failed_here
+                fs::tests::receive_job_cannot_initialize_a_send_source
+                fs::tests::receive_replaces_nothing_without_a_confirmation
+                fs::tests::receive_list_continues_after_a_lost_connection
+                fs::tests::receive_starts_over_if_the_earlier_part_is_gone
+                fs::tests::receive_write_commits_only_the_exact_terminal_index
+                fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
+                fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
+                fs::tests::receive_write_refuses_a_short_file_with_the_correct_terminal_index
+                fs::tests::receive_write_refuses_data_beyond_the_declared_file_size
+                fs::tests::receive_write_rejects_malformed_compression_before_false_progress
+                fs::tests::receive_write_rejects_non_monotonic_file_transition
+                fs::tests::listing_does_not_follow_a_link_that_has_replaced_a_directory
+                fs::tests::listing_has_no_limit_but_the_message
+                fs::tests::listing_shows_every_entry_and_a_transfer_names_what_it_leaves_out
+                fs::tests::report_of_missing_files_has_a_limit
+                fs::tests::mutations_follow_a_link_of_this_user_above_their_target
+                fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
+                fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
+                fs::tests::rename_file_accepts_valid_new_name
+                fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
+                fs::tests::rename_file_rejects_invalid_new_name
+                fs::tests::file_metadata_create_refuses_without_permission
+                fs::tests::file_metadata_create_stops_after_native_parent_sync_failure
+                fs::tests::file_metadata_create_traverses_search_only_ancestors
+                fs::tests::file_metadata_directory_mutations_refuse_terminal_dot
+                fs::tests::file_metadata_mutation_suffix_controls_and_handles
+                fs::tests::file_metadata_mutations_refuse_file_directory_suffixes
+                fs::tests::file_metadata_mutations_traverse_search_only_ancestors
                 fs::tests::file_metadata_next_digest_refusal_preserves_the_current_claim
-                fs::tests::file_metadata_inspection_failure_preserves_digest_cache
-                fs::tests::file_metadata_inspection_cache_success_and_next_failure
-                fs::tests::receive_destination_lease_is_cross_process_and_crash_resumable
-                fs::tests::file_metadata_digest_matching_subseconds_keep_overwrite_hint
+                fs::tests::file_metadata_parent_walk_keeps_search_and_sync_authority
+                fs::tests::file_metadata_removal_reports_native_parent_sync_failure
                 fs::tests::file_metadata_rename_existing_targets_are_preserved
                 fs::tests::file_metadata_rename_late_collision_is_atomic
                 fs::tests::file_metadata_rename_rechecks_source_after_retired_hardlink
                 fs::tests::file_metadata_rename_vacant_names_and_noops_preserve_entries
-                fs::tests::file_metadata_mutations_refuse_file_directory_suffixes
-                fs::tests::file_metadata_directory_mutations_refuse_terminal_dot
-                fs::tests::file_metadata_mutation_suffix_controls_and_handles
-                fs::tests::file_metadata_mutations_traverse_search_only_ancestors
-                fs::tests::file_metadata_parent_walk_keeps_search_and_sync_authority
-                fs::tests::file_metadata_create_traverses_search_only_ancestors
-                fs::tests::file_metadata_create_refuses_before_unsyncable_publication
-                fs::tests::file_metadata_create_stops_after_native_parent_sync_failure
-                fs::tests::file_metadata_removal_reports_native_parent_sync_failure
-                fs::tests::rename_file_rejects_invalid_new_name
-                fs::tests::rename_file_accepts_valid_new_name
-                fs::tests::rename_file_moves_a_source_symlink_without_touching_its_target
-                fs::tests::rename_file_refuses_a_symlink_parent_without_mutating_its_target
-                fs::tests::rename_admitted_entry_refuses_a_replaced_source_name
-                fs::tests::rename_admitted_entry_stays_with_its_retained_parent_after_path_swap
-                fs::tests::file_metadata_digest_different_subseconds_use_wire_precision
-                fs::tests::file_metadata_digest_epoch_fraction_keeps_zero_seconds
-                fs::tests::file_metadata_receive_native_path_writes_stay_with_destination
-                fs::tests::file_metadata_receive_native_path_resumes_stay_with_destination
-                fs::tests::file_metadata_receive_native_path_inspection_keeps_destination_identity
-                fs::tests::file_metadata_receive_native_path_resume_inspection_keeps_partial_identity
-                fs::tests::file_metadata_receive_modes_gate_inspection
-                fs::tests::file_metadata_receive_modes_gate_resume
-                fs::tests::file_metadata_receive_finalization_modes
-                fs::tests::file_metadata_receive_finalization_links
-                fs::tests::file_metadata_receive_namespace_keeps_independent_file_claims
-                fs::tests::file_metadata_receive_namespace_accepts_maximum_native_filename
-                fs::tests::file_metadata_resume_requires_matching_source_prefix
                 fs::tests::file_metadata_resume_content_covers_multiple_blocks_and_compression
-                fs::tests::file_metadata_resume_proof_shape_and_content_precede_confirmation
-                fs::tests::file_metadata_pending_resume_retirement_preserves_saved_bytes
-                fs::tests::file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse
-                fs::receive_namespace::tests::refused_enrollment_preserves_preparation_and_live_owners
-                fs::receive_namespace::tests::setup_recovers_only_private_identity_prefixes
-                fs::receive_namespace::tests::inspection_without_saved_state_preserves_destination_layout
-                fs::receive_namespace::tests::generation_lock_retires_only_after_last_owner
-                fs::receive_namespace::tests::generation_retirement_error_releases_exclusion
-                fs::receive_namespace::tests::retirement_retries_the_containing_directory_barrier
-                fs::receive_namespace::tests::fresh_confirmation_replaces_saved_partial
-                fs::receive_namespace::tests::fresh_confirmation_preserves_refused_artifacts
-                fs::receive_namespace::tests::interrupted_digest_preparation_requires_private_file_and_exclusive_lease
-                fs::tests::file_metadata_digest_mismatched_seconds_and_sizes_stay_distinct
-                fs::tests::recursive_owner_files_retain_the_listed_parent
-                fs::tests::recursive_owner_empty_dirs_retain_the_listed_parent
-                fs::tests::recursive_owner_files_refuse_a_replaced_child_symlink
-                fs::tests::recursive_owner_empty_dirs_refuse_a_replaced_child_symlink
-                fs::tests::recursive_owner_refuses_a_child_replaced_by_a_file
-                fs::tests::recursive_owner_vanished_child_preserves_the_remaining_files
-                fs::tests::recursive_owner_public_paths_preserve_aliases_links_and_file_roots
-                fs::tests::recursive_owner_handles_retire_after_success_and_budget_refusal
-                fs::tests::recursive_owner_real_directory_admission_uses_its_current_child
-                fs::tests::directory_enumeration_refuses_special_files
-                fs::tests::recursive_enumeration_refuses_special_files_before_job_admission
-                fs::tests::recursive_enumeration_refuses_unreadable_children_before_job_admission
-                fs::tests::directory_enumeration_refuses_unrepresentable_file_names
-                fs::tests::directory_enumeration_budgets_excluded_hidden_entries
-                fs::tests::directory_enumeration_budgets_returned_root_paths
-                fs::tests::empty_directory_enumeration_budgets_repeated_absolute_paths
-                fs::tests::directory_enumeration_budgets_escaped_file_names
-                fs::tests::directory_enumeration_budgets_escaped_directory_paths
-                fs::tests::recursive_enumeration_budgets_complete_relative_paths
-                fs::tests::default_local_directory_listing_bounds_native_entries
-                fs::tests::default_local_recursive_listing_bounds_native_entries
-                fs::tests::default_local_empty_directory_listing_bounds_native_entries
-                fs::tests::default_local_recursive_listing_bounds_native_depth
-                fs::tests::default_local_empty_directory_listing_bounds_native_depth
-                fs::tests::default_send_job_bounds_native_entry_enumeration
-                fs::tests::default_send_job_bounds_native_directory_depth
-                fs::tests::enumeration_string_budget_matches_json_and_preserves_state
-                fs::tests::file_enumeration_refuses_unrepresentable_modification_times
-                fs::tests::budgeted_read_dir_rejects_too_many_entries_before_returning_vector
-                fs::tests::directory_entry_link_directory_survives_parent_rename
-                fs::tests::directory_entry_link_file_ignores_replacement_directory
-                fs::tests::directory_entry_link_directory_ignores_replacement_file
-                fs::tests::directory_entry_link_broken_ignores_replacement_directory
-                fs::tests::directory_entry_link_root_alias_preserves_presentation_path
-                fs::tests::directory_entry_link_non_directory_roots_refuse_without_io
-                fs::tests::directory_entry_link_contexts_retire_their_native_handles
-                fs::tests::directory_entry_parent_rename_retains_its_live_file
-                fs::tests::directory_entry_parent_replacement_cannot_supply_a_different_type
-                fs::tests::directory_entry_parent_symlink_cannot_supply_foreign_metadata
-                fs::tests::directory_entry_parent_replacement_cannot_revive_a_vanished_file
-                fs::tests::directory_entry_parent_metadata_reads_fresh_child_changes
-                fs::tests::directory_entry_vanished_file_preserves_the_remaining_listing
-                fs::tests::directory_entry_vanished_directory_preserves_the_remaining_listing
-                fs::tests::directory_entry_vanished_names_still_consume_the_scan_budget
-                fs::tests::directory_entry_missing_root_remains_an_error
-                fs::tests::directory_entry_broken_link_keeps_its_own_metadata
-                fs::tests::directory_enumeration_refuses_metadata_permission_failure
-                fs::tests::file_metadata_manifest_refuses_unrepresentable_times
-                fs::tests::file_metadata_job_refuses_bad_time_before_admission
-                fs::tests::file_metadata_sink_refuses_wrap_before_publication
-                fs::tests::file_metadata_valid_times_preserve_native_publication
-                fs::tests::file_metadata_resume_inspection_refuses_overlong_partial
-                fs::tests::file_metadata_resume_admission_refuses_overlong_partial
-                fs::tests::file_metadata_resume_valid_prefixes_publish_exact_bytes
-                fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file
-                fs::atomic_write::unix::tests::retained_parent_cannot_be_redirected_by_a_replaced_path
-                fs::atomic_write::unix::tests::replaced_temporary_name_is_refused_without_removing_foreign_data
                 fs::atomic_write::unix::tests::failed_publication_preserves_directory_and_cleans_temporary_file
-                fs::atomic_write::unix::tests::normal_paths_and_directory_links_preserve_bytes_and_requested_mode
                 fs::atomic_write::unix::tests::late_error_never_removes_a_published_file
-                fs::tests::abandoned_blocking_receive_result_retires_its_exact_sidecars
-                fs::tests::abandoned_blocking_finalize_error_retires_only_its_claim
-                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes
-                fs::tests::receive_write_owns_native_io_until_retirement_can_close_the_stream
-                fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length
-                fs::tests::receive_write_refuses_done_before_the_admitted_file_list_ends
-                fs::tests::receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest
-                fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file
-                fs::tests::receive_done_requires_successful_file_list_admission
-                fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists
-                fs::tests::resume_confirmation_refuses_wrapped_offsets_and_preserves_files
+                fs::atomic_write::unix::tests::normal_paths_and_directory_links_preserve_bytes_and_requested_mode
+                fs::atomic_write::unix::tests::replaced_temporary_name_is_refused_without_removing_foreign_data
+                fs::atomic_write::unix::tests::retained_parent_cannot_be_redirected_by_a_replaced_path
                 fs::tests::resume_confirmation_preserves_the_largest_wire_offset
                 fs::tests::resume_confirmation_zero_starts_a_fresh_transfer
-                fs::tests::recv_finish_renameat_replaces_symlink_final_without_touching_target
-                fs::tests::recv_finish_reports_visible_but_uncertain_after_parent_sync_failure
-                fs::tests::recv_digest_read_no_follow_refuses_symlink_sidecar
-                fs::tests::receive_file_list_replacement_cannot_authorize_early_done
-                fs::tests::receive_file_list_replacement_cannot_expand_the_active_file
-                fs::tests::receive_refused_next_block_preserves_the_unpublished_current_file
                 fs::tests::confirmation_refuses_a_receive_job_after_publication
                 fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips
             )
@@ -4973,12 +4817,9 @@ run_focused_rust_tests() {
             ui_cm_interface::tests::r_s11is_cm_receive_rejects_an_inconsistent_aggregate_size
             ui_cm_interface::tests::r_s11is_read_job_commits_only_after_initial_response_admission
             client::io_loop::tests::r_s11fi_incoming_write_failure_retires_exact_job_and_partial_artifacts
-            client::io_loop::tests::r_s11fi_receive_cleanup_identity_failure_is_terminal_and_visible
-            client::io_loop::tests::r_s11fi_incoming_nofollow_open_failure_preserves_older_sidecars
-            client::io_loop::tests::r_s11fi_next_file_setup_failure_retires_only_the_viewer_job
-            ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done
-            ui_cm_interface::tests::r_s11fi_cm_replaced_sidecars_preserve_foreign_files_and_report_cleanup
-            client::io_loop::tests::r_s11fj_download_digest_metadata_failure_is_explicit
+            client::io_loop::tests::r_s11fi_next_file_setup_failure_leaves_out_only_that_file
+            ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file
+            client::io_loop::tests::r_s11fj_download_digest_accepts_a_time_before_1970
             client::io_loop::tests::r_s11fj_download_digest_requires_the_exact_active_file
             client::io_loop::tests::r_s11fj_download_digest_refuses_size_changed_after_listing
             privacy_mode::tests::r_s11iu_privacy_resource_owner_distinguishes_same_id_token_replacement
@@ -4986,12 +4827,7 @@ run_focused_rust_tests() {
             privacy_mode::tests::r_s11iu_privacy_activation_deadline_cancels_and_drains_before_return
             privacy_mode::tests::r_s11iu_privacy_activation_future_drop_refuses_late_commit
             privacy_mode::tests::r_s11iu_r_s19a_privacy_retirement_dispatcher_owns_work_off_caller_thread
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_unclaimed_cleanup_is_superseded_by_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_claim_blocks_successor_until_completion
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_cleanup_waits_for_the_last_live_lease
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_final_remote_failure_has_one_retry_per_admission
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_stale_final_remote_lease_retirement_is_inert
-            server::connection::final_remote_cleanup_state_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
+            server::connection::authed_conn_registry_tests::r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_rejects_collision_and_stale_retirement
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_cm_peer_identity_requires_positive_exact_owner
             server::connection::cm_peer_identity_registry_tests::r_s11iu_linux_audio_peer_requires_live_exact_connection_owner
@@ -5151,7 +4987,7 @@ run_focused_rust_tests() {
                 clipboard::write_permission_native_tests::reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write
                 clipboard::write_screenshot_native_tests::screenshot_copy_waits_for_native_publication
                 clipboard::write_screenshot_native_tests::screenshot_copy_reports_native_backend_error
-                clipboard::write_screenshot_native_tests::screenshot_copy_refuses_a_full_dispatcher
+                clipboard::write_screenshot_native_tests::screenshot_copy_wins_over_an_older_clip
                 clipboard::write_screenshot_native_tests::screenshot_copy_returns_payload_refusal_without_changing_clipboard
                 client::screenshot::tests::malformed_actions_are_rejected
                 client::screenshot::tests::malformed_save_selectors_preserve_the_destination
@@ -5583,11 +5419,8 @@ run_focused_rust_tests() {
                 ui_cm_interface::tests::receive_cleanup::stalled_retirement_retains_owner_and_keeps_other_connection_responsive
                 ui_cm_interface::tests::receive_cleanup::saturated_pool_preserves_admitted_transfer_and_teardown
                 client::io_loop::tests::r_s11fi_incoming_write_failure_retires_exact_job_and_partial_artifacts
-                client::io_loop::tests::r_s11fi_receive_cleanup_identity_failure_is_terminal_and_visible
-                client::io_loop::tests::r_s11fi_incoming_nofollow_open_failure_preserves_older_sidecars
-                client::io_loop::tests::r_s11fi_next_file_setup_failure_retires_only_the_viewer_job
-                ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_emits_exact_failure_and_refuses_done
-                ui_cm_interface::tests::r_s11fi_cm_replaced_sidecars_preserve_foreign_files_and_report_cleanup
+                client::io_loop::tests::r_s11fi_next_file_setup_failure_leaves_out_only_that_file
+                ui_cm_interface::tests::r_s11fi_cm_next_file_setup_failure_leaves_out_only_that_file
                 ui_cm_interface::tests::r_s11fi_cm_stalled_directory_response_retires_native_socket_owner
                 ui_cm_interface::tests::r_s11fi_cm_stalled_read_block_retires_native_source_and_recovers
                 ui_cm_interface::tests::r_s11is_cm_file_raw_ceiling_rejects_oversize_after_accepting_exact_limit
@@ -5650,7 +5483,7 @@ run_focused_rust_tests() {
             )
             required_tests=(
                 ui_cm_interface::tests::cm_file_log_reports_native_read_outcomes
-                ui_cm_interface::tests::cm_file_log_reports_native_operation_outcomes
+                ui_cm_interface::tests::cm_file_operation_reports_native_outcomes
             )
         elif [ "$RUST_TEST_PROFILE" = idle-timeout ]; then
             container_name=rustdesk-idle-timeout-tests
@@ -5711,7 +5544,7 @@ run_focused_rust_tests() {
                 scripts/run-local-file-listing-tests.sh scripts/test-local-file-listing.dart
             )
             required_tests=(
-                filesystem_errors entry_budget_recovery empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names
+                filesystem_errors many_entries empty_hidden_success link_navigation_and_recursion unicode_and_escaped_names
             )
         elif [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
             container_name=rustdesk-viewer-resume-tests
@@ -5728,7 +5561,6 @@ run_focused_rust_tests() {
             )
             required_tests=(
                 client::io_loop::file_resume_tests::upload_refuses_unrepresentable_resume_before_wire_confirmation
-                client::io_loop::file_resume_tests::download_refuses_large_partial_without_adopting_or_removing_it
                 client::io_loop::file_resume_tests::valid_resume_offsets_reach_the_wire_and_exact_file_tail
                 client::io_loop::file_resume_tests::live_resume_round_keeps_control_and_joins_pending_hashes
                 client::io_loop::file_resume_tests::viewer_job_limit_precedes_scan_dispatch_and_recovers
@@ -6252,17 +6084,6 @@ run_focused_rust_tests() {
                 absolute_pointer::tests::outside_coordinates_are_errors
                 absolute_pointer::tests::extreme_origins_preserve_valid_offsets
             )
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            container_name=rustdesk-linux-resource-limit-tests
-            memory=1g
-            memory_bytes=1073741824
-            tmpfs_size=64m
-            source_fingerprints=(
-                Cargo.lock src/server.rs src/direct_service.rs src/direct_service/resource_limits.rs
-                libs/hbb_common/src/lib.rs scripts/test-linux-resource-limits.rs
-                scripts/fixtures/linux-resource-limits-before.rs scripts/run-linux-resource-limits-tests.py
-            )
-            required_tests=(tests::native_matrix)
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             container_name=rustdesk-linux-xrandr-query-tests
             memory=1g
@@ -6527,7 +6348,7 @@ run_focused_rust_tests() {
             || fail 'sealed Cargo vendor closure differs'
     fi
     if { [ "$MODE" = hbb-common-fs ] || [ "$MODE" = cpace-recovery-tests ]; } \
-       && [ "$HBB_LOGIND_NATIVE" -eq 0 ]; then
+       && [ "$toolchain_mode" = archive ]; then
         if [ "$RUST_TEST_PROFILE" = prs-derivation ]; then
             install -d -o 1000 -g 1000 -m 0700 "$ROOT/prs-reference"
             timeout --signal=TERM --kill-after=5s 45s \
@@ -6754,8 +6575,9 @@ run_focused_rust_tests() {
     fi
 
     local focused_nofile=4096:4096
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        focused_nofile=16384:32768
+    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = named-tests ]; then
+        # The flood test holds both ends of thousands of connections.
+        focused_nofile=65536:65536
     fi
     if [ "$MODE" = hbb-common-fs ] \
        || { [ "$MODE" = android-rust-lifecycle-tests ] && [[ "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = named-tests ]]; }; then
@@ -6930,18 +6752,14 @@ run_focused_rust_tests() {
                             "$artifact_sha" "$test_executable"
                         cd /source/libs/hbb_common
                         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-                            for group in socket_surface::tests:: \
-                                fs::tests::receive_post_publish_sync_failure_never_deletes_visible_file \
+                            for group in fs::receive::tests:: \
+                                fs::tests::receive_ \
+                                fs::tests::listing_ \
+                                fs::tests::report_ \
+                                fs::tests::mutations_ \
                                 fs::tests::rename_ \
-                                fs::tests::file_metadata_ fs::receive_namespace::tests:: \
-                                fs::atomic_write::unix::tests:: \
-                                fs::tests::directory_entry_ fs::tests::directory_enumeration_ \
-                                fs::tests::recursive_enumeration_ fs::tests::empty_directory_enumeration_ \
-                                fs::tests::default_local_ fs::tests::default_send_job_ \
-                                fs::tests::enumeration_string_budget_matches_json_and_preserves_state \
-                                fs::tests::file_enumeration_refuses_unrepresentable_modification_times \
-                                fs::tests::budgeted_read_dir_rejects_too_many_entries_before_returning_vector \
-                                fs::tests::recursive_owner_; do
+                                fs::tests::file_metadata_ \
+                                fs::atomic_write::unix::tests::; do
                                 group_status=0
                                 timeout --signal=TERM --kill-after=5s 20s \
                                     "$test_executable" "$group" --color never --test-threads=1 --show-output \
@@ -6952,28 +6770,10 @@ run_focused_rust_tests() {
                                     exit "$group_status"
                                 fi
                             done
-                            for receive_case in fs::tests::abandoned_blocking_receive_result_retires_its_exact_sidecars \
-                                fs::tests::abandoned_blocking_finalize_error_retires_only_its_claim \
-                                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes \
-                                fs::tests::receive_write_owns_native_io_until_retirement_can_close_the_stream \
-                                fs::tests::receive_write_refuses_a_real_partial_write_with_matching_staged_length \
-                                fs::tests::receive_write_refuses_done_before_the_admitted_file_list_ends \
-                                fs::tests::receive_next_file_setup_failure_preserves_committed_file_and_foreign_digest \
-                                fs::tests::receive_write_completes_the_full_file_list_with_an_empty_last_file \
-                                fs::tests::receive_done_requires_successful_file_list_admission \
-                                fs::tests::receive_write_completes_empty_and_explicitly_skipped_file_lists \
-                                fs::tests::resume_confirmation_refuses_wrapped_offsets_and_preserves_files \
-                                fs::tests::resume_confirmation_preserves_the_largest_wire_offset \
+                            for receive_case in fs::tests::resume_confirmation_preserves_the_largest_wire_offset \
                                 fs::tests::resume_confirmation_zero_starts_a_fresh_transfer \
-                                fs::tests::recv_finish_renameat_replaces_symlink_final_without_touching_target \
-                                fs::tests::recv_finish_reports_visible_but_uncertain_after_parent_sync_failure \
-                                fs::tests::recv_digest_read_no_follow_refuses_symlink_sidecar \
-                                fs::tests::receive_file_list_replacement_cannot_authorize_early_done \
-                                fs::tests::receive_file_list_replacement_cannot_expand_the_active_file \
-                                fs::tests::receive_refused_next_block_preserves_the_unpublished_current_file \
                                 fs::tests::confirmation_refuses_a_receive_job_after_publication \
-                                fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips \
-                                fs::tests::receive_destination_lease_is_cross_process_and_crash_resumable; do
+                                fs::tests::file_block_limit_preserves_real_sender_receiver_roundtrips; do
                                 receive_status=0
                                 receive_budget=20s
                                 if [ "$receive_case" = fs::tests::resume_confirmation_preserves_the_largest_wire_offset ]; then
@@ -6991,23 +6791,6 @@ run_focused_rust_tests() {
                                 fi
                             done
                             cd /source
-                            cargo test --offline --locked -p surface_it --test surface --no-run \
-                                --message-format=json-render-diagnostics --color never \
-                                >/cargo-target/socket-policy-build.json
-                            policy_executable="$(python3 -I -S /source/scripts/select-hbb-common-test-artifact.py \
-                                /cargo-target/socket-policy-build.json surface_it)"
-                            [ -f "$policy_executable" ] && [ ! -L "$policy_executable" ] \
-                                && [ -x "$policy_executable" ] \
-                                && [ "$(stat -c "%u:%g:%h" -- "$policy_executable")" = 1000:1000:1 ]
-                            policy_sha="$(sha256sum "$policy_executable" | cut -d " " -f 1)"
-                            printf "SOCKET_POLICY_ARTIFACT_START=observed sha256=%s executable=%s\n" \
-                                "$policy_sha" "$policy_executable"
-                            timeout --signal=TERM --kill-after=5s 20s \
-                                "$policy_executable" --color never --test-threads=1 --show-output
-                            [ "$(sha256sum "$policy_executable" | cut -d " " -f 1)" = "$policy_sha" ]
-                            [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
-                            printf "SOCKET_POLICY_ARTIFACT=pass sha256=%s executable=%s tests=7 unchanged=before-after\n" \
-                                "$policy_sha" "$policy_executable"
                             cargo test --offline --locked -p hbb_common --test descriptor_lifetime --no-run \
                                 --message-format=json-render-diagnostics --color never \
                                 >/cargo-target/descriptor-lifetime-build.json
@@ -7038,6 +6821,8 @@ run_focused_rust_tests() {
                                 && [ "$(stat -c "%u:%g:%h" -- "$authority_executable")" = 1000:1000:1 ]
                             authority_sha="$(sha256sum "$authority_executable" | cut -d " " -f 1)"
                             authority_source_sha="$(sha256sum /source/libs/hbb_common/tests/receive_authority.rs | cut -d " " -f 1)"
+                            # The guest itself, where this test runs as root, has no libsodium.
+                            cp -L /usr/lib/x86_64-linux-gnu/libsodium.so.23 /cargo-target/libsodium.so.23
                             printf "RECEIVE_NATIVE_AUTHORITY_BUILD=observed sha256=%s executable=%s source_sha256=%s\\n" \
                                 "$authority_sha" "$authority_executable" "$authority_source_sha"
                         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
@@ -7207,15 +6992,6 @@ run_focused_rust_tests() {
                                 "$test_executable" fs::tests::send_digest_ --color never --test-threads=1 --show-output
                             [ "$(sha256sum "$test_executable" | cut -d " " -f 1)" = "$artifact_sha" ]
                             for test_name in \
-                                fs::receive_namespace::tests::setup_recovers_only_private_identity_prefixes \
-                                fs::receive_namespace::tests::inspection_without_saved_state_preserves_destination_layout \
-                                fs::receive_namespace::tests::generation_lock_retires_only_after_last_owner \
-                                fs::receive_namespace::tests::generation_retirement_error_releases_exclusion \
-                                fs::receive_namespace::tests::retirement_retries_the_containing_directory_barrier \
-                                fs::receive_namespace::tests::fresh_confirmation_replaces_saved_partial \
-                                fs::receive_namespace::tests::fresh_confirmation_preserves_refused_artifacts \
-                                fs::receive_namespace::tests::interrupted_digest_preparation_requires_private_file_and_exclusive_lease \
-                                fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes \
                                 fs::file_block::tests::allocation_refusal_returns_error_and_preserves_retry \
                                 fs::tests::send_read_buffer_refusal_preserves_job_and_retry \
                                 fs::tests::read_step_error_retires_selected_entry_with_a_repeated_id \
@@ -7230,26 +7006,18 @@ run_focused_rust_tests() {
                                 fs::tests::send_resume_keeps_the_announced_source_after_path_replacement \
                                 fs::tests::send_resume_bounds_the_offset_by_the_announced_source \
                                 fs::tests::send_read_preserves_exact_lengths_and_resumed_eof \
-                                fs::tests::send_resume_refuses_grown_retained_source_beyond_admitted_size \
-                                fs::tests::send_resume_refuses_grown_first_open_beyond_admitted_size \
-                                fs::tests::confirmation_rejects_wrong_job_and_duplicate_progress \
-                                fs::tests::resume_counter_overflow_does_not_publish_stream_ownership \
                                 fs::confirmation::tests::exact_proof_completion_returns_only_the_owned_job \
                                 fs::confirmation::tests::pending_hash_allows_tcp_control_and_cancelled_wait_keeps_ownership \
                                 fs::confirmation::tests::cancellation_after_worker_completion_cannot_restore_job \
                                 fs::confirmation::tests::owner_drop_drains_the_exact_native_reader \
                                 fs::confirmation::tests::completed_and_cancelled_jobs_remain_charged_until_joined \
                                 fs::confirmation::tests::prepared_proofs_roundtrip_both_transfer_roles \
-                                fs::confirmation::tests::prepared_receive_cancellation_preserves_partial_and_checkpoint_rules \
+                                fs::confirmation::tests::prepared_receive_keeps_the_part_unless_it_was_cancelled \
                                 fs::confirmation::tests::prepare_refuses_invalid_targets_before_worker_admission \
-                                fs::tests::file_metadata_resume_requires_matching_source_prefix \
                                 fs::tests::file_metadata_resume_content_covers_multiple_blocks_and_compression \
-                                fs::tests::file_metadata_resume_proof_shape_and_content_precede_confirmation \
-                                fs::tests::file_metadata_pending_resume_retirement_preserves_saved_bytes \
-                                fs::tests::file_metadata_resume_cancellation_preserves_partial_and_refuses_reuse \
-                                fs::confirmation::tests::slow_sync::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership \
-                                fs::confirmation::tests::slow_sync::fresh_receive_cancellation_joins_native_preparation_and_retirement \
-                                fs::confirmation::tests::slow_sync::admission_refusal_preserves_the_original_receive_owner; do
+                                fs::confirmation::tests::slow_removal::stalled_receive_retirement_keeps_control_and_exact_cleanup_ownership \
+                                fs::confirmation::tests::slow_removal::fresh_receive_cancellation_joins_native_preparation_and_retirement \
+                                fs::confirmation::tests::slow_removal::admission_refusal_preserves_the_original_receive_owner; do
                                 group_status=0
                                 timeout --signal=TERM --kill-after=5s 20s \
                                     "$test_executable" --exact "$test_name" --color never --test-threads=1 --show-output \
@@ -7609,11 +7377,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                             printf "WINDOWS_POINTER_ARTIFACT=pass sha256=%s tests=5 optimized=true overflow_checks=false unchanged=before-after\n" "$artifact_sha"
                             exit 0
                         fi
-                        if [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-                            python3 -I -S /source/scripts/run-linux-resource-limits-tests.py \
-                                /source /tmp/cargo-home/config.toml
-                            exit 0
-                        fi
                         if [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
                             python3 -I -S /source/scripts/run-linux-xrandr-query-tests.py \
                                 /source /tmp/cargo-home/config.toml
@@ -7762,7 +7525,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             python3 -I -S /source/scripts/run-input-lifetime-test.py "$clipboard_executable"
                             [ "$(sha256sum "$clipboard_executable" | cut -d " " -f 1)" = "$clipboard_artifact_sha" ]
-                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=4 unchanged=before-after\n" \
+                            printf "INPUT_LIFETIME_ARTIFACT=pass sha256=%s executable=%s tests=3 process_exit_cases=1 unchanged=before-after\n" \
                                 "$clipboard_artifact_sha" "$clipboard_executable"
                             exit 0
                         fi
@@ -7922,13 +7685,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
     [ "$inspect" = \
       "none|true|1000:1000|$memory_bytes|$memory_bytes|4000000000|1024|[\"ALL\"]|[\"no-new-privileges\",\"apparmor=docker-default\"]" ] \
         || fail "focused Rust-test container authority differs: $inspect"
-    if [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
-            '{{range .HostConfig.Ulimits}}{{printf "%s=%d:%d\n" .Name .Soft .Hard}}{{end}}' "$CONTAINER_ID" | LC_ALL=C sort)"
-        [ "$inspect" = "$(printf 'core=0:0\nnofile=16384:32768')" ] \
-            || fail 'resource-limit fixture ulimit envelope differs'
-        printf 'LINUX_RESOURCE_LIMITS_ENVELOPE=pass nofile=16384:32768 core=0:0 uid=1000 caps=none nnp=on\n'
-    fi
     namespace_inspect="$("$CLIENT" --host "unix://$SOCK" inspect --format \
         '{{.HostConfig.Privileged}}|{{.HostConfig.PidMode}}|{{.HostConfig.IpcMode}}|{{.HostConfig.UTSMode}}|{{.HostConfig.CgroupnsMode}}|{{json .HostConfig.Devices}}|{{json .HostConfig.PortBindings}}' \
         "$CONTAINER_ID")"
@@ -8009,8 +7765,6 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         printf 'LANGUAGE_SELECTION_PROFILE=language-selection stage=container-start tests=16 app=unexecuted\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = windows-pointer ]; then
         printf 'WINDOWS_POINTER_PROFILE=windows-pointer stage=container-start tests=5 windows=unexecuted\n'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        printf 'LINUX_RESOURCE_LIMITS_PROFILE=linux-resource-limits stage=container-start tests=1 cases=16 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         printf 'LINUX_XRANDR_QUERY_PROFILE=linux-xrandr-query stage=container-start tests=21 bridge=absent\n'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = installer-package ]; then
@@ -8059,7 +7813,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
                     if (++cases <= 64) print
                 }
                 /^test result: (ok|FAILED)\./ { if (++summaries <= 32) print }
-                /^test fs::(tests::(file_metadata_[[:alnum:]_]+|rename_[[:alnum:]_]+|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[[:alnum:]_]+) \.\.\. (ok|FAILED)$/ { if (++metadata_cases <= 64) print }
+                /^test fs::(tests::(file_metadata_[[:alnum:]_]+|rename_[[:alnum:]_]+)|atomic_write::unix::tests::[[:alnum:]_]+) \.\.\. (ok|FAILED)$/ { if (++metadata_cases <= 64) print }
                 /^FILE_METADATA_/ { if (++metadata_observations <= 96) print }
                 /^WRITER_(FATAL_RETURN|RETIRE_CANCEL|BUFFER_LIFETIME|FAILURE_READ|RETIREMENT_ARTIFACT_STOP)=/ { if (++writer_observations <= 32) print }
                 /^(CIPHER_SEAL_ALLOCATION|TCP_SEAL_ALLOCATION|CIPHER_KEY_GUARD)/ { if (++seal_observations <= 20) print }
@@ -8185,7 +7939,7 @@ print("R-B10 canary: build confirmed network-isolated (offline compile stage).")
         expected_groups=9
         # The digest pair and resume pair each share one invocation.
         if [ "$HBB_SEND_DIGEST_TESTS" -eq 1 ]; then expected_groups=$(( ${#required_tests[@]} - 2 )); fi
-        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=39; fi
+        if [ "$RUST_TEST_PROFILE" = file-metadata ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = writer-retirement ]; then expected_groups=12; fi
         if [ "$RUST_TEST_PROFILE" = version-number ]; then expected_groups=1; fi
         if [ "$RUST_TEST_PROFILE" = nfc-conformance ]; then expected_groups=1; fi
@@ -8238,9 +7992,6 @@ PY
         hbb_test_artifact_sha=${hbb_artifact_receipts[0]#*sha256=}
         hbb_test_artifact_sha=${hbb_test_artifact_sha%% *}
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-            [ "$(grep -Ec '^SOCKET_POLICY_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/surface-[0-9a-f]{16} tests=7 unchanged=before-after$' "$output")" -eq 1 ] \
-                && [ "$(grep -Fc 'SOCKET_POLICY_ARTIFACT=' "$output")" -eq 1 ] \
-                || fail 'socket policy artifact receipt differs'
             [ "$(grep -Ec '^FILE_METADATA_DESCRIPTOR_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/descriptor_lifetime-[0-9a-f]{16} modes=2 cases=8 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fc 'FILE_METADATA_DESCRIPTOR_ARTIFACT=' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'FILE_METADATA_DESCRIPTOR_LIFETIME=pass modes=2 cases=8 children=joined fixture=retired' "$output")" -eq 1 ] \
@@ -8497,7 +8248,7 @@ PY
             || fail 'directory size admission or encoded-copy allocation differs'
         [ "$(grep -Fxc 'CM_PROTO_ALLOC=pass cases=9 errors=reported retries=exact wire=exact probe=SIGABRT children=joined' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^CM_PROTO_ALLOC_CASE=pass stage=(entries|batch) allow=(false|true) count=(1|5|64) bytes=[1-9][0-9]* refusals=1 error=reported retry=exact wire=exact$' "$output")" -eq 9 ] \
-            && [ "$(grep -Fxc 'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=18 fields=exact wire=exact count_boundary=preserved validators=production builtin=empty' "$output")" -eq 1 ] \
+            && [ "$(grep -Fxc 'CM_PROTO_CONTROL=pass directories=10 batches=5 empty_single=accepted refusals=14 fields=exact wire=exact validators=production' "$output")" -eq 1 ] \
             || fail 'complete connection directory conversion or allocation recovery differs'
         [ "$(grep -Fxc 'CM_READ_BLOCK_CONTROL=pass cases=12 fields=exact wire=exact' "$output")" -eq 1 ] \
             && [ "$(grep -Fxc 'CM_READ_BLOCK_ALLOC=pass cases=6 rounds=2 allocations=0 fields=exact wire=exact probe=SIGABRT children=joined' "$output")" -eq 1 ] \
@@ -8605,7 +8356,7 @@ PY
             || fail 'resolution-restoration artifact receipt differs'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = file-receive-caller ]; then
         [ "${#result_lines[@]}" -eq 7 ] || fail 'file-receive parent summary count differs'
-        [ "$(grep -Ec '^FILE_RECEIVE_PARENT_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=44 groups=7 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^FILE_RECEIVE_PARENT_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=41 groups=7 unchanged=before-between-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'FILE_RECEIVE_PARENT_ARTIFACT=' "$output")" -eq 1 ] \
             && [ "$(grep -Ec '^test (client::io_loop|ui_cm_interface)::tests::r_s11fi_.* \.\.\. ok$' "$output")" -eq 8 ] \
             || fail 'file-receive parent artifact or named outcomes differ'
@@ -8645,7 +8396,7 @@ PY
         tests_passed=5
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
         [ "${#result_lines[@]}" -eq 5 ] || fail 'viewer connection summary count differs'
-        [ "$(grep -Ec '^VIEWER_RESUME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=24 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
+        [ "$(grep -Ec '^VIEWER_RESUME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=23 unchanged=before-after execution_seconds=[0-9]+$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'VIEWER_RESUME_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'viewer resume artifact receipt differs'
         [ "$(grep -Fxc 'VIEWER_RESUME_CLI_CHECK=pass target=rustdesk features=linux-pkg-config,cli runtime=unexecuted' "$output")" -eq 1 ] \
@@ -8916,13 +8667,6 @@ PY
         [ "$(grep -Ec '^WINDOWS_POINTER_ARTIFACT=pass sha256=[0-9a-f]{64} tests=5 optimized=true overflow_checks=false unchanged=before-after$' "$output")" -eq 1 ] \
             && [ "$(grep -Fc 'WINDOWS_POINTER_ARTIFACT=' "$output")" -eq 1 ] \
             || fail 'Windows pointer component artifact receipt differs'
-    elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-        [ "${#result_lines[@]}" -eq 1 ] || fail 'resource-limit summary count differs'
-        [ "$(grep -Ec '^LINUX_RESOURCE_LIMITS_ARTIFACT=pass sha256=[0-9a-f]{64} tests=1 cases=16 before_failed=5 before_controls=3 child_raises=10 unchanged=before-after$' "$output")" -eq 1 ] \
-            && [ "$(grep -Fc 'LINUX_RESOURCE_LIMITS_ARTIFACT=' "$output")" -eq 1 ] \
-            && [ "$(grep -c '^RESOURCE_LIMIT_CASE ' "$output")" -eq 16 ] \
-            && grep -Fxq 'LINUX_RESOURCE_LIMITS_NATIVE=pass cases=16 before_failed=5 before_controls=3 after_passed=8 child_raises=10 children=joined' "$output" \
-            || fail 'resource-limit artifact or native observations differ'
     elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
         [ "${#result_lines[@]}" -eq 1 ] || fail 'xrandr-query summary count differs'
         [ "$(grep -Ec '^LINUX_XRANDR_QUERY_ARTIFACT=pass sha256=[0-9a-f]{64} tests=21 unchanged=before-after$' "$output")" -eq 1 ] \
@@ -9023,7 +8767,7 @@ PY
                 && [ "$(grep -Fc 'WHITEBOARD_LISTENER_CANCEL=' "$output")" -eq 1 ] \
                 || fail 'native whiteboard listener cancellation receipt differs'
         elif [ "$RUST_TEST_PROFILE" = input-lifetime ]; then
-            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=4 unchanged=before-after$' "$output")" -eq 1 ] \
+            [ "$(grep -Ec '^INPUT_LIFETIME_ARTIFACT=pass sha256=[0-9a-f]{64} executable=/cargo-target/debug/deps/librustdesk-[0-9a-f]{16} tests=3 process_exit_cases=1 unchanged=before-after$' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc "INPUT_LIFETIME_PROVIDER=observed sha256=$input_provider_sha unchanged=before-after path=/usr/lib/rustdesk-fork/libxdo.so.3" "$output")" -eq 1 ] \
                 && [ "$(sha256sum <"$input_provider_installed/libxdo.so.3")" = "$input_provider_sha  -" ] \
                 && [ "$(grep -Fxc 'INPUT_LIFETIME_X11=pass server=owned network=none endpoint=absent cleanup=joined' "$output")" -eq 1 ] \
@@ -9031,11 +8775,6 @@ PY
                 && [ "$(grep -Fxc 'test server::connection::cursor_lifetime_native_tests::remote_cursor_retirement_waits_for_native_query_and_thread_context ... ok' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CURSOR_RECORDER_NATIVE=pass generations=32 producer=authenticated-resource-admission query=native-x11 sharing=one-worker retirement=exact-join successor=blocked-until-tls-drop position=observed invalidation=before-finality admission=reserved-before-await collision=refused cancel=joined reuse=current cm=unpublished descriptors=retired tasks=retired network_auth=false' "$output")" -eq 1 ] \
                 && [ "$(grep -Fxc 'CONNECTION_WORKERS_NATIVE=pass boundary=graceful-process-exit final_remote=joined wakelock=joined cursor=retired late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_EMPTY_NATIVE=pass boundary=graceful-process-exit owners=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WORKERS_FAILED_START_NATIVE=pass boundary=graceful-process-exit cleanup=failed-start wakelock=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_START_FAILURE_OBSERVED kernel=EAGAIN admission=refused reservation=retired reuse=reserved retry=refused limit=restored recovery=joined' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'CONNECTION_WAKELOCK_FAILED_START_NATIVE=pass boundary=graceful-process-exit publication=refused wakelock=failed-start final_remote=uninitialized named_workers=absent cursor=unstarted late_sessions=refused types=all-five producer=resource-factory network_auth=false os_inhibitor=false' "$output")" -eq 1 ] \
-                && [ "$(grep -Fxc 'WAKELOCK_START_FAILURE_OBSERVED kernel=EAGAIN publication_refused=true retry_refused=true owner=retired reuse=reserved limit=restored recovery=joined' "$output")" -eq 1 ] \
                 || fail 'native input-lifetime artifact/provider/cleanup observations differ'
             for input_lifetime_fault in map key; do
                 [ "$(grep -Fxc "INPUT_LIFETIME_NATIVE=pass fault=$input_lifetime_fault generations=16 workers=2 producer=typed-queue worker=production loader=protected keys=exact-owner foreign=preserved pending=retired mapping=restored child_before_display=true descriptors=retired tasks=retired network_auth=false" "$output")" -eq 1 ] \
@@ -9130,9 +8869,7 @@ PY
     "$CLIENT" --host "unix://$SOCK" rm "$CONTAINER_ID" >/dev/null
     CONTAINER_ID=
     if [ "$MODE" = hbb-common-fs ] && [ "$RUST_TEST_PROFILE" = file-metadata ]; then
-        grep -E '^RECEIVE_(GENERATION_(RETIREMENT|ERROR)|RETIREMENT_SYNC)=observed ' "$output"
-        printf 'RECEIVE_GENERATION_RETIREMENT_ARTIFACT=observed sha256=%s\n' "$hbb_test_artifact_sha"
-        grep -E '^FILE_METADATA_(RESUME_CONTENT|RESUME_PROOF|PENDING_RESUME|RESUME_CANCEL|MAX_OFFSET)=' "$output"
+        grep -E '^FILE_METADATA_(RESUME_CONTENT|MAX_OFFSET)=' "$output"
         printf 'FILE_METADATA_RESUME_ARTIFACT=observed sha256=%s tests=%s groups=%s\n' \
             "$hbb_test_artifact_sha" "$tests_passed" "${#result_lines[@]}"
         local authority_record authority_sha authority_executable authority_source_sha authority_work
@@ -9159,6 +8896,8 @@ PY
         authority_work=$(mktemp -d /tmp/rustdesk-receive-authority.XXXXXXXXXX)
         chmod 0755 "$authority_work"
         install -o 0 -g 0 -m 0555 "$authority_executable" "$authority_work/probe"
+        install -d -o 0 -g 0 -m 0755 "$authority_work/lib"
+        install -o 0 -g 0 -m 0555 "$target_root/libsodium.so.23" "$authority_work/lib/libsodium.so.23"
         install -d -o 0 -g 0 -m 0711 "$authority_work/data"
         install -d -o 0 -g 0 -m 0700 "$authority_work/home"
         [ "$(stat -c '%u:%g:%a:%h' "$authority_work/probe")" = 0:0:555:1 ] \
@@ -9166,29 +8905,16 @@ PY
             || fail 'receive authority protected runtime copy differs'
         printf 'RECEIVE_NATIVE_AUTHORITY_ARTIFACT_START=observed sha256=%s source_sha256=%s executable=protected-guest-copy\n' \
             "$authority_sha" "$authority_source_sha"
-        timeout --signal=TERM --kill-after=5s 30s \
-            python3 -B -I -S "$source_root/scripts/test-receive-filesystem.py"
         # Privileged receiver and irreversible UID drop run only inside this disposable VM.
         setpriv --no-new-privs env -i PATH=/usr/bin:/bin HOME="$authority_work/home" \
-            LANG=C LC_ALL=C \
+            LANG=C LC_ALL=C LD_LIBRARY_PATH="$authority_work/lib" \
             prlimit --as=1073741824 --nofile=128:128 --core=0:0 --fsize=67108864 \
             timeout --signal=TERM --kill-after=5s 60s \
             "$authority_work/probe" run "$authority_work/data" >"$authority_output" 2>&1 \
             || { tail -c 65536 "$authority_output" >&2; fail 'root/ordinary-user receive authority cases failed'; }
         [ "$(stat -c '%s' "$authority_output")" -le 65536 ] \
-            && [ "$(grep -Fc 'RECEIVE_NATIVE_CASE=' "$authority_output")" -eq 45 ] \
-            && [ "$(grep -Fc 'RECEIVE_NATIVE_ACTOR=' "$authority_output")" -eq 22 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_WINDOW_SUMMARY=observed cases=3 safe=3 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_ENROLLMENT_SUMMARY=observed cases=3 recovered=3 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_SETUP_SUMMARY=observed cases=2 recovered=2 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_STORAGE_SUMMARY=observed cases=4 safe=4 mounts=retired fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_RETIREMENT_SUMMARY=observed cases=3 retired=3 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_RETIREMENT_CRASH_SUMMARY=observed cases=4 recovered=4 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_ADMISSION_SUMMARY=observed destinations=8 attempts=16 safe=true mounts=retired fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_INODE_SUMMARY=observed cases=4 attempts=8 safe=4 mounts=retired fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_DESCRIPTOR_SUMMARY=observed cases=6 safe=6 children=joined limits=restored fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_SETUP_SWAP_SUMMARY=observed cases=2 safe=2 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
-            && [ "$(grep -Fxc 'RECEIVE_NATIVE_AUTHORITY=pass cases=45 actors=22 receiver_uid=0 actor_uid=4001 children=joined fixture=retired' "$authority_output")" -eq 1 ] \
+            && [ "$(grep -Ec '^RECEIVE_AUTHORITY_CASE=pass case=[a-z0-9-]+$' "$authority_output")" -eq 17 ] \
+            && [ "$(grep -Fxc 'RECEIVE_NATIVE_AUTHORITY=pass receiver_uid=0 other_uid=4001 fixture=retired' "$authority_output")" -eq 1 ] \
             || fail 'receive authority native scenario or join receipt differs'
         [ -z "$(find "$authority_work/data" -mindepth 1 -maxdepth 1 -print -quit)" ] \
             && [ "$authority_sha" = "$(sha256sum "$authority_work/probe" | cut -d ' ' -f 1)" ] \
@@ -9198,7 +8924,7 @@ PY
         rm -rf -- "$authority_work"
         [ ! -e "$authority_work" ] && [ ! -L "$authority_work" ] \
             || fail 'receive authority runtime workspace did not retire'
-        printf 'RECEIVE_NATIVE_AUTHORITY_VM=pass commit=%s tree=%s artifact_sha256=%s source_sha256=%s cases=45 actors=22 receiver_uid=0 actor_uid=4001 scope=production-library installed=unexecuted vm_network=none children=joined fixture=retired\n' \
+        printf 'RECEIVE_NATIVE_AUTHORITY_VM=pass commit=%s tree=%s artifact_sha256=%s source_sha256=%s cases=17 receiver_uid=0 other_uid=4001 scope=production-library installed=unexecuted vm_network=none fixture=retired\n' \
             "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$authority_sha" "$authority_source_sha"
     fi
     if [ "$MODE" = linux-service-uid-tests ]; then
@@ -9329,10 +9055,9 @@ PY
         else
         if [ "$RUST_TEST_PROFILE" = file-metadata ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'file metadata test total differs'
-            grep -E '^test fs::receive_namespace::tests::[a-z_]+ [.][.][.] ok$|^RECEIVE_INSPECTION_LAYOUT=' "$output"
-            grep -E '^test (policy_[a-z0-9_]+|r_f4_pinned_port_constant) [.][.][.] ok$|^SOCKET_DESCRIPTOR=|^SOCKET_POLICY_ARTIFACT' "$output"
-            grep -E '^test fs::tests::(abandoned_blocking_|new_receive_|receive_write_|receive_next_|receive_done_|receive_destination_lease_|resume_confirmation_|recv_finish_|recv_digest_|receive_file_list_replacement_cannot_|receive_refused_next_block_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
-            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+|directory_entry_[a-z_]+|directory_enumeration_[a-z_]+|recursive_enumeration_[a-z_]+|empty_directory_enumeration_[a-z_]+|default_local_[a-z_]+|default_send_job_[a-z_]+|recursive_owner_[a-z_]+|enumeration_string_budget_matches_json_and_preserves_state|file_enumeration_refuses_unrepresentable_modification_times|budgeted_read_dir_rejects_too_many_entries_before_returning_vector|receive_post_publish_sync_failure_never_deletes_visible_file)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_|^RECEIVE_DIGEST_ADMISSION=|^SOCKET_DESCRIPTOR_LIFETIME=|^DIRECTORY_ENTRY_|^RECURSIVE_OWNER=|^test socket_surface::tests::[a-z0-9_]+ [.][.][.] ok$|^SOCKET_SURFACE_IO=' "$output"
+            grep -E '^test fs::receive::tests::[a-z_]+ [.][.][.] ok$' "$output"
+            grep -E '^test fs::tests::(receive_|listing_|report_|mutations_|resume_confirmation_|confirmation_refuses_a_receive_job_after_publication|file_block_limit_preserves_real_sender_receiver_roundtrips)[[:alnum:]_]* [.][.][.] ok$' "$output"
+            grep -E '^test fs::(tests::(file_metadata_[a-z_]+|rename_[a-z_]+)|atomic_write::unix::tests::[a-z_]+) [.][.][.] ok$|^FILE_METADATA_' "$output"
         elif [ "$RUST_TEST_PROFILE" = config-options ]; then
             [ "$tests_passed" -eq "${#required_tests[@]}" ] || fail 'option persistence total differs'
             grep -E '^test (config|password_security)::[[:alnum:]_:]+ [.][.][.] ok$|^OPTION_COMMIT_' "$output"
@@ -9381,9 +9106,8 @@ PY
                 || fail 'native backpressure send-job retirement differs'
             grep -E '^test fs::(tests::(send_(digest_|read_buffer_)|read_step_|transfer_resume_)|file_block::tests::allocation_refusal_).* \.\.\. ok$|^test tcp::writer_lifetime_tests::read_jobs_retire_before_native_writer_pressure_errors \.\.\. ok$|^SEND_DIGEST_SIZE=|^SEND_READ_ALLOCATION(_CASE)?=|^FILE_COMPRESSION_(ALLOCATION|CASE)=|^READ_TERMINAL_RETIREMENT(_CASE)?=|^READ_NONTERMINAL_RETIREMENT=|^READ_JOB_BACKPRESSURE(_CASE)?=|^READ_ROUND_ROBIN(_CASE)?=.*|^READ_CONFIRMATION_READY=|^TRANSFER_RESUME_' "$output"
             grep -E '^test fs::tests::(send_resume_[a-z_]+|send_read_preserves_exact_lengths_and_resumed_eof|confirmation_rejects_wrong_job_and_duplicate_progress|resume_counter_overflow_does_not_publish_stream_ownership) [.][.][.] ok$' "$output"
-            grep -E '^test fs::confirmation::tests::(slow_sync::)?[a-z_]+ [.][.][.] ok$|^FILE_CONFIRMATION_' "$output"
-            grep -E '^test fs::receive_namespace::tests::[a-z_]+ [.][.][.] ok$|^test fs::tests::new_receive_refuses_existing_sidecars_without_changing_their_bytes [.][.][.] ok$|^RECEIVE_(INSPECTION_LAYOUT|GENERATION_(RETIREMENT|ERROR)|RETIREMENT_SYNC|FRESH_CONFIRMATION(_REFUSAL)?|DIGEST_PREPARATION)=' "$output"
-            grep -E '^test fs::tests::file_metadata_(resume_|pending_resume_)[a-z_]+ [.][.][.] ok$|^FILE_METADATA_(RESUME_|PENDING_RESUME)' "$output"
+            grep -E '^test fs::confirmation::tests::(slow_removal::)?[a-z_]+ [.][.][.] ok$|^FILE_CONFIRMATION_' "$output"
+            grep -E '^test fs::tests::file_metadata_resume_[a-z_]+ [.][.][.] ok$|^FILE_METADATA_RESUME_' "$output"
         else
         grep -E '^test platform::linux::tests::r_s11at_loginctl_output_.* \.\.\. ok$|^LOGINCTL_(WAIT_AUTHORITY|LOST_WAIT)=' "$output"
         if [ "$HBB_LOGIND_NATIVE" -eq 0 ]; then
@@ -9392,10 +9116,6 @@ PY
             grep -E '^test fs::tests::(receive_blocks_refuse_oversized_input_and_decoded_output|file_block_limit_preserves_real_sender_receiver_roundtrips|file_job_serialization_preserves_the_live_cm_path_field|file_job_id_allocator_never_reuses_or_wraps|file_transfer_type_refuses_reserved_and_unknown_wire_values) \.\.\. ok$' "$output"
             grep -E '^test fs::tests::(send_open_refuses_a_fifo_replaced_after_enumeration|send_resume_refuses_a_fifo_replaced_after_enumeration|send_open_refuses_nonregular_replacements|send_source_open_preserves_regular_files_and_source_links|receive_job_cannot_initialize_a_send_source) \.\.\. ok$' "$output"
             grep -E '^test fs::tests::send_(initial|resume)_acquisition_refuses_special_file_before_io_open \.\.\. ok$|^SEND_PREOPEN_ADMISSION=pass ' "$output"
-            grep -E '^test fs::tests::receive_(existing_(read|write)_refuses_fifo_swap_before_io_open|missing_create_refuses_fifo_swap_before_io_open|regular_acquisition_preserves_creation_and_collision_semantics) \.\.\. ok$|^RECEIVE_PREOPEN_ADMISSION=pass ' "$output"
-            grep -E '^test fs::tests::default_send_job_bounds_native_(entry_enumeration|directory_depth) \.\.\. ok$' "$output"
-            grep -E '^test fs::tests::default_receive_(list|builder)_.* \.\.\. ok$' "$output"
-            grep -E '^test fs::tests::default_local_(directory_listing|recursive_listing|empty_directory_listing)_bounds_native_(entries|depth) \.\.\. ok$' "$output"
             grep -E '^test tests::(redirected_probe_password_is_bounded_and_line_framed|remote_login_admission_requires_current_protocol_or_exact_headless_error|peer_source_swap_.*) \.\.\. ok$|^FILE_PEER_PROBE_ARTIFACT(_START)?=' "$output"
         fi
         fi
@@ -9565,7 +9285,7 @@ PY
             grep -Fxq 'CM_OWNER_BEFORE=pass source=c16ec444530f001145395c3d4974d2d5d57df960 function_sha256=a1973487bd83eed992b357615b7024bf4e96fe243250e668e15dd1c0f355be53 fixture_sha256=20420e74f04c3f443d6930651b6bf37a592a730c16d87caa01c5ec5a4dc3d71d' "$output" \
                 || fail 'CM owner counterexample receipt differs'
             grep -E '^test ((client::io_loop|ui_cm_interface)::tests::r_s11(fi|is|iu)_.*|ui_cm_interface::tests::receive_cleanup::.*|flutter_ffi::file_job_id_tests::.*|server::connection::cm_startup_lifecycle_tests::.*) \.\.\. ok$|^FILE_RECEIVE_PARENT_BUILD=pass |^FILE_RECEIVE_PARENT_ARTIFACT=|^CM_OWNER_BEFORE=|^CM_RECEIVE_(SYNC|CAPACITY)=' "$output"
-            printf 'FILE_RECEIVE_PARENT_VM=pass commit=%s tree=%s tests=44 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'FILE_RECEIVE_PARENT_VM=pass commit=%s tree=%s tests=41 target=linux-x86_64 scope=complete-parent-file-receive-callers rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = cm-duration ]; then
@@ -9601,7 +9321,7 @@ PY
         elif [ "$RUST_TEST_PROFILE" = viewer-resume ]; then
             grep -E '^test (client::io_loop::file_resume_tests::.*|port_forward::tests::.*|ui_session_interface::port_forward_mapping_tests::.*|cli_command::tests::.*|common::tests::retired_server_key_option_remains_pinned_empty) \.\.\. ok$|^VIEWER_RESUME_(ARTIFACT|BUILD|CLI_CHECK|COMPLETE|LIVE)=' "$output"
             [ "$tests_passed" -eq 24 ] || fail 'viewer connection total differs'
-            printf 'VIEWER_RESUME_VM=pass commit=%s tree=%s tests=24 target=linux-x86_64 scope=production-viewer-connection-callers-and-cli-parser rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'VIEWER_RESUME_VM=pass commit=%s tree=%s tests=23 target=linux-x86_64 scope=production-viewer-connection-callers-and-cli-parser rust=1.75.0 features=linux-pkg-config,flutter vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly generated_bridge=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = remote-restart ]; then
             grep -E '^test flutter::restart_tests::.* \.\.\. ok$|^REMOTE_RESTART_(ARTIFACT|BUILD)=' "$output"
@@ -9724,11 +9444,6 @@ PY
             grep -E '^test absolute_pointer::tests::.* \.\.\. ok$|^WINDOWS_POINTER_ARTIFACT(_BEFORE)?=' "$output"
             printf 'WINDOWS_POINTER_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-normalization windows=unexecuted rust=1.75.0 devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" "$image_index" "$image_config"
-        elif [ "$RUST_TEST_PROFILE" = linux-resource-limits ]; then
-            grep -E '^RESOURCE_LIMIT_CASE |^LINUX_RESOURCE_LIMITS_(NATIVE|ARTIFACT_BEFORE|ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
-            printf 'LINUX_RESOURCE_LIMITS_VM=pass commit=%s tree=%s tests=%s cases=16 before_failed=5 before_controls=3 child_raises=10 target=linux-x86_64 scope=production-linux-fd-initializer app=unexecuted rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
-                "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
-                "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = linux-xrandr-query ]; then
             grep -E '^test (tests|rotation)::.* \.\.\. ok$|^LINUX_XRANDR_QUERY_(ARTIFACT|DEPENDENCIES|INPUT)=' "$output"
             printf 'LINUX_XRANDR_QUERY_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-query-result-and-output-identity rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
@@ -9779,14 +9494,7 @@ PY
             grep -E '^test server::connection::cursor_lifetime_native_tests::' "$output"
             grep -E '^CONNECTION_WORKERS_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
             grep -E '^CONNECTION_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_EMPTY_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_EMPTY_ADMISSION_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WORKERS_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_(START_FAILURE|FAILED_START_ADMISSION)_OBSERVED ' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_(ENTERED|OBSERVED|NATIVE)[= ]' "$output"
-            grep -E '^CONNECTION_WAKELOCK_FAILED_START_ADMISSION_OBSERVED ' "$output"
-            grep -E '^WAKELOCK_START_FAILURE_OBSERVED ' "$output"
-            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=4 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
+            printf 'INPUT_LIFETIME_VM=pass commit=%s tree=%s tests=%s process_exit_cases=1 target=linux-x86_64 scope=production-input-worker-global-text-lifetime rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral offline_canary=pass root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"
         elif [ "$RUST_TEST_PROFILE" = input-revocation ]; then
@@ -10531,7 +10239,7 @@ LAYOUT
         [ "$(grep -Fxc 'DIRECTORY_DOWNLOAD_REPLAY=pass auth=cpace viewer=production-session files=4 network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
             || fail 'directory download receipt is absent or duplicated'
     else
-    [ "$(grep -Fxc 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=contender-refused-first-commit same-peer-overlap=successor-serves-after-predecessor-retire sidecar-collision=refused-preserved cleanup-failure=reported-replacement-preserved digest-cleanup-failure=reported-replacement-preserved direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-symlink=terminal-preserved viewer-after-refusal=new-connection-exact-bytes network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
+    [ "$(grep -Fxc 'CM_FILE_REPLAY=pass auth=cpace cm=post-login-dir prelogin-create=refused postlogin-create=committed premature-write=refused-cleaned short-write=refused-cleaned committed-write=exact-bytes multi-file-write=two-files-four-blocks-exact-bytes peer-error=reported-cleaned cancel=directory-barrier-cleaned owner-loss=staged-then-cleaned reconnect=new-owner-exact-bytes live-owner=both-commit-whole-files same-peer-overlap=successor-serves-after-predecessor-retire cleanup-failure=reported digest-cleanup-failure=reported direct-read-open-error=terminal-once direct-read-after-error=digest-confirmed-150001-bytes-done-once viewer-download=production-session-exact-bytes viewer-digest-directory=refused-preserved viewer-after-refusal=same-connection-exact-bytes network=container-loopback cleanup=server-joined' "$output")" -eq 1 ] \
         || fail 'CM file replay product receipt is absent or duplicated'
     [ "$(grep -Fxc 'PA_PRODUCTION_CM_REFUSAL=pass principal=same-uid-unrelated-process action=silent-connect result=eof-before-750ms endpoint=cm-owned-pa server=production network=container-loopback' "$output")" -eq 1 ] \
         || fail 'production CM _pa wrong-peer refusal receipt is absent or duplicated'

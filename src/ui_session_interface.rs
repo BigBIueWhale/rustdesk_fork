@@ -992,9 +992,9 @@ impl<T: InvokeUiSession> Session<T> {
         )?)
     }
 
-    /// Checks the names of a transferred item's files against the system that will create them.
-    pub fn check_transferred_files(&self, files: &[FileEntry], is_remote: bool) -> ResultType<()> {
-        path_style::check_listed_files(
+    /// The files of a transferred item whose names the receiving system does not allow, and why.
+    pub fn refused_files(&self, files: &[FileEntry], is_remote: bool) -> ResultType<Vec<(usize, String)>> {
+        path_style::refused_files(
             files,
             self.path_style(is_remote),
             self.path_style(!is_remote),

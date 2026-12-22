@@ -54,14 +54,13 @@ async fn keyed_pair() -> (Stream, Stream) {
     let address = listener.local_addr().unwrap();
     let (client, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
     let mut viewer = Stream::from(client.unwrap(), address);
-    let mut peer = Stream::from(accepted.unwrap().0, address);
+    let (mut peer, _) = accepted.unwrap();
     let (initiator, responder) = tokio::join!(
         run_initiator(viewer.as_framed_tcp_mut().unwrap(), "recording-status-fixture"),
-        run_responder(peer.as_framed_tcp_mut().unwrap(), "recording-status-fixture")
+        run_responder(&mut peer, "recording-status-fixture")
     );
     viewer.set_session_keys(initiator.expect("viewer PAKE"));
-    peer.set_session_keys(responder.expect("peer PAKE"));
-    (viewer, peer)
+    (viewer, Stream::keyed(peer, address, responder.expect("peer PAKE")))
 }
 
 async fn recording_status_case(fail_output: bool) {

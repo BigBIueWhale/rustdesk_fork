@@ -5,6 +5,7 @@ use crate::clipboard::try_empty_clipboard_files;
 use crate::clipboard::{ClipboardSide, ClipboardWriteOwner};
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use crate::clipboard_file::*;
+use crate::clipboard::wire;
 use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
 #[cfg(target_os = "linux")]
 use crate::platform::linux_desktop_manager;
@@ -55,9 +56,11 @@ mod session_place_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod last_remote;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod resolution_work;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-use resolution_work::{ResolutionWork, ResolutionWorkOwner};
+use resolution_work::ResolutionWork;
 mod video_peer;
 use video_peer::VideoPeer;
 use hbb_common::{
@@ -518,12 +521,6 @@ async fn enqueue_controlled_file_transfer_step(
     Ok(log)
 }
 
-// R-T1(a) (§20): a self-enforced hard cap on concurrent KEYED sessions, logged in or not — the
-// post-key population the pre-key handshake semaphore (R-T1(b)) does not cover. Bounds a
-// descriptor/session runaway (a leak, or a password-knower looping reconnects) under ANY launcher,
-// not only the systemd cgroup. A single owner never has this many concurrent sessions.
-const MAX_AUTHED_SESSIONS: usize = 16;
-
 static NEXT_AUTHED_CONN_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 fn next_authed_conn_generation() -> ResultType<u64> {
@@ -536,416 +533,18 @@ fn next_authed_conn_generation() -> ResultType<u64> {
         })
 }
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FinalRemoteCleanupClaim {
-    revision: u64,
-    retry: bool,
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-#[derive(Debug, Eq, PartialEq)]
-enum FinalRemoteAdmissionDecision {
-    Admit(u64),
-    StartRetry(u64),
-    Wait { retry_revision: Option<u64> },
-    Failed(String),
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-struct FinalRemoteCleanupState {
-    closed: bool,
-    next_lease: u64,
-    revision: u64,
-    active: HashSet<u64>,
-    pending: Option<FinalRemoteCleanupClaim>,
-    running: Option<FinalRemoteCleanupClaim>,
-    failure: Option<String>,
-    successful_retry: Option<u64>,
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-impl Default for FinalRemoteCleanupState {
-    fn default() -> Self {
-        Self {
-            closed: false,
-            next_lease: 1,
-            revision: 0,
-            active: HashSet::new(),
-            pending: None,
-            running: None,
-            failure: None,
-            successful_retry: None,
-        }
-    }
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-impl FinalRemoteCleanupState {
-    fn begin_admission(&mut self, joined_retry: Option<u64>) -> FinalRemoteAdmissionDecision {
-        if self.closed {
-            return FinalRemoteAdmissionDecision::Failed(
-                "Remote resource admission is closed".to_owned(),
-            );
-        }
-        if let Some(running) = self.running {
-            let retry_revision = running.retry.then_some(running.revision);
-            if joined_retry.is_some() && joined_retry != retry_revision {
-                return FinalRemoteAdmissionDecision::Failed(
-                    self.failure.clone().unwrap_or_else(|| {
-                        "the admission's final-Remote cleanup retry did not succeed".to_owned()
-                    }),
-                );
-            }
-            return FinalRemoteAdmissionDecision::Wait { retry_revision };
-        }
-        if let Some(pending) = self.pending {
-            if pending.retry {
-                if joined_retry.is_some() && joined_retry != Some(pending.revision) {
-                    return FinalRemoteAdmissionDecision::Failed(
-                        self.failure.clone().unwrap_or_else(|| {
-                            "the admission's final-Remote cleanup retry did not succeed".to_owned()
-                        }),
-                    );
-                }
-                return FinalRemoteAdmissionDecision::Wait {
-                    retry_revision: Some(pending.revision),
-                };
-            }
-        }
-        if let Some(error) = self.failure.as_ref() {
-            if joined_retry.is_some() || !self.active.is_empty() {
-                return FinalRemoteAdmissionDecision::Failed(error.clone());
-            }
-            let Some(next_revision) = self.revision.checked_add(1) else {
-                let error = "final-Remote cleanup revision exhausted before retry".to_owned();
-                self.failure = Some(error.clone());
-                return FinalRemoteAdmissionDecision::Failed(error);
-            };
-            self.revision = next_revision;
-            let claim = FinalRemoteCleanupClaim {
-                revision: self.revision,
-                retry: true,
-            };
-            self.pending = Some(claim);
-            return FinalRemoteAdmissionDecision::StartRetry(claim.revision);
-        }
-        if let Some(joined_retry) = joined_retry {
-            if self.successful_retry != Some(joined_retry) {
-                return FinalRemoteAdmissionDecision::Failed(
-                    "the admission's final-Remote cleanup retry was superseded".to_owned(),
-                );
-            }
-        }
-        if self.active.len() >= MAX_AUTHED_SESSIONS {
-            return FinalRemoteAdmissionDecision::Failed(
-                "too many active authenticated Remote sessions".to_owned(),
-            );
-        }
-
-        // A fresh Remote may supersede a final-exit cleanup that has not started. Once the worker
-        // claims it, admission waits for physical finality instead of racing display state.
-        self.pending = None;
-        let Some(next_lease) = self.next_lease.checked_add(1) else {
-            let error = "final-Remote cleanup lease generation exhausted".to_owned();
-            self.failure = Some(error.clone());
-            return FinalRemoteAdmissionDecision::Failed(error);
-        };
-        let Some(next_revision) = self.revision.checked_add(1) else {
-            let error = "final-Remote cleanup revision exhausted".to_owned();
-            self.failure = Some(error.clone());
-            return FinalRemoteAdmissionDecision::Failed(error);
-        };
-        let lease = self.next_lease;
-        self.next_lease = next_lease;
-        self.revision = next_revision;
-        if !self.active.insert(lease) {
-            let error = "final-Remote cleanup lease collision".to_owned();
-            self.failure = Some(error.clone());
-            return FinalRemoteAdmissionDecision::Failed(error);
-        }
-        FinalRemoteAdmissionDecision::Admit(lease)
-    }
-
-    fn retire(&mut self, lease: u64) -> Result<Option<u64>, String> {
-        if !self.active.remove(&lease) {
-            return Ok(None);
-        }
-        self.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| "final-Remote cleanup revision exhausted during retirement".to_owned())?;
-        if self.active.is_empty() {
-            self.successful_retry = None;
-            let claim = FinalRemoteCleanupClaim {
-                revision: self.revision,
-                retry: false,
-            };
-            self.pending = Some(claim);
-            Ok(Some(claim.revision))
-        } else {
-            Ok(None)
-        }
-    }
-
-    fn claim(&mut self) -> Option<FinalRemoteCleanupClaim> {
-        let claim = self.pending.take()?;
-        if !self.active.is_empty() || self.revision != claim.revision || self.running.is_some() {
-            return None;
-        }
-        self.running = Some(claim);
-        Some(claim)
-    }
-
-    fn finish(&mut self, claim: FinalRemoteCleanupClaim, result: Result<(), String>) {
-        if self.running != Some(claim) {
-            self.failure = Some("final-Remote cleanup completed for a stale claim".to_owned());
-            self.successful_retry = None;
-            return;
-        }
-        self.running = None;
-        match result {
-            Ok(()) => {
-                self.failure = None;
-                if claim.retry {
-                    self.successful_retry = Some(claim.revision);
-                }
-            }
-            Err(error) => {
-                self.failure = Some(error);
-                self.successful_retry = None;
-            }
-        }
-    }
-
-    fn fail_pending(&mut self, revision: u64, error: String) {
-        if self
-            .pending
-            .map(|claim| claim.revision == revision)
-            .unwrap_or(false)
-        {
-            self.pending = None;
-            self.failure = Some(error);
-            self.successful_retry = None;
-        }
-    }
-
-    fn is_drained(&self) -> bool {
-        self.active.is_empty()
-            && self.pending.is_none()
-            && self.running.is_none()
-            && self.failure.is_none()
-    }
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-struct FinalRemoteCleanupCoordinator {
-    state: StdMutex<FinalRemoteCleanupState>,
-    changed: tokio::sync::watch::Sender<()>,
-}
-
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    test
-))]
-impl FinalRemoteCleanupCoordinator {
-    fn new() -> Self {
-        let (changed, _) = tokio::sync::watch::channel(());
-        Self {
-            state: StdMutex::new(FinalRemoteCleanupState::default()),
-            changed,
-        }
-    }
-
-    fn notify(&self) {
-        self.changed.send_replace(());
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-struct FinalRemoteCleanupDispatcher {
-    wake: StdMutex<Option<std_mpsc::SyncSender<()>>>,
-    worker: StdMutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-struct FinalRemoteCleanupLease {
-    generation: u64,
-    retire_on_drop: AtomicBool,
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn start_final_remote_cleanup_dispatcher() -> Result<FinalRemoteCleanupDispatcher, String> {
-    let (wake, receiver) = std_mpsc::sync_channel(1);
-    let coordinator = Arc::clone(&FINAL_REMOTE_CLEANUP_COORDINATOR);
-    std::thread::Builder::new()
-        .name("rustdesk-final-remote-cleanup".to_owned())
-        .spawn(move || run_final_remote_cleanup_worker(coordinator, receiver))
-        .map(|worker| FinalRemoteCleanupDispatcher {
-            wake: StdMutex::new(Some(wake)),
-            worker: StdMutex::new(Some(worker)),
-        })
-        .map_err(|error| format!("failed to create final-Remote cleanup worker: {error}"))
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn run_final_remote_cleanup_worker(
-    coordinator: Arc<FinalRemoteCleanupCoordinator>,
-    receiver: std_mpsc::Receiver<()>,
-) {
-    while receiver.recv().is_ok() {
-        loop {
-            let claim = coordinator.state.lock().unwrap().claim();
-            let Some(claim) = claim else {
-                break;
-            };
-            let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                perform_final_remote_cleanup,
-            )) {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(_) => Err("final-Remote cleanup panicked before finality".to_owned()),
-            };
-            if let Err(error) = result.as_ref() {
-                log::error!("Final-Remote physical cleanup failed: {error}");
-            }
-            coordinator.state.lock().unwrap().finish(claim, result);
-            coordinator.notify();
-        }
-    }
-    if !coordinator.state.lock().unwrap().closed {
-        log::error!("final-Remote cleanup worker stopped unexpectedly");
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn perform_final_remote_cleanup() -> ResultType<()> {
-    try_stop_record_cursor_pos()?;
-    privacy_mode::wait_for_pending_privacy_activation()?;
-
-    #[cfg(target_os = "windows")]
-    {
-        *WALLPAPER_REMOVER.lock().unwrap() = None;
-    }
-
-    let mut failures = Vec::new();
-    if let Err(error) = display_service::restore_resolutions() {
-        failures.push(format!("resolution restoration failed: {error}"));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(Err(error)) = privacy_mode::force_turn_off_privacy(None) {
-        failures.push(format!("privacy teardown failed: {error}"));
-    }
-    #[cfg(target_os = "windows")]
-    if let Err(error) = virtual_display_manager::reset_all() {
-        failures.push(format!("virtual-display teardown failed: {error}"));
-    }
-    // Resolutions go first because they have no durable record. A failed wallpaper restoration is
-    // logged and stays in the remover's record for a later attempt. It is not a cleanup failure:
-    // that would refuse every later Remote.
-    #[cfg(target_os = "linux")]
-    {
-        *WALLPAPER_REMOVER.lock().unwrap() = None;
-    }
-
-    if !failures.is_empty() {
-        bail!(failures.join("; "));
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn dispatch_final_remote_cleanup(revision: u64) {
-    let result = match FINAL_REMOTE_CLEANUP_DISPATCHER.get() {
-        Some(Ok(dispatcher)) => match dispatcher.wake.lock().unwrap().as_ref() {
-            Some(wake) => match wake.try_send(()) {
-                Ok(()) | Err(std_mpsc::TrySendError::Full(_)) => Ok(()),
-                Err(std_mpsc::TrySendError::Disconnected(_)) => {
-                    Err("final-Remote cleanup worker stopped unexpectedly".to_owned())
-                }
-            },
-            None => Err("final-Remote cleanup worker is retired".to_owned()),
-        },
-        Some(Err(error)) => Err(error.clone()),
-        None => Err("final-Remote cleanup worker was not admitted".to_owned()),
-    };
-    if let Err(error) = result {
-        FINAL_REMOTE_CLEANUP_COORDINATOR
-            .state
-            .lock()
-            .unwrap()
-            .fail_pending(revision, error.clone());
-        FINAL_REMOTE_CLEANUP_COORDINATOR.notify();
-        log::error!("Final-Remote cleanup could not be dispatched: {error}");
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-fn ensure_final_remote_cleanup_dispatcher() -> Result<(), String> {
-    let state = FINAL_REMOTE_CLEANUP_COORDINATOR.state.lock().unwrap();
-    if state.closed {
-        return Err("Remote resource admission is closed".to_owned());
-    }
-    // Creation and root admission closure share this lock. Shutdown's get() cannot miss
-    // an in-progress initializer, and an unused worker is never created just to retire it.
-    FINAL_REMOTE_CLEANUP_DISPATCHER
-        .get_or_init(start_final_remote_cleanup_dispatcher)
-        .as_ref()
-        .map(|_| ())
-        .map_err(Clone::clone)
-}
-
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) fn close_connection_admission() {
-    FINAL_REMOTE_CLEANUP_COORDINATOR.state.lock().unwrap().closed = true;
-    FINAL_REMOTE_CLEANUP_COORDINATOR.notify();
+    last_remote::close();
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) fn retire_connection_workers() -> ResultType<()> {
     let mut failures = Vec::new();
-    if let Some(Ok(dispatcher)) = FINAL_REMOTE_CLEANUP_DISPATCHER.get() {
-        let wake = dispatcher.wake.lock().unwrap().take();
-        drop(wake);
-        let worker = dispatcher.worker.lock().unwrap().take();
-        if let Some(worker) = worker {
-            if worker.join().is_err() {
-                failures.push("final-Remote cleanup worker panicked during retirement");
-            }
-        }
+    if last_remote::join_worker().is_err() {
+        failures.push("final-Remote cleanup worker panicked during retirement");
     }
-    if let Some(Ok(wakelock)) = WAKELOCK_WORKER.get() {
+    if let Some(wakelock) = WAKELOCK_WORKER.get() {
         wakelock.sender.close();
         let worker = wakelock.worker.lock().unwrap().take();
         if let Some(worker) = worker {
@@ -960,112 +559,19 @@ pub(crate) fn retire_connection_workers() -> ResultType<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-async fn acquire_final_remote_cleanup_lease() -> ResultType<Arc<FinalRemoteCleanupLease>> {
-    if let Err(error) = ensure_final_remote_cleanup_dispatcher() {
-        bail!(error);
-    }
-    let coordinator = &*FINAL_REMOTE_CLEANUP_COORDINATOR;
-    let mut changed = coordinator.changed.subscribe();
-    let mut joined_retry = None;
-    loop {
-        let decision = coordinator
-            .state
-            .lock()
-            .unwrap()
-            .begin_admission(joined_retry);
-        match decision {
-            FinalRemoteAdmissionDecision::Admit(generation) => {
-                let lease = Arc::new(FinalRemoteCleanupLease {
-                    generation,
-                    retire_on_drop: AtomicBool::new(true),
-                });
-                try_start_record_cursor_pos()?;
-                return Ok(lease);
-            }
-            FinalRemoteAdmissionDecision::StartRetry(revision) => {
-                joined_retry = Some(revision);
-                dispatch_final_remote_cleanup(revision);
-            }
-            FinalRemoteAdmissionDecision::Wait { retry_revision } => {
-                if let Some(revision) = retry_revision {
-                    joined_retry = Some(revision);
-                }
-                changed.changed().await.map_err(|_| {
-                    hbb_common::anyhow::anyhow!(
-                        "final-Remote cleanup state publisher stopped unexpectedly"
-                    )
-                })?;
-            }
-            FinalRemoteAdmissionDecision::Failed(error) => bail!(error),
-        }
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-impl Drop for FinalRemoteCleanupLease {
-    fn drop(&mut self) {
-        if !self.retire_on_drop.load(Ordering::Acquire) {
-            return;
-        }
-        let revision = {
-            let mut state = FINAL_REMOTE_CLEANUP_COORDINATOR.state.lock().unwrap();
-            match state.retire(self.generation) {
-                Ok(revision) => revision,
-                Err(error) => {
-                    state.failure = Some(error.clone());
-                    log::error!("Final-Remote cleanup retirement failed: {error}");
-                    None
-                }
-            }
-        };
-        FINAL_REMOTE_CLEANUP_COORDINATOR.notify();
-        if let Some(revision) = revision {
-            dispatch_final_remote_cleanup(revision);
-        }
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-impl FinalRemoteCleanupLease {
-    fn fail_closed(&self, error: String) {
-        self.retire_on_drop.store(false, Ordering::Release);
-        let mut state = FINAL_REMOTE_CLEANUP_COORDINATOR.state.lock().unwrap();
-        state.failure = Some(error);
-        state.successful_retry = None;
-        drop(state);
-        FINAL_REMOTE_CLEANUP_COORDINATOR.notify();
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-impl ResolutionWorkOwner for Arc<FinalRemoteCleanupLease> {
-    fn fail_closed(&self, error: String) {
-        self.as_ref().fail_closed(error);
-    }
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) fn final_remote_cleanup_is_drained() -> bool {
-    FINAL_REMOTE_CLEANUP_COORDINATOR
-        .state
-        .lock()
-        .unwrap()
-        .is_drained()
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-pub(crate) fn final_remote_cleanup_is_drained() -> bool {
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    return last_remote::is_drained();
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     true
 }
 
 #[cfg(test)]
-mod final_remote_cleanup_state_tests {
+mod authed_conn_registry_tests {
     use super::{
         ensure_authed_conn_registry_admission, mark_exact_authed_conn_retiring,
         publish_exact_authed_conn, remove_exact_authed_conn, AuthConnType, AuthedConn,
-        FinalRemoteAdmissionDecision, FinalRemoteCleanupClaim, FinalRemoteCleanupState, SessionKey,
-        MAX_AUTHED_SESSIONS,
+        SessionKey,
     };
 
     fn registry_entry(conn_id: i32, registry_generation: u64) -> AuthedConn {
@@ -1091,152 +597,6 @@ mod final_remote_cleanup_state_tests {
         }
     }
 
-    fn admit(state: &mut FinalRemoteCleanupState) -> u64 {
-        match state.begin_admission(None) {
-            FinalRemoteAdmissionDecision::Admit(lease) => lease,
-            decision => panic!("expected admission, got {decision:?}"),
-        }
-    }
-
-    fn retire_final(
-        state: &mut FinalRemoteCleanupState,
-        lease: u64,
-    ) -> FinalRemoteCleanupClaim {
-        let revision = state
-            .retire(lease)
-            .expect("retirement should preserve the state machine")
-            .expect("the final lease should schedule cleanup");
-        FinalRemoteCleanupClaim {
-            revision,
-            retry: false,
-        }
-    }
-
-    #[test]
-    fn r_s11iu_final_remote_unclaimed_cleanup_is_superseded_by_admission() {
-        let mut state = FinalRemoteCleanupState::default();
-        let first = admit(&mut state);
-        let pending = retire_final(&mut state, first);
-
-        let second = admit(&mut state);
-
-        assert_ne!(first, second);
-        assert_eq!(state.pending, None);
-        assert_eq!(state.running, None);
-        assert_eq!(state.claim(), None);
-        assert!(state.active.contains(&second));
-        assert_ne!(state.revision, pending.revision);
-    }
-
-    #[test]
-    fn r_s11iu_final_remote_claim_blocks_successor_until_completion() {
-        let mut state = FinalRemoteCleanupState::default();
-        let first = admit(&mut state);
-        let pending = retire_final(&mut state, first);
-        assert_eq!(state.claim(), Some(pending));
-
-        assert_eq!(
-            state.begin_admission(None),
-            FinalRemoteAdmissionDecision::Wait {
-                retry_revision: None
-            }
-        );
-        state.finish(pending, Ok(()));
-
-        assert!(matches!(
-            state.begin_admission(None),
-            FinalRemoteAdmissionDecision::Admit(_)
-        ));
-    }
-
-    #[test]
-    fn r_s11iu_final_remote_cleanup_waits_for_the_last_live_lease() {
-        let mut state = FinalRemoteCleanupState::default();
-        let first = admit(&mut state);
-        let second = admit(&mut state);
-
-        assert_eq!(state.retire(first), Ok(None));
-        assert!(state.active.contains(&second));
-        assert_eq!(state.pending, None);
-        assert_eq!(state.claim(), None);
-        assert!(!state.is_drained());
-
-        let final_claim = retire_final(&mut state, second);
-        assert_eq!(state.claim(), Some(final_claim));
-        assert!(!state.is_drained());
-        state.finish(final_claim, Ok(()));
-        assert!(state.is_drained());
-    }
-
-    #[test]
-    fn r_s11iu_final_remote_failure_has_one_retry_per_admission() {
-        let mut state = FinalRemoteCleanupState::default();
-        let lease = admit(&mut state);
-        let initial = retire_final(&mut state, lease);
-        assert_eq!(state.claim(), Some(initial));
-        state.finish(initial, Err("initial refusal".to_owned()));
-
-        let retry_revision = match state.begin_admission(None) {
-            FinalRemoteAdmissionDecision::StartRetry(revision) => revision,
-            decision => panic!("expected one explicit retry, got {decision:?}"),
-        };
-        assert_eq!(
-            state.begin_admission(None),
-            FinalRemoteAdmissionDecision::Wait {
-                retry_revision: Some(retry_revision)
-            }
-        );
-        let retry = FinalRemoteCleanupClaim {
-            revision: retry_revision,
-            retry: true,
-        };
-        assert_eq!(state.claim(), Some(retry));
-        state.finish(retry, Err("retry refusal".to_owned()));
-        assert!(!state.is_drained());
-
-        assert_eq!(
-            state.begin_admission(Some(retry_revision)),
-            FinalRemoteAdmissionDecision::Failed("retry refusal".to_owned())
-        );
-        let later_retry = match state.begin_admission(None) {
-            FinalRemoteAdmissionDecision::StartRetry(revision) => revision,
-            decision => panic!("expected a later admission retry, got {decision:?}"),
-        };
-        assert_ne!(later_retry, retry_revision);
-        assert_eq!(
-            state.begin_admission(Some(retry_revision)),
-            FinalRemoteAdmissionDecision::Failed("retry refusal".to_owned())
-        );
-        let later_claim = FinalRemoteCleanupClaim {
-            revision: later_retry,
-            retry: true,
-        };
-        assert_eq!(state.claim(), Some(later_claim));
-        state.finish(later_claim, Ok(()));
-        assert_eq!(
-            state.begin_admission(Some(retry_revision)),
-            FinalRemoteAdmissionDecision::Failed(
-                "the admission's final-Remote cleanup retry was superseded".to_owned()
-            )
-        );
-        assert!(matches!(
-            state.begin_admission(Some(later_retry)),
-            FinalRemoteAdmissionDecision::Admit(_)
-        ));
-    }
-
-    #[test]
-    fn r_s11iu_stale_final_remote_lease_retirement_is_inert() {
-        let mut state = FinalRemoteCleanupState::default();
-        let live = admit(&mut state);
-        let revision = state.revision;
-
-        assert_eq!(state.retire(live + 1), Ok(None));
-        assert_eq!(state.revision, revision);
-        assert!(state.active.contains(&live));
-        assert_eq!(state.pending, None);
-    }
-
     #[test]
     fn r_s11iu_authenticated_registry_refuses_id_overlap_and_stale_removal() {
         let mut registry = vec![registry_entry(7, 11)];
@@ -1260,11 +620,6 @@ mod final_remote_cleanup_state_tests {
         assert!(publish_exact_authed_conn(&mut registry, 8, 12));
         assert!(registry[0].is_live());
         assert!(!publish_exact_authed_conn(&mut registry, 8, 12));
-
-        let full = (1..=MAX_AUTHED_SESSIONS)
-            .map(|offset| registry_entry(100 + offset as i32, 100 + offset as u64))
-            .collect::<Vec<_>>();
-        assert!(ensure_authed_conn_registry_admission(&full, 999).is_err());
     }
 }
 
@@ -1299,11 +654,7 @@ struct WakelockWorker {
     worker: StdMutex<Option<std::thread::JoinHandle<()>>>,
 }
 
-static WAKELOCK_WORKER: OnceLock<Result<WakelockWorker, String>> = OnceLock::new();
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-static FINAL_REMOTE_CLEANUP_DISPATCHER: OnceLock<Result<FinalRemoteCleanupDispatcher, String>> =
-    OnceLock::new();
+static WAKELOCK_WORKER: OnceLock<WakelockWorker> = OnceLock::new();
 
 lazy_static::lazy_static! {
     // R-T15(b)/R-S10: the inherited LOGIN_FAILURES limiter is excised (see update/check_failure) —
@@ -1311,12 +662,6 @@ lazy_static::lazy_static! {
     static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
-}
-
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-lazy_static::lazy_static! {
-    static ref FINAL_REMOTE_CLEANUP_COORDINATOR: Arc<FinalRemoteCleanupCoordinator> =
-        Arc::new(FinalRemoteCleanupCoordinator::new());
 }
 
 // Admission and shutdown count every unpublished, live, and retiring reservation.
@@ -1878,7 +1223,7 @@ fn cm_write_cancellation_outcome(
             if error.len() <= MAX_CM_FILE_ERROR_BYTES {
                 error
             } else {
-                "partial receive cleanup failed (details exceeded limit)".to_owned()
+                "the incomplete file could not be removed (details exceeded limit)".to_owned()
             },
         )),
         (Some((file_num, error)), Err(cleanup_error)) => {
@@ -1888,7 +1233,7 @@ fn cm_write_cancellation_outcome(
             } else {
                 Some((
                     file_num,
-                    "digest refused; partial receive cleanup failed (details exceeded limit)"
+                    "digest refused; the incomplete file could not be removed (details exceeded limit)"
                         .to_owned(),
                 ))
             }
@@ -1940,6 +1285,8 @@ const AUDIO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_WAKE_CAPACITY: usize = 1;
 const VIDEO_EGRESS_MAX_DISPLAYS: usize = 32;
 const CONTROL_EGRESS_WAKE_CAPACITY: usize = 1;
+/// The picture must not wait for a clip, and nothing of the host depends on the order of the two.
+const WHOLE_CLIP_BYTES: usize = 256 * 1024;
 const CONTROL_EGRESS_MAX_MESSAGES: usize = 256;
 const CONTROL_EGRESS_MAX_PAYLOAD_BYTES: usize =
     hbb_common::cpace::MAX_SESSION_PACKET - hbb_common::sodiumoxide::crypto::secretbox::MACBYTES;
@@ -2039,6 +1386,9 @@ struct ControlEgressState {
     queued_bytes: usize,
     terminal: Option<ControlEgressFailure>,
     receiver_open: bool,
+    /// The newest clip that has not been taken yet. It can be large, so it is outside the limits of
+    /// the queue, whose overflow ends the session.
+    clip: Option<Arc<Message>>,
 }
 
 impl Default for ControlEgressState {
@@ -2048,6 +1398,7 @@ impl Default for ControlEgressState {
             queued_bytes: 0,
             terminal: None,
             receiver_open: true,
+            clip: None,
         }
     }
 }
@@ -2163,6 +1514,19 @@ impl Sender {
         if !is_control_egress_message(&message) {
             return self.fail(ControlEgressFailure::WrongMessageClass);
         }
+        if wire::is_clip(&message) {
+            {
+                let mut state = lock_control_egress_state(&self.state);
+                if !state.receiver_open {
+                    return Err(ControlEgressAdmissionError::ReceiverGone);
+                }
+                if let Some(failure) = state.terminal {
+                    return Err(ControlEgressAdmissionError::Failed(failure));
+                }
+                state.clip = Some(message);
+            }
+            return self.wake_receiver();
+        }
         let payload_bytes = match usize::try_from(message.compute_size()) {
             Ok(payload_bytes) => payload_bytes,
             Err(_) => return self.fail(ControlEgressFailure::AccountingOverflow),
@@ -2262,7 +1626,7 @@ impl ControlEgressReceiver {
             return Err(());
         }
         let Some(queued) = state.queue.pop_front() else {
-            return Ok(None);
+            return Ok(state.clip.take().map(ControlEgressItem::Message));
         };
         let Some(queued_bytes) = state.queued_bytes.checked_sub(queued.retained_bytes) else {
             state.receiver_open = false;
@@ -2320,6 +1684,7 @@ impl Drop for ControlEgressReceiver {
         state.queue.clear();
         state.queued_bytes = 0;
         state.terminal = None;
+        state.clip = None;
     }
 }
 
@@ -5347,6 +4712,8 @@ pub struct Connection {
     clipboard: bool,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipboard_writes: ClipboardWriteOwner,
+    clips_out: wire::Outbox,
+    clips_in: wire::Inbox,
     audio: bool,
     file: bool,
     restart: bool,
@@ -5808,6 +5175,37 @@ mod control_egress_tests {
         assert!(Arc::ptr_eq(&first, &first_cursor));
         assert!(Arc::ptr_eq(&second, &barrier));
         assert!(Arc::ptr_eq(&third, &latest_cursor));
+        assert!(receiver.take_next().unwrap().is_none());
+    }
+
+    /// A clip larger than a message may be ended the session here.
+    #[test]
+    fn a_clip_of_any_size_waits_until_a_newer_one_replaces_it() {
+        let clip = |bytes| {
+            let mut message = Message::new();
+            message.set_multi_clipboards(MultiClipboards {
+                clipboards: vec![Clipboard {
+                    content: vec![0; bytes].into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            Arc::new(message)
+        };
+        let (sender, mut receiver) = control_egress_channel();
+        let old = clip(CONTROL_EGRESS_MAX_PAYLOAD_BYTES + 1);
+        let old_weak = Arc::downgrade(&old);
+        let new = clip(2 * CONTROL_EGRESS_MAX_PAYLOAD_BYTES);
+        let other = control();
+        sender.send(old).unwrap();
+        sender.send(Arc::clone(&new)).unwrap();
+        assert!(old_weak.upgrade().is_none());
+        sender.send(Arc::clone(&other)).unwrap();
+        // The clip does not hold up anything else.
+        let first = received_message(receiver.blocking_recv().unwrap());
+        let second = received_message(receiver.blocking_recv().unwrap());
+        assert!(Arc::ptr_eq(&first, &other));
+        assert!(Arc::ptr_eq(&second, &new));
         assert!(receiver.take_next().unwrap().is_none());
     }
 
@@ -6887,6 +6285,8 @@ impl Connection {
             clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clipboard_writes: ClipboardWriteOwner::controlled(),
+            clips_out: Default::default(),
+            clips_in: Default::default(),
             audio: Self::permission(keys::OPTION_ENABLE_AUDIO, &control_permissions),
             // to-do: make sure is the option correct here
             file: Self::permission(keys::OPTION_ENABLE_FILE_TRANSFER, &control_permissions),
@@ -7154,9 +6554,22 @@ impl Connection {
             )))]
             let file_clipboard_egress = std::future::pending::<Option<()>>();
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
+            // Whatever was switched off was handled in an earlier round.
+            if let Err(err) = conn.recheck_clips().await {
+                conn.on_close(&err.to_string(), false).await;
+                break;
+            }
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
+                message = conn.clips_out.next(), if !conn.clips_out.is_empty() => {
+                    if let Some(message) = message {
+                        if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
+                            conn.on_close(&err.to_string(), false).await;
+                            break;
+                        }
+                    }
+                }
                 completion = conn.file_confirmations.next() => {
                     match completion.job {
                         Ok(Some(job)) => {
@@ -7171,7 +6584,8 @@ impl Connection {
                             }
                         }
                         Err(error) => {
-                            conn.send(fs::new_error(completion.id, error, completion.file_num)).await;
+                            conn.send(fs::new_error(completion.id, fs::explain(&error, fs::Task::Read),
+                                completion.file_num)).await;
                         }
                     }
                 }
@@ -7287,7 +6701,7 @@ impl Connection {
                                 // intercepted it here to audit-only); the egress is removed.
                                 clipboard::ClipboardFile::Files { .. } => {}
                                 _ => {
-                                    allow_err!(conn.stream.send(&clip_2_msg(clip)).await);
+                                    allow_err!(conn.send_clip(clip_2_msg(clip)).await);
                                 }
                             }
                         }
@@ -7542,15 +6956,21 @@ impl Connection {
                                 msg = Arc::new(new_msg);
                             }
                         }
-                        Some(message::Union::MultiClipboards(_multi_clipboards)) => {
+                        Some(message::Union::MultiClipboards(clips)) => {
                             #[cfg(not(target_os = "ios"))]
-                            if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
-                                if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
-                                    break;
-                                }
-                                continue;
+                            let text = crate::clipboard::get_msg_if_not_support_multi_clip(
+                                &conn.lr.version,
+                                &conn.lr.my_platform,
+                                clips,
+                            );
+                            #[cfg(target_os = "ios")]
+                            let text = None::<Message>;
+                            let clip = text.unwrap_or_else(|| Message::clone(&msg));
+                            if let Err(err) = conn.send_clip(clip).await {
+                                conn.on_close(&err.to_string(), false).await;
+                                break;
                             }
+                            continue;
                         }
                         _ => {}
                     }
@@ -8062,16 +7482,10 @@ impl Connection {
 
     /// How long the peer may take to log in, or `None` if it has.
     fn login_limit(&self) -> Option<Duration> {
-        if self.authorized {
-            None
-        } else if self.session_place.as_ref().map_or(false, SessionPlace::is_waiting) {
-            Some(session_place::WAITING_LOGIN_LIMIT)
-        } else {
-            Some(SEC30)
-        }
+        (!self.authorized).then_some(SEC30)
     }
 
-    /// Refuses the login if every place is taken and none passes to this viewer.
+    /// Refuses the login if every place for it is taken and none passes to this viewer.
     async fn settle_session_place(&mut self) -> bool {
         let conn_type = AuthConnType::requested_by(&self.lr);
         let viewer = self.session_key();
@@ -8237,21 +7651,8 @@ impl Connection {
                 };
             }
         }
-        let resource_publication = self
-            .authed_conn_id
-            .as_ref()
-            .ok_or_else(|| {
-                hbb_common::anyhow::anyhow!("authenticated connection owner disappeared")
-            })
-            .and_then(self::raii::AuthedConnID::publish_resources);
-        if let Err(error) = resource_publication {
-            self.authorized = false;
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            self.stop_input_worker().await;
-            log::error!("Authenticated session resource publication failed: {error}");
-            self.send_login_error("Authenticated session resources are unavailable")
-                .await;
-            return None;
+        if let Some(owner) = self.authed_conn_id.as_ref() {
+            owner.publish_resources();
         }
         // Privacy mode may have been turned on since the login began.
         if auth_conn_type.sees_screen() && !self.check_privacy_mode_on().await {
@@ -8296,6 +7697,7 @@ impl Connection {
             } else {
                 0
             },
+            clipboard_parts_version: wire::CLIPBOARD_PARTS_VERSION,
             ..Default::default()
         };
 
@@ -8534,14 +7936,13 @@ impl Connection {
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     {
                         let resolutions = match pi.displays.get(self.display_idx) {
-                            Some(display) => match self.login_resolutions(display.name.clone()).await {
-                                Ok(resolutions) => resolutions,
-                                Err(error) => {
-                                    log::error!("Login resolution query failed: {error}");
-                                    self.send_login_error("Display resolutions are unavailable").await;
-                                    return None;
-                                }
-                            },
+                            Some(display) => self
+                                .login_resolutions(display.name.clone())
+                                .await
+                                .unwrap_or_else(|error| {
+                                    log::error!("The resolutions to choose from are unknown: {error}");
+                                    vec![]
+                                }),
                             None => vec![],
                         };
                         pi.resolutions = Some(SupportedResolutions {
@@ -8798,6 +8199,44 @@ impl Connection {
         self.keyboard && !self.disable_keyboard
     }
 
+    /// Sends a clip or a list of copied files, or lets the parts of a large one follow between other
+    /// messages.
+    async fn send_clip(&mut self, message: Message) -> ResultType<()> {
+        let takes_parts = self.lr.clipboard_parts_version >= wire::CLIPBOARD_PARTS_VERSION;
+        let queued = self.clips_out.queue(message, takes_parts, WHOLE_CLIP_BYTES);
+        if let Some(text) = queued.notice {
+            let mut message = Message::new();
+            message.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Clipboard".to_owned(),
+                text: text.to_owned(),
+                ..Default::default()
+            });
+            self.stream.send(&message).await?;
+        }
+        for message in queued.now {
+            self.clips_out.send(&message, &mut self.stream).await?;
+        }
+        Ok(())
+    }
+
+    /// Gives up the rest of what is on its way if it may not be sent any more.
+    async fn recheck_clips(&mut self) -> ResultType<()> {
+        if self.clips_out.is_empty() {
+            return Ok(());
+        }
+        #[cfg(feature = "unix-file-copy-paste")]
+        let files = self.can_sub_file_clipboard_service();
+        #[cfg(target_os = "windows")]
+        let files = self.clipboard_enabled() && self.file_transfer_enabled();
+        #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
+        let files = false;
+        if let Some(refusal) = self.clips_out.keep(self.can_sub_clipboard_service(), files) {
+            self.stream.send(&refusal).await?;
+        }
+        Ok(())
+    }
+
     fn clipboard_enabled(&self) -> bool {
         self.clipboard && !self.disable_clipboard
     }
@@ -8861,7 +8300,6 @@ impl Connection {
             conn_type: cm_conn_type,
             peer_id,
             name,
-            avatar: self.lr.avatar.clone(),
             authorized,
             connected_at: self.connected_at,
             keyboard: self.keyboard,
@@ -8908,6 +8346,22 @@ impl Connection {
                 "#{}: connection-manager terminal receiver retired first",
                 self.inner.id()
             );
+        }
+    }
+
+    /// The peer has ended the session on purpose, so what arrived of its unfinished files is removed.
+    /// After a lost connection it stays, and the next session can continue there.
+    async fn discard_unfinished_files(&mut self) {
+        let jobs: Vec<_> = self.cm_write_jobs.iter().map(|(id, job)| (*id, job.generation)).collect();
+        if jobs.is_empty() { return; }
+        for (id, generation) in jobs {
+            let cancel = ipc::FS::CancelWrite { id, conn_id: self.inner.id(), generation };
+            if self.send_fs(cancel).await.is_err() { return; }
+        }
+        // The end of the connection overtakes commands that are still queued.
+        for _ in 0..100 {
+            if self.tx_to_cm.capacity() == self.tx_to_cm.max_capacity() { return; }
+            time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -9337,10 +8791,20 @@ impl Connection {
             // Move the CloseReason forward, as this message needs to be received when unauthorized, especially for kcp.
             if let Some(misc::Union::CloseReason(s)) = &misc.union {
                 log::info!("receive close reason: {}", s);
+                self.discard_unfinished_files().await;
                 self.on_close("Peer close", true).await;
                 return false;
             }
         }
+        // Parts of a clip or a list of files. Together they are a message like every other.
+        let msg = if self.is_authed_remote_conn() {
+            match self.clips_in.receive(msg) {
+                Some(msg) => msg,
+                None => return true,
+            }
+        } else {
+            msg
+        };
         // After handling CloseReason messages, proceed to process other message types
         if let Some(message::Union::LoginRequest(lr)) = msg.union {
             // A login either authorizes this connection or ends it. Another one would replace the
@@ -9975,6 +9439,13 @@ impl Connection {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
                     if let Some(clip) = msg_2_clip(clip) {
+                        if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
+                            && self.is_authed_remote_conn()
+                            && self.clipboard_enabled()
+                            && self.file_transfer_enabled()
+                        {
+                            crate::clipboard::files_were_copied();
+                        }
                         // R-S19: only a Remote session exchanges files with the Windows clipboard; the
                         // CM's replies go to no other type either. Do NOT add file_transfer_enabled here
                         // (that toggle can lag the first handshake message); the CM applies it to
@@ -10032,7 +9503,7 @@ impl Connection {
                                         continue;
                                     }
                                 }
-                                self.send(msg).await;
+                                allow_err!(self.send_clip(msg).await);
                             }
                         }
                     }
@@ -10129,31 +9600,17 @@ impl Connection {
                                                 return true;
                                             }
                                         };
-                                    let budget =
-                                        crate::ui_cm_interface::file_transfer_enumeration_budget();
-                                    match fs::get_recursive_files_with_budget(
-                                        &f.path,
-                                        f.include_hidden,
-                                        budget,
-                                    ) {
+                                    match fs::get_recursive_files(&f.path, f.include_hidden) {
                                         Err(err) => {
                                             log::error!(
                                                 "Failed to get recursive files for {}: {}",
                                                 f.path,
                                                 err
                                             );
-                                            self.send(fs::new_error(f.id, err, -1)).await;
+                                            self.send(fs::new_error(f.id, fs::explain(&err, fs::Task::Read), -1)).await;
                                         }
                                         Ok(files) => {
-                                            if let Err(msg) =
-                                                crate::ui_cm_interface::check_file_count_limit(
-                                                    files.len(),
-                                                )
-                                            {
-                                                self.send(fs::new_error(f.id, msg, -1)).await;
-                                            } else {
-                                                self.send(fs::new_dir(f.id, f.path, files)).await;
-                                            }
+                                            self.send(fs::new_dir(f.id, f.path, files)).await;
                                         }
                                     }
                                 }
@@ -10219,7 +9676,6 @@ impl Connection {
                                                 s.include_hidden,
                                                 od,
                                                 path,
-                                                true, // check file count limit
                                             )
                                             .await;
                                         }
@@ -10234,19 +9690,8 @@ impl Connection {
                                 let od = can_enable_overwrite_detection(get_version_number(
                                     &self.lr.version,
                                 ));
-                                if let Err(msg) =
-                                    crate::ui_cm_interface::check_file_count_limit(r.files.len())
-                                {
-                                    self.send(fs::new_error(r.id, msg, r.file_num)).await;
-                                    return true;
-                                }
                                 let files = r.files.to_vec();
-                                let base = PathBuf::from(&r.path);
-                                if let Err(err) = fs::validate_transfer_file_list(
-                                    Some(&base),
-                                    &files,
-                                    crate::ui_cm_interface::get_max_validated_files(),
-                                ) {
+                                if let Err(err) = fs::validate_transfer_file_list(&files) {
                                     self.send(fs::new_error(r.id, err, r.file_num)).await;
                                     return true;
                                 }
@@ -10608,6 +10053,23 @@ impl Connection {
                         {
                             self.cm_write_jobs.remove(&d.id);
                             self.send(fs::new_error(d.id, error, d.file_num)).await;
+                        }
+                    }
+                    Some(file_response::Union::Error(e)) if e.transfer_continues => {
+                        let Some(generation) = self.active_cm_write_generation(e.id, "Error") else {
+                            return true;
+                        };
+                        if let Err(error) = self.send_fs(ipc::FS::SkipWrite {
+                            id: e.id,
+                            file_num: e.file_num,
+                            conn_id: self.inner.id(),
+                            reason: e.error,
+                            generation,
+                        })
+                        .await
+                        {
+                            self.cm_write_jobs.remove(&e.id);
+                            self.send(fs::new_error(e.id, error, e.file_num)).await;
                         }
                     }
                     Some(file_response::Union::Error(e)) => {
@@ -12358,7 +11820,6 @@ impl Connection {
         directory: ipc::CmFileDirectory,
         allow_windows_virtual_drives: bool,
     ) -> Result<FileDirectory, String> {
-        crate::ui_cm_interface::check_file_count_limit(directory.entries.len())?;
         let mut entries = Vec::new();
         entries.try_reserve_exact(directory.entries.len())
             .map_err(|_| "Not enough memory for directory entries".to_owned())?;
@@ -12411,12 +11872,7 @@ impl Connection {
             {
                 return Err("unexpected connection manager drive entry".to_owned());
             }
-            fs::validate_transfer_file_list(
-                None,
-                &entries,
-                crate::ui_cm_interface::get_max_validated_files(),
-            )
-            .map_err(|error| format!("invalid connection manager directory: {}", error))?;
+            fs::validate_transfer_file_list(&entries).map_err(|error| format!("invalid connection manager directory: {}", error))?;
         }
         let directory = FileDirectory {
             id: directory.id,
@@ -12611,7 +12067,6 @@ impl Connection {
                     return;
                 }
                 match result.and_then(|directories| {
-                    crate::ui_cm_interface::check_file_count_limit(directories.len())?;
                     let mut converted = Vec::new();
                     converted.try_reserve_exact(directories.len())
                         .map_err(|_| "Not enough memory for directories".to_owned())?;
@@ -12662,12 +12117,13 @@ impl Connection {
                 match result {
                     Ok(()) => self.send(fs::new_done(id, file_num)).await,
                     Err(error) => {
-                        self.send(fs::new_error(
-                            id,
-                            Self::valid_cm_file_error(error),
-                            file_num,
-                        ))
-                        .await
+                        let error = Self::valid_cm_file_error(error);
+                        // The window got its entry with the request.
+                        let log = self
+                            .file_remove_log_control
+                            .on_failure(id, operation, &error);
+                        self.send_to_cm(log).await;
+                        self.send(fs::new_error(id, error, file_num)).await
                     }
                 }
             }
@@ -12796,7 +12252,20 @@ impl Connection {
                 generation,
                 file_num,
                 error,
+                continues,
             } => {
+                if continues {
+                    // Files that are not in the list have no number.
+                    let known = if file_num < 0 {
+                        self.cm_read_jobs.get(&id).map_or(false, |job| job.generation == generation)
+                    } else {
+                        self.advance_cm_read(id, generation, file_num)
+                    };
+                    if known {
+                        self.send(fs::new_file_error(id, Self::valid_cm_file_error(error), file_num)).await;
+                    }
+                    return;
+                }
                 if !self.remove_cm_read_authority(id, generation, file_num, false) {
                     return;
                 }
@@ -13230,7 +12699,6 @@ impl Connection {
         include_hidden: bool,
         overwrite_detection: bool,
         path: String,
-        check_file_limit: bool,
     ) {
         if let Err(msg) = self.ensure_can_start_read_job(id) {
             self.send(fs::new_error(id, msg, -1)).await;
@@ -13243,8 +12711,7 @@ impl Connection {
                 return;
             }
         };
-        let budget = crate::ui_cm_interface::file_transfer_enumeration_budget();
-        match fs::TransferJob::new_read_with_budget(
+        match fs::TransferJob::new_read(
             id,
             job_type,
             "".to_string(),
@@ -13253,20 +12720,11 @@ impl Connection {
             include_hidden,
             false,
             overwrite_detection,
-            budget,
         ) {
             Err(err) => {
-                self.send(fs::new_error(id, err, 0)).await;
+                self.send(fs::new_error(id, fs::explain(&err, fs::Task::Read), 0)).await;
             }
             Ok(job) => {
-                if check_file_limit {
-                    if let Err(msg) =
-                        crate::ui_cm_interface::check_file_count_limit(job.files().len())
-                    {
-                        self.send(fs::new_error(id, msg, -1)).await;
-                        return;
-                    }
-                }
                 self.process_new_read_job(job, path).await;
             }
         }
@@ -13541,8 +12999,7 @@ impl Connection {
         }
         // Maybe we should end the connection, because copy&paste files causes everything to wait.
         allow_err!(
-            self.stream
-                .send(&crate::clipboard_file::clip_2_msg(clip))
+            self.send_clip(crate::clipboard_file::clip_2_msg(clip))
                 .await
         );
     }
@@ -13604,6 +13061,33 @@ impl Connection {
 #[cfg(test)]
 mod cm_file_response_authority_tests {
     use super::*;
+
+    #[test]
+    fn a_failed_removal_is_reported_instead_of_a_finished_one() {
+        let mut control = FileRemoveLogControl::new(41);
+        for id in [1, 2] {
+            control.on_remove_file(FileRemoveFile {
+                id,
+                path: format!("/file-{id}"),
+                ..Default::default()
+            });
+        }
+        let operation = ipc::CmFileOperation::RemoveFile { path: "/file-2".to_owned() };
+        let ipc::Data::FileTransferLog((action, log)) =
+            control.on_failure(2, operation, "Permission denied")
+        else {
+            panic!("expected an entry for the window");
+        };
+        let log: serde_json::Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(action, "remove");
+        assert_eq!(
+            log,
+            serde_json::json!({"id": 2, "connId": 41, "path": "/file-2", "dir": false,
+                "newName": null, "error": "Permission denied"})
+        );
+        control.instant -= Duration::from_secs(2);
+        assert_eq!(control.on_timer().len(), 1);
+    }
 
     #[test]
     fn request_binding_requires_published_authorized_file_transfer_login() {
@@ -13790,7 +13274,7 @@ mod cm_file_response_authority_tests {
             ),
             Some((
                 0,
-                "partial receive cleanup failed (details exceeded limit)".to_owned()
+                "the incomplete file could not be removed (details exceeded limit)".to_owned()
             ))
         );
         assert_eq!(
@@ -13805,11 +13289,11 @@ mod cm_file_response_authority_tests {
             cm_write_cancellation_outcome(
                 Some((2, "digest refused".to_owned())),
                 0,
-                Err("partial receive cleanup failed: generation changed".to_owned())
+                Err("the incomplete file could not be removed: generation changed".to_owned())
             ),
             Some((
                 2,
-                "digest refused; partial receive cleanup failed: generation changed".to_owned()
+                "digest refused; the incomplete file could not be removed: generation changed".to_owned()
             ))
         );
         assert_eq!(
@@ -13820,7 +13304,7 @@ mod cm_file_response_authority_tests {
             ),
             Some((
                 2,
-                "digest refused; partial receive cleanup failed (details exceeded limit)"
+                "digest refused; the incomplete file could not be removed (details exceeded limit)"
                     .to_owned()
             ))
         );
@@ -14718,6 +14202,29 @@ impl FileRemoveLogControl {
         )))
     }
 
+    /// Corrects the entry of an operation that failed.
+    fn on_failure(&mut self, id: i32, operation: ipc::CmFileOperation, error: &str) -> ipc::Data {
+        let (action, path, new_name, dir) = match operation {
+            ipc::CmFileOperation::RemoveDirectory { path, .. } => {
+                self.removed_dirs.retain(|d| d.id != id || d.path != path);
+                ("remove", path, None, true)
+            }
+            ipc::CmFileOperation::RemoveFile { path } => {
+                self.removed_files.retain(|f| f.id != id || f.path != path);
+                ("remove", path, None, false)
+            }
+            ipc::CmFileOperation::CreateDirectory { path } => ("create_dir", path, None, true),
+            ipc::CmFileOperation::Rename { path, new_name } => {
+                ("rename", path, Some(new_name), false)
+            }
+        };
+        let log = serde_json::json!({
+            "id": id, "connId": self.conn_id, "path": path, "dir": dir,
+            "newName": new_name, "error": error,
+        });
+        ipc::Data::FileTransferLog((action.to_owned(), log.to_string()))
+    }
+
     fn on_timer(&mut self) -> Vec<ipc::Data> {
         if self.instant.elapsed().as_secs() < 1 {
             return vec![];
@@ -14866,21 +14373,19 @@ fn run_wakelock_worker(mut receiver: WakelockSnapshotReceiver) {
     }
 }
 
+/// The caller holds `AUTHED_CONNS`, so nobody else starts the worker meanwhile. A start that
+/// failed is tried again for the next session.
 fn wakelock_worker() -> Result<&'static WakelockWorker, String> {
     // Accepted sessions may publish their final snapshot while root admission is closed.
     if let Some(worker) = WAKELOCK_WORKER.get() {
-        return worker.as_ref().map_err(Clone::clone);
+        return Ok(worker);
     }
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    let state = FINAL_REMOTE_CLEANUP_COORDINATOR.state.lock().unwrap();
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    if state.closed {
-        return Err("connection worker admission is closed".to_owned());
-    }
-    WAKELOCK_WORKER
-        .get_or_init(start_wakelock_worker)
-        .as_ref()
-        .map_err(Clone::clone)
+    let Some(_not_ending) = last_remote::not_ending() else {
+        return Err("the server is ending".to_owned());
+    };
+    let worker = start_wakelock_worker()?;
+    Ok(WAKELOCK_WORKER.get_or_init(|| worker))
 }
 
 fn start_wakelock_worker() -> Result<WakelockWorker, String> {
@@ -15259,9 +14764,6 @@ fn ensure_authed_conn_registry_admission(
     if conn_id <= 0 {
         bail!("authenticated connection ID must be positive");
     }
-    if authed_conns.len() >= MAX_AUTHED_SESSIONS {
-        bail!("too many active authenticated sessions");
-    }
     if authed_conns.iter().any(|conn| conn.conn_id == conn_id) {
         bail!("authenticated connection ID is already reserved");
     }
@@ -15357,7 +14859,7 @@ mod raii {
         end_requests: Option<HostEndRequests>,
         video_peer: Option<VideoPeer>,
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        final_remote_cleanup: Option<Arc<FinalRemoteCleanupLease>>,
+        final_remote_cleanup: Option<Arc<last_remote::RemoteLease>>,
     }
 
     impl AuthedConnID {
@@ -15374,11 +14876,9 @@ mod raii {
             let owner = {
                 let mut authed_conns = AUTHED_CONNS.lock().unwrap();
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                let admission = FINAL_REMOTE_CLEANUP_COORDINATOR.state.lock().unwrap();
-                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                if admission.closed {
-                    bail!("authenticated connection admission is closed");
-                }
+                let Some(_not_ending) = last_remote::not_ending() else {
+                    bail!("the server is ending");
+                };
                 ensure_authed_conn_registry_admission(&authed_conns, conn_id)?;
                 authed_conns.push(AuthedConn {
                     conn_id,
@@ -15410,7 +14910,7 @@ mod raii {
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             if conn_type == AuthConnType::Remote {
                 let mut owner = owner;
-                owner.final_remote_cleanup = Some(acquire_final_remote_cleanup_lease().await?);
+                owner.final_remote_cleanup = Some(Arc::new(last_remote::RemoteLease::acquire().await?));
                 return Ok(owner);
             }
             Ok(owner)
@@ -15467,17 +14967,16 @@ mod raii {
             Ok(())
         }
 
-        pub(super) fn publish_resources(&self) -> ResultType<()> {
-            if !self.published {
-                bail!("authenticated connection resources require a published owner");
+        pub(super) fn publish_resources(&self) {
+            // A computer that cannot be kept awake can still be controlled.
+            if let Err(error) = Self::publish_wakelock_state() {
+                log::error!("The computer is not kept awake for this session: {error}");
             }
-            Self::publish_wakelock_state()?;
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
-            Ok(())
         }
 
         pub(super) fn set_silent(&self, silent: bool) {
@@ -15553,16 +15052,13 @@ mod raii {
         }
 
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-        pub(super) fn retain_resolution_cleanup(&self) -> ResultType<Arc<FinalRemoteCleanupLease>> {
+        pub(super) fn retain_resolution_cleanup(&self) -> ResultType<Arc<last_remote::RemoteLease>> {
             if !self.published || self.conn_type != AuthConnType::Remote {
                 bail!("resolution work requires a published Remote owner");
             }
             let Some(lease) = self.final_remote_cleanup.as_ref() else {
                 bail!("resolution cleanup lease is missing");
             };
-            if !lease.retire_on_drop.load(Ordering::Acquire) {
-                bail!("resolution cleanup authority is poisoned");
-            }
             Ok(Arc::clone(lease))
         }
 
@@ -15586,10 +15082,6 @@ mod raii {
                     self.registry_generation
                 );
                 log::error!("{error}");
-                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                if let Some(lease) = self.final_remote_cleanup.as_ref() {
-                    lease.fail_closed(error);
-                }
                 return;
             }
 
@@ -15619,10 +15111,6 @@ mod raii {
                     self.registry_generation
                 );
                 log::error!("{error}");
-                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                if let Some(lease) = self.final_remote_cleanup.as_ref() {
-                    lease.fail_closed(error);
-                }
                 return;
             }
 

@@ -17,6 +17,7 @@ use crate::{
     },
     clipboard::wire,
     common::get_default_sound_input,
+    peer_text::bound_peer_notification_details,
     ui_session_interface::{Again, InvokeUiSession, Session},
 };
 #[cfg(feature = "unix-file-copy-paste")]
@@ -795,6 +796,9 @@ pub struct Remote<T: InvokeUiSession> {
     read_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     write_confirmation_checkpoint: Vec<fs::TransferJobMeta>,
     remove_jobs: HashMap<i32, RemoveJob>,
+    /// How many folders the host may list, because this computer has asked for them.
+    awaited_folders: usize,
+    awaited_empty_dirs: usize,
     transfers: TransferQueue,
     /// What the user is told about the names of a transfer when it ends.
     changed_names: HashMap<i32, ChangedNames>,
@@ -1051,6 +1055,12 @@ impl ParsedPeerInfo {
     }
 }
 
+fn take_one(awaited: &mut usize) -> bool {
+    let is_awaited = *awaited > 0;
+    *awaited = awaited.saturating_sub(1);
+    is_awaited
+}
+
 fn bound_peer_info(mut pi: PeerInfo) -> PeerInfo {
     pi.username = config::bound_peer_config_string(&pi.username);
     pi.hostname = config::bound_peer_config_string(&pi.hostname);
@@ -1073,25 +1083,7 @@ fn bound_peer_info(mut pi: PeerInfo) -> PeerInfo {
         pi.current_display = 0;
     }
     if let Some(resolutions) = pi.resolutions.as_mut() {
-        if resolutions.resolutions.len() > MAX_PEER_INFO_RESOLUTIONS {
-            log::warn!(
-                "peer advertised {} resolutions; truncating to {}",
-                resolutions.resolutions.len(),
-                MAX_PEER_INFO_RESOLUTIONS
-            );
-            resolutions.resolutions.truncate(MAX_PEER_INFO_RESOLUTIONS);
-        }
-        let before = resolutions.resolutions.len();
-        resolutions.resolutions.retain(|resolution| {
-            is_peer_display_dimension(resolution.width)
-                && is_peer_display_dimension(resolution.height)
-        });
-        if resolutions.resolutions.len() != before {
-            log::warn!(
-                "peer advertised {} invalid resolutions; dropping them",
-                before - resolutions.resolutions.len()
-            );
-        }
+        bound_resolutions(resolutions);
     }
     if let Some(windows_sessions) = pi.windows_sessions.as_mut() {
         if windows_sessions.sessions.len() > MAX_PEER_WINDOWS_SESSIONS {
@@ -1111,6 +1103,28 @@ fn bound_peer_info(mut pi: PeerInfo) -> PeerInfo {
     pi
 }
 
+fn bound_resolutions(resolutions: &mut SupportedResolutions) {
+    if resolutions.resolutions.len() > MAX_PEER_INFO_RESOLUTIONS {
+        log::warn!(
+            "peer advertised {} resolutions; truncating to {}",
+            resolutions.resolutions.len(),
+            MAX_PEER_INFO_RESOLUTIONS
+        );
+        resolutions.resolutions.truncate(MAX_PEER_INFO_RESOLUTIONS);
+    }
+    let before = resolutions.resolutions.len();
+    resolutions.resolutions.retain(|resolution| {
+        is_peer_display_dimension(resolution.width)
+            && is_peer_display_dimension(resolution.height)
+    });
+    if resolutions.resolutions.len() != before {
+        log::warn!(
+            "peer advertised {} invalid resolutions; dropping them",
+            before - resolutions.resolutions.len()
+        );
+    }
+}
+
 fn sanitize_peer_display_info(display: &mut DisplayInfo) {
     display.name = config::bound_peer_config_string(&display.name);
     display.x = display
@@ -1121,8 +1135,16 @@ fn sanitize_peer_display_info(display: &mut DisplayInfo) {
         .clamp(-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_ORIGIN_ABS);
     display.width = sanitize_peer_display_dimension(display.width);
     display.height = sanitize_peer_display_dimension(display.height);
+    bound_original_resolution(&mut display.original_resolution);
+    if !display.scale.is_finite() || display.scale <= 0.0 || display.scale > MAX_PEER_DISPLAY_SCALE
+    {
+        display.scale = 1.0;
+    }
+}
+
+fn bound_original_resolution(original: &mut hbb_common::protobuf::MessageField<Resolution>) {
     let mut clear_original_resolution = false;
-    if let Some(original_resolution) = display.original_resolution.as_mut() {
+    if let Some(original_resolution) = original.as_mut() {
         if original_resolution.width == 0 && original_resolution.height == 0 {
             // RustDesk uses 0x0 as the virtual-display marker in Flutter.
         } else if is_peer_display_dimension(original_resolution.width)
@@ -1136,12 +1158,25 @@ fn sanitize_peer_display_info(display: &mut DisplayInfo) {
         }
     }
     if clear_original_resolution {
-        display.original_resolution = Default::default();
+        *original = Default::default();
     }
-    if !display.scale.is_finite() || display.scale <= 0.0 || display.scale > MAX_PEER_DISPLAY_SCALE
-    {
-        display.scale = 1.0;
+}
+
+fn bound_switch_display(mut display: SwitchDisplay) -> SwitchDisplay {
+    display.x = display
+        .x
+        .clamp(-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_ORIGIN_ABS);
+    display.y = display
+        .y
+        .clamp(-MAX_PEER_DISPLAY_ORIGIN_ABS, MAX_PEER_DISPLAY_ORIGIN_ABS);
+    // Zero says that the size is not known.
+    display.width = display.width.clamp(0, MAX_PEER_DISPLAY_DIMENSION);
+    display.height = display.height.clamp(0, MAX_PEER_DISPLAY_DIMENSION);
+    bound_original_resolution(&mut display.original_resolution);
+    if let Some(resolutions) = display.resolutions.as_mut() {
+        bound_resolutions(resolutions);
     }
+    display
 }
 
 fn is_peer_display_dimension(value: i32) -> bool {
@@ -1306,6 +1341,9 @@ impl<T: InvokeUiSession> Remote<T> {
         video_refresh: ViewerVideoRefreshReceiver,
     ) -> Self {
         Self {
+            // The host of a file session lists its home folder by itself.
+            awaited_folders: usize::from(handler.is_file_transfer()),
+            awaited_empty_dirs: 0,
             handler,
             audio_thread: crate::client::start_audio_thread(),
             receiver,
@@ -1457,6 +1495,20 @@ impl<T: InvokeUiSession> Remote<T> {
         })
     }
 
+    /// Whether this computer has asked for the list of files with this number. A host could stop the window
+    /// with lists that nobody wants to see.
+    fn is_awaited_list(&mut self, id: i32) -> bool {
+        if id == 0 {
+            return take_one(&mut self.awaited_folders);
+        }
+        match self.remove_jobs.get_mut(&id) {
+            // This computer lists the files of a local deletion itself. The host must not choose what is
+            // deleted here.
+            Some(job) => std::mem::take(&mut job.awaits_list),
+            None => self.write_jobs.iter().any(|job| job.id() == id),
+        }
+    }
+
     async fn send_tracked_file_action(&mut self, peer: &mut Stream, message: &Message) -> bool {
         let Some(context) = Self::file_message_context(message) else {
             let context = ViewerFileWriteContext::control(None, -1, "typed file command");
@@ -1465,6 +1517,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 "tracked file command did not contain a recognized FileAction",
             );
         };
+        if self.handler.is_file_transfer() {
+            match message.file_action().union {
+                Some(file_action::Union::ReadDir(_)) => self.awaited_folders += 1,
+                Some(file_action::Union::ReadEmptyDirs(_)) => self.awaited_empty_dirs += 1,
+                _ => {}
+            }
+        }
         match Self::enqueue_file_message(&mut self.file_writes, peer, message, context.clone())
             .await
         {
@@ -4182,7 +4241,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::FileResponse(fr)) => {
                     match fr.union {
                         Some(file_response::Union::EmptyDirs(res)) => {
-                            self.handler.update_empty_dirs(res);
+                            if !take_one(&mut self.awaited_empty_dirs) {
+                                log::warn!("dropping empty folders that nobody asked for");
+                            } else if res.empty_dirs.len() > 1 && res.empty_dirs.iter().any(|dir| dir.path.is_empty()) {
+                                log::warn!("dropping empty folders without names");
+                            } else {
+                                self.handler.update_empty_dirs(res);
+                            }
                         }
                         Some(file_response::Union::Dir(fd)) => {
                             if self.write_confirmations.contains(fd.id) {
@@ -4192,7 +4257,22 @@ impl<T: InvokeUiSession> Remote<T> {
                                     "file list arrived during pending confirmation",
                                 );
                             }
+                            if !self.is_awaited_list(fd.id) {
+                                log::warn!("dropping a file list that nobody asked for, job {}", fd.id);
+                                return true;
+                            }
                             let (mut entries, piece) = (fd.entries, fd.piece.into_option());
+                            // The list of a transfer has more checks, see `take_list`.
+                            let is_shown = !self.write_jobs.iter().any(|job| job.id() == fd.id);
+                            if is_shown && entries.len() > 1 && entries.iter().any(|file| file.name.is_empty()) {
+                                let error = "The remote computer sent a list with nameless files.".to_owned();
+                                if fd.id == 0 {
+                                    self.handler.folder_error(&fd.path, &error);
+                                } else {
+                                    self.handle_job_status(fd.id, -1, Some(error));
+                                }
+                                return true;
+                            }
                             #[cfg(not(windows))]
                             {
                                 if self.handler.peer_platform() == "Windows" {
@@ -4230,15 +4310,6 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 }
                             } else if let Some(job) = self.remove_jobs.get_mut(&fd.id) {
-                                if !job.is_remote {
-                                    // This computer listed the files of a local deletion itself. A
-                                    // peer must not choose what is deleted here.
-                                    log::warn!(
-                                        "dropping a peer listing for local delete job {}",
-                                        fd.id
-                                    );
-                                    return true;
-                                }
                                 // The peer performs these deletions, so its names stay as sent.
                                 job.files = entries;
                                 self.handler
@@ -4400,11 +4471,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             folder: Some(folder),
                             error,
                             ..
-                        })) => self.handler.folder_error(&folder, &error),
+                        })) => self.handler.folder_error(&folder, &bound_peer_notification_details(error)),
                         Some(file_response::Union::Error(FileTransferError { id, changed_names: protobuf::MessageField(Some(names)), .. })) => {
-                            self.note_changed_names(id, ChangedNames::from_message(&names));
+                            let is_known = self.transfers.contains(id) || self.file_confirmation_pending(id)
+                                || self.read_jobs.iter().chain(&self.write_jobs).any(|job| job.id() == id);
+                            if is_known { self.note_changed_names(id, ChangedNames::from_message(&names)); }
                         }
-                        Some(file_response::Union::Error(e)) if e.transfer_continues => {
+                        Some(file_response::Union::Error(mut e)) if e.transfer_continues => {
+                            e.error = bound_peer_notification_details(e.error);
                             if self.write_confirmations.contains(e.id) {
                                 self.write_confirmations.cancel(e.id);
                                 return self.record_file_flow_failure(
@@ -4430,7 +4504,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.transfers.ended(e.id);
                             self.read_confirmations.cancel(e.id);
                             self.write_confirmations.cancel(e.id);
-                            let mut error = e.error;
+                            let mut error = bound_peer_notification_details(e.error);
                             if let Some(mut job) = fs::remove_job(e.id, &mut self.write_jobs) {
                                 if append_receive_cleanup_failure(&mut error, &mut job) {
                                     return self.record_file_flow_failure(
@@ -4563,6 +4637,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                     Some(misc::Union::SwitchDisplay(s)) => {
+                        let s = bound_switch_display(s);
                         self.handler.handle_peer_switch_display(&s);
                         if !self.admit_decoder_reset(s.display as usize) {
                             return false;
@@ -4962,7 +5037,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn handle_back_notification(&mut self, mut notification: BackNotification) -> bool {
         notification.details =
-            crate::peer_text::bound_peer_notification_details(notification.details);
+            bound_peer_notification_details(notification.details);
         match notification.union {
             Some(back_notification::Union::BlockInputState(state)) => {
                 self.handle_back_msg_block_input(
@@ -6595,6 +6670,8 @@ struct RemoveJob {
     path: String,
     sep: &'static str,
     is_remote: bool,
+    /// Until the host has listed what is to be deleted.
+    awaits_list: bool,
     no_confirm: bool,
     last_update_job_status: Instant,
 }
@@ -6606,6 +6683,7 @@ impl RemoveJob {
             path,
             sep,
             is_remote,
+            awaits_list: is_remote,
             no_confirm: false,
             last_update_job_status: Instant::now(),
         }

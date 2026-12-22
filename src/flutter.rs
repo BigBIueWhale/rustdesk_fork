@@ -2301,13 +2301,12 @@ impl InvokeUiSession for FlutterHandler {
         is_local: bool,
         more: bool,
     ) {
-        let mut list = crate::common::_make_fd_to_json(id, path, entries);
-        list.insert("more".into(), json!(more));
+        let list = crate::common::make_fd_to_json(id, &path, entries, Some(more));
         self.push_event(
             "file_dir",
             &[
                 ("is_local", &is_local.to_string()),
-                ("value", &serde_json::to_string(&list).unwrap_or_default()),
+                ("value", &list),
             ],
             &[],
         );

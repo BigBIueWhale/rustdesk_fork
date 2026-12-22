@@ -845,53 +845,71 @@ pub fn default_keyboard_mode(version: i64, peer_platform: &str) -> KeyboardMode 
     }
 }
 
-pub fn make_fd_to_json(id: i32, path: String, entries: &Vec<FileEntry>) -> String {
-    let fd_json = _make_fd_to_json(id, path, entries);
-    serde_json::to_string(&fd_json).unwrap_or("".into())
+/// A listed folder, as the window takes it.
+#[derive(serde::Serialize)]
+struct FolderJson<'a> {
+    id: i32,
+    path: &'a str,
+    #[serde(serialize_with = "files_to_json")]
+    entries: &'a [FileEntry],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    more: Option<bool>,
 }
 
-pub fn _make_fd_to_json(id: i32, path: String, entries: &Vec<FileEntry>) -> Map<String, Value> {
-    let mut fd_json = serde_json::Map::new();
-    fd_json.insert("id".into(), json!(id));
-    fd_json.insert("path".into(), json!(path));
-
-    let mut entries_out = vec![];
-    for entry in entries {
-        let mut entry_map = serde_json::Map::new();
-        entry_map.insert("entry_type".into(), json!(entry.entry_type.value()));
-        entry_map.insert("name".into(), json!(entry.name));
-        entry_map.insert("size".into(), json!(entry.size));
-        entry_map.insert("modified_time".into(), json!(entry.modified_time));
-        entries_out.push(entry_map);
+impl<'a> From<&'a FileDirectory> for FolderJson<'a> {
+    fn from(folder: &'a FileDirectory) -> Self {
+        Self {
+            id: folder.id,
+            path: &folder.path,
+            entries: &folder.entries,
+            more: None,
+        }
     }
-    fd_json.insert("entries".into(), json!(entries_out));
-    fd_json
+}
+
+fn files_to_json<S: serde::Serializer>(files: &&[FileEntry], to: S) -> Result<S::Ok, S::Error> {
+    #[derive(serde::Serialize)]
+    struct FileJson<'a> {
+        entry_type: i32,
+        name: &'a str,
+        size: u64,
+        modified_time: u64,
+    }
+    to.collect_seq(files.iter().map(|file| FileJson {
+        entry_type: file.entry_type.value(),
+        name: &file.name,
+        size: file.size,
+        modified_time: file.modified_time,
+    }))
+}
+
+/// `more` says whether the folder has more files than these, if that is known.
+pub fn make_fd_to_json(id: i32, path: &str, entries: &[FileEntry], more: Option<bool>) -> String {
+    let folder = FolderJson {
+        id,
+        path,
+        entries,
+        more,
+    };
+    serde_json::to_string(&folder).unwrap_or_default()
 }
 
 pub fn make_vec_fd_to_json(fds: &[FileDirectory]) -> String {
-    let mut fd_jsons = vec![];
-
-    for fd in fds.iter() {
-        let fd_json = _make_fd_to_json(fd.id, fd.path.clone(), &fd.entries);
-        fd_jsons.push(fd_json);
-    }
-
-    serde_json::to_string(&fd_jsons).unwrap_or("".into())
+    let folders: Vec<FolderJson> = fds.iter().map(Into::into).collect();
+    serde_json::to_string(&folders).unwrap_or_default()
 }
 
 pub fn make_empty_dirs_response_to_json(res: &ReadEmptyDirsResponse) -> String {
-    let mut map: Map<String, Value> = serde_json::Map::new();
-    map.insert("path".into(), json!(res.path));
-
-    let mut fd_jsons = vec![];
-
-    for fd in res.empty_dirs.iter() {
-        let fd_json = _make_fd_to_json(fd.id, fd.path.clone(), &fd.entries);
-        fd_jsons.push(fd_json);
+    #[derive(serde::Serialize)]
+    struct EmptyDirsJson<'a> {
+        path: &'a str,
+        empty_dirs: Vec<FolderJson<'a>>,
     }
-    map.insert("empty_dirs".into(), fd_jsons.into());
-
-    serde_json::to_string(&map).unwrap_or("".into())
+    let empty_dirs = EmptyDirsJson {
+        path: &res.path,
+        empty_dirs: res.empty_dirs.iter().map(Into::into).collect(),
+    };
+    serde_json::to_string(&empty_dirs).unwrap_or_default()
 }
 
 /// The function to handle the url scheme sent by the system.
@@ -1327,6 +1345,54 @@ mod tests {
         time::{interval, interval_at, sleep, Duration, Instant, Interval},
     };
     use std::collections::HashSet;
+
+    #[test]
+    fn the_window_gets_every_listed_file() {
+        let entries = vec![
+            FileEntry {
+                entry_type: FileType::Dir.into(),
+                name: "a \"b\"\n\u{e9}".to_owned(),
+                modified_time: 7,
+                ..Default::default()
+            },
+            FileEntry {
+                entry_type: FileType::File.into(),
+                name: "c".to_owned(),
+                size: u64::MAX,
+                ..Default::default()
+            },
+        ];
+        let files = json!([
+            {"entry_type": FileType::Dir as i32, "name": "a \"b\"\n\u{e9}", "size": 0, "modified_time": 7},
+            {"entry_type": FileType::File as i32, "name": "c", "size": u64::MAX, "modified_time": 0},
+        ]);
+        let read = |json: String| serde_json::from_str::<serde_json::Value>(&json).unwrap();
+        assert_eq!(
+            read(make_fd_to_json(3, "/srv", &entries, Some(true))),
+            json!({"id": 3, "path": "/srv", "entries": files, "more": true})
+        );
+        assert_eq!(
+            read(make_fd_to_json(0, "/srv", &[], None)),
+            json!({"id": 0, "path": "/srv", "entries": []})
+        );
+        let folder = FileDirectory {
+            id: 4,
+            path: "/srv/d".to_owned(),
+            entries,
+            ..Default::default()
+        };
+        let folders = json!([{"id": 4, "path": "/srv/d", "entries": files}]);
+        assert_eq!(read(make_vec_fd_to_json(&[folder.clone()])), folders);
+        let empty_dirs = ReadEmptyDirsResponse {
+            path: "/srv".to_owned(),
+            empty_dirs: vec![folder],
+            ..Default::default()
+        };
+        assert_eq!(
+            read(make_empty_dirs_response_to_json(&empty_dirs)),
+            json!({"path": "/srv", "empty_dirs": folders})
+        );
+    }
 
     #[test]
     fn a_session_without_a_chosen_keyboard_mode_sends_key_positions() {

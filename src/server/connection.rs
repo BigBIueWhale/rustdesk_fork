@@ -4946,9 +4946,6 @@ pub struct Connection {
     cm_ipc_owner: Option<oneshot::Sender<()>>,
     cm_terminal: Option<oneshot::Sender<crate::ui_cm_interface::CmConnectionTerminal>>,
     cm_command_failure: Option<String>,
-    /// The connection manager has begun to exchange copied files with the viewer.
-    #[cfg(target_os = "windows")]
-    cm_exchanges_files: bool,
     #[cfg(target_os = "windows")]
     viewer_files: ViewerFiles,
     /// The Windows session stays although the viewer has chosen another one, and it has to learn that.
@@ -6597,8 +6594,6 @@ impl Connection {
             cm_terminal: Some(cm_terminal),
             cm_command_failure: None,
             #[cfg(target_os = "windows")]
-            cm_exchanges_files: false,
-            #[cfg(target_os = "windows")]
             viewer_files: Default::default(),
             #[cfg(windows)]
             session_stays: Default::default(),
@@ -6961,19 +6956,7 @@ impl Connection {
                             if !conn.is_remote() {
                                 continue;
                             }
-                            conn.cm_exchanges_files = true;
-                            conn.viewer_files.manager_says(&clip);
-                            if let Some(list) = conn.viewer_files.take_lost() {
-                                conn.send_to_cm(ipc::Data::ClipboardFile(list)).await;
-                            }
-                            match clip {
-                                // Files announcement: consumed without forwarding (upstream
-                                // intercepted it here to audit-only); the egress is removed.
-                                clipboard::ClipboardFile::Files { .. } => {}
-                                _ => {
-                                    allow_err!(conn.send_clip(clip_2_msg(clip)).await);
-                                }
-                            }
+                            conn.on_cm_clip(clip).await;
                         }
                         // R-X9 (slices 2-4): the CM `DataPortableService::RequestStart` ->
                         // start_portable_service handler is excised — the portable SYSTEM
@@ -9888,16 +9871,14 @@ impl Connection {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
                     #[cfg(target_os = "windows")]
-                    let is_served = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    let is_allowed = self.is_authed_remote_conn() && self.clipboard && self.file;
+                    // Without a manager nobody would answer.
+                    #[cfg(target_os = "windows")]
+                    let is_served = is_allowed && self.viewer_files.has_manager();
                     #[cfg(feature = "unix-file-copy-paste")]
                     let is_served = self.can_sub_file_clipboard_service()
                         && crate::is_support_file_copy_paste(&self.lr.version);
                     let clip = msg_2_clip(clip);
-                    // Without a manager nobody would answer.
-                    #[cfg(target_os = "windows")]
-                    let is_served = is_served
-                        && (self.cm_exchanges_files
-                            || clip.as_ref().map_or(true, cm_backlog::waits_for_manager));
                     let refusal = match &clip {
                         Ok(clip) if !is_served => refusal_msg(clip),
                         Ok(_) => None,
@@ -9920,8 +9901,11 @@ impl Connection {
                         // (that toggle can lag the first handshake message); the CM applies it to
                         // non-beginning messages.
                         #[cfg(target_os = "windows")]
-                        if is_served {
+                        if is_allowed {
                             self.viewer_files.viewer_says(&clip);
+                        }
+                        #[cfg(target_os = "windows")]
+                        if is_served {
                             self.send_to_cm(ipc::Data::ClipboardFile(clip)).await;
                         }
                         // R-A2 / R-S16 policy parity: gate inbound clipboard-FILE processing on the SAME
@@ -11678,13 +11662,25 @@ impl Connection {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    async fn on_cm_clip(&mut self, clip: clipboard::ClipboardFile) {
+        if let Some(list) = self.viewer_files.manager_says(&clip) {
+            self.send_to_cm(ipc::Data::ClipboardFile(list)).await;
+        }
+        match clip {
+            // Files announcement: consumed without forwarding (upstream
+            // intercepted it here to audit-only); the egress is removed.
+            clipboard::ClipboardFile::Files { .. } => {}
+            _ => {
+                allow_err!(self.send_clip(clip_2_msg(clip)).await);
+            }
+        }
+    }
+
     /// The connection manager is gone, and with it the window in which a person here could end a call.
     async fn on_cm_lost(&mut self) {
         #[cfg(target_os = "windows")]
-        {
-            self.cm_exchanges_files = false;
-            self.viewer_files.manager_is_lost();
-        }
+        self.viewer_files.manager_is_lost();
         if self.voice_call_request_timestamp.is_some() {
             self.handle_voice_call(false).await;
         } else if self.close_voice_call().await {

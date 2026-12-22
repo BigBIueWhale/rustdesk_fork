@@ -242,3 +242,33 @@ async fn a_viewer_without_a_codec_is_told_once() {
     conn.explain_missing_picture().await;
     assert!(next_message(&mut peer).await.is_none());
 }
+
+/// The files that a viewer copies while there is no connection manager wait in the session, because it alone
+/// knows whether something else was copied after them.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn copied_files_wait_for_a_manager_until_something_else_is_copied() {
+    use clipboard::ClipboardFile::{FormatList, MonitorReady};
+    for is_text_copied in [false, true] {
+        let id = 6_400_001 + i32::from(is_text_copied);
+        let (mut conn, _mailboxes, _peer) = connection(id).await;
+        conn.authorized = true;
+        conn.enter_registry(raii::AuthedConnID::published_for_test(id, AuthConnType::Remote));
+        (conn.clipboard, conn.file) = (true, true);
+        let mut queue = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+        for is_first in [true, false] {
+            if !is_first {
+                conn.on_cm_lost().await;
+            }
+            let list = FormatList { format_list: vec![(1, "FileGroupDescriptorW".to_owned())] };
+            assert!(conn.on_message(clip_2_msg(list)).await);
+            assert!(queue.try_recv().is_err(), "the list is in the queue");
+            if is_text_copied {
+                conn.viewer_files.are_replaced();
+            }
+            conn.on_cm_clip(MonitorReady).await;
+            let told = queue.try_recv();
+            assert_eq!(matches!(told, Ok(ipc::Data::ClipboardFile(FormatList { .. }))), !is_text_copied);
+        }
+    }
+}

@@ -12,8 +12,8 @@ and conditions of the chosen license apply to this file.
 mod common;
 #[cfg(any(windows, test))]
 mod dib;
-#[cfg(any(windows, test))]
 mod item;
+mod pixels;
 use std::borrow::Cow;
 
 pub use common::{ClipboardData, ClipboardFormat, Error};

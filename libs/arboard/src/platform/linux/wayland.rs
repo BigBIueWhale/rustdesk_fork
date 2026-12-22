@@ -1,5 +1,10 @@
-use std::borrow::Cow;
-use std::io::Read;
+use std::{
+	borrow::Cow,
+	ffi::{c_int, c_short, c_ulong},
+	io::{self, Read},
+	os::fd::{AsRawFd, RawFd},
+	time::{Duration, Instant},
+};
 
 use wl_clipboard_rs::{
 	copy::{self, Error as CopyError, MimeSource, MimeType, Options, Source},
@@ -11,12 +16,65 @@ use super::encode_as_png;
 use super::{into_unknown, LinuxClipboardKind, WaitConfig};
 use crate::common::{ClipboardData, ClipboardFormat, Error};
 use crate::common::{ImageData, ImageRgba};
+use crate::item::{self, Room};
 
 const MIME_PNG: &str = "image/png";
 const MIME_SVG: &str = "image/svg+xml";
 const MIME_HTML: &'static str = "text/html";
 const MIME_RTF: &'static str = "text/rtf";
 const MIME_URL_LIST: &'static str = "text/uri-list";
+
+/// How long the program that owns the clipboard may pause while it writes an item.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Waits until `fd` can be read or its other end is closed. Returns `false` if that takes too long.
+fn wait_readable(fd: RawFd, timeout: Duration) -> io::Result<bool> {
+	/// `struct pollfd` and `nfds_t` of Linux. The standard library has no `poll`.
+	#[repr(C)]
+	struct PollFd {
+		fd: c_int,
+		events: c_short,
+		revents: c_short,
+	}
+	extern "C" {
+		fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
+	}
+	const POLLIN: c_short = 1;
+
+	let mut poll_fd = PollFd { fd, events: POLLIN, revents: 0 };
+	let timeout = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
+	// SAFETY: `poll_fd` is one valid entry for the whole call.
+	match unsafe { poll(&mut poll_fd, 1, timeout) } {
+		-1 => Err(io::Error::last_os_error()),
+		ready => Ok(ready > 0),
+	}
+}
+
+/// Reads an item from the program that owns the clipboard. It may write without end, or never close
+/// its end of the pipe.
+fn read_pipe(mut pipe: impl Read + AsRawFd, room: Room) -> Result<Vec<u8>, Error> {
+	let mut data = Vec::new();
+	let mut chunk = vec![0; 64 * 1024];
+	loop {
+		let wait = room.deadline.saturating_duration_since(Instant::now()).min(PAUSE_TIMEOUT);
+		let result = match wait_readable(pipe.as_raw_fd(), wait) {
+			Ok(true) if !wait.is_zero() => pipe.read(&mut chunk),
+			Ok(_) => {
+				let description = "the clipboard owner did not finish the transfer".to_owned();
+				return Err(Error::Unknown { description });
+			}
+			Err(e) => Err(e),
+		};
+		match result {
+			Ok(0) => break,
+			Ok(len) => item::append(&mut data, &chunk[..len], room.bytes)?,
+			Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+			Err(e) => return Err(into_unknown("failed to read pipe", e)),
+		}
+	}
+	data.shrink_to_fit();
+	Ok(data)
+}
 
 pub(crate) struct Clipboard {}
 
@@ -87,8 +145,12 @@ impl Clipboard {
 		})
 	}
 
-	pub(crate) fn get_text(&mut self, selection: LinuxClipboardKind) -> Result<String, Error> {
-		self.get_plain(selection, wl_clipboard_rs::paste::MimeType::Text)
+	pub(crate) fn get_text(
+		&mut self,
+		selection: LinuxClipboardKind,
+		room: Room,
+	) -> Result<String, Error> {
+		self.get_plain(selection, paste::MimeType::Text, room)
 	}
 
 	pub(crate) fn set_text(
@@ -107,8 +169,12 @@ impl Clipboard {
 		}
 	}
 
-	pub(crate) fn get_rtf(&mut self, selection: LinuxClipboardKind) -> Result<String, Error> {
-		self.get_plain(selection, wl_clipboard_rs::paste::MimeType::Specific(MIME_RTF))
+	pub(crate) fn get_rtf(
+		&mut self,
+		selection: LinuxClipboardKind,
+		room: Room,
+	) -> Result<String, Error> {
+		self.get_plain(selection, paste::MimeType::Specific(MIME_RTF), room)
 	}
 
 	pub(crate) fn set_rtf(
@@ -127,28 +193,44 @@ impl Clipboard {
 		}
 	}
 
-	pub(crate) fn get_html(&mut self, selection: LinuxClipboardKind) -> Result<String, Error> {
-		self.get_plain(selection, wl_clipboard_rs::paste::MimeType::Specific(MIME_HTML))
+	pub(crate) fn get_html(
+		&mut self,
+		selection: LinuxClipboardKind,
+		room: Room,
+	) -> Result<String, Error> {
+		self.get_plain(selection, paste::MimeType::Specific(MIME_HTML), room)
 	}
 
-	pub(crate) fn get_url_list(&mut self, selection: LinuxClipboardKind) -> Result<String, Error> {
-		self.get_plain(selection, wl_clipboard_rs::paste::MimeType::Specific(&MIME_URL_LIST))
+	pub(crate) fn get_file_urls(
+		&mut self,
+		selection: LinuxClipboardKind,
+		room: Room,
+	) -> Result<Vec<String>, Error> {
+		let urls = self.get_plain(selection, paste::MimeType::Specific(MIME_URL_LIST), room)?;
+		super::url::parse_uri_list(&urls, room.bytes)
 	}
 
 	fn get_plain(
 		&mut self,
 		selection: LinuxClipboardKind,
-		mime_type: wl_clipboard_rs::paste::MimeType,
+		mime_type: paste::MimeType,
+		room: Room,
 	) -> Result<String, Error> {
-		let result = get_contents(selection.try_into()?, Seat::Unspecified, mime_type);
-		match result {
-			Ok((mut pipe, _)) => {
-				let mut contents = vec![];
-				pipe.read_to_end(&mut contents)
-					.map_err(|e| into_unknown("failed to read pipe", e))?;
-				String::from_utf8(contents)
-					.map_err(|e| into_unknown("failed to convert from utf8", e))
-			}
+		String::from_utf8(self.get_bytes(selection, mime_type, room)?)
+			.map_err(|e| into_unknown("failed to convert from utf8", e))
+	}
+
+	fn get_bytes(
+		&self,
+		selection: LinuxClipboardKind,
+		mime_type: paste::MimeType,
+		room: Room,
+	) -> Result<Vec<u8>, Error> {
+		if Instant::now() >= room.deadline {
+			return Err(Error::ContentNotAvailable);
+		}
+		match get_contents(selection.try_into()?, Seat::Unspecified, mime_type) {
+			Ok((pipe, _mime_type)) => read_pipe(pipe, room),
 
 			Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
 				Err(Error::ContentNotAvailable)
@@ -197,9 +279,10 @@ impl Clipboard {
 	pub(crate) fn get_image(
 		&mut self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>, Error> {
-		match self.get_image_svg(selection) {
-			Err(Error::ContentNotAvailable) => self.get_image_png(selection),
+		match self.get_image_svg(selection, room) {
+			Err(Error::ContentNotAvailable) => self.get_image_png(selection, room),
 			result => result,
 		}
 	}
@@ -207,77 +290,28 @@ impl Clipboard {
 	pub(crate) fn get_image_rgba(
 		&mut self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>, Error> {
-		use wl_clipboard_rs::paste::MimeType;
-
-		let result =
-			get_contents(selection.try_into()?, Seat::Unspecified, MimeType::Specific(MIME_PNG));
-		match result {
-			Ok((mut pipe, _mime_type)) => {
-				let mut buffer = vec![];
-				pipe.read_to_end(&mut buffer)
-					.map_err(|e| into_unknown("failed to read pipe", e))?;
-				let image_data = super::decode_from_png(buffer)?;
-				Ok(ImageData::Rgba(image_data))
-			}
-
-			Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
-				Err(Error::ContentNotAvailable)
-			}
-
-			Err(err) => Err(Error::Unknown { description: err.to_string() }),
-		}
+		let png = Room { bytes: room.raw_bytes(), ..room };
+		let bytes = self.get_bytes(selection, paste::MimeType::Specific(MIME_PNG), png)?;
+		super::decode_from_png(&bytes, room).map(ImageData::Rgba)
 	}
 
 	pub(crate) fn get_image_png(
 		&mut self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>, Error> {
-		use wl_clipboard_rs::paste::MimeType;
-
-		let result =
-			get_contents(selection.try_into()?, Seat::Unspecified, MimeType::Specific(MIME_PNG));
-		match result {
-			Ok((mut pipe, _mime_type)) => {
-				let mut buffer = vec![];
-				pipe.read_to_end(&mut buffer)
-					.map_err(|e| into_unknown("failed to read pipe", e))?;
-				Ok(ImageData::png(buffer.into()))
-			}
-
-			Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
-				Err(Error::ContentNotAvailable)
-			}
-
-			Err(err) => Err(Error::Unknown { description: err.to_string() }),
-		}
+		let bytes = self.get_bytes(selection, paste::MimeType::Specific(MIME_PNG), room)?;
+		Ok(ImageData::png(bytes.into()))
 	}
 
 	pub(crate) fn get_image_svg(
 		&mut self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>, Error> {
-		use wl_clipboard_rs::paste::MimeType;
-
-		let result =
-			get_contents(selection.try_into()?, Seat::Unspecified, MimeType::Specific(MIME_SVG));
-		match result {
-			Ok((mut pipe, _mime_type)) => {
-				let mut buffer = vec![];
-				pipe.read_to_end(&mut buffer)
-					.map_err(|e| into_unknown("failed to read pipe", e))?;
-				Ok(ImageData::svg(
-					String::from_utf8(buffer)
-						.map_err(|e| into_unknown("failed to convert from utf8", e))?,
-				))
-			}
-
-			Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
-				Err(Error::ContentNotAvailable)
-			}
-
-			Err(err) => Err(Error::Unknown { description: err.to_string() }),
-		}
+		self.get_plain(selection, paste::MimeType::Specific(MIME_SVG), room).map(ImageData::Svg)
 	}
 
 	pub(crate) fn set_image(
@@ -339,25 +373,9 @@ impl Clipboard {
 		&self,
 		format_name: &str,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<Vec<u8>, Error> {
-		use wl_clipboard_rs::paste::MimeType;
-
-		let result =
-			get_contents(selection.try_into()?, Seat::Unspecified, MimeType::Specific(format_name));
-		match result {
-			Ok((mut pipe, _mime_type)) => {
-				let mut buffer = vec![];
-				pipe.read_to_end(&mut buffer)
-					.map_err(|e| into_unknown("failed to read pipe", e))?;
-				Ok(buffer)
-			}
-
-			Err(PasteError::ClipboardEmpty) | Err(PasteError::NoMimeType) => {
-				Err(Error::ContentNotAvailable)
-			}
-
-			Err(err) => Err(Error::Unknown { description: err.to_string() }),
-		}
+		self.get_bytes(selection, paste::MimeType::Specific(format_name), room)
 	}
 
 	pub(crate) fn set_special(
@@ -382,109 +400,22 @@ impl Clipboard {
 		formats: &[ClipboardFormat],
 		selection: LinuxClipboardKind,
 	) -> Result<Vec<ClipboardData>, Error> {
-		let mut results = Vec::new();
-		let mut err = None;
-		let mut err_count = 0;
-		for format in formats {
-			match format {
-				ClipboardFormat::Text => match self.get_text(selection) {
-					Ok(text) => results.push(ClipboardData::Text(text)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting text: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::Rtf => match self.get_rtf(selection) {
-					Ok(rtf) => results.push(ClipboardData::Rtf(rtf)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting rtf: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::Html => match self.get_html(selection) {
-					Ok(html) => results.push(ClipboardData::Html(html)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting html: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::ImageRgba => match self.get_image_rgba(selection) {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting image: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::ImagePng => match self.get_image_png(selection) {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting image: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::ImageSvg => match self.get_image_svg(selection) {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting image: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::FileUrl => match self.get_url_list(selection) {
-					Ok(urls) => {
-						results.push(ClipboardData::FileUrl(super::url::parse_uri_list(&urls)?))
-					}
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error getting url list: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::Special(format_name) => {
-					match self.get_special(format_name, selection) {
-						Ok(data) => {
-							results.push(ClipboardData::Special((format_name.to_string(), data)))
-						}
-						Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-						Err(e) => {
-							log::debug!("Error getting special: {:?}", e);
-							results.push(ClipboardData::None);
-							err = Some(e);
-							err_count += 1;
-						}
-					}
-				}
+		item::read_formats(formats, |format, room| match format {
+			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
+			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
+			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
+			ClipboardFormat::ImageRgba => {
+				self.get_image_rgba(selection, room).map(ClipboardData::Image)
 			}
-		}
-		if err_count == formats.len() {
-			if let Some(e) = err {
-				Err(e)
-			} else {
-				// unreachable!() because `err_count == formats.len()`
-				Ok(results)
+			ClipboardFormat::ImagePng => self.get_image_png(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::ImageSvg => self.get_image_svg(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::FileUrl => {
+				self.get_file_urls(selection, room).map(ClipboardData::FileUrl)
 			}
-		} else {
-			Ok(results)
-		}
+			ClipboardFormat::Special(name) => self
+				.get_special(name, selection, room)
+				.map(|data| ClipboardData::Special((name.to_string(), data))),
+		})
 	}
 
 	pub(crate) fn set_formats(
@@ -526,5 +457,70 @@ impl Clipboard {
 			}
 		}
 		self.set_multi_source(sources, selection, wait)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::{io::Write, os::unix::net::UnixStream, thread};
+
+	/// Reads what `write` writes from another thread, and returns how long that took.
+	fn read(
+		room: Room,
+		write: impl FnOnce(UnixStream) + Send + 'static,
+	) -> (Result<Vec<u8>, Error>, Duration) {
+		let (ours, theirs) = UnixStream::pair().unwrap();
+		let started = Instant::now();
+		let owner = thread::spawn(move || write(theirs));
+		let result = read_pipe(ours, room);
+		let elapsed = started.elapsed();
+		owner.join().unwrap();
+		(result, elapsed)
+	}
+
+	fn room(bytes: usize, milliseconds: u64) -> Room {
+		Room { bytes, deadline: Instant::now() + Duration::from_millis(milliseconds) }
+	}
+
+	#[test]
+	fn an_item_is_read_until_the_pipe_is_closed() {
+		for len in [0, 1, 200_000] {
+			let (result, _) = read(room(len, 10_000), move |mut pipe| {
+				pipe.write_all(&vec![7; len]).unwrap();
+			});
+			assert_eq!(result.unwrap(), vec![7; len]);
+		}
+	}
+
+	#[test]
+	fn an_owner_that_writes_without_end_is_refused() {
+		let (result, _) = read(room(300_000, 10_000), |mut pipe| {
+			// This ends with an error when the reader closes its end.
+			while pipe.write_all(&[7; 4096]).is_ok() {}
+		});
+		assert!(result.is_err());
+	}
+
+	#[test]
+	fn an_owner_that_never_finishes_cannot_hold_the_reader() {
+		// The pipe stays open until the reader has closed its end.
+		let hold = |mut pipe: UnixStream| {
+			let _ = pipe.read(&mut [0]);
+		};
+		let (result, elapsed) = read(room(1000, 100), hold);
+		assert!(result.is_err());
+		assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+
+		let (result, elapsed) = read(room(1_000_000, 200), |mut pipe| {
+			while pipe.write_all(&[7]).is_ok() {
+				thread::sleep(Duration::from_millis(1));
+			}
+		});
+		assert!(result.is_err());
+		assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+
+		// Nothing is read after the deadline, even if it is there.
+		assert!(read(room(1000, 0), |mut pipe| drop(pipe.write_all(&[7]))).0.is_err());
 	}
 }

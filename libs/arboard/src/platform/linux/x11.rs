@@ -23,7 +23,6 @@ use std::{
 	thread::JoinHandle,
 	thread_local,
 	time::{Duration, Instant},
-	usize, vec,
 };
 
 use log::{error, trace, warn};
@@ -32,8 +31,8 @@ use x11rb::{
 	connection::Connection,
 	protocol::{
 		xproto::{
-			Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, PropMode, Property,
-			PropertyNotifyEvent, SelectionNotifyEvent, SelectionRequestEvent, Time, WindowClass,
+			Atom, AtomEnum, ConnectionExt as _, CreateWindowAux, EventMask, GetPropertyReply, PropMode,
+			Property, SelectionNotifyEvent, SelectionRequestEvent, Time, WindowClass,
 			SELECTION_NOTIFY_EVENT,
 		},
 		Event,
@@ -44,7 +43,8 @@ use x11rb::{
 };
 
 use super::encode_as_png;
-use super::{into_unknown, LinuxClipboardKind, WaitConfig};
+use super::{into_unknown, transfer, LinuxClipboardKind, WaitConfig};
+use crate::item::{self, Room};
 use crate::{common::ScopeGuard, ClipboardData, ClipboardFormat, Error};
 use crate::{ImageData, ImageRgba};
 
@@ -99,11 +99,6 @@ x11rb::atom_manager! {
 thread_local! {
 	static ATOM_NAME_CACHE: RefCell<HashMap<Atom, &'static str>> = Default::default();
 }
-
-// Some clipboard items, like images, may take a very long time to produce a
-// `SelectionNotify`. Multiple seconds long.
-const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
-const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -204,10 +199,67 @@ struct ClipboardDataX11 {
 	format: Atom,
 }
 
-enum ReadSelNotifyResult {
-	GotData(Vec<u8>),
-	IncrStarted,
-	EventNotRecognized,
+/// The connection that receives one selection.
+struct Receiver<'a> {
+	inner: &'a Inner,
+	context: &'a XContext,
+	target: Atom,
+}
+
+impl transfer::Link for Receiver<'_> {
+	fn now(&self) -> Instant {
+		Instant::now()
+	}
+
+	fn event(&mut self) -> Result<Option<transfer::Event>> {
+		let event =
+			self.context.conn.poll_for_event().map_err(|e| into_unknown("failed to poll", e))?;
+		let Some(event) = event else {
+			std::thread::sleep(Duration::from_millis(1));
+			return Ok(None);
+		};
+		Ok(Some(match event {
+			// According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
+			// the property is NONE if the conversion failed, and the target must be the requested one.
+			Event::SelectionNotify(event) if event.property == NONE || event.target != self.target => {
+				transfer::Event::Refused
+			}
+			Event::SelectionNotify(event) if self.inner.kind_of(event.selection).is_some() => {
+				transfer::Event::Answered
+			}
+			Event::PropertyNotify(event)
+				if event.atom == self.inner.atoms.ARBOARD_CLIPBOARD
+					&& event.state == Property::NEW_VALUE =>
+			{
+				transfer::Event::Written
+			}
+			_ => {
+				trace!("An unexpected event arrived while reading the clipboard.");
+				transfer::Event::Other
+			}
+		}))
+	}
+
+	fn get_property(
+		&mut self,
+		expected_type: Atom,
+		long_offset: u32,
+		long_length: u32,
+	) -> Result<GetPropertyReply> {
+		self.context
+			.conn
+			.get_property(
+				true,
+				self.context.win_id,
+				self.inner.atoms.ARBOARD_CLIPBOARD,
+				expected_type,
+				long_offset,
+				long_length,
+			)
+			.map_err(|e| into_unknown("failed to get property", e))?
+			.reply()
+			.map_err(|e| into_unknown("failed to reply getting property", e))
+	}
 }
 
 impl Inner {
@@ -286,7 +338,12 @@ impl Inner {
 	/// `formats` must be a slice of atoms, where each atom represents a target format.
 	/// The first format from `formats`, which the clipboard owner supports will be the
 	/// format of the return value.
-	fn read(&self, formats: &[Atom], selection: LinuxClipboardKind) -> Result<ClipboardDataX11> {
+	fn read(
+		&self,
+		formats: &[Atom],
+		selection: LinuxClipboardKind,
+		room: Room,
+	) -> Result<ClipboardDataX11> {
 		// if we are the current owner, we can get the current clipboard ourselves
 		if self.is_owner(selection)? {
 			let data = self.selection_of(selection).data.read();
@@ -294,7 +351,9 @@ impl Inner {
 				for data in data_list {
 					for format in formats {
 						if *format == data.format {
-							return Ok(data.clone());
+							let mut bytes = Vec::new();
+							item::append(&mut bytes, &data.bytes, room.bytes)?;
+							return Ok(ClipboardDataX11 { bytes, format: *format });
 						}
 					}
 				}
@@ -308,7 +367,10 @@ impl Inner {
 
 		trace!("Trying to get the clipboard data.");
 		for format in formats {
-			match self.read_single(&reader, selection, *format) {
+			if Instant::now() >= room.deadline {
+				break;
+			}
+			match self.read_single(&reader, selection, *format, room) {
 				Ok(bytes) => {
 					return Ok(ClipboardDataX11 { bytes, format: *format });
 				}
@@ -326,6 +388,7 @@ impl Inner {
 		reader: &XContext,
 		selection: LinuxClipboardKind,
 		target_format: Atom,
+		room: Room,
 	) -> Result<Vec<u8>> {
 		// Delete the property so that we can detect (using property notify)
 		// when the selection owner receives our request.
@@ -349,64 +412,8 @@ impl Inner {
 
 		trace!("Finished `convert_selection`");
 
-		let mut incr_data: Vec<u8> = Vec::new();
-		let mut using_incr = false;
-
-		let mut timeout_end = Instant::now() + LONG_TIMEOUT_DUR;
-
-		while Instant::now() < timeout_end {
-			let event =
-				reader.conn.poll_for_event().map_err(|e| into_unknown("failed to poll", e))?;
-			let event = match event {
-				Some(e) => e,
-				None => {
-					std::thread::sleep(Duration::from_millis(1));
-					continue;
-				}
-			};
-			match event {
-				// The first response after requesting a selection.
-				Event::SelectionNotify(event) => {
-					trace!("Read SelectionNotify");
-					let result = self.handle_read_selection_notify(
-						reader,
-						target_format,
-						&mut using_incr,
-						&mut incr_data,
-						event,
-					)?;
-					match result {
-						ReadSelNotifyResult::GotData(data) => return Ok(data),
-						ReadSelNotifyResult::IncrStarted => {
-							// This means we received an indication that an the
-							// data is going to be sent INCRementally. Let's
-							// reset our timeout.
-							timeout_end += SHORT_TIMEOUT_DUR;
-						}
-						ReadSelNotifyResult::EventNotRecognized => (),
-					}
-				}
-				// If the previous SelectionNotify event specified that the data
-				// will be sent in INCR segments, each segment is transferred in
-				// a PropertyNotify event.
-				Event::PropertyNotify(event) => {
-					let result = self.handle_read_property_notify(
-						reader,
-						target_format,
-						using_incr,
-						&mut incr_data,
-						&mut timeout_end,
-						event,
-					)?;
-					if result {
-						return Ok(incr_data);
-					}
-				}
-				_ => log::trace!("An unexpected event arrived while reading the clipboard."),
-			}
-		}
-		log::info!("Time-out hit while reading the clipboard.");
-		Err(Error::ContentNotAvailable)
+		let mut link = Receiver { inner: self, context: reader, target: target_format };
+		transfer::receive(&mut link, target_format, self.atoms.INCR, room)
 	}
 
 	fn atom_of(&self, selection: LinuxClipboardKind) -> Atom {
@@ -474,115 +481,6 @@ impl Inner {
 				}
 			}
 		})
-	}
-
-	fn handle_read_selection_notify(
-		&self,
-		reader: &XContext,
-		target_format: u32,
-		using_incr: &mut bool,
-		incr_data: &mut Vec<u8>,
-		event: SelectionNotifyEvent,
-	) -> Result<ReadSelNotifyResult> {
-		// The property being set to NONE means that the `convert_selection`
-		// failed.
-
-		// According to: https://tronche.com/gui/x/icccm/sec-2.html#s-2.4
-		// the target must be set to the same as what we requested.
-		if event.property == NONE || event.target != target_format {
-			return Err(Error::ContentNotAvailable);
-		}
-		if self.kind_of(event.selection).is_none() {
-			log::info!("Received a SelectionNotify for a selection other than CLIPBOARD, PRIMARY or SECONDARY. This is unexpected.");
-			return Ok(ReadSelNotifyResult::EventNotRecognized);
-		}
-		if *using_incr {
-			log::warn!("Received a SelectionNotify while already expecting INCR segments.");
-			return Ok(ReadSelNotifyResult::EventNotRecognized);
-		}
-		// request the selection
-		let mut reply = reader
-			.conn
-			.get_property(true, event.requestor, event.property, event.target, 0, u32::MAX / 4)
-			.map_err(|e| into_unknown("failed to get property", e))?
-			.reply()
-			.map_err(|e| into_unknown("failed to reply getting property", e))?;
-
-		// trace!("Property.type: {:?}", self.atom_name(reply.type_));
-
-		// we found something
-		if reply.type_ == target_format {
-			Ok(ReadSelNotifyResult::GotData(reply.value))
-		} else if reply.type_ == self.atoms.INCR {
-			// Note that we call the get_property again because we are
-			// indicating that we are ready to receive the data by deleting the
-			// property, however deleting only works if the type matches the
-			// property type. But the type didn't match in the previous call.
-			reply = reader
-				.conn
-				.get_property(
-					true,
-					event.requestor,
-					event.property,
-					self.atoms.INCR,
-					0,
-					u32::MAX / 4,
-				)
-				.map_err(|e| into_unknown("failed to get property", e))?
-				.reply()
-				.map_err(|e| into_unknown("failed to reply getting property", e))?;
-			log::trace!("Receiving INCR segments");
-			*using_incr = true;
-			if reply.value_len == 4 {
-				let min_data_len = reply.value32().and_then(|mut vals| vals.next()).unwrap_or(0);
-				incr_data.reserve(min_data_len as usize);
-			}
-			Ok(ReadSelNotifyResult::IncrStarted)
-		} else {
-			// this should never happen, we have sent a request only for supported types
-			Err(Error::Unknown {
-				description: String::from("incorrect type received from clipboard"),
-			})
-		}
-	}
-
-	/// Returns Ok(true) when the incr_data is ready
-	fn handle_read_property_notify(
-		&self,
-		reader: &XContext,
-		target_format: u32,
-		using_incr: bool,
-		incr_data: &mut Vec<u8>,
-		timeout_end: &mut Instant,
-		event: PropertyNotifyEvent,
-	) -> Result<bool> {
-		if event.atom != self.atoms.ARBOARD_CLIPBOARD || event.state != Property::NEW_VALUE {
-			return Ok(false);
-		}
-		if !using_incr {
-			// This must mean the selection owner received our request, and is
-			// now preparing the data
-			return Ok(false);
-		}
-		let reply = reader
-			.conn
-			.get_property(true, event.window, event.atom, target_format, 0, u32::MAX / 4)
-			.map_err(|e| into_unknown("failed to get property", e))?
-			.reply()
-			.map_err(|e| into_unknown("failed to reply getting property", e))?;
-
-		// log::trace!("Received segment. value_len {}", reply.value_len,);
-		if reply.value_len == 0 {
-			// This indicates that all the data has been sent.
-			return Ok(true);
-		}
-		incr_data.extend(reply.value);
-
-		// Let's reset our timeout, since we received a valid chunk.
-		*timeout_end = Instant::now() + SHORT_TIMEOUT_DUR;
-
-		// Not yet complete
-		Ok(false)
 	}
 
 	fn handle_selection_request(&self, event: SelectionRequestEvent) -> Result<()> {
@@ -876,7 +774,7 @@ impl Clipboard {
 		Ok(Self { inner: ctx })
 	}
 
-	pub(crate) fn get_text(&self, selection: LinuxClipboardKind) -> Result<String> {
+	pub(crate) fn get_text(&self, selection: LinuxClipboardKind, room: Room) -> Result<String> {
 		let formats = [
 			self.inner.atoms.UTF8_STRING,
 			self.inner.atoms.UTF8_MIME_0,
@@ -885,11 +783,9 @@ impl Clipboard {
 			self.inner.atoms.TEXT,
 			self.inner.atoms.TEXT_MIME_UNKNOWN,
 		];
-		let result = self.inner.read(&formats, selection)?;
+		let result = self.inner.read(&formats, selection, room)?;
 		if result.format == self.inner.atoms.STRING {
-			// ISO Latin-1
-			// See: https://stackoverflow.com/questions/28169745/what-are-the-options-to-convert-iso-8859-1-latin-1-to-a-string-utf-8
-			Ok(result.bytes.into_iter().map(|c| c as char).collect())
+			item::latin1(&result.bytes, room.bytes)
 		} else {
 			String::from_utf8(result.bytes)
 				.map_err(|e| into_unknown("failed to convert from utf8", e))
@@ -913,9 +809,9 @@ impl Clipboard {
 		}
 	}
 
-	pub(crate) fn get_rtf(&self, selection: LinuxClipboardKind) -> Result<String> {
+	pub(crate) fn get_rtf(&self, selection: LinuxClipboardKind, room: Room) -> Result<String> {
 		let formats = [self.inner.atoms.RTF];
-		let result = self.inner.read(&formats, selection)?;
+		let result = self.inner.read(&formats, selection, room)?;
 		String::from_utf8(result.bytes).map_err(|e| into_unknown("failed to convert from utf8", e))
 	}
 
@@ -933,9 +829,9 @@ impl Clipboard {
 		ClipboardDataX11 { bytes: text.into_owned().into_bytes(), format: self.inner.atoms.RTF }
 	}
 
-	pub(crate) fn get_html(&self, selection: LinuxClipboardKind) -> Result<String> {
+	pub(crate) fn get_html(&self, selection: LinuxClipboardKind, room: Room) -> Result<String> {
 		let formats = [self.inner.atoms.HTML];
-		let result = self.inner.read(&formats, selection)?;
+		let result = self.inner.read(&formats, selection, room)?;
 		String::from_utf8(result.bytes).map_err(|e| into_unknown("failed to convert from utf8", e))
 	}
 
@@ -958,44 +854,48 @@ impl Clipboard {
 		ClipboardDataX11 { bytes: html.into_owned().into_bytes(), format: self.inner.atoms.HTML }
 	}
 
-	pub(crate) fn get_image(&self, selection: LinuxClipboardKind) -> Result<ImageData<'static>> {
-		let formats = [self.inner.atoms.SVG_MIME, self.inner.atoms.PNG_MIME];
-		let result = self.inner.read(&formats, selection)?;
-		match result.format {
-			atom if atom == self.inner.atoms.SVG_MIME => self.get_image_svg(selection),
-			atom if atom == self.inner.atoms.PNG_MIME => self.get_image_png(selection),
-			_ => Err(Error::ContentNotAvailable),
+	pub(crate) fn get_image(
+		&self,
+		selection: LinuxClipboardKind,
+		room: Room,
+	) -> Result<ImageData<'static>> {
+		match self.get_image_svg(selection, room) {
+			Err(Error::ContentNotAvailable) => self.get_image_png(selection, room),
+			result => result,
 		}
 	}
 
 	pub(crate) fn get_image_rgba(
 		&self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>> {
 		let formats = [self.inner.atoms.PNG_MIME];
-		let bytes = self.inner.read(&formats, selection)?.bytes;
-		let image_data = super::decode_from_png(bytes)?;
-		Ok(ImageData::Rgba(image_data))
+		let png = Room { bytes: room.raw_bytes(), ..room };
+		let bytes = self.inner.read(&formats, selection, png)?.bytes;
+		super::decode_from_png(&bytes, room).map(ImageData::Rgba)
 	}
 
 	pub(crate) fn get_image_png(
 		&self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>> {
 		let formats = [self.inner.atoms.PNG_MIME];
-		let bytes = self.inner.read(&formats, selection)?.bytes;
+		let bytes = self.inner.read(&formats, selection, room)?.bytes;
 		Ok(ImageData::png(bytes.into()))
 	}
 
 	pub(crate) fn get_image_svg(
 		&self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<ImageData<'static>> {
 		let formats = [self.inner.atoms.SVG_MIME];
-		let bytes = self.inner.read(&formats, selection)?.bytes;
-		let svg =
-			String::from_utf8(bytes).map_err(|e| into_unknown("failed to convert from utf8", e))?;
-		Ok(ImageData::svg(svg))
+		let bytes = self.inner.read(&formats, selection, room)?.bytes;
+		String::from_utf8(bytes)
+			.map(ImageData::Svg)
+			.map_err(|e| into_unknown("failed to convert from utf8", e))
 	}
 
 	pub(crate) fn set_image(
@@ -1057,14 +957,15 @@ impl Clipboard {
 	pub(crate) fn get_file_urls(
 		&self,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<Vec<String>, Error> {
 		let formats = [
 			self.inner.atoms.URL_LIST,
 			self.inner.atoms.X_SPECIAL_GNOME_COPIED_FILES,
 			self.inner.atoms.X_SPECIAL_NAUTILUS_CLIPBOARD,
 		];
-		let result = self.inner.read(&formats, selection)?;
-		super::url::parse_plain_uri_list(result.bytes)
+		let result = self.inner.read(&formats, selection, room)?;
+		super::url::parse_plain_uri_list(result.bytes, room.bytes)
 	}
 
 	fn file_urls_to_clip_data(&self, urls: &[String]) -> Vec<ClipboardDataX11> {
@@ -1089,6 +990,7 @@ impl Clipboard {
 		&self,
 		format_name: &str,
 		selection: LinuxClipboardKind,
+		room: Room,
 	) -> Result<Vec<u8>, Error> {
 		let atom = self
 			.inner
@@ -1100,7 +1002,7 @@ impl Clipboard {
 			.map_err(|e| into_unknown("failed to reply", e))?
 			.atom;
 		let formats = [atom];
-		self.inner.read(&formats, selection).map(|data| data.bytes)
+		self.inner.read(&formats, selection, room).map(|data| data.bytes)
 	}
 
 	pub(crate) fn set_special(
@@ -1132,107 +1034,22 @@ impl Clipboard {
 		formats: &[ClipboardFormat],
 		selection: LinuxClipboardKind,
 	) -> Result<Vec<ClipboardData>, Error> {
-		let mut results = Vec::new();
-		let mut err = None;
-		let mut err_count = 0;
-		for format in formats {
-			match format {
-				ClipboardFormat::Text => match self.get_text(selection) {
-					Ok(text) => results.push(ClipboardData::Text(text)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting text: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::Rtf => match self.get_rtf(selection) {
-					Ok(rtf) => results.push(ClipboardData::Rtf(rtf)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting rtf: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::Html => match self.get_html(selection) {
-					Ok(html) => results.push(ClipboardData::Html(html)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting html: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::ImageRgba => match self.get_image_rgba(selection) {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting image: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::ImagePng => match self.get_image_png(selection) {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting image: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::ImageSvg => match self.get_image_svg(selection) {
-					Ok(image) => results.push(ClipboardData::Image(image)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting image: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::FileUrl => match self.get_file_urls(selection) {
-					Ok(urls) => results.push(ClipboardData::FileUrl(urls)),
-					Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-					Err(e) => {
-						log::debug!("Error while getting file urls: {:?}", e);
-						results.push(ClipboardData::None);
-						err = Some(e);
-						err_count += 1;
-					}
-				},
-				ClipboardFormat::Special(format_name) => {
-					match self.get_special(format_name, selection) {
-						Ok(data) => {
-							results.push(ClipboardData::Special((format_name.to_string(), data)))
-						}
-						Err(Error::ContentNotAvailable) => results.push(ClipboardData::None),
-						Err(e) => {
-							log::debug!("Error while getting special: {:?}", e);
-							results.push(ClipboardData::None);
-							err = Some(e);
-							err_count += 1;
-						}
-					}
-				}
+		item::read_formats(formats, |format, room| match format {
+			ClipboardFormat::Text => self.get_text(selection, room).map(ClipboardData::Text),
+			ClipboardFormat::Rtf => self.get_rtf(selection, room).map(ClipboardData::Rtf),
+			ClipboardFormat::Html => self.get_html(selection, room).map(ClipboardData::Html),
+			ClipboardFormat::ImageRgba => {
+				self.get_image_rgba(selection, room).map(ClipboardData::Image)
 			}
-		}
-		if err_count == formats.len() {
-			if let Some(e) = err {
-				Err(e)
-			} else {
-				// unreachable!() because `err_count == formats.len()`
-				Ok(results)
+			ClipboardFormat::ImagePng => self.get_image_png(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::ImageSvg => self.get_image_svg(selection, room).map(ClipboardData::Image),
+			ClipboardFormat::FileUrl => {
+				self.get_file_urls(selection, room).map(ClipboardData::FileUrl)
 			}
-		} else {
-			Ok(results)
-		}
+			ClipboardFormat::Special(name) => self
+				.get_special(name, selection, room)
+				.map(|data| ClipboardData::Special((name.to_string(), data))),
+		})
 	}
 
 	pub(crate) fn set_formats(

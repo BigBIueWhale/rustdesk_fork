@@ -1,27 +1,197 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Checks on an item of the Windows clipboard, whose size and content any program can choose.
+//! Limits on reading the clipboard, whose content any program on the desktop can choose.
 
-use crate::common::Error;
+use crate::{common::Error, ClipboardData, ClipboardFormat, ImageData};
+use std::{
+	borrow::Cow,
+	time::{Duration, Instant},
+};
 
-/// The largest item that is read, in bytes. The receiver of a RustDesk clipboard refuses more than
-/// 64 MiB (`MAX_NATIVE_CLIPBOARD_PAYLOAD_BYTES`). The rest is room for what is not sent: an image's
-/// header, colours and colour profile, and the page around an HTML fragment.
-pub(crate) const MAX_ITEM_BYTES: usize = 65 * 1024 * 1024;
+/// The most that one read keeps, over all formats. The receiver of a RustDesk clipboard refuses the
+/// whole update if it is larger (`MAX_NATIVE_CLIPBOARD_TOTAL_BYTES`), so more would lose everything.
+const MAX_READ_BYTES: usize = 64 * 1024 * 1024;
 
-/// A zeroed buffer for `len` elements, at most `MAX_ITEM_BYTES`. UTF-16 text has the same limit in
-/// units, because each takes at least one byte of the UTF-8 that is sent.
-pub(crate) fn buffer<T: Clone + Default>(len: usize) -> Result<Vec<T>, Error> {
-	let mut buffer = Vec::new();
-	if len > MAX_ITEM_BYTES || buffer.try_reserve_exact(len).is_err() {
-		let description = format!("a clipboard item of {len} units is too large");
-		return Err(Error::Unknown { description });
+/// What large items leave for small ones, each of which may take `SMALL_ITEM_BYTES` of it. The last
+/// format that RustDesk reads marks a clipboard as its own; without it, it would send that back.
+const RESERVED_BYTES: usize = 64 * 1024;
+const SMALL_ITEM_BYTES: usize = 4 * 1024;
+
+/// How long one read waits for the program that owns the clipboard, over all formats.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What one item may use of a read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Room {
+	/// The most bytes that it may keep.
+	pub(crate) bytes: usize,
+	/// When the read gives up. Windows and macOS do not let us bound the wait for an owner.
+	#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
+	pub(crate) deadline: Instant,
+}
+
+impl Room {
+	/// For a read of a single format.
+	pub(crate) fn new() -> Self {
+		Self::of(MAX_READ_BYTES, Instant::now() + READ_TIMEOUT)
 	}
-	buffer.resize(len, T::default());
+
+	fn of(left: usize, deadline: Instant) -> Self {
+		let bytes = left.saturating_sub(RESERVED_BYTES).max(left.min(SMALL_ITEM_BYTES));
+		Self { bytes, deadline }
+	}
+
+	/// The most bytes that the item may have before it is converted: UTF-16 text can be twice as long
+	/// as the UTF-8 that is kept, a 16-bit image twice as large as its RGBA, and an image also has a
+	/// header and a colour profile, and an HTML fragment a page around it.
+	pub(crate) fn raw_bytes(&self) -> usize {
+		self.bytes * 2 + 1024 * 1024
+	}
+}
+
+/// Reads the formats one after another out of one budget. An item that is refused or cannot be read
+/// is `ClipboardData::None`; the others are still read. It is an error only if none could be read.
+pub(crate) fn read_formats(
+	formats: &[ClipboardFormat],
+	mut read: impl FnMut(&ClipboardFormat, Room) -> Result<ClipboardData, Error>,
+) -> Result<Vec<ClipboardData>, Error> {
+	let deadline = Instant::now() + READ_TIMEOUT;
+	let mut left = MAX_READ_BYTES;
+	let mut results = Vec::new();
+	let mut errors = Vec::new();
+	for format in formats {
+		let room = Room::of(left, deadline);
+		let item = read(format, room).and_then(|item| match kept(&item) {
+			bytes if bytes > room.bytes => Err(too_large(bytes)),
+			bytes => {
+				left -= bytes;
+				Ok(item)
+			}
+		});
+		results.push(match item {
+			Ok(item) => item,
+			Err(Error::ContentNotAvailable) => ClipboardData::None,
+			// Another program holds the clipboard, so the other formats cannot be read either.
+			Err(Error::ClipboardOccupied) => return Err(Error::ClipboardOccupied),
+			Err(error) => {
+				log::debug!("Error reading {format:?} from the clipboard: {error:?}");
+				errors.push(error);
+				ClipboardData::None
+			}
+		});
+	}
+	match errors.pop() {
+		Some(error) if errors.len() + 1 == formats.len() => Err(error),
+		_ => Ok(results),
+	}
+}
+
+/// The memory that an item holds.
+fn kept(item: &ClipboardData) -> usize {
+	let bytes = |bytes: &Cow<'_, [u8]>| match bytes {
+		Cow::Owned(bytes) => bytes.capacity(),
+		Cow::Borrowed(bytes) => bytes.len(),
+	};
+	match item {
+		ClipboardData::Text(text) | ClipboardData::Html(text) | ClipboardData::Rtf(text) => {
+			text.capacity()
+		}
+		ClipboardData::Image(ImageData::Rgba(image)) => bytes(&image.bytes),
+		ClipboardData::Image(ImageData::Png(png)) => bytes(png),
+		ClipboardData::Image(ImageData::Svg(svg)) => svg.capacity(),
+		ClipboardData::Special((_, data)) => data.capacity(),
+		#[cfg(any(target_os = "linux", target_os = "macos"))]
+		ClipboardData::FileUrl(urls) => urls.iter().map(kept_in_list).sum(),
+		ClipboardData::Unsupported | ClipboardData::None => 0,
+	}
+}
+
+/// The memory that an entry of a list holds. An empty one is not free.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn kept_in_list(text: &String) -> usize {
+	text.capacity() + std::mem::size_of::<String>()
+}
+
+pub(crate) fn too_large(bytes: usize) -> Error {
+	log::warn!("Not reading a clipboard item: {bytes} bytes are too many or there is no memory");
+	Error::Unknown { description: format!("a clipboard item of {bytes} bytes is too large") }
+}
+
+/// A zeroed buffer of `len` bytes, if that is within `limit`.
+pub(crate) fn buffer(len: usize, limit: usize) -> Result<Vec<u8>, Error> {
+	let mut buffer = Vec::new();
+	if len > limit || buffer.try_reserve_exact(len).is_err() {
+		return Err(too_large(len));
+	}
+	buffer.resize(len, 0);
 	Ok(buffer)
 }
 
+/// Appends to an item that may have at most `limit` bytes.
+pub(crate) fn append(item: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<(), Error> {
+	let len = item.len().saturating_add(bytes.len());
+	if len > limit {
+		return Err(too_large(len));
+	}
+	if len > item.capacity() {
+		let capacity = len.max(item.capacity().saturating_mul(2)).min(limit);
+		item.try_reserve_exact(capacity - item.len()).map_err(|_| too_large(capacity))?;
+	}
+	item.extend_from_slice(bytes);
+	Ok(())
+}
+
+/// Collects characters into a string of at most `limit` bytes.
+#[cfg(any(not(target_os = "macos"), test))]
+fn collect(chars: impl Iterator<Item = char> + Clone, limit: usize) -> Result<String, Error> {
+	let len: usize = chars.clone().map(char::len_utf8).sum();
+	let mut text = String::new();
+	if len > limit || text.try_reserve_exact(len).is_err() {
+		return Err(too_large(len));
+	}
+	text.extend(chars);
+	Ok(text)
+}
+
+/// Text in ISO 8859-1, whose code points are those of Unicode.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn latin1(data: &[u8], limit: usize) -> Result<String, Error> {
+	collect(data.iter().map(|byte| char::from(*byte)), limit)
+}
+
+/// The text of `CF_UNICODETEXT` data, which ends at the first NUL.
+#[cfg(any(windows, test))]
+pub(crate) fn utf16(data: &[u8], limit: usize) -> Result<String, Error> {
+	let units = data.chunks_exact(2).map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
+	let chars = char::decode_utf16(units.take_while(|unit| *unit != 0));
+	if chars.clone().any(|decoded| decoded.is_err()) {
+		return Err(Error::ConversionFailure);
+	}
+	collect(chars.flatten(), limit)
+}
+
+/// The same text as `String::from_utf8_lossy`, which can be three times as long as `data`.
+#[cfg(any(windows, test))]
+pub(crate) fn utf8_lossy(data: Vec<u8>, limit: usize) -> Result<String, Error> {
+	let data = match String::from_utf8(data) {
+		Ok(text) => return Ok(text),
+		Err(error) => error.into_bytes(),
+	};
+	let mut text = Vec::new();
+	let mut rest = &data[..];
+	while let Err(error) = std::str::from_utf8(rest) {
+		let (valid, invalid) = rest.split_at(error.valid_up_to());
+		append(&mut text, valid, limit)?;
+		append(&mut text, "\u{fffd}".as_bytes(), limit)?;
+		rest = &invalid[error.error_len().unwrap_or(invalid.len())..];
+	}
+	append(&mut text, rest, limit)?;
+	text.shrink_to_fit();
+	String::from_utf8(text).map_err(|_| Error::ConversionFailure)
+}
+
 /// The fragment that the header of `CF_HTML` data names, or all of the data without such a header.
+#[cfg(any(windows, test))]
 pub(crate) fn html_fragment(mut data: Vec<u8>) -> Result<String, Error> {
 	let (mut start, mut end) = (0, data.len());
 	for line in data.split(|byte| matches!(byte, b'\r' | b'\n')).filter(|line| !line.is_empty()) {
@@ -45,6 +215,7 @@ pub(crate) fn html_fragment(mut data: Vec<u8>) -> Result<String, Error> {
 	}
 	data.truncate(end);
 	data.drain(..start);
+	data.shrink_to_fit();
 	String::from_utf8(data).map_err(|_| Error::ConversionFailure)
 }
 
@@ -125,14 +296,125 @@ mod tests {
 		}
 	}
 
+	/// Reads formats that have these sizes, and returns the sizes that were kept.
+	fn read_sizes(sizes: &[usize]) -> (Vec<Option<usize>>, usize) {
+		let formats = vec![ClipboardFormat::Rtf; sizes.len()];
+		let mut sizes = sizes.iter();
+		let mut most = 0;
+		let results = read_formats(&formats, |_, room| {
+			let mut data = Vec::new();
+			let size = *sizes.next().unwrap();
+			append(&mut data, &vec![b'x'; size.min(room.bytes + 1)], room.bytes)?;
+			most += data.len();
+			Ok(ClipboardData::Rtf(String::from_utf8(data).unwrap()))
+		});
+		let kept = |item: &ClipboardData| match item {
+			ClipboardData::Rtf(text) => Some(text.len()),
+			ClipboardData::None => None,
+			other => panic!("{other:?}"),
+		};
+		(results.unwrap().iter().map(kept).collect(), most)
+	}
+
 	#[test]
-	fn an_item_over_the_limit_gets_no_buffer() {
-		assert_eq!(buffer::<u8>(3).unwrap(), [0u8; 3]);
-		assert!(buffer::<u8>(0).unwrap().is_empty());
-		assert_eq!(buffer::<u16>(MAX_ITEM_BYTES).unwrap().len(), MAX_ITEM_BYTES);
-		for len in [MAX_ITEM_BYTES + 1, isize::MAX as usize, usize::MAX] {
-			assert!(buffer::<u8>(len).is_err());
-			assert!(buffer::<u16>(len).is_err());
+	fn formats_share_one_budget_and_small_ones_always_fit() {
+		const MIB: usize = 1024 * 1024;
+		// The second item is refused, and everything else is kept.
+		let (kept, total) = read_sizes(&[40 * MIB, 40 * MIB, 20 * MIB, 5, 1]);
+		assert_eq!(kept, [Some(40 * MIB), None, Some(20 * MIB), Some(5), Some(1)]);
+		assert!(total <= MAX_READ_BYTES);
+		// A mark that is read last survives any items before it.
+		let largest = MAX_READ_BYTES - RESERVED_BYTES;
+		let mut sizes = vec![largest];
+		sizes.extend([usize::MAX, SMALL_ITEM_BYTES + 1]);
+		sizes.extend([SMALL_ITEM_BYTES; 8]);
+		sizes.push(1);
+		let (kept, total) = read_sizes(&sizes);
+		assert_eq!(kept[..3], [Some(largest), None, None]);
+		assert!(kept[3..].iter().all(Option::is_some));
+		assert!(total <= MAX_READ_BYTES);
+	}
+
+	#[test]
+	fn memory_is_counted_not_length() {
+		let formats = [ClipboardFormat::Rtf, ClipboardFormat::Html];
+		let results = read_formats(&formats, |format, _| match format {
+			ClipboardFormat::Rtf => Ok(ClipboardData::Rtf(String::with_capacity(MAX_READ_BYTES))),
+			_ => Ok(ClipboardData::Html("kept".to_owned())),
+		});
+		let results = results.unwrap();
+		assert!(matches!(results[0], ClipboardData::None));
+		assert!(matches!(&results[1], ClipboardData::Html(html) if html == "kept"));
+	}
+
+	#[test]
+	fn a_read_fails_only_if_no_format_can_be_read() {
+		let formats = [ClipboardFormat::Text, ClipboardFormat::Html];
+		assert!(read_formats(&formats, |_, room| Err(too_large(room.bytes + 1))).is_err());
+		let absent = read_formats(&formats, |format, _| match format {
+			ClipboardFormat::Text => Err(too_large(usize::MAX)),
+			_ => Err(Error::ContentNotAvailable),
+		});
+		assert!(matches!(absent.unwrap()[..], [ClipboardData::None, ClipboardData::None]));
+		let mut reads = 0;
+		let occupied = read_formats(&formats, |_, _| {
+			reads += 1;
+			Err(Error::ClipboardOccupied)
+		});
+		assert!(matches!(occupied, Err(Error::ClipboardOccupied)));
+		assert_eq!(reads, 1);
+		assert!(read_formats(&[], |_, _| unreachable!()).unwrap().is_empty());
+	}
+
+	#[test]
+	fn an_item_cannot_grow_over_its_limit() {
+		assert_eq!(buffer(3, 3).unwrap(), [0u8; 3]);
+		assert!(buffer(0, 0).unwrap().is_empty());
+		for len in [4, isize::MAX as usize, usize::MAX] {
+			assert!(buffer(len, 3).is_err());
+		}
+		assert!(buffer(usize::MAX, usize::MAX).is_err());
+		let mut item = Vec::new();
+		for byte in 0..100 {
+			append(&mut item, &[byte], 100).unwrap();
+			assert!(item.capacity() <= 100);
+		}
+		assert!(append(&mut item, &[], 100).is_ok());
+		assert!(append(&mut item, &[0], 100).is_err());
+		assert_eq!(item, (0..100).collect::<Vec<u8>>());
+	}
+
+	#[test]
+	fn converted_text_is_counted_before_it_is_built() {
+		let units = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+		let text = "a\u{e9}\u{20ac}\u{1f5bc}";
+		assert_eq!(utf16(&units(text), text.len()).unwrap(), text);
+		assert!(utf16(&units(text), text.len() - 1).is_err());
+		// The text ends at the first NUL, whatever the item holds behind it.
+		assert_eq!(utf16(&units("ab\0cd\0"), 2).unwrap(), "ab");
+		assert_eq!(utf16(&units("\0"), 0).unwrap(), "");
+		assert_eq!(utf16(&[], 0).unwrap(), "");
+		assert_eq!(utf16(&[b'a', 0, b'b'], 9).unwrap(), "a");
+		assert!(utf16(&[0x00, 0xd8], 9).is_err());
+
+		assert_eq!(latin1(b"a\xe9", 3).unwrap(), "a\u{e9}");
+		assert!(latin1(b"a\xe9", 2).is_err());
+
+		assert_eq!(utf8_lossy(text.into(), text.len()).unwrap(), text);
+		let mut state = 1u32;
+		for len in 0..200 {
+			// Bytes that are often lead bytes, continuations or ASCII.
+			let data: Vec<u8> = (0..len)
+				.map(|_| {
+					state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+					[0x41, 0x80, 0xbf, 0xc3, 0xe2, 0x82, 0xac, 0xed, 0xf0, 0x9f, 0xff][(state >> 16) as usize % 11]
+				})
+				.collect();
+			let expected = String::from_utf8_lossy(&data).into_owned();
+			assert_eq!(utf8_lossy(data.clone(), expected.len()).unwrap(), expected);
+			if std::str::from_utf8(&data).is_err() {
+				assert!(utf8_lossy(data, expected.len() - 1).is_err());
+			}
 		}
 	}
 }

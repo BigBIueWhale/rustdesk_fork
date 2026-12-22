@@ -1432,6 +1432,19 @@ where
         .map_err(|_| hbb_common::anyhow::anyhow!("connection-manager response send timed out"))?
     }
 
+    /// Tells the viewer about files that were copied before it could paste them.
+    #[cfg(target_os = "windows")]
+    fn announce_copied_files(&self) {
+        let takes_files = self.file_transfer_enabled && self.file_transfer_enabled_peer;
+        if !takes_files || !self.client_owner.as_ref().map_or(false, |o| o.cliprdr_route.is_some()) {
+            return;
+        }
+        let conn_id = self.conn_id;
+        if let Err(error) = ContextSend::proc(|context| Ok(context.announce_files(conn_id)?)) {
+            log::error!("failed to announce the copied files to {conn_id}: {error}");
+        }
+    }
+
     async fn run(&mut self) {
         self.run_with_authority_validator(
             |id, conn_type, cm_auth_token| async move {
@@ -1612,6 +1625,8 @@ where
                                     self.client_owner = Some(client_owner);
                                     self.file_authority = file_authority;
                                     self.cm_auth_token = cm_auth_token;
+                                    #[cfg(target_os = "windows")]
+                                    self.announce_copied_files();
                                     continue;
                                 }
                                 Data::Close => {
@@ -1804,7 +1819,11 @@ where
                                 Data::ClipboardFileEnabled(_enabled) => {
                                     #[cfg(target_os = "windows")]
                                     {
+                                        let switched_on = _enabled && !self.file_transfer_enabled_peer;
                                         self.file_transfer_enabled_peer = _enabled;
+                                        if switched_on {
+                                            self.announce_copied_files();
+                                        }
                                     }
                                 }
                                 Data::VoiceCallEvent(event) => {

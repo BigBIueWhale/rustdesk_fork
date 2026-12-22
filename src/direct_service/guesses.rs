@@ -366,7 +366,7 @@ pub fn server_secret() -> &'static [u8; SECRET_BYTES] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::Ipv4Addr;
 
@@ -578,6 +578,7 @@ mod tests {
 
     #[test]
     fn a_viewer_with_a_ticket_does_not_pay_for_its_neighbours() {
+        let _turn = password_turn();
         set_password(3);
         let neighbour = address(0x100_0009);
         let ticket = new_ticket().unwrap();
@@ -606,6 +607,7 @@ mod tests {
 
     #[test]
     fn a_ticket_is_worth_nothing_if_forged_or_for_a_former_password() {
+        let _turn = password_turn();
         set_password(1);
         let ticket = new_ticket().unwrap();
         assert!(name_in(&ticket).is_some());
@@ -621,6 +623,12 @@ mod tests {
         assert!(name_in(&ticket).is_some());
         clear_password();
         assert!(name_in(&ticket).is_none() && new_ticket().is_none());
+    }
+
+    /// The password belongs to the whole process, so the tests that set one take turns.
+    pub(crate) fn password_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn set_password(byte: u8) {

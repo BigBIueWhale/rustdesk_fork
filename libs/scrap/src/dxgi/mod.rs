@@ -320,9 +320,18 @@ impl Capturer {
         self.is_gdi()
     }
 
-    pub fn cancel_gdi(&mut self) {
-        self.gdi_buffer = Vec::new();
-        self.gdi_capturer.take();
+    /// Tries DXGI again after `set_gdi`. If it does not work yet, GDI goes on.
+    pub fn leave_gdi(&mut self) -> bool {
+        // Windows gives a display to a process only once, so the old duplication goes first.
+        self.let_go();
+        self.duplication = ComPtr(ptr::null_mut());
+        match Self::new(self.display.clone()) {
+            Ok(next) if !next.is_gdi() => {
+                *self = next;
+                true
+            }
+            _ => false,
+        }
     }
 
     #[cfg(feature = "vram")]
@@ -606,7 +615,7 @@ impl Capturer {
 
     fn unmap(&self) {
         unsafe {
-            (*self.duplication.0).ReleaseFrame();
+            // Windows does not release a frame that is still mapped, and then gives out no other one.
             if self.fastlane {
                 (*self.duplication.0).UnMapDesktopSurface();
             } else {
@@ -614,6 +623,13 @@ impl Capturer {
                     (*self.surface.0).Unmap();
                 }
             }
+            (*self.duplication.0).ReleaseFrame();
+        }
+    }
+
+    fn let_go(&self) {
+        if !self.duplication.is_null() {
+            self.unmap();
         }
     }
 
@@ -629,9 +645,7 @@ impl Capturer {
 
 impl Drop for Capturer {
     fn drop(&mut self) {
-        if !self.duplication.is_null() {
-            self.unmap();
-        }
+        self.let_go();
     }
 }
 
@@ -815,6 +829,18 @@ pub struct Display {
     adapter: ComPtr<IDXGIAdapter1>,
     desc: DXGI_OUTPUT_DESC,
     gdi: bool,
+}
+
+impl Clone for Display {
+    fn clone(&self) -> Self {
+        fn another<T>(pointer: &ComPtr<T>) -> ComPtr<T> {
+            if !pointer.is_null() {
+                unsafe { (*(pointer.0 as *mut IUnknown)).AddRef() };
+            }
+            ComPtr(pointer.0)
+        }
+        Self { inner: another(&self.inner), adapter: another(&self.adapter), desc: self.desc, gdi: self.gdi }
+    }
 }
 
 // optimized for updated region

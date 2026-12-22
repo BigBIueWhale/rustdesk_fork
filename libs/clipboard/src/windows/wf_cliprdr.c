@@ -352,10 +352,12 @@ static void wf_cliprdr_clear_file_response(wfClipboard *clipboard)
 #define OLE_SETCLIPBOARD 1
 #define DELAYED_RENDERING 2
 #define OLE_EMPTYCLIPBOARD 3
+#define OLE_ANNOUNCEFILES 4
 
 BOOL wf_cliprdr_init(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
 BOOL wf_cliprdr_uninit(wfClipboard *clipboard, CliprdrClientContext *cliprdr);
 BOOL wf_do_empty_cliprdr(wfClipboard *clipboard);
+BOOL announce_cliprdr_files(CliprdrClientContext *context, UINT32 connID);
 
 static BOOL wf_create_file_obj(UINT32 *connID, wfClipboard *clipboard, IDataObject **ppDataObject);
 static void wf_destroy_file_obj(IDataObject *instance);
@@ -1608,12 +1610,9 @@ static BOOL cliprdr_GetUpdatedClipboardFormats(wfClipboard *clipboard, PUINT lpu
 static UINT cliprdr_send_format_list(wfClipboard *clipboard, UINT32 connID)
 {
 	UINT rc;
-	int count = 0;
 	UINT32 index;
-	UINT32 numFormats = 0;
-	UINT32 formatId = 0;
-	char formatName[1024];
-	CLIPRDR_FORMAT *formats = NULL;
+	char names[2][64] = {0};
+	CLIPRDR_FORMAT formats[2] = {0};
 	CLIPRDR_FORMAT_LIST formatList = {0};
 
 	if (!clipboard)
@@ -1624,76 +1623,25 @@ static UINT cliprdr_send_format_list(wfClipboard *clipboard, UINT32 connID)
 		return ERROR_SUCCESS;
 	}
 
-	ZeroMemory(&formatList, sizeof(CLIPRDR_FORMAT_LIST));
-
-	/* Ignore if other app is holding clipboard */
-	if (try_open_clipboard(clipboard->hwnd))
+	/* A peer gets files in these two formats, whatever else was copied. So the clipboard need not be opened,
+	 * which fails while another program holds it. */
+	formats[0].formatId = RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW);
+	formats[1].formatId = RegisterClipboardFormat(CFSTR_FILECONTENTS);
+	for (index = 0; index < 2; index++)
 	{
-		// If current process is running as service with SYSTEM user.
-		// Clipboard api works fine for text, but copying files works no good.
-		// GetLastError() returns various error codes
-		count = CountClipboardFormats();
-		if (count == 0)
-		{
-			CloseClipboard();
-			return CHANNEL_RC_NULL_DATA;
-		}
-
-		numFormats = (UINT32)count;
-		formats = (CLIPRDR_FORMAT *)calloc(numFormats, sizeof(CLIPRDR_FORMAT));
-
-		if (!formats)
-		{
-			CloseClipboard();
-			return CHANNEL_RC_NO_MEMORY;
-		}
-
-		index = 0;
-		// IsClipboardFormatAvailable(CF_HDROP) is checked above
-		UINT fsid = RegisterClipboardFormat(CFSTR_FILEDESCRIPTORW);
-		UINT fcid = RegisterClipboardFormat(CFSTR_FILECONTENTS);
-		formats[index++].formatId = fsid;
-		formats[index++].formatId = fcid;
-		numFormats = index;
-
-		if (!CloseClipboard())
-		{
-			free(formats);
+		if (!GetClipboardFormatNameA(formats[index].formatId, names[index], sizeof(names[index])))
 			return ERROR_INTERNAL_ERROR;
-		}
-
-		for (index = 0; index < numFormats; index++)
-		{
-			if (GetClipboardFormatNameA(formats[index].formatId, formatName, sizeof(formatName)))
-			{
-				formats[index].formatName = _strdup(formatName);
-			}
-			else
-			{
-				formats[index].formatName = NULL;
-			}
-		}
+		formats[index].formatName = names[index];
 	}
 
 	formatList.connID = connID;
-	formatList.numFormats = numFormats;
+	formatList.numFormats = 2;
 	formatList.formats = formats;
 	formatList.msgType = CB_FORMAT_LIST;
 
-	// send
 	rc = clipboard->context->ClientFormatList(clipboard->context, &formatList);
 	// No need to check `rc`, `copied` is only used to indicate `Ctrl+C` is pressed.
 	clipboard->copied = TRUE;
-
-	for (index = 0; index < numFormats; index++)
-	{
-		if (formats[index].formatName != NULL)
-		{
-			free(formats[index].formatName);
-			formats[index].formatName = NULL;
-		}
-	}
-	free(formats);
 
 	return rc;
 }
@@ -2070,6 +2018,15 @@ static LRESULT CALLBACK cliprdr_proc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM 
 			break;
 		}
 
+		case OLE_ANNOUNCEFILES:
+			DEBUG_CLIPRDR("info: OLE_ANNOUNCEFILES");
+
+			/* The files of one peer are not passed on to another. */
+			if (!is_set_by_instance(clipboard))
+				cliprdr_send_format_list(clipboard, (UINT32)lParam);
+
+			break;
+
 		case OLE_EMPTYCLIPBOARD:
 			DEBUG_CLIPRDR("info: OLE_EMPTYCLIPBOARD");
 
@@ -2429,9 +2386,7 @@ static UINT wf_cliprdr_monitor_ready(CliprdrClientContext *context,
 	if (rc != CHANNEL_RC_OK)
 		return rc;
 
-	return rc;
-	// Don't send format list here, because we don't want to paste files copied before the connection.
-	// return cliprdr_send_format_list(clipboard, monitorReady->connID);
+	return announce_cliprdr_files(context, monitorReady->connID) ? CHANNEL_RC_OK : ERROR_INTERNAL_ERROR;
 }
 
 /**
@@ -3247,6 +3202,18 @@ BOOL init_cliprdr(CliprdrClientContext *context)
 BOOL uninit_cliprdr(CliprdrClientContext *context)
 {
 	return wf_cliprdr_uninit(&clipboard, context);
+}
+
+/* Tells one connection about files that were copied before it was there. Only the thread of the window can
+ * say whose files the clipboard holds. */
+BOOL announce_cliprdr_files(CliprdrClientContext *context, UINT32 connID)
+{
+	wfClipboard *clipboard = context ? (wfClipboard *)context->Custom : NULL;
+
+	if (!clipboard || !clipboard->hwnd || connID == 0)
+		return FALSE;
+
+	return PostMessage(clipboard->hwnd, WM_CLIPRDR_MESSAGE, OLE_ANNOUNCEFILES, (LPARAM)connID);
 }
 
 /* Withdraws the files of one connection from the clipboard, if they are what it holds. */

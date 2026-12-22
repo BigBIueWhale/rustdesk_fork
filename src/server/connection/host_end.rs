@@ -39,6 +39,8 @@ pub(super) enum HostEnd {
     PrivacyMode,
     /// The peer is silent, and its viewer has connected again.
     TakenOver,
+    /// The peer is silent, and another session needs its place.
+    GaveWay,
 }
 
 /// Lets another session end this one, and learn when it has stopped.
@@ -111,7 +113,6 @@ impl HostEndWatch {
     }
 
     /// What the session authenticated with.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub(super) fn credential(&self) -> Option<PermanentPasswordInForce> {
         self.credential
     }
@@ -156,6 +157,7 @@ impl HostEnd {
             Self::PasswordUnconfirmed => PASSWORD_UNCONFIRMED,
             Self::PrivacyMode => PRIVACY_MODE_IS_ON,
             Self::TakenOver => "The viewer has connected again",
+            Self::GaveWay => "The viewer did not answer, and another one needed its place",
         }
     }
 
@@ -164,7 +166,7 @@ impl HostEnd {
         match self {
             Self::PasswordChanged | Self::PasswordUnconfirmed => true,
             // The screen is now the other user's, or the other viewer's, or this viewer keeps it.
-            Self::UserSwitched | Self::PrivacyMode | Self::TakenOver => false,
+            Self::UserSwitched | Self::PrivacyMode | Self::TakenOver | Self::GaveWay => false,
         }
     }
 }
@@ -182,7 +184,7 @@ impl Connection {
     pub(super) async fn explain_end(&mut self, end: HostEnd) {
         match end {
             // The peer does not answer, and its viewer waits for this place.
-            HostEnd::TakenOver => return,
+            HostEnd::TakenOver | HostEnd::GaveWay => return,
             _ if !self.authorized => self.send_login_error(end.reason()).await,
             HostEnd::PasswordChanged => self.send_close_reason_no_retry(PASSWORD_CHANGED).await,
             HostEnd::UserSwitched | HostEnd::PasswordUnconfirmed => {

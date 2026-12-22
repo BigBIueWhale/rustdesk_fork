@@ -55,7 +55,13 @@ impl Display {
     }
 
     pub fn all() -> io::Result<Vec<Display>> {
-        let mut found = client::displays()?;
+        let mut found = client::displays().map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound => io::Error::new(
+                err.kind(),
+                "the kernel shows no picture of this desktop. With an NVIDIA card, nvidia_drm.modeset=1 is needed",
+            ),
+            _ => err,
+        })?;
         found.sort_by_key(|display| display.id);
         let mut sizes = locked(&SIZES);
         let sizes = sizes.get_or_insert_with(HashMap::new);
@@ -266,7 +272,7 @@ impl Capturer {
             })
             .collect();
         let message = format!("cannot read the picture of {} ({}, {}): {err}", self.display.name, self.display.driver, planes.join(", "));
-        io::Error::new(io::ErrorKind::Other, message)
+        io::Error::new(err.kind(), message)
     }
 }
 

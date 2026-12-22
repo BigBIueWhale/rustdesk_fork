@@ -22,7 +22,7 @@ macOS or iOS.
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
+| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
 | Android, arm64 | compiled (type check of the Rust code) | the same | The Kotlin and Dart parts built once without the native library. No complete app. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
@@ -337,12 +337,22 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   be inspected by programs of the desktop's account. (tested)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
+- Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
+  A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one until a
+  real one is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
+  list of system calls, and only while their session is on display. (used with GNOME 48 on Debian 13 in a virtual machine)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
 
 **Open.**
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
+- **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
+  (`libs/scrap/src/common/wayland/gpu.rs`). That has only been compiled. If it fails, the viewer and the log say which card, driver and
+  format it was.
+- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
+  through the clipboard, GNOME 46 and 50, KDE.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - Services that are installed and flooded by another account: the test exists (`--linux-service-owner-access-tests`) and has
   not run.
@@ -552,7 +562,6 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| Controlling a Linux computer with Wayland | Back. A small root process reads the displayed picture from the kernel and types through it, because GNOME ends every remote control of its own at the lock and login screens. |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |

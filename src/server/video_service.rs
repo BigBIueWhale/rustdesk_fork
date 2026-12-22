@@ -976,6 +976,26 @@ impl DerefMut for CapturerInfo {
     }
 }
 
+/// The viewer shows an old picture or none. Its user has to know why, and what to report.
+#[cfg(target_os = "linux")]
+fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
+    const AGAIN: Duration = Duration::from_secs(60);
+    static TOLD: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let mut told = TOLD.lock().unwrap();
+    if matches!(&*told, Some((name, time)) if *name == sp.name() && time.elapsed() < AGAIN) {
+        return;
+    }
+    *told = Some((sp.name(), Instant::now()));
+    let mut msg_out = Message::new();
+    msg_out.set_message_box(MessageBox {
+        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+        title: "No picture".to_owned(),
+        text: format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"),
+        ..Default::default()
+    });
+    sp.send(msg_out);
+}
+
 fn get_capturer_monitor(
     current: usize,
     #[cfg(target_os = "android")] android_generation: u64,
@@ -1544,6 +1564,10 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                     let is_gdi = c.is_gdi();
                     retry_through_gdi(is_gdi, || c.set_gdi(), err)?;
                     continue;
+                }
+                #[cfg(target_os = "linux")]
+                if err.kind() == std::io::ErrorKind::Unsupported {
+                    tell_unreadable(&sp, &err);
                 }
                 #[cfg(not(windows))]
                 return Err(err.into());

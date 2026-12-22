@@ -137,7 +137,8 @@ pub(crate) fn refuse_descriptors(socket: BorrowedFd) {
     unsafe { libc::setsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, SO_PASSRIGHTS, no, size) };
 }
 
-/// While this is on, a signal interrupts whatever this thread waits for, once in a millisecond.
+/// While this is on, a signal interrupts whatever this thread waits for, ten times in a millisecond.
+/// Programs of the user can fill the queue of a socket, and root has to get through it in a second.
 ///
 /// Whoever closes a connection last has to wait for as long as the one who had it before has chosen
 /// (SO_LINGER), whatever O_NONBLOCK says. Only a signal ends that. On older kernels, each message that
@@ -148,7 +149,7 @@ pub(super) fn interrupt_waits(on: bool) {
         .ok());
     let pause = libc::timespec {
         tv_sec: 0,
-        tv_nsec: if on { 1_000_000 } else { 0 },
+        tv_nsec: if on { 100_000 } else { 0 },
     };
     let times = libc::itimerspec {
         it_interval: pause,

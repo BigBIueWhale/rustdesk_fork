@@ -1614,11 +1614,11 @@ pub mod clipboard_listener {
         use hbb_common::{libc, platform::x11_display::unix_display_name};
         use std::{
             cell::Cell,
-            fs::OpenOptions,
-            io::{self, IoSlice, Read},
+            fs::{File, OpenOptions},
+            io::{self, IoSlice, Read, Write},
             os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{MetadataExt, OpenOptionsExt}, net::UnixStream}},
             path::PathBuf,
-            sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, SyncSender}, Arc},
+            sync::{atomic::{AtomicBool, Ordering}, Arc},
             time::{Duration, Instant},
         };
         use x11rb_listener::{
@@ -1644,21 +1644,38 @@ pub mod clipboard_listener {
         }
 
         pub enum Shutdown {
-            X11(SyncSender<()>, Arc<AtomicBool>),
+            X11(Arc<Stop>),
             Wayland(CancelHandle),
+        }
+
+        /// Ends the listener for X11, also while it waits for the server.
+        pub struct Stop {
+            is_set: AtomicBool,
+            event: File,
+        }
+
+        impl Stop {
+            fn new() -> io::Result<Self> {
+                let descriptor = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+                if descriptor < 0 { return Err(io::Error::last_os_error()); }
+                Ok(Self { is_set: AtomicBool::new(false), event: unsafe { File::from_raw_fd(descriptor) } })
+            }
+
+            fn is_set(&self) -> bool { self.is_set.load(Ordering::Acquire) }
+
+            fn set(&self) {
+                self.is_set.store(true, Ordering::Release);
+                // Nobody reads it, so every later wait ends at once too.
+                if let Err(error) = (&self.event).write_all(&1u64.to_ne_bytes()) {
+                    hbb_common::log::error!("The clipboard listener is not woken to end: {error}");
+                }
+            }
         }
 
         impl Drop for Shutdown {
             fn drop(&mut self) {
                 match self {
-                    Self::X11(sender, stopped) => {
-                        // Also cancel native I/O, which may not return to the event loop.
-                        stopped.store(true, Ordering::Release);
-                        // A disconnected receiver means the owned worker already retired.
-                        match sender.send(()) {
-                            Ok(()) | Err(_) => {}
-                        }
-                    }
+                    Self::X11(stop) => stop.set(),
                     Self::Wayland(handle) => handle.cancel(),
                 }
             }
@@ -1676,8 +1693,6 @@ pub mod clipboard_listener {
             window: u32,
             selection: u32,
             handler: H,
-            sender: SyncSender<()>,
-            receiver: Receiver<()>,
         }
 
         fn native_error(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
@@ -1687,7 +1702,7 @@ pub mod clipboard_listener {
         struct NativeStream {
             stream: DefaultStream,
             startup_deadline: Cell<Option<Instant>>,
-            stopped: Arc<AtomicBool>,
+            stop: Arc<Stop>,
         }
 
         fn check_startup_deadline(deadline: Instant) -> io::Result<()> {
@@ -1700,7 +1715,7 @@ pub mod clipboard_listener {
 
         impl NativeStream {
             fn check_live(&self) -> io::Result<()> {
-                if self.stopped.load(Ordering::Acquire) {
+                if self.stop.is_set() {
                     return Err(io::Error::new(io::ErrorKind::ConnectionAborted,
                         "X11 clipboard connection retired"));
                 }
@@ -1716,17 +1731,20 @@ pub mod clipboard_listener {
                 let mut events = 0;
                 if mode.readable() { events |= libc::POLLIN; }
                 if mode.writable() { events |= libc::POLLOUT; }
-                let mut socket = libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 };
+                let mut waits = [
+                    libc::pollfd { fd: self.stream.as_raw_fd(), events, revents: 0 },
+                    libc::pollfd { fd: self.stop.event.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                ];
                 loop {
                     self.check_live()?;
-                    // A wait for the server ends early when the connection is retired.
-                    let timeout = self.startup_deadline.get().map(|deadline| {
-                        deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 50)
-                    }).unwrap_or(50) as libc::c_int;
-                    let result = unsafe { libc::poll(&mut socket, 1, timeout) };
+                    // Without a deadline until something happens: an idle computer rests.
+                    let timeout = self.startup_deadline.get().map_or(-1, |deadline| {
+                        deadline.saturating_duration_since(Instant::now()).as_millis().clamp(1, 60_000) as libc::c_int
+                    });
+                    let result = unsafe { libc::poll(waits.as_mut_ptr(), waits.len() as _, timeout) };
                     if result > 0 {
                         self.check_live()?;
-                        if socket.revents & libc::POLLNVAL != 0 {
+                        if waits[0].revents & libc::POLLNVAL != 0 {
                             return Err(io::Error::new(io::ErrorKind::BrokenPipe,
                                 "X11 clipboard socket is unavailable"));
                         }
@@ -1898,7 +1916,7 @@ pub mod clipboard_listener {
             let (stream, (family, address)) = DefaultStream::from_unix_stream(socket)?;
             let (auth_name, auth_data) = native_authority(family, &address, parsed.display, deadline)?;
             let stream = NativeStream { stream, startup_deadline: Cell::new(Some(deadline)),
-                stopped: Arc::new(AtomicBool::new(false)) };
+                stop: Arc::new(Stop::new()?) };
             stream.check_live()?;
             let screen = usize::from(parsed.screen);
             let connection = RustConnection::connect_to_stream_with_auth_info(stream, screen, auth_name, auth_data)
@@ -1939,13 +1957,12 @@ pub mod clipboard_listener {
                     .map_err(native_error)?.check().map_err(native_error)?;
                 connection.stream().check_live()?;
                 connection.stream().startup_deadline.set(None);
-                let (sender, receiver) = mpsc::sync_channel(0);
-                Ok(Self::X11(X11Master { connection, root, window, selection, handler, sender, receiver }))
+                Ok(Self::X11(X11Master { connection, root, window, selection, handler }))
             }
 
             pub fn shutdown_channel(&self) -> Shutdown {
                 match self {
-                    Self::X11(master) => Shutdown::X11(master.sender.clone(), Arc::clone(&master.connection.stream().stopped)),
+                    Self::X11(master) => Shutdown::X11(Arc::clone(&master.connection.stream().stop)),
                     Self::Wayland(master) => Shutdown::Wayland(master.watcher.cancel_handle()),
                 }
             }
@@ -2101,25 +2118,19 @@ pub mod clipboard_listener {
             fn run(&mut self) -> io::Result<()> {
                 let result = self.follow();
                 // The end of the connection is no fault then.
-                if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
+                if self.connection.stream().stop.is_set() { return Ok(()); }
                 result
             }
 
             fn follow(&mut self) -> io::Result<()> {
                 let mut found = self.look_back()?;
                 loop {
-                    // Continuous native traffic must not starve exact shutdown.
-                    match self.receiver.try_recv() {
-                        Ok(()) | Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
-                        Err(mpsc::TryRecvError::Empty) => {}
-                    }
-                    // Waits in the stream, which looks for the shutdown while it does. The user may paste
-                    // right after the copy, so a change must not go unnoticed for half a second.
                     let event = match found.take() {
                         Some(event) => Ok(Event::XfixesSelectionNotify(event)),
                         None => self.connection.wait_for_event(),
                     };
-                    if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
+                    // Not only in the wait: there may always be another event.
+                    if self.connection.stream().stop.is_set() { return Ok(()); }
                     match event.map_err(native_error)? {
                         Event::XfixesSelectionNotify(event)
                             if event.window == self.window && event.selection == self.selection =>
@@ -2138,6 +2149,32 @@ pub mod clipboard_listener {
                         _ => {},
                     }
                 }
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+            use crate::wake_ups;
+
+            /// It runs from the start of the program, so it must not look around while nothing happens.
+            #[test]
+            fn a_listener_without_news_rests_and_ends_at_once() {
+                let (socket, _server) = UnixStream::pair().unwrap();
+                let (stream, _) = DefaultStream::from_unix_stream(socket).unwrap();
+                let stop = Arc::new(Stop::new().unwrap());
+                let stream = NativeStream { stream, startup_deadline: Cell::new(None), stop: Arc::clone(&stop) };
+                let (sender, thread) = std::sync::mpsc::channel();
+                let waiting = std::thread::spawn(move || {
+                    sender.send(wake_ups::this_thread()).unwrap();
+                    stream.poll(PollMode::Readable).map_err(|error| error.kind())
+                });
+                let threads = wake_ups::Threads::from([thread.recv().unwrap()]);
+                assert_eq!(wake_ups::in_a_second(&threads), 0);
+                let begin = Instant::now();
+                drop(Shutdown::X11(stop));
+                assert_eq!(waiting.join().unwrap(), Err(io::ErrorKind::ConnectionAborted));
+                assert!(begin.elapsed() < Duration::from_millis(40), "{:?}", begin.elapsed());
             }
         }
     }

@@ -60,7 +60,7 @@ def main():
         fixture = Path(directory)
         (fixture / "Cargo.toml").write_text(
             f'[package]\nname = "{PACKAGE}"\nversion = "0.0.0"\nedition = "2021"\n'
-            '[dependencies]\nzstd = { version = "=0.13.1", default-features = false }\n'
+            '[dependencies]\nzstd = { version = "=0.13.6", default-features = false }\n'
             '[lib]\nname = "rustdesk_file_block"\npath = "lib.rs"\n')
         (fixture / "lib.rs").write_text(
             'mod config { ' + level[0] + ' }\n'

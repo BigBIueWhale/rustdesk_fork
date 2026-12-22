@@ -9,7 +9,7 @@ thread_local! {
     static COMPRESSOR_MEMORY: Cell<*const NativeMemory> = const { Cell::new(ptr::null()) };
 }
 
-// Test-only ABI from the pinned zstd 1.5.6 zstd.h. The normal product constructor
+// Test-only ABI from the pinned zstd 1.6.0 zstd.h. The normal product constructor
 // is unchanged; the wrapper selects these native callbacks only in this worker.
 #[repr(C)]
 struct CustomMemory {
@@ -148,7 +148,7 @@ fn native_workspace_refusal_preserves_compressor_and_retires_allocations() {
         }
     }
     assert!(refusals >= 3);
-    println!("COMPRESS_WORKSPACE=pass sizes=3 refusals={refusals} native=zstd-1.5.6 retry=exact context=same allocations=retired workers=joined");
+    println!("COMPRESS_WORKSPACE=pass sizes=3 refusals={refusals} native=zstd-1.6.0 retry=exact context=same allocations=retired workers=joined");
 }
 
 #[test]

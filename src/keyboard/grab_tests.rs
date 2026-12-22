@@ -58,6 +58,8 @@ enum Step {
     Press(u32),
     /// The picture reports a pointer event of this time.
     Pointer(u8, u32),
+    /// The same for a movement with a button or finger down, which may be outside.
+    Drag(u8, u32),
 }
 use Step::*;
 
@@ -100,7 +102,8 @@ impl World<'_> {
                 }
             }
             Press(time) => self.typed.push_back((Input::Press(time), self.next)),
-            Pointer(session, time) => self.route.pointer(id(session), time),
+            Pointer(session, time) => self.route.pointer(id(session), time, false),
+            Drag(session, time) => self.route.pointer(id(session), time, true),
         }
         self.next += 1;
     }
@@ -415,7 +418,7 @@ fn a_short_visit_ends_at_once_but_a_loop_is_slowed_down() {
 fn a_press_outside_the_picture_ends_the_visit() {
     let x = Key::KeyX;
     let end = u32::MAX;
-    let cases: [(&[Step], Option<u8>); 9] = [
+    let cases: [(&[Step], Option<u8>); 11] = [
         // A finger touches the picture and types.
         (&[Press(10), Pointer(A, 10), Down(x), Up(x)], Some(A)),
         // Then it touches something else, or the other picture.
@@ -429,6 +432,10 @@ fn a_press_outside_the_picture_ends_the_visit() {
         (&[Press(10), Pointer(A, 12), Enter(A), Press(20), Pointer(A, 20)], Some(A)),
         // It leaves without a report, as after a grab of the window manager, and clicks elsewhere.
         (&[Pointer(A, 5), Enter(A), Down(x), Press(20)], None),
+        // A drag ends outside the picture.
+        (&[Press(10), Pointer(A, 10), Drag(A, 12), Leave(A), Drag(A, 14), Down(x)], None),
+        // The right button goes down while the left one is held: Flutter calls that a movement.
+        (&[Press(10), Pointer(A, 10), Press(20), Drag(A, 20), Down(x)], Some(A)),
         // The clock of the X11 server starts again at zero.
         (&[Press(end), Pointer(A, end), Press(5), Pointer(A, 5)], Some(A)),
         (&[Press(end), Pointer(A, end), Press(5), Pointer(A, 3)], None),
@@ -529,12 +536,11 @@ impl Server {
         self.packet(if is_press { 2 } else { 3 }, code, &[]);
     }
 
-    /// The left button goes down.
-    fn press(&mut self, time: u32) {
+    fn press(&mut self, button: u8, time: u32) {
         let mut body = [0; 12];
         body[..2].copy_from_slice(&15u16.to_ne_bytes());
         body[4..8].copy_from_slice(&time.to_ne_bytes());
-        body[8] = 1;
+        body[8] = button;
         self.packet(35, XINPUT, &body);
     }
 
@@ -663,15 +669,18 @@ fn keys_follow_the_pointer_over_an_x11_connection() {
 #[test]
 fn a_finger_that_goes_elsewhere_gives_the_keyboard_back() {
     let mut running = Running::start();
-    running.server.press(50);
-    running.route.pointer(id(A), event_time(50));
+    running.server.press(1, 50);
+    running.route.pointer(id(A), event_time(50), false);
     assert_eq!(running.server.request(), GRAB);
     running.server.reply(0);
-    // The picture has reported this touch, so nothing happens when the time for that is over.
+    // The picture has reported this press, so nothing happens when the time for that is over. It
+    // need not report the wheel or a side button.
+    running.server.press(5, 60);
+    running.server.press(8, 70);
     std::thread::sleep(PRESS_REPORT * 2);
     running.server.key(38, true);
     running.expect(A, Key::KeyA, true);
-    running.server.press(5_000_000);
+    running.server.press(1, 5_000_000);
     running.expect(A, Key::KeyA, false);
     running.server.ungrab();
     running.stop();

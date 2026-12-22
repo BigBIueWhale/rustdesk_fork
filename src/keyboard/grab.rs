@@ -125,10 +125,11 @@ impl Route {
         });
     }
 
-    /// The picture of this session got a pointer event, perhaps from a finger.
-    fn pointer(&self, session: SessionID, time: u32) {
+    /// The picture of this session got a pointer event, perhaps from a finger. A drag that began
+    /// in the picture still reports there when it is outside, so it does not enter again.
+    fn pointer(&self, session: SessionID, time: u32, is_drag: bool) {
         self.update(|wanted| {
-            if wanted.enabled {
+            if wanted.enabled && (!is_drag || wanted.session == Some(session)) {
                 wanted.session = Some(session);
                 wanted.pointer = Some(time);
             }
@@ -491,8 +492,8 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
                 X11Event::KeyRelease(key) => {
                     return Ok(Some(Input::Key((self.translate)(key.detail, false))))
                 }
-                // Buttons 4 to 7 are the wheel.
-                X11Event::XinputRawButtonPress(press) if !(4..=7).contains(&press.detail) => {
+                // The wheel and the side buttons take nobody anywhere else.
+                X11Event::XinputRawButtonPress(press) if (1..=3).contains(&press.detail) => {
                     return Ok(Some(Input::Press(event_time(press.time))))
                 }
                 X11Event::XinputRawTouchBegin(touch) => {
@@ -506,7 +507,8 @@ impl<'a, T: FnMut(u8, bool) -> Event> X11Keyboard<'a, T> {
     }
 }
 
-/// Asks for each button and finger that goes down anywhere, whichever window gets it.
+/// Asks for each button and finger that goes down anywhere, whichever window gets it. The server
+/// sends them also during a grab.
 fn watch_presses(connection: &RustConnection, root: Window) -> ResultType<()> {
     let version = connection.xinput_xi_query_version(2, 2)?.reply()?;
     if (version.major_version, version.minor_version) < (2, 2) {
@@ -598,9 +600,9 @@ mod viewer {
 
     /// The picture of this window got a pointer event of any kind. `time` is its time in
     /// microseconds, as Flutter reports it. Returns at once.
-    pub(crate) fn pointer_in_picture(session: SessionID, time: i64) {
+    pub(crate) fn pointer_in_picture(session: SessionID, time: i64, is_drag: bool) {
         if let Some(route) = ROUTE.get() {
-            route.pointer(session, time as u32);
+            route.pointer(session, time as u32, is_drag);
         }
     }
 

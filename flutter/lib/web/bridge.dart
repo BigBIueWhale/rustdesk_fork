@@ -792,7 +792,10 @@ class RustdeskImpl {
   }
 
   void sessionPointerInPicture(
-      {required UuidValue sessionId, required int timeUs, dynamic hint}) {}
+      {required UuidValue sessionId,
+      required int timeUs,
+      required bool isDrag,
+      dynamic hint}) {}
 
   void sessionInputKey(
       {required UuidValue sessionId,

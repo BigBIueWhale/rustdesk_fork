@@ -858,9 +858,9 @@ pub fn session_enter_or_leave(_session_id: SessionID, _enter: bool) -> SyncRetur
 
 // Flutter reports no enter or leave for a finger. On Linux the grab thread needs to know which presses
 // were in a picture; on Windows the focus decides, and macOS has no touch screen.
-pub fn session_pointer_in_picture(_session_id: SessionID, _time_us: i64) -> SyncReturn<()> {
+pub fn session_pointer_in_picture(_session_id: SessionID, _time_us: i64, _is_drag: bool) -> SyncReturn<()> {
     #[cfg(target_os = "linux")]
-    crate::keyboard::grab::pointer_in_picture(_session_id, _time_us);
+    crate::keyboard::grab::pointer_in_picture(_session_id, _time_us, _is_drag);
     SyncReturn(())
 }
 

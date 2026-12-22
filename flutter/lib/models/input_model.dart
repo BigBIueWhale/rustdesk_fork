@@ -1259,7 +1259,9 @@ class InputModel {
   void pointerInPicture(PointerEvent event) {
     if (!isLinux || _keyboardInput.backend.useFlutterInput) return;
     bind.sessionPointerInPicture(
-        sessionId: sessionId, timeUs: event.timeStamp.inMicroseconds);
+        sessionId: sessionId,
+        timeUs: event.timeStamp.inMicroseconds,
+        isDrag: event is PointerMoveEvent);
   }
 
   /// The pointer may be in the picture already when another input source takes over.

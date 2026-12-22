@@ -400,6 +400,7 @@ fn file_logger(
             WriteMode::Direct
         })
         .format(log_text::format_record)
+        .filter(Box::<log_text::FloodFilter>::default())
         .rotate(
             Criterion::AgeOrSize(Age::Day, 4 * 1024 * 1024),
             Naming::Timestamps,

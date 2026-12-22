@@ -1,0 +1,32 @@
+[package]
+name = "rustdesk-privacy-cover"
+version = "1.4.7"
+edition = "2021"
+rust-version = "1.75"
+publish = false
+description = "Covers the screens of a controlled Windows machine while privacy mode is on"
+
+# This executable runs as LocalSystem, so it is its own small workspace: it links none of the
+# application and only the winapi release that the application already locks.
+[workspace]
+
+[target.'cfg(windows)'.dependencies]
+winapi = { version = "0.3.9", features = [
+    "dwmapi",
+    "handleapi",
+    "libloaderapi",
+    "processthreadsapi",
+    "securitybaseapi",
+    "shellscalingapi",
+    "winbase",
+    "winerror",
+    "wingdi",
+    "winnt",
+    "winuser",
+] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

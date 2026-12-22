@@ -155353,6 +155353,94 @@ The FUSE test first failed because its generated package resolved `protobuf` fro
 the product has used `libs/protobuf` since `087f5e99`. It and the control-egress harness now apply the
 same patch as the root manifest. The FUSE test passes with it; the control-egress run is still open.
 
+## 2026-12-22 — sessions that the host ends, the microphone, and the macOS login window
+
+Source audit and correction, from base `968d9e74`. Line numbers refer to the base commit. The support is
+reasoning over the source and the Linux unit tests listed at the end.
+
+**1. A password change left the intruder connected (HIGH for the owner who changes it to end an intrusion;
+confirmed).** `with_current_permanent_password_generation` guards only the authorization
+(`connection.rs:7929`), and `config.rs:874-877` called the rest deliberate. Tunnels leave the main loop
+(`:7127`), so a check there alone would not have reached them.
+
+The generation cannot decide this. It also advances when the macOS replica is withdrawn and returns
+(`credential_replica.rs:118-128`), and twice for every change on Windows, which empties the replica first
+and restores it if the change is not stored (`server.rs:166-173`, `:250-262`). Sessions therefore compare
+credentials. `Config` publishes a digest of the one in force, keyed with a random value of the process,
+under the lock that orders the changes. A session keeps the digest of the generation that keyed it.
+
+| Event | In force | Session of the former credential |
+| --- | --- | --- |
+| Another password stored, or its replica installed | another digest | ends |
+| Password removed | empty | ends |
+| Same password stored again, lease renewed | unchanged | continues |
+| macOS root service silent, lease ended | unknown | continues for 60 s after the lease, then ends |
+| macOS user no longer at the console | the service refuses this process | ends |
+| Windows change being stored | empty, with the transition flag set | continues; then as above |
+
+On Windows the flag is set before the replica is emptied and cleared after it is filled, and the session
+reads the flag while its read of the published value holds back the next publication. An empty value without
+the flag is therefore a removed password. The end of a transition to an empty credential is not published,
+so sessions look again every second.
+
+*macOS, when the server cannot learn of a change.* The first version let sessions continue whenever the lease
+had ended. The independent review found the case that defeats this: with user switching, the server of the
+former console user keeps running without a right to the credential, so a password changed by the new user never
+reached it, although the change was reported. The lease now says why it ended. A server whose user is not at
+the console revokes it, and its sessions end at the next renewal, about a second later. A silent service only
+lets the lease run out. Its end stays fixed however often the server asks again, and the sessions end 60
+seconds after it. An unreadable `/dev/console` counts as silence, because it does not show another user. The
+root service has `KeepAlive` and a `ThrottleInterval` of one second (`daemon.plist`). Rust 1.75 reads
+`CLOCK_UPTIME_RAW` for `Instant` on macOS, which stops during sleep, so neither the lease nor the 60 seconds
+run then. The viewer may reconnect by itself after these two endings.
+
+The session takes no further message from its peer. Its terminal, input, files and call are released before
+the host writes the reason, so a peer that stops reading delays its own socket only, for at most 5 seconds.
+The change is always stored first, because only a stored credential reaches the serving process. The local
+program that asked for it gets its own answer; if it ran in a terminal of the ending session it may not
+survive to print it, and the reason in the viewer is then the report.
+
+**2. The microphone reached every session (MEDIUM for the person at the computer, confirmed).** All
+subscribers shared one input, and an accepted call replaced it (`audio_service.rs:341-348`). In addition, on
+macOS without ScreenCaptureKit the default source of the system sound was the default input, which is the
+microphone (`:536`, `:572-575`), and on Windows and macOS a selected input that had disappeared was replaced
+by it (`:603-606`). So a session could hear the room without any call.
+
+Now two recordings exist. `Server::add_connection` subscribes a new session to every service that is not
+excluded by name (`server.rs:1011-1028`), so the microphone is not among them; only a call's lease can add
+the peer, and its drop removes it. The viewer's own calls still use the `audio` service of `CLIENT_SERVER`,
+which is created for the microphone; the one of a host is created for the system sound. The first version
+derived this from the subscribers. If the last session left between two reads, a host on Windows or macOS
+could have chosen the default input and kept it, as the independent review found.
+
+On Android one recorder serves both, and the connection manager switches it. The lease of a call is therefore
+released only after the message about its end is queued, and the system sound waits one more second. That is
+not a proof; the samples have to say what they are.
+
+**3. Privacy mode relied on the other viewers (MEDIUM, confirmed).** The capture loop sent them a notice
+(`video_service.rs:1834-1842`), only to subscribers whose video had started (`service.rs:254-262`), and only
+after it had noticed the change itself. Now the viewer that turned privacy mode on, before it reports success,
+marks every other `Remote` in the registry and waits until each has stopped.
+
+*Why none slips through.* The mode's owner is set before the registry is read. A login enters the registry
+before it looks at the mode. Both are ordered by their locks, so either the login is found or it finds the
+mode. *Why nothing follows the report.* A session gives up its receiver when it closes, after its loop has
+taken the last message from its queues, and the reporting session waits for that. What was handed to the
+socket before cannot be recalled. *Why this ends.* A session answers after its current message; if one takes
+longer than 5 seconds, privacy mode is turned off and reported as failed.
+
+**4. Terminal at the macOS login window (HIGH, reasoned from Apple's TN2083, not reproduced).** The agent
+loads there as root (`agent.plist:10-15`) and a terminal got the process owner's shell
+(`connection.rs:10727-10731`). It is refused at login and again where the launch authority is chosen.
+
+**Tests.** In the verifier VM, `--named-tests` compiled the library at `8edb94d5` with Rust 1.75 and
+`linux-pkg-config,unix-file-copy-paste`, and 61 tests passed, as did four `config_it` tests. The logs are in
+`evidence/session-policy/` on the SSD. The user switch and the silent service run through the code that macOS
+uses to apply a renewal, with a simulated console owner and clock.
+Not compiled: Windows, macOS, Android and the Flutter feature. The Windows and macOS recorder, the macOS
+terminal refusal, and the reading of the Windows transition flag outside a test are therefore supported by
+reasoning only, and so is privacy mode itself, which Linux does not have.
+
 ### Viewer at rest, first part: the log and the saved hosts
 
 Source reasoning over the at-rest audit of `66f51e9e` (findings 3, 4 and 13); nothing compiled or run.

@@ -71,7 +71,8 @@ def main():
         (fixture / "Cargo.toml").write_text(
             f'[package]\nname = "{PACKAGE}"\nversion = "0.0.0"\nedition = "2021"\n'
             '[dependencies]\nbytes = { version = "=1.11.1", features = ["serde"] }\n'
-            'anyhow = "=1.0.103"\nzstd = "=0.13.1"\nlog = "=0.4.22"\n'
+            'anyhow = "=1.0.103"\nlog = "=0.4.22"\n'
+            'zstd = { version = "=0.13.1", default-features = false }\n'
             'serde = "=1.0.228"\nserde_derive = "=1.0.228"\n'
             'protobuf = { version = "=3.7.2", features = ["with-bytes"] }\n'
             'tokio-util = { version = "=0.7.15", features = ["codec"] }\n'

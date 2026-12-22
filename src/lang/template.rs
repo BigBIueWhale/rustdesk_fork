@@ -654,5 +654,6 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The resolution of display {} is too high to be shown. Choose a lower one.", ""),
         ("There is not enough memory to show display {}. Show fewer displays, or choose a lower resolution.", ""),
         ("The remote computer is restarting. This window connects again as soon as it is back.", ""),
+        ("The connections in the tunnel have ended, because the remote computer was away for too long or has restarted. New ones work as soon as it answers.", ""),
     ].iter().cloned().collect();
 }

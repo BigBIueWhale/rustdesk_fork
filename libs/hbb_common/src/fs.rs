@@ -6543,7 +6543,7 @@ mod tests {
         std::fs::create_dir_all(&outside).expect("create outside directory");
         std::fs::write(&sentinel, b"DO-NOT-TOUCH").expect("create outside sentinel");
         assert!(
-            make_junction(&root.join("nested/link"), &outside),
+            make_junction(&root.join("nested").join("link"), &outside),
             "mklink /J must create the nested junction"
         );
 
@@ -7520,10 +7520,11 @@ mod tests {
         std::fs::create_dir_all(&tmp.path).unwrap();
         let entry = |name: &str| FileEntry { name: name.to_owned(), ..Default::default() };
         let job = || TransferJob::new_write(9, JobType::Generic, String::new(), tmp.join("to"), 0, false, false, true);
-        for name in ["../a", "/a", "a/../../b", "", "a\0"] {
+        let of_windows = if cfg!(windows) { &[r"..\a", r"\a", r"\\server\share\a", r"\\?\C:\a", r"a\..\..\b"][..] } else { &[] };
+        for name in ["../a", "/a", "a/../../b", "", "a\0"].iter().chain(of_windows) {
             assert!(job().take_list(vec![entry(name), entry("b")], None).await.is_err(), "{name:?}");
             if name.is_empty() { continue; }
-            let piece = FileListPiece { empty_dirs: vec![name.to_owned()], ..Default::default() };
+            let piece = FileListPiece { empty_dirs: vec![name.to_string()], ..Default::default() };
             assert!(job().take_list(vec![entry("b")], Some(piece)).await.is_err(), "{name:?}");
         }
         // Only a list with nothing else can have a file without a name, and numbers have to fit.
@@ -7541,6 +7542,29 @@ mod tests {
         job.take_list(Vec::new(), Some(piece)).await.unwrap();
         job.finalize_write(0).await.unwrap();
         assert!(tmp.join("to").is_dir());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn receive_writes_nothing_where_the_drive_in_a_name_leads() {
+        let tmp = TestTempDir::new("rustdesk_drive_in_name");
+        let (to, outside) = (tmp.join("to"), tmp.join("outside"));
+        std::fs::create_dir_all(&to).unwrap();
+        // On other systems these are ordinary names. The second one leads to the current directory.
+        let (outside_name, here) = (get_string(&outside), "C:rustdesk-outside");
+        let mut job = receive_job(&to, &[(&outside_name, 3), (here, 3), ("fine", 3)]);
+        for file_num in 0..3 { job.write(receive_block(file_num, b"abc")).await.unwrap(); }
+        let error = job.finalize_write(3).await.unwrap_err().to_string();
+        assert!(error.contains(&outside_name) && error.contains(here), "{error}");
+        assert_eq!(std::fs::read(to.join("fine")).unwrap(), b"abc");
+
+        let mut job = TransferJob::new_write(9, JobType::Generic, String::new(), to.clone(), 0, false, false, true);
+        let empty_dirs = vec![outside_name, here.to_owned(), "empty".to_owned()];
+        job.take_list(Vec::new(), Some(FileListPiece { empty_dirs, ..Default::default() })).await.unwrap();
+        assert!(job.finalize_write(0).await.is_err() && to.join("empty").is_dir());
+
+        assert!(!outside.exists() && !Path::new(here).exists());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 2);
     }
 
     #[cfg(unix)]
@@ -9710,6 +9734,8 @@ mod tests {
         assert!(!tmp_root.join("traversal_proof.txt").exists());
     }
 
+    /// `receive_writes_nothing_where_the_drive_in_a_name_leads` has the names of Windows.
+    #[cfg(not(windows))]
     #[test]
     fn path_traversal_e2e_write_rejects_absolute_path() {
         let tmp_root = TestTempDir::new("rustdesk_e2e_absolute");
@@ -9757,16 +9783,6 @@ mod tests {
             ])
             .expect_err("any traversal entry must reject the full file list");
         assert_err_contains(err, "outside of the folder");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn set_files_rejects_unc_absolute_path() {
-        let mut job = new_validation_job(105);
-        let err = job
-            .set_files(vec![new_file_entry("\\\\server\\share\\payload.txt")])
-            .expect_err("UNC absolute path must be rejected");
-        assert_err_contains(err, "absolute path");
     }
 
     #[cfg(not(windows))]
@@ -10038,25 +10054,5 @@ mod tests {
             std::fs::read(&renamed).expect("read renamed admitted source"),
             b"admitted"
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn set_files_rejects_windows_drive_absolute_path() {
-        let mut job = new_validation_job(106);
-        let err = job
-            .set_files(vec![new_file_entry("C:\\Windows\\Temp\\payload.txt")])
-            .expect_err("drive-letter absolute path must be rejected");
-        assert_err_contains(err, "absolute path");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn set_files_rejects_windows_verbatim_drive_absolute_path() {
-        let mut job = new_validation_job(1061);
-        let err = job
-            .set_files(vec![new_file_entry(r"\\?\C:\Windows\Temp\x.txt")])
-            .expect_err("verbatim drive absolute path must be rejected");
-        assert_err_contains(err, "absolute path");
     }
 }

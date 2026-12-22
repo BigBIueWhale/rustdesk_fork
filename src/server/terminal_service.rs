@@ -1646,6 +1646,16 @@ fn run(sp: TerminalService) -> ResultType<()> {
     Ok(())
 }
 
+fn terminal_of(action: &TerminalAction) -> i32 {
+    match &action.union {
+        Some(terminal_action::Union::Open(open)) => open.terminal_id,
+        Some(terminal_action::Union::Data(data)) => data.terminal_id,
+        Some(terminal_action::Union::Resize(resize)) => resize.terminal_id,
+        Some(terminal_action::Union::Close(close)) => close.terminal_id,
+        _ => 0,
+    }
+}
+
 fn run_action_worker(
     mut proxy: TerminalServiceProxy,
     service: GenericService,
@@ -1680,7 +1690,9 @@ fn run_action_worker(
                 log::warn!("Terminal action failed: {}", err);
                 let mut response = TerminalResponse::new();
                 let mut error = TerminalError::new();
-                error.message = "Failed to handle terminal action".to_owned();
+                // The viewer shows it in the window of this terminal.
+                error.terminal_id = terminal_of(&action);
+                error.message = format!("Failed to handle terminal action: {err}");
                 response.set_error(error);
                 if let Err(dispatch_err) = send_terminal_action_response_if_authoritative(
                     &proxy,

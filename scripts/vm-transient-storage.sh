@@ -279,7 +279,7 @@ vm_storage_preflight() {
     /usr/bin/python3 -I -S "$VM_STORAGE_SOURCE" preflight --memory-mib "$VM_MEMORY" \
         --storage-profile "$VM_STORAGE_PROFILE" --ticket "$VM_TICKET" --ticket-fd "$VM_TICKET_FD" \
         --slot-fd "$VM_HEAVY_SLOT_FD" --parent "$$" "${writer[@]}" \
-        --label "${REQUEST:-$MODE}/$VM_STORAGE_PROFILE" --checkout "$REPO_ROOT" &
+        --label="${REQUEST:-$MODE}/$VM_STORAGE_PROFILE" --checkout="$REPO_ROOT" &
     wait "$!" || status=$?
     [ "$status" -eq 0 ] || vm_refuse "$status" 'VM admission failed'
 }

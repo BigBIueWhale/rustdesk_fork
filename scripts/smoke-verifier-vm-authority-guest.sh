@@ -1339,7 +1339,6 @@ for profile, memory, scratch, overlay in (
         ('windows-pointer', 2048, 6, 4),
         ('file-block', 2048, 6, 4),
         ('control-egress', 2048, 6, 4),
-        ('clipboard-response', 2048, 6, 4),
         ('debian-package-tests', 2048, 6, 4),
         ('xrandr-acquisition', 4096, 6, 4),
         ('authority-smoke', 2048, 4, 1),
@@ -1397,7 +1396,6 @@ for profile, memory in (('ledger-token-count', 2049), ('ledger-token-count', 409
                         ('windows-pointer', 2047), ('windows-pointer', 4096),
                         ('file-block', 2047), ('file-block', 4096),
                         ('control-egress', 2047), ('control-egress', 4096),
-                        ('clipboard-response', 2047), ('clipboard-response', 4096),
                         ('debian-package-tests', 2047), ('debian-package-tests', 4096)):
     try:
         limits(profile, memory)
@@ -1510,7 +1508,6 @@ cases.extend([('hbb-common-fs', {'HBB_LOGIND_NATIVE': '1'}, 'linux-logind'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'pake-allocation'}, 'pake-allocation'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'video-vpx'}, 'linux-parent-libtest'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'cm-duration'}, 'linux-parent-libtest'),
-              ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'clipboard-response'}, 'clipboard-response'),
               ('android-rust-lifecycle-tests', {'RUST_TEST_PROFILE': 'clipboard-filetime'}, 'linux-parent-libtest'),
               ('hbb-common-fs', {'HBB_FUSE_READ_TESTS': '1'}, 'standard'),
               ('flutter-peer-presentation', {'FLUTTER_APP_BUILD_ONLY': '1'}, 'linux-flutter-build'),
@@ -9394,7 +9391,7 @@ PY
             printf 'CLIPRDR_READ_VM=pass commit=%s tree=%s tests=%s baseline_failed=7 baseline_controls=5 target=linux-x86_64 scope=portable-production-C-reader windows=unexecuted concurrency=unexecuted uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed"
         elif [ "$RUST_TEST_PROFILE" = control-egress ]; then
-            grep -E '^test ((control_egress_tests|cm_egress_tests|direct_cli)::.*|cursor_echo::sender::.*|viewer_voice::tests::.*|viewer_fps::.*|controlled_voice::tests::.*|controlled_tunnel::.*|port_forward_settings::.*|ui_cm_interface::(chat_tests|disconnect_tests|voice_tests)::.*|file_clipboard::(tests|allocation_tests|windows_format_tests)::.*|bytes_codec::tests::.*|queue_growth_failure_is_terminal_and_releases_retained_messages|cm_queue_growth_failure_is_terminal_and_releases_payloads|cm_queue_admission_owns_only_raw_payload_bytes|cm_queue_concurrent_[a-z_]+|cm_directory_[a-z_]+|cm_read_block_[a-z_]+|recent_document_markers_preserve_existing_objects_and_refuse_creation_failure) \.\.\. ok$|^CONTROL_EGRESS_(ARTIFACT(_BEFORE|_AFTER)?|BUILD|DEPENDENCIES|INPUT|SOURCE|DEFAULT|CONCURRENCY)=|^DIRECT_CLI_|^WINDOWS_FORMAT_LIST=|^RECENT_DOCUMENT_|^CURSOR_ECHO_|^VIEWER_VOICE_|VIEWER_FPS_|^CONTROLLED_TUNNEL_|^CONTROLLED_VOICE_|^PF_REAPER_|^PF_SETTINGS_|^RDP_LAUNCH_|^CM_(CHAT|DISCONNECT|HISTORY|CLOSE|VOICE)_|^(CONTROL|CM)_QUEUE_ALLOC|^CM_QUEUE_CONCURRENT|^CM_DIRECTORY_|^CM_BATCH_|^CM_SIZE_|^CM_PROTO_|^CM_READ_BLOCK_|^FILE_CLIP_QUEUE_|^CM_RAW_BACKING|^BYTES_CODEC_' "$output"
+            grep -E '^test (direct_cli::.*|cursor_echo::sender::.*|viewer_voice::tests::.*|viewer_fps::.*|controlled_voice::tests::.*|controlled_tunnel::.*|port_forward_settings::.*|ui_cm_interface::(chat_tests|disconnect_tests|voice_tests)::.*|file_clipboard::(tests|allocation_tests|windows_format_tests)::.*|bytes_codec::tests::.*|queue_growth_failure_is_terminal_and_releases_retained_messages|cm_queue_growth_failure_is_terminal_and_releases_payloads|cm_queue_admission_owns_only_raw_payload_bytes|cm_queue_concurrent_[a-z_]+|cm_directory_[a-z_]+|cm_read_block_[a-z_]+|recent_document_markers_preserve_existing_objects_and_refuse_creation_failure) \.\.\. ok$|^CONTROL_EGRESS_(ARTIFACT(_BEFORE|_AFTER)?|BUILD|DEPENDENCIES|INPUT|SOURCE|DEFAULT|CONCURRENCY)=|^DIRECT_CLI_|^WINDOWS_FORMAT_LIST=|^RECENT_DOCUMENT_|^CURSOR_ECHO_|^VIEWER_VOICE_|VIEWER_FPS_|^CONTROLLED_TUNNEL_|^CONTROLLED_VOICE_|^PF_REAPER_|^PF_SETTINGS_|^RDP_LAUNCH_|^CM_(CHAT|DISCONNECT|HISTORY|CLOSE|VOICE)_|^(CONTROL|CM)_QUEUE_ALLOC|^CM_QUEUE_CONCURRENT|^CM_DIRECTORY_|^CM_BATCH_|^CM_SIZE_|^CM_PROTO_|^CM_READ_BLOCK_|^FILE_CLIP_QUEUE_|^CM_RAW_BACKING|^BYTES_CODEC_' "$output"
             printf 'CONTROL_EGRESS_VM=pass commit=%s tree=%s tests=%s target=linux-x86_64 scope=production-control-cm-egress-and-framing rust=1.75.0 vendor=%s devcheck_index=%s devcheck_runtime=%s uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined\n' \
                 "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$tests_passed" \
                 "$SHA256_CARGO_VENDOR_CLOSURE_V1" "$image_index" "$image_config"

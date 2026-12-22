@@ -1687,6 +1687,7 @@ impl<T: InvokeUiSession> Session<T> {
         if let Some((_, password, remember)) = credential {
             let mut lc = self.lc.write().unwrap();
             lc.connect_password = password;
+            lc.refused_prs.clear();
             lc.remember = remember;
         }
         if thread_lock.is_some() {

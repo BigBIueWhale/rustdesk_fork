@@ -12962,14 +12962,8 @@ sandbox implementation and checker-repair history remain in Git.
   - *Redundant macOS reads.* Three macOS-only generation reads in
     `send_logon_response_and_keep_alive` (`src/server/connection.rs`) date from when a read refreshed the
     replica. The generation callback after each now decides alone; delete them.
-  - *The refusal limit is not measured.* Above 4,000 refused connections per second the backlog fills and
-    the owner's attempts are dropped too. Measure the cost of a refusal, then raise the limit.
-  - *Loopback in the R-S10 guess limiter.* Each loopback address is still its own source, so a local process
-    gets ten guesses a minute per address, bounded by 128 handshakes per second. Folding them needs another
-    unrelated source for the container limiter stage, whose network has only loopback, and for the receipt
-    that `smoke-verifier-vm-authority*.sh` pins.
-  - *Inherent.* A flood from 17 or more sources, or an attacker behind the owner's own address, can still
-    deny logins.
+  - *Inherent.* A flood from the owner's own address, or from more new addresses than the listener can
+    answer while he waits, can still delay a login.
   - *Compiled so far.* The Linux x86_64 product build at `c030adf7` (`--linux-service-artifact-build`)
     compiles the accept loop, slots, server and CPace changes. The Linux library tests also compile
     `src/ipc/credential_replica.rs`, which otherwise only macOS includes, but not the macOS code that
@@ -16847,75 +16841,21 @@ sandbox implementation and checker-repair history remain in Git.
   `partial_prekey_frame_times_out_without_key_or_guess_charge` regression in
   `libs/cpace_it/tests/handshake.rs` uses a real loopback TCP peer and paused Tokio
   clock to check the five-second partial-frame deadline, `HandshakeError::Io`, no
-  installed cipher and peer closure. Its actual error passes through
-  `record_handshake_failure` after nine confirmation failures and must leave the
-  source allowed; the wrong-password companion must charge the tenth confirmation
-  failure and block. Oversize/order/duplicate/malformed negatives and the limiter-cap
-  test remain, and the main gate still runs `pake` and `cpace_it`. Wording/symbol
+  installed cipher and peer closure. Its error is no password guess; that of the
+  wrong-password companion is one. Oversize/order/duplicate/malformed negatives
+  remain, and the main gate still runs `pake` and `cpace_it`. Wording/symbol
   checks are not behavioral coverage. Retaining these executable tests is not a fresh
   test pass, native or current-release acceptance, or external review; R-V3 remains open.
-  **R-S10 limiter scope:** a retained source entry blocks new admission after ten
-  confirmation failures until its 60-second tumbling window expires. The 8192-entry
-  ceiling evicts oldest windows, including live blocks; already-admitted handshakes
-  can also finish after blocking. This provides bounded flood shedding, not a strict
-  ten-guess guarantee. The unsupported source claims that eviction never weakens a
-  live block and that 8192 is sufficient for every DMZ are removed.
-  `07983d0c` normalizes IPv4-mapped addresses at both admission and confirmation
-  accounting. The unchanged four-case regression fails before the two-line fix
-  (zero shared block decisions, six entries) and passes afterward (four shared
-  block decisions, four entries). Thirty-two non-confirmation errors consume no
-  budget and unrelated sources remain allowed. At `2847a4b3`, TUF `HpG3sJPrK2`
-  passes three limiter checks in 197.026 seconds with
-  `bash scripts/smoke-verifier-vm-authority.sh --guess-limiter-tests`.
-  The capacity case checks the retained count after each of 9000 distinct-source
-  confirmation failures: peak/final count 8192, recent-source blocking and unrelated
-  admission preserved. The oldest blocked source is eligible again within 1.717
-  seconds, before expiry. These are direct calls to the production accounting API,
-  not 9000 network handshakes. Alias entry counts inspect their exact source keys
-  so capacity eviction cannot conceal an extra representation behind an unchanged
-  global count. The real-clock case retains refusal at 0/20/40 seconds and recovery
-  after 60.020 seconds
-  without success, restart or clock/map manipulation. Twenty-four non-confirmation
-  errors do not extend the block; both address forms share a fresh ten-failure
-  budget afterward, and unrelated sources remain allowed. The VM joins and RAM
-  scratch retires with four zero listener deltas. The audit retains source/artifact
-  identities and the earlier alias comparison. Production behavior is unchanged;
-  the separate profile keeps this wait out of the 48 writer checks.
-  **Production server admission:** at `154f69db`, TUF `0FTOPYDehh` builds the
-  actual Linux server and existing CPace probe, then passes 21 keying outcomes
-  and twelve native socket EOFs. Correct-password access succeeds after nine
-  wrong passwords plus those EOFs; the tenth wrong password trips the source
-  block. Correct passwords from that source remain refused at the immediate,
-  20- and 40-second observations, while another source keys successfully.
-  Both sources key at the 64-second recovery observation, with the original
-  server PID/start identity and owned listener inode unchanged. The exact server
-  joins, followed by QEMU and bounded RAM retirement. Native run-admission
-  controls also pass; the peer publisher now uses its existing four-generation
-  cap without requiring deletion of the retained baseline. Command:
-  `bash scripts/smoke-verifier-vm-authority.sh --linux-server-limiter-tests`.
-  This exercises actual password derivation, CPace and server admission in a
-  networkless Linux VM; full application login and installed-service authority
-  remain outside it. Sustained flood/resource performance, other non-confirmation
-  network errors, other-platform clocks/suspend, installed and release acceptance
-  remain OPEN. Exact artifacts, receipts and the unattributed baseline endpoint
-  removal are retained in the audit journal.
-  **Installed-layout recovery and continuity:** CTE `XR9fhr3byl` at `123af8b1`
-  reuses matching artifact `899dcad5`, the shipped systemd unit and real PAM/logind/X11.
-  An authenticated UID-4002 Remote connection completes 45 correlated encrypted
-  exchanges over 88 seconds while 21 admission outcomes and twelve pre-key EOF
-  controls run. Nine wrong passwords plus EOFs preserve new login; the tenth
-  failure blocks that source at immediate/20/40-second observations, while the
-  other source logs in. Recovery begins after 64 seconds and completes at 67.805
-  seconds without restart. Nine Remote logins succeed in total; supervisor,
-  child, invocation, listener and durable credential remain unchanged. Ordinary
-  stop exits zero, reaps the probe/service processes and retires record/cgroup,
-  desktop, VM and RAM; all three listener deltas are zero. The 148-second workload
-  needs no rebuild. Command: `--linux-service-limiter-tests` with peer `899dcad5`
-  and its retained manifest; exact arguments, hashes and observations are in
-  `service-limiter-live-123af8b1.json`. This is debug/headless encrypted connection
-  responsiveness. Final packages, pixels/input, other platforms/suspend, sustained
-  load and complete R-S0/release acceptance remain OPEN.
-  The current IPv4-only listener does not establish a remotely reachable alias bypass.
+  **R-S10, guesses** (`src/direct_service/guesses.rs`): a viewer that has proved the password gets a
+  ticket. Only its own wrong passwords count against it, and it comes first in line, also behind the
+  same router as somebody who guesses. Everybody else counts for his address: five wrong passwords
+  are free, and then a pause follows each one, 30 seconds or more when many addresses guess. One
+  address can try some 2,900 passwords a day and 5,000 of them 720,000, instead of 14,400 and 72
+  million, and connections opened in parallel gain nothing. The pause stays at 30 seconds up to twenty
+  wrong passwords, whatever others do. The viewer says how long to wait. The
+  Linux service gives the servers at the login screen and at the desktop the same secret; on macOS
+  each has its own. Still open: a new viewer, or any after a change of the password, has to share
+  the pause with a guesser at its own address.
 - **Local IPC/CM authorization audit — ⚠️ SUPERSEDED 2026-07-08 by R-S11b/R-S11c.** The
   2026-07-01 pass remains useful only for its transport facts: owner-only channels are
   0600 socket + 0700 per-uid parent; the service parent-dir hardening uses

@@ -46,8 +46,8 @@ use hbb_common::tokio::sync::OnceCell;
 use hbb_common::{
     allow_err, bail,
     config::{
-        self, keys, Config, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT, DIRECT_PORT,
-        READ_TIMEOUT,
+        self, keys, Config, LocalConfig, PeerConfig, PeerInfoSerde, Resolution, CONNECT_TIMEOUT,
+        DIRECT_PORT, READ_TIMEOUT,
     },
     fs::JobType,
     get_version_number, log,
@@ -203,6 +203,17 @@ impl std::fmt::Display for ViewerKeyingError {
             // flood of strangers at the other computer.
             Self::Handshake(hbb_common::cpace::HandshakeError::Io) => {
                 "The connection was lost while it was being established. Please try again."
+            }
+            // The viewer tries again by itself here too.
+            Self::Handshake(hbb_common::cpace::HandshakeError::Paused(seconds)) => {
+                let wait = match seconds {
+                    0..=90 => format!("{seconds} seconds"),
+                    _ => format!("{} minutes", seconds / 60 + 1),
+                };
+                return write!(
+                    formatter,
+                    "Too many wrong passwords were entered on this device or in its network. The remote computer accepts the next one in {wait}."
+                );
             }
         };
         formatter.write_str(message)
@@ -512,11 +523,37 @@ impl Client {
                 (String::new(), false, false)
             }
         };
-        let derived_prs = Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+        let mut derived_prs =
+            Self::prepare_initiator_credential(&credential, credential_is_derived)?;
+
+        const WRONG: ViewerKeyingError =
+            ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Confirmation);
+        let lch = interface.get_lch();
+        let (id, refused_prs) = {
+            let lch = lch.read().unwrap();
+            (lch.id.clone(), lch.refused_prs.clone())
+        };
+        if derived_prs == refused_prs {
+            // Another window may have saved the right one since.
+            let saved = PeerConfig::load(&id).password_prs;
+            derived_prs = String::from_utf8(saved).unwrap_or_default();
+            if derived_prs.is_empty() || derived_prs == refused_prs {
+                return Err(WRONG.into());
+            }
+        }
 
         // to-do: remember the port for each peer, so that we can retry easier
         let mut stream = connect_tcp_local(target, None, CONNECT_TIMEOUT).await?;
-        Self::key_initiator(&derived_prs, &mut stream).await?;
+        let ticket = LocalConfig::get_ticket(&id);
+        let keyed = Self::key_initiator(&derived_prs, ticket, &mut stream).await;
+        if matches!(keyed, Err(WRONG)) {
+            lch.write().unwrap().refused_prs = derived_prs.clone();
+        }
+        if let Some(next) = keyed? {
+            if let Err(error) = LocalConfig::set_ticket(&id, Some(next)) {
+                log::warn!("The next connection will be one of a stranger until it is keyed: {error}");
+            }
+        }
         if onboarding {
             // R-S9/R-P1/R-S16: stage the DERIVED Argon2id PRS (never the plaintext) so the peer-info
             // save path persists the memory-hard viewer twin — and a fresh re-entry OVERWRITES a stale
@@ -564,20 +601,26 @@ impl Client {
     /// any application message. All memory-hard credential preparation has already completed, so
     /// the responder's first-frame deadline measures transport/peer progress rather than local
     /// Argon2id work.
-    async fn key_initiator(prs: &str, conn: &mut Stream) -> Result<(), ViewerKeyingError> {
+    ///
+    /// `ticket` is what this returned after an earlier connection to the same computer.
+    async fn key_initiator(
+        prs: &str,
+        ticket: Option<hbb_common::cpace::Ticket>,
+        conn: &mut Stream,
+    ) -> Result<Option<hbb_common::cpace::Ticket>, ViewerKeyingError> {
         if prs.is_empty() {
             return Err(ViewerKeyingError::MissingCredential);
         }
-        let keys = {
+        let (keys, next_ticket) = {
             let Some(fs) = conn.as_framed_tcp_mut() else {
                 return Err(ViewerKeyingError::UnsupportedTransport);
             };
-            hbb_common::cpace::run_initiator(fs, prs)
+            hbb_common::cpace::run_initiator_with_ticket(fs, prs, ticket)
                 .await
                 .map_err(ViewerKeyingError::Handshake)?
         };
         conn.set_session_keys(keys);
-        Ok(())
+        Ok(next_ticket)
     }
 
     #[inline]
@@ -1464,6 +1507,11 @@ pub struct LoginConfigHandler {
     // pre-connect PRS preparation. Never persisted directly; a successful onboarding stages its
     // derived PRS and clears this one-attempt override (A2).
     pub connect_password: String,
+    /// What the computer has said is not its password (derived, like `password_prs`). This session
+    /// does not send it again before somebody enters one: a forgotten tunnel would use up the tries
+    /// of its address. The saved one stays on the disk, because anybody on the way can forge such an
+    /// answer, and a good password may be stored nowhere else.
+    pub(crate) refused_prs: String,
     pub remember: bool,
     config: PeerConfig,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
@@ -5028,6 +5076,10 @@ mod tests {
                 ConnectionErrorPresentation::Error,
             ),
             (
+                ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Paused(30)),
+                ConnectionErrorPresentation::Error,
+            ),
+            (
                 ViewerKeyingError::UnsupportedTransport,
                 ConnectionErrorPresentation::Error,
             ),
@@ -5035,9 +5087,13 @@ mod tests {
             let erased = erase_type(error).expect_err("the keying failure must remain terminal");
             assert_eq!(classify_connection_error(&erased), expected, "{error:?}");
             if expected == ConnectionErrorPresentation::Error {
-                let lost = ViewerKeyingError::Handshake(hbb_common::cpace::HandshakeError::Io);
+                use hbb_common::cpace::HandshakeError;
+                let passes = matches!(
+                    error,
+                    ViewerKeyingError::Handshake(HandshakeError::Io | HandshakeError::Paused(_))
+                );
                 let retries = check_if_retry("error", "Connection Error", &error.to_string(), true);
-                assert_eq!(retries, error == lost, "{error:?}");
+                assert_eq!(retries, passes, "{error:?}");
             }
         }
 

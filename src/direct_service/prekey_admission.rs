@@ -3,7 +3,7 @@
 //! Nothing distinguishes the owner from a stranger before the password is proved, so nobody is
 //! refused for lack of room. When a stage is full, one connection gives way: the oldest one of the
 //! source that takes the most. A source that has nothing there therefore always gets in, and it
-//! stays as long as the others are fewer than the places, or until as many newer ones have come.
+//! stays as long as the sources are no more than the places, or until as many newer ones have come.
 //!
 //! A connection passes three stages, each with room of its own, so that what costs a stranger little
 //! cannot push out what costs more:
@@ -24,7 +24,8 @@ use hbb_common::tokio::{
     time::{Duration, Instant},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    cmp::Reverse,
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
 };
@@ -75,120 +76,156 @@ enum Stage {
     Answered,
 }
 
-/// How much its source takes, and then its age. No source has two connections of the same first value
-/// at once, so while a stage is full with fewer sources than places, some have a higher one than zero.
-type Rank = (u64, u64);
-
 /// The most sources that `next_round` remembers. A longer round ends early.
 const MOST_SOURCES: usize = 1 << 15;
 
 struct Place {
-    source: IpAddr,
     /// In `Queued` a message says that it is this connection's turn. Without one, the end of this
     /// says that the connection has to give way.
     notice: oneshot::Sender<()>,
+    /// The round in which it may have its turn. Only `Queued` uses this.
+    round: u64,
 }
 
+/// The connections of one stage. Each is known by its source and its age.
 #[derive(Default)]
-struct Crowd(BTreeMap<Rank, Place>);
+struct Crowd {
+    sources: HashMap<IpAddr, BTreeMap<u64, Place>>,
+    /// The sources by the number of their connections, and then by the age of the oldest one.
+    order: BTreeSet<(usize, Reverse<u64>, IpAddr)>,
+    len: usize,
+}
 
 impl Crowd {
-    /// Makes room for one if there are more than `room`.
-    fn displace(&mut self, room: usize) -> Option<Place> {
-        if self.0.len() <= room {
-            return None;
+    fn insert(&mut self, source: IpAddr, age: u64, place: Place) {
+        self.change(source, |places| places.insert(age, place));
+        self.len += 1;
+    }
+
+    fn remove(&mut self, source: IpAddr, age: u64) -> Option<Place> {
+        let place = self.change(source, |places| places.remove(&age))?;
+        self.len -= 1;
+        Some(place)
+    }
+
+    /// The oldest connection of the source that has the most. While the sources are fewer than the
+    /// connections, that source has more than one.
+    fn first_to_go(&self) -> Option<(IpAddr, u64)> {
+        let (_, Reverse(age), source) = self.order.last()?;
+        Some((*source, *age))
+    }
+
+    fn change<T>(
+        &mut self,
+        source: IpAddr,
+        change: impl FnOnce(&mut BTreeMap<u64, Place>) -> T,
+    ) -> T {
+        fn position(
+            source: IpAddr,
+            places: &BTreeMap<u64, Place>,
+        ) -> Option<(usize, Reverse<u64>, IpAddr)> {
+            let (oldest, _) = places.first_key_value()?;
+            Some((places.len(), Reverse(*oldest), source))
         }
-        let (&(most, _), _) = self.0.last_key_value()?;
-        let oldest = *self.0.range((most, 0)..).next()?.0;
-        self.0.remove(&oldest)
+        let places = self.sources.entry(source).or_default();
+        if let Some(before) = position(source, places) {
+            self.order.remove(&before);
+        }
+        let changed = change(places);
+        match position(source, places) {
+            Some(after) => {
+                self.order.insert(after);
+            }
+            None => {
+                self.sources.remove(&source);
+            }
+        }
+        changed
     }
 }
 
 #[derive(Default)]
 struct State {
-    next: u64,
+    newest: u64,
     silent: Crowd,
     queued: Crowd,
     answered: Crowd,
-    /// How many places each source has in `silent` and `answered`.
-    silent_held: HashMap<IpAddr, u64>,
-    answered_held: HashMap<IpAddr, u64>,
+    /// The connections of `queued` in the order of their turns: by round, and then by age.
+    turns: BTreeMap<(u64, u64), IpAddr>,
     /// The round of the last turn, and for each source the first round in which it may take another.
     round: u64,
     next_round: HashMap<IpAddr, u64>,
 }
 
 impl State {
-    fn enter(&mut self, stage: Stage, place: Place, room: &Room) -> (Rank, Option<Place>) {
-        self.next += 1;
-        let source = place.source;
-        let (crowd, taken, room) = match stage {
-            Stage::Silent => (&mut self.silent, &mut self.silent_held, room.silent),
-            Stage::Queued => (&mut self.queued, &mut self.next_round, room.queued),
-            Stage::Answered => (&mut self.answered, &mut self.answered_held, room.answered),
-        };
-        let taken = taken.entry(source).or_default();
-        if stage == Stage::Queued {
-            *taken = self.round.max(*taken);
-        }
-        let rank = (*taken, self.next);
-        *taken += 1;
-        crowd.0.insert(rank, place);
-        let displaced = crowd.displace(room);
-        if let Some(displaced) = &displaced {
-            self.release(stage, displaced.source);
-        }
-        if self.next_round.len() > MOST_SOURCES {
-            self.begin_round(self.round + 1);
-        }
-        (rank, displaced)
-    }
-
-    fn begin_round(&mut self, round: u64) {
-        self.round = round;
-        self.next_round.retain(|_, next| *next > round);
-    }
-
-    fn leave(&mut self, stage: Stage, rank: Rank) {
-        let crowd = match stage {
+    fn crowd(&mut self, stage: Stage) -> &mut Crowd {
+        match stage {
             Stage::Silent => &mut self.silent,
             Stage::Queued => &mut self.queued,
             Stage::Answered => &mut self.answered,
-        };
-        if let Some(place) = crowd.0.remove(&rank) {
-            self.release(stage, place.source);
         }
     }
 
-    fn release(&mut self, stage: Stage, source: IpAddr) {
-        let held = match stage {
-            Stage::Silent => &mut self.silent_held,
-            Stage::Answered => &mut self.answered_held,
-            // A round that a source did not use is not given back. It would otherwise come first by
+    /// Returns the age of the new connection, and the source of the one that had to give way.
+    fn enter(
+        &mut self,
+        stage: Stage,
+        source: IpAddr,
+        notice: oneshot::Sender<()>,
+        room: usize,
+    ) -> (u64, Option<IpAddr>) {
+        self.newest += 1;
+        let age = self.newest;
+        let mut round = 0;
+        if stage == Stage::Queued {
+            // A round that a source does not use is not given back. It would otherwise come first by
             // asking and leaving.
-            Stage::Queued => return,
-        };
-        if let Some(count) = held.get_mut(&source) {
-            *count -= 1;
-            if *count == 0 {
-                held.remove(&source);
+            let next = self.next_round.entry(source).or_default();
+            round = self.round.max(*next);
+            *next = round + 1;
+            self.turns.insert((round, age), source);
+            if self.next_round.len() > MOST_SOURCES {
+                self.begin_round(self.round + 1);
             }
+        }
+        let crowd = self.crowd(stage);
+        crowd.insert(source, age, Place { notice, round });
+        let mut displaced = None;
+        if crowd.len > room {
+            if let Some((source, age)) = crowd.first_to_go() {
+                self.leave(stage, source, age);
+                displaced = Some(source);
+            }
+        }
+        (age, displaced)
+    }
+
+    fn leave(&mut self, stage: Stage, source: IpAddr, age: u64) {
+        let place = self.crowd(stage).remove(source, age);
+        if let (Stage::Queued, Some(place)) = (stage, place) {
+            self.turns.remove(&(place.round, age));
         }
     }
 
     /// Gives the next connection its turn. Returns false if none waits.
     fn grant(&mut self) -> bool {
-        while let Some(((round, _), place)) = self.queued.0.pop_first() {
+        while let Some(((round, age), source)) = self.turns.pop_first() {
             if round > self.round {
                 self.begin_round(round);
             }
-            if place.notice.send(()).is_ok() {
+            let place = self.queued.remove(source, age);
+            if place.map_or(false, |place| place.notice.send(()).is_ok()) {
                 return true;
             }
         }
         // Nobody waits, so nobody has to stand behind anybody.
         self.next_round.clear();
         false
+    }
+
+    fn begin_round(&mut self, round: u64) {
+        self.round = round;
+        self.next_round.retain(|_, next| *next > round);
     }
 }
 
@@ -252,13 +289,13 @@ impl Strangers {
     #[cfg(test)]
     pub(crate) fn count(&self) -> usize {
         let state = self.state.lock().unwrap();
-        state.silent.0.len() + state.queued.0.len() + state.answered.0.len()
+        state.silent.len + state.queued.len + state.answered.len
     }
 }
 
 struct Held {
     stage: Stage,
-    rank: Rank,
+    age: u64,
     notice: oneshot::Receiver<()>,
 }
 
@@ -307,33 +344,25 @@ impl Stranger {
 
     fn enter(&mut self, stage: Stage) {
         self.leave();
-        let (notice, receiver) = oneshot::channel();
-        let place = Place {
-            source: self.source,
-            notice,
+        let (sender, notice) = oneshot::channel();
+        let room = match stage {
+            Stage::Silent => self.all.room.silent,
+            Stage::Queued => self.all.room.queued,
+            Stage::Answered => self.all.room.answered,
         };
-        let (rank, displaced) = self
-            .all
-            .state
-            .lock()
-            .unwrap()
-            .enter(stage, place, &self.all.room);
-        self.place = Some(Held {
-            stage,
-            rank,
-            notice: receiver,
-        });
-        if let Some(displaced) = displaced {
-            crate::server::note_security_event(
-                crate::server::SecurityEvent::Shed,
-                displaced.source,
-            );
+        let mut state = self.all.state.lock().unwrap();
+        let (age, displaced) = state.enter(stage, self.source, sender, room);
+        drop(state);
+        self.place = Some(Held { stage, age, notice });
+        if let Some(source) = displaced {
+            crate::server::note_security_event(crate::server::SecurityEvent::Shed, source);
         }
     }
 
     fn leave(&mut self) {
-        if let Some(Held { stage, rank, .. }) = self.place.take() {
-            self.all.state.lock().unwrap().leave(stage, rank);
+        if let Some(Held { stage, age, .. }) = self.place.take() {
+            let mut state = self.all.state.lock().unwrap();
+            state.leave(stage, self.source, age);
         }
     }
 }
@@ -405,10 +434,25 @@ mod tests {
         let mut strangers: Vec<_> = (0..20).map(|n| all.admit(source(n))).collect();
         let stays: Vec<_> = strangers.iter_mut().map(|s| !gave_way(s)).collect();
         assert!(stays[..12].iter().all(|stays| !stays) && stays[12..].iter().all(|stays| *stays));
-        // Two connections of one source come before the only one of another.
+        // Of a source that has two, the older one goes, although others have an older one.
         let mut second = all.admit(source(19));
-        assert!(gave_way(&mut second));
-        assert!(!gave_way(&mut strangers[12]));
+        assert!(gave_way(&mut strangers[19]));
+        assert!(!gave_way(&mut second) && !gave_way(&mut strangers[12]));
+    }
+
+    /// The owner may share his address with a stranger, for example behind one router.
+    #[test]
+    fn a_new_connection_of_a_flooding_source_stays_until_as_many_newer_ones_have_come() {
+        let all = Strangers::new(ROOM);
+        let mut flood: Vec<_> = (0..50).map(|_| all.admit(source(1))).collect();
+        let mut owner = all.admit(source(1));
+        flood.extend((0..7).map(|_| all.admit(source(1))));
+        assert!(!gave_way(&mut owner));
+        flood.push(all.admit(source(1)));
+        assert!(gave_way(&mut owner));
+        drop((flood, owner));
+        let state = all.state.lock().unwrap();
+        assert!(state.silent.sources.is_empty() && state.silent.order.is_empty());
     }
 
     /// The sources in the order in which their connections get a turn.

@@ -23,20 +23,19 @@ A package manager decides by a version of its own whether a package is an update
 | MSI, `ProductCode` | a UUID made of the name, `ProductVersion` and the files of the program | An update [needs a new one](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades). |
 | Android, `versionCode` | the digits `M mm pp A NNN`, `104072007` | [At most 2100000000](https://developer.android.com/studio/publish/versioning). `A` is 2 for arm64 and 4 for x86_64. |
 
-This works up to major 20, minor 99, patch 64 and N 999; the scripts refuse more. The number after `+` in `flutter/pubspec.yaml` is a part of
-the file version of `rustdesk.exe` and must not go down while the first three numbers stay the same, because Windows Installer keeps a
-file whose version is higher.
+This works up to major 20, minor 99, patch 64 and N 999; the scripts refuse more. The files of the Windows program have the version
+`<major>.<minor>.<patch>.<patch × 1000 + N>`, `1.4.7.7007`, because Windows Installer replaces a file only by one with a higher version.
 
 `hardened.1` to `.6` all carried the same package versions and do not reliably replace one another. Every later release replaces every
-earlier one. `scripts/test-package-identity.py` checks that.
+earlier one. `scripts/test-package-identity.py` checks that. On Windows only `rustdesk-setup.exe` can replace these six, and the MSI refuses:
+Windows Installer would leave the computer without a service (`libs/portable/src/replace_former.rs`).
 
 ## Windows and the original RustDesk
 
 Both use the same folder, service and registry keys, so a computer can have only one of them. The fork keeps the `UpgradeCode` of the
 original, because Windows Installer finds another product only by that, and has component codes of its own.
 
-- Installing the fork over the original, or over a fork that `rustdesk-setup.exe` of `hardened.5` or earlier installed, is refused with a
-  message. Uninstall the other one first.
+- Installing the fork over the original is refused with a message. Uninstall the original first.
 - The other way round is not in our hands. The installer of the original replaces the fork, or before its version 1.5.0 copies its files
   over it, without asking. Uninstall the fork first.
 
@@ -53,8 +52,7 @@ To go back on purpose, uninstall first. On Debian and Windows the password stays
 Releases before `hardened.7` know no [port of your own](DEPLOYMENT.md#another-port). They listen on 21118 again, so let that in at the
 firewall before you go back from afar.
 
-Two builds with the same `FORK_VERSION` are the same release for every package manager. On Windows the second one fails with error 1638, so
-uninstall the first when you try builds.
+Two builds with the same `FORK_VERSION` are the same release for every package manager. On Windows the second one replaces the first.
 
 ## Preparing a release
 

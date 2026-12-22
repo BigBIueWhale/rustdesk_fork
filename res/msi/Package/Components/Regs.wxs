@@ -54,16 +54,6 @@
 				</RegistryKey>
 			</Component>
 
-			<!-- Tells the service where rustdesk-setup.exe has put the settings of the release that it replaces. The
-				service takes the password from there and deletes the value. See take_password_of_former_release in
-				src/platform/windows.rs. -->
-			<Component Id="Product.Registry.FormerRelease" Guid="5A356DDB-E8D3-5236-8658-7FDEEAB5CDF6" Condition="REPLACES_FORMER_RELEASE">
-				<RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\$(var.Product)" Type="string" Name="FormerRelease" Value="[REPLACES_FORMER_RELEASE]" KeyPath="yes" />
-				<!-- What its setup has left and this package does not have. The service itself starts the tray icon now. -->
-				<RemoveFile Id="Former.Broker" Name="RuntimeBroker_rustdesk.exe" On="install" />
-				<RemoveFile Id="Former.Uninstall" Name="Uninstall $(var.Product).lnk" On="install" />
-				<RemoveFile Id="Former.Tray" Directory="StartupFolder" Name="$(var.Product) Tray.lnk" On="install" />
-			</Component>
 		</DirectoryRef>
 
 	</Fragment>

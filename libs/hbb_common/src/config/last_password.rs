@@ -187,14 +187,28 @@ impl Config {
         Self::repair_stored_password();
     }
 
-    /// Takes over the password from the settings of a release up to hardened.5, which kept them in another place.
-    /// It replaces the one that is known here, and the port as well, which nobody could choose at that time. Returns
-    /// whether there was one.
+    /// Takes over the password and the options from the settings of a release up to hardened.5, which kept them in
+    /// another place. They replace what is known here, and so does the port, which nobody could choose at that time.
+    /// Returns whether there was a password.
     #[cfg(any(windows, test))]
-    pub fn take_former_password(settings: &std::path::Path) -> Result<bool> {
-        let text = match std::fs::read_to_string(settings) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-            text => text?,
+    pub fn take_former_settings(folder: &std::path::Path) -> Result<bool> {
+        let read = |file: PathBuf| match std::fs::read_to_string(folder.join(file.file_name().unwrap_or_default())) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            text => text.map(Some),
+        };
+        // Nobody is locked out without them, so they do not stop the password.
+        let take_options = || -> Result<()> {
+            let Some(text) = read(Config2::file())? else {
+                return Ok(());
+            };
+            let former = toml::from_str::<Config2>(&text)?;
+            Config2::update(|config| config.options = former.options.clone())
+        };
+        if let Err(err) = take_options() {
+            log::error!("The options of the former release cannot be taken over: {err}");
+        }
+        let Some(text) = read(Self::file())? else {
+            return Ok(false);
         };
         let Some(prs) = toml::from_str::<Config>(&text)?.readable_password() else {
             return Ok(false);
@@ -385,10 +399,16 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_password_of_a_former_release_moves_here() {
+    fn the_settings_of_a_former_release_move_here() {
         with_empty_settings(|settings| {
-            let former = settings.with_file_name("former.toml");
-            assert!(!Config::take_former_password(&former).unwrap());
+            let folder = settings.with_file_name("former");
+            fs::create_dir_all(&folder).unwrap();
+            let former = folder.join(settings.file_name().unwrap());
+            let former_options = folder.join(Config2::file().file_name().unwrap());
+            let _options = ConfigFileRestoreGuard::new(Config2::file());
+            let before = CONFIG2.read().unwrap().clone();
+            assert!(!Config::take_former_settings(&folder).unwrap());
+            assert_eq!(*CONFIG2.read().unwrap(), before);
 
             set("former password");
             fs::copy(settings, &former).unwrap();
@@ -396,24 +416,34 @@ pub(super) mod tests {
                 fs::remove_file(file).unwrap();
             }
             *CONFIG.write().unwrap() = Config::default();
-            assert!(Config::take_former_password(&former).unwrap());
+            // As hardened.1 wrote them.
+            let text = "rendezvous_server = ''\nnat_type = 0\nserial = 0\nunlock_pin = ''\ntrusted_devices = ''\n\n\
+                [options]\nenable-clipboard = 'N'\nallow-auto-disconnect = 'Y'\n";
+            fs::write(&former_options, text).unwrap();
+            assert!(Config::take_former_settings(&folder).unwrap());
             assert_eq!(after_restart(), prs("former password"));
+            assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
+            let stored = toml::from_str::<Config2>(&fs::read_to_string(Config2::file()).unwrap()).unwrap();
+            assert_eq!(stored.options["enable-clipboard"], "N");
 
-            // It was in force until now, unlike one that a later release has left here.
+            // They were in force until now, unlike those that a later release has left here.
             set("password of a release that was removed");
             Config::set_public_ports(&[4443]).unwrap();
-            assert!(Config::take_former_password(&former).unwrap());
+            fs::write(&former_options, "damaged").unwrap();
+            assert!(Config::take_former_settings(&folder).unwrap());
             assert_eq!(after_restart(), prs("former password"));
             assert_eq!(Config::public_ports(), [DIRECT_PORT as u16]);
+            assert_eq!(Config::get_option("allow-auto-disconnect"), "Y");
             Config::repair_stored_password();
             assert_eq!(copied_password(), prs("former password"));
 
             fs::write(&former, "id = 'x'").unwrap();
-            assert!(!Config::take_former_password(&former).unwrap());
+            assert!(!Config::take_former_settings(&folder).unwrap());
             fs::write(&former, "not a file of ours").unwrap();
-            assert!(Config::take_former_password(&former).is_err());
+            assert!(Config::take_former_settings(&folder).is_err());
             assert_eq!(after_restart(), prs("former password"));
-            fs::remove_file(&former).unwrap();
+            fs::remove_dir_all(&folder).unwrap();
+            *CONFIG2.write().unwrap() = before;
         });
     }
 

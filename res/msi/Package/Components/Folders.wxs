@@ -12,6 +12,5 @@
 		</StandardDirectory>
 
 		<StandardDirectory Id="DesktopFolder" />
-		<StandardDirectory Id="StartupFolder" />
 	</Fragment>
 </Wix>

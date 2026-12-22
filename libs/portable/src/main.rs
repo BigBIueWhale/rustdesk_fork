@@ -139,8 +139,9 @@ mod win {
                 LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
                 Registry::{
                     RegCloseKey, RegFlushKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE,
-                    KEY_READ, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
+                    KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY,
                 },
+                ApplicationInstallationAndServicing::MsiGetProductInfoW,
                 SystemInformation::GetSystemDirectoryW,
                 Threading::{
                     CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
@@ -152,7 +153,7 @@ mod win {
             },
             UI::{
                 Shell::{
-                    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
+                    FOLDERID_CommonPrograms, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, SHGetKnownFolderPath,
                     ShellExecuteExW, KF_FLAG_DEFAULT, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
                 },
                 WindowsAndMessaging::{
@@ -216,7 +217,7 @@ mod win {
         tell("RustDesk is installed. Restart Windows to finish the installation.");
     }
 
-    pub(crate) struct HandleGuard(HANDLE);
+    pub(crate) struct HandleGuard(pub(crate) HANDLE);
 
     impl Drop for HandleGuard {
         fn drop(&mut self) {
@@ -303,7 +304,7 @@ mod win {
         path_from_cotaskmem_pwstr(path, "SHGetKnownFolderPath(Program Files)")
     }
 
-    fn normalized_windows_path_text(path: &Path) -> String {
+    pub(crate) fn normalized_windows_path_text(path: &Path) -> String {
         path.to_string_lossy()
             .trim_end_matches(['\\', '/'])
             .to_ascii_lowercase()
@@ -598,21 +599,37 @@ mod win {
 
     const UNINSTALL_KEYS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
-    /// What Windows still has in memory of the list of services is lost if the power fails.
-    pub(crate) fn write_registry_of_services() -> Result<(), String> {
+    fn open_machine_key(name: PCWSTR) -> windows::core::Result<HKEY> {
         let mut key = HKEY::default();
-        let flush = |key| unsafe { RegFlushKey(key) };
-        let services = w!("SYSTEM\\CurrentControlSet\\Services");
-        let result = unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, services, None, KEY_READ, &mut key) }.ok();
-        let result = result.and_then(|_| {
-            let result = flush(key).ok();
-            let _ = unsafe { RegCloseKey(key) };
-            result
-        });
-        result.map_err(|err| format!("the list of services cannot be written: {err}"))
+        unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, name, None, KEY_READ | KEY_WOW64_64KEY, &mut key) }.ok()?;
+        Ok(key)
     }
 
-    fn read_uninstall_text(name: PCWSTR) -> Option<String> {
+    /// Windows writes a change of the registry to the disk after some seconds. If the power fails before, it is lost.
+    pub(crate) fn write_registry() -> Result<(), String> {
+        for name in [w!("SOFTWARE"), w!("SYSTEM")] {
+            let written = open_machine_key(name).and_then(|key| {
+                let written = unsafe { RegFlushKey(key) }.ok();
+                let _ = unsafe { RegCloseKey(key) };
+                written
+            });
+            written.map_err(|err| format!("the registry cannot be written to the disk: {err}"))?;
+        }
+        Ok(())
+    }
+
+    /// The copy that Windows made of an installed package.
+    pub(crate) fn kept_package(product: &str) -> Option<PathBuf> {
+        let product = wide_text(product);
+        let mut path = [0u16; 1024];
+        let mut length = path.len() as u32;
+        let text = PWSTR(path.as_mut_ptr());
+        let name = w!("LocalPackage");
+        let found = unsafe { MsiGetProductInfoW(PCWSTR(product.as_ptr()), name, Some(text), Some(&mut length)) };
+        (found == 0 && length > 0).then(|| OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    pub(crate) fn read_uninstall_text(name: PCWSTR) -> Option<String> {
         let mut text = [0u16; 1024];
         if !read_uninstall_value(name, RRF_RT_REG_SZ, &mut text) {
             return None;
@@ -628,12 +645,6 @@ mod win {
 
     pub(crate) fn installed_folder() -> Option<PathBuf> {
         read_uninstall_text(w!("InstallLocation")).map(PathBuf::from)
-    }
-
-    fn installed_former_release() -> Option<Former> {
-        let folder = installed_folder()?;
-        let number = crate::former_release_number(&fs::read(folder.join("librustdesk.dll")).ok()?)?;
-        new_product().is_none().then_some(Former { number, folder })
     }
 
     pub(crate) fn system_program(name: &str) -> Result<PathBuf, String> {
@@ -656,19 +667,38 @@ mod win {
         }
     }
 
+    fn set_uninstall_value(name: &str, kind: &str, value: &str) -> Result<(), String> {
+        let key = format!("HKLM\\{UNINSTALL_KEYS}\\RustDesk");
+        run_system_program("reg.exe", &format!("add \"{key}\" /f /reg:64 /v {name} /t {kind} /d \"{value}\""))
+    }
+
+    /// Tells the new service where the settings of the former release are. See take_former_settings in
+    /// src/platform/windows.rs. Nothing in the package writes this, because an ordinary user may start a repair of the
+    /// package with values of his own.
+    pub(crate) fn leave_note(settings: &Path) -> Result<(), String> {
+        set_uninstall_value("FormerSettings", "REG_SZ", &settings.display().to_string())
+    }
+
+    pub(crate) fn remove_note() {
+        // It fails if the service has deleted it, as it should.
+        let key = format!("HKLM\\{UNINSTALL_KEYS}\\RustDesk");
+        run_system_program("reg.exe", &format!("delete \"{key}\" /f /reg:64 /v FormerSettings")).ok();
+    }
+
+    /// Windows goes on with it, or undoes it, at the next installation of any program.
+    pub(crate) fn an_installation_was_interrupted() -> bool {
+        let key = w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Installer\\InProgress");
+        open_machine_key(key).map(|key| unsafe { RegCloseKey(key) }).is_ok()
+    }
+
     /// The entries by which Windows, and the next setup, know a release that installed itself.
     pub(crate) fn register_self_installed(folder: &Path) -> Result<(), String> {
-        let key = format!("HKLM\\{UNINSTALL_KEYS}\\RustDesk");
-        let folder = folder.display();
-        for (name, kind, value) in [
-            ("DisplayName", "REG_SZ", "RustDesk".to_owned()),
-            ("InstallLocation", "REG_SZ", folder.to_string().trim_end_matches('\\').to_owned()),
-            ("UninstallString", "REG_SZ", format!("\\\"{folder}\\RustDesk.exe\\\" --uninstall")),
-            ("WindowsInstaller", "REG_DWORD", "0".to_owned()),
-        ] {
-            run_system_program("reg.exe", &format!("add \"{key}\" /f /reg:64 /v {name} /t {kind} /d \"{value}\""))?;
-        }
-        Ok(())
+        let folder = folder.display().to_string();
+        let folder = folder.trim_end_matches('\\');
+        set_uninstall_value("DisplayName", "REG_SZ", "RustDesk")?;
+        set_uninstall_value("InstallLocation", "REG_SZ", folder)?;
+        set_uninstall_value("UninstallString", "REG_SZ", &format!("\\\"{folder}\\RustDesk.exe\\\" --uninstall"))?;
+        set_uninstall_value("WindowsInstaller", "REG_DWORD", "0")
     }
 
     /// The former releases let the network reach the program on every port. The rule of the new package has the same
@@ -678,10 +708,20 @@ mod win {
         run_system_program("netsh.exe", "advfirewall firewall delete rule name=\"RustDesk Service\"").ok();
     }
 
+    pub(crate) fn has_firewall_rule() -> bool {
+        run_system_program("netsh.exe", "advfirewall firewall show rule name=\"RustDesk Service\"").is_ok()
+    }
+
     pub(crate) fn add_former_firewall_rule(program: &Path) -> Result<(), String> {
-        remove_former_firewall_rules();
         let rule = "advfirewall firewall add rule name=\"RustDesk Service\" dir=in action=allow enable=yes";
         run_system_program("netsh.exe", &format!("{rule} program=\"{}\"", program.display()))
+    }
+
+    /// The start menu of all users.
+    pub(crate) fn common_programs_dir() -> Result<PathBuf, String> {
+        let path = unsafe { SHGetKnownFolderPath(&FOLDERID_CommonPrograms, KF_FLAG_DEFAULT, None) }
+            .map_err(|err| format!("SHGetKnownFolderPath(Common Programs) failed: {err}"))?;
+        path_from_cotaskmem_pwstr(path, "SHGetKnownFolderPath(Common Programs)")
     }
 
     pub(crate) fn ask(question: &str) -> bool {
@@ -692,11 +732,15 @@ mod win {
 
     /// Ends the tray icon of the installed release. Those up to hardened.5 do not end it when Windows asks, which then
     /// waits for 30 seconds with the service stopped, and wants a restart. The new service starts a new one.
-    pub(crate) fn end_tray_icon() {
-        let Some(folder) = installed_folder() else {
-            return;
-        };
-        let program = folder.join("rustdesk.exe");
+    fn end_tray_icon() {
+        if let Some(folder) = installed_folder() {
+            let tray = normalized_windows_path_text(&folder.join("rustdesk.exe"));
+            end_processes(|process, program| normalized_windows_path_text(program) == tray && is_tray_icon(process));
+        }
+    }
+
+    /// Ends the processes that are meant by their handle and their program.
+    pub(crate) fn end_processes(is_meant: impl Fn(&HandleGuard, &Path) -> bool) {
         let Ok(processes) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }).map(HandleGuard) else {
             return;
         };
@@ -705,7 +749,8 @@ mod win {
         while found.is_ok() {
             let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE;
             if let Ok(process) = unsafe { OpenProcess(access, false, entry.th32ProcessID) }.map(HandleGuard) {
-                if is_tray_icon(&process, &program) && unsafe { TerminateProcess(process.0, 0) }.is_ok() {
+                let is_meant = program_of(&process).is_some_and(|program| is_meant(&process, &program));
+                if is_meant && unsafe { TerminateProcess(process.0, 0) }.is_ok() {
                     unsafe { WaitForSingleObject(process.0, 5000) };
                 }
             }
@@ -713,16 +758,15 @@ mod win {
         }
     }
 
-    fn is_tray_icon(process: &HandleGuard, program: &Path) -> bool {
+    fn program_of(process: &HandleGuard) -> Option<PathBuf> {
         let mut path = [0u16; 1024];
         let mut length = path.len() as u32;
-        let named = unsafe {
-            QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length)
-        };
-        let path = PathBuf::from(OsString::from_wide(&path[..length as usize]));
-        if named.is_err() || normalized_windows_path_text(&path) != normalized_windows_path_text(program) {
-            return false;
-        }
+        let text = PWSTR(path.as_mut_ptr());
+        unsafe { QueryFullProcessImageNameW(process.0, PROCESS_NAME_WIN32, text, &mut length) }.ok()?;
+        Some(OsString::from_wide(&path[..length as usize]).into())
+    }
+
+    fn is_tray_icon(process: &HandleGuard) -> bool {
         // A UNICODE_STRING with its text behind it.
         let mut command_line = vec![0u64; 8192];
         let size = std::mem::size_of_val(&command_line[..]) as u32;
@@ -766,7 +810,7 @@ mod win {
         }
 
         remove_abandoned_staging_dirs();
-        if let Some(former) = installed_former_release() {
+        if let Some(former) = Former::installed() {
             return crate::replace_former::replace(former, package, silent);
         }
         let staging = create_staging_dir()?;

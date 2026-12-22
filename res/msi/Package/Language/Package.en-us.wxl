@@ -44,7 +44,7 @@ This file contains the declaration of all the localizable strings.
 	<!-- Launch Conditions -->
 	<String Id="FirstReleases" Value="This package cannot replace the installed [ProductName], which goes on running. Use rustdesk-setup.exe, which can." />
 	<String Id="NotThisFork" Value="The installed [ProductName] cannot be replaced, because it is not recognized as a release of this fork. Uninstall it, then run this installation again." />
-	<String Id="SelfInstalled" Value="The installed [ProductName] was not installed by Windows Installer, so this version cannot replace it. Uninstall it, then run this installation again." />
+	<String Id="SelfInstalled" Value="The installed [ProductName] was not installed by Windows Installer, so this package cannot replace it. rustdesk-setup.exe can, if it is a release of this fork. Uninstall any other RustDesk first." />
 
 	<!-- User Interfaces -->
 	<String Id="InstallOptionsDlgTitle" Value="Installation Options" />

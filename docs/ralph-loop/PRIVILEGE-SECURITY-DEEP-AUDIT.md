@@ -155255,3 +155255,15 @@ Still source reasoning, with nothing compiled or run.
 Tests, unrun: `a_late_list_is_not_taken_for_the_next_one` now covers a third paste, a slow host, a
 paste cut short and a request never sent. `a_paste_works_after_an_earlier_one_met_the_option_switched_off`
 drives both session-loop handlers. No test covers the Windows teardown; it needs a Windows run.
+
+#### First compile and test evidence, 2026-12-22
+
+This replaces "nothing compiled or run" above for Linux x86_64 only. `HARDENING_STATUS.md` lists the
+runs. The queue rules of `exchange.rs`, including the third paste and the request never sent, pass in
+the clipboard library tests. The session-loop handlers compile with `unix-file-copy-paste`, but the
+test that drives them needs the `flutter` feature and has not been compiled. No Windows or macOS code
+of this slice has been compiled.
+
+The FUSE test first failed because its generated package resolved `protobuf` from the registry, while
+the product has used `libs/protobuf` since `087f5e99`. It and the control-egress harness now apply the
+same patch as the root manifest. The FUSE test passes with it; the control-egress run is still open.

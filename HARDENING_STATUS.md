@@ -17426,8 +17426,8 @@ or release closure follows.
 
 ### R-S19/R-S8 — a viewer's files and clipboard against a hostile controlled machine
 
-**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; NOT COMPILED OR RUN; NATIVE WINDOWS/macOS/LINUX
-EVIDENCE OPEN.**
+**SOURCE CORRECTED AFTER TWO INDEPENDENT REVIEWS; LINUX COMPILED AND ITS COMPONENT TESTS PASS;
+FLUTTER, WINDOWS, macOS AND NATIVE EVIDENCE OPEN.**
 Downloads: a name listed by the host can no longer choose where a file lands. Dart passes the
 chosen directory and the source path; `libs/hbb_common/src/path_style.rs` takes one component from
 the source, checks it against the rules of the system that will create it, and joins it. Nested
@@ -17448,8 +17448,16 @@ is used once, by the connection the paste belongs to. On Windows a pasted file l
 the target folder is refused (`paste_names.rs`), and only the clipboard thread touches the offered
 object.
 
-Open: compile and focused tests on Linux, Windows (C and Rust) and macOS; installed file copy in
-both directions with a hostile peer on each; the `src/server` follow-ups named in the audit entry.
+Passed in the verifier VM, Linux x86_64: at `200a56f0` the product build without the file clipboard
+(`--linux-service-artifact-build`), 27 clipboard library tests and 44 FUSE tests; at `5d27686c` 42
+tests of the main library with `unix-file-copy-paste`: the shared dispatcher against hostile
+messages, the message limits and the existing viewer-loop tests.
+
+Open: everything that needs the `flutter` feature, which no Rust test mode can build now. That is
+`src/flutter_ffi.rs` and `src/client/io_loop/hostile_host_tests.rs`, so no test has yet driven the
+viewer loop with a hostile host or switched the option during a paste. Also open: the Dart tests; a
+compile and focused tests on Windows (C and Rust) and macOS; installed file copy in both directions
+with a hostile peer on each; the `src/server` follow-ups named in the audit entry.
 Following the host's current display and the terminal-tab limit are separate work.
 
 ### R-S11c-4 — transfer the rest of a folder when the destination refuses some names

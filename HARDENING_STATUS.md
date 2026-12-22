@@ -8405,6 +8405,10 @@ Evidence for the queue, from groups of real launchers with 2 GiB guests, in `evi
   of one that can, a stopped launcher, a PAKE timing profile and a queue lock that is never released. Its QEMU
   had no mergeable mapping while KSM was active on the host. These rules were not tried with several real
   launchers.
+- `evidence/vm-four-runs/`: at lane commit `535b6237` the fixture run passed with four overlapping stand-ins, a
+  launcher with the old limit, and four monitors that decide together in five shortages. In `probe.log` two real
+  runs joined two of other lanes with the old launcher, a fifth waited, and SIGKILL of the younger launcher left
+  the others running. One of the other two had just passed and ended by itself.
 - Overlapping runs took as long as single ones (44 s). One run in each group failed because of a race in the
   test fixture itself; both races are corrected.
 

@@ -284,11 +284,9 @@ pub async fn effective_permanent_password_credential_snapshot(
     Config::read_permanent_password_credential_snapshot()
 }
 
-pub type Childs = Arc<Mutex<Vec<std::process::Child>>>;
 type ConnMap = HashMap<i32, ConnInner>;
 
 lazy_static::lazy_static! {
-    pub static ref CHILD_PROCESS: Childs = Default::default();
     // IDs are process-wide because controlled Server generations and the outgoing-audio
     // CLIENT_SERVER share connection-manager and live-connection bookkeeping.
     static ref LAST_CONNECTION_ID: AtomicI32 =
@@ -1230,23 +1228,6 @@ impl Drop for Server {
             service.join();
         }
     }
-}
-
-pub fn check_zombie() {
-    std::thread::spawn(|| loop {
-        let mut lock = CHILD_PROCESS.lock().unwrap();
-        let mut i = 0;
-        while i != lock.len() {
-            let c = &mut (*lock)[i];
-            if let Ok(Some(_)) = c.try_wait() {
-                lock.remove(i);
-            } else {
-                i += 1;
-            }
-        }
-        drop(lock);
-        std::thread::sleep(Duration::from_millis(100));
-    });
 }
 
 /// Start the host server that allows the remote peer to control the current machine.

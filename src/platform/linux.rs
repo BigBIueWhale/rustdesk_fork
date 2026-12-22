@@ -2,6 +2,7 @@ use super::{CursorData, ResultType};
 pub(crate) mod connections;
 mod descriptors;
 mod native_context;
+pub(crate) mod own_child;
 mod public_port;
 mod service_child;
 mod gnome_displays;

@@ -17,8 +17,6 @@ use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
 use crate::android_listener_lifecycle::AndroidListenerLifecycle;
-#[cfg(not(target_os = "android"))]
-use crate::server::check_zombie;
 use crate::server::{new as new_server, ServerPtr};
 
 // R-D4 (Stage 2): the rendezvous-mediator PROTOCOL is removed from the tree. The
@@ -857,8 +855,6 @@ pub async fn start_direct_only(
             });
             None
         } else {
-            #[cfg(not(target_os = "android"))]
-            check_zombie();
             Some(new_server())
         };
         let ipc_worker = match crate::ipc::spawn_desktop_ipc_worker() {
@@ -879,12 +875,6 @@ pub async fn start_direct_only(
                 sleep(1.).await;
             }
         }
-        // R-D7a: check_zombie reaps `--cm` child processes, a desktop `--service` concern; the Android
-        // cdylib spawns none (its connection-manager is in-process), so on Android it would be a no-op
-        // reaper thread that outlives each service-owned run — skip it so no idle thread leaks per
-        // MainService start/stop cycle. The direct listener's own teardown is the generation edge above.
-        #[cfg(not(target_os = "android"))]
-        check_zombie();
         #[cfg(target_os = "android")]
         let Some(my_generation) = android_generation.and_then(std::num::NonZeroU64::new) else {
             log::error!(

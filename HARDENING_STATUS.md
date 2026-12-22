@@ -17078,6 +17078,8 @@ sandbox implementation and checker-repair history remain in Git.
     dropped, Escape drops it earlier, and the viewer shows why nothing happens. A paste from a menu cannot be
     recognised: it brings the previous clip, and the viewer shows how far the new one is. The listener of X11 looked
     every 500 ms, so that even a short text could be too late; now it waits for the change itself.
+    What we have put on the clipboard ourselves is not announced: X11 names us as the owner, Windows and Wayland say
+    whether our mark is there, and macOS counts our own write.
   - **Several computers.** What was copied on one viewed computer is handed to the next one that the user enters, except
     files. All sessions together hold the memory for one arriving clip and one list. Phones get only text.
   - **The newest copy wins**, whatever it is: at the listener, on the way, in the peer's inbox and in the thread that
@@ -17102,6 +17104,31 @@ sandbox implementation and checker-repair history remain in Git.
 
   Not bounded: the copy that Windows and macOS make in our process before we see its size, how long their call waits
   for the owner, an X server that does not answer, and the names of the formats that a Wayland owner offers.
+
+  **Next, for whoever continues here:**
+
+  - *X11 only on the controlled side (decided).* The picture and the input of a controlled Linux computer are X11 only
+    (R-X12, R-X13), but its clipboard follows `WAYLAND_DISPLAY`, which the supervisor takes from the desktop
+    (`insert_nonempty_env` in `src/platform/linux.rs`) and which at a Wayland login screen leads a root process to that
+    program. Two places read the variable: `Clipboard::new` in `libs/arboard/src/platform/linux/mod.rs` and `Master::new`
+    in `clipboard_listener` (`src/clipboard.rs`). Both have to choose X11 in a process with `--server` (`is_server()`),
+    and always the same: a listener on one system and a clipboard on the other notice nothing. One switch in arboard
+    for the whole process, set before the first `Clipboard::new`, is enough, because that object is shared. Leave the
+    variable itself alone, since the owner's terminal inherits it, and leave the viewer its Wayland. The lane
+    `linux-service-child` checks the X server in the same two places (`set_x11_socket_check`,
+    `wayland_data_control_is_available`); with the switch, the second function and its exception are not needed. Say it
+    in R-X13. What it costs: on wlroots desktops the clipboard of the host works through Wayland today, while its
+    picture does not.
+  - *Native X11 test with a second process.* `src/clipboard/write_native_tests.rs` reads with a second
+    `arboard::Clipboard` in the process that owns the selection. That shares the first one's data (`Inner::read` returns
+    early for the owner), so nothing crosses the X server, and neither the answers of `serve_requests` nor the parts of
+    `outgoing.rs` have ever met a real one. Start the test program again as the other side (`current_exe` with the test's
+    name and a variable for the role), in both directions: it reads what we own, and it owns what we read. The owner has
+    to live until the reader is done. Xvfb with `-maxbigreqsize 1` makes parts necessary above 1 MB instead of 16.
+    Worth a case: a clip of several parts, a reader that stops half way, two readers at once, a second copy during a
+    transfer, and a real `xclip` with 2 MB. These tests run only in the VM; `run-clipboard-write-native-tests.py` and
+    the guest script name each of them and expect seven. `screenshot_copy_wins_over_an_older_clip` replaced an older one
+    there and has not run yet.
 
   Support: unit tests in the sandbox of `scripts/fast`, with the real X11 client library against a small server that
   plays owners like SDL2, x11vnc, xclip and hostile ones; type checks for Linux, Flutter, Windows and Android.

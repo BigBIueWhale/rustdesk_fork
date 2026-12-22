@@ -630,16 +630,27 @@ paste in both directions, and receiving a folder and a file. Installing it over 
   the private files of the app.
 - *Private.* Recordings and logs are in the app's own folder, with "Save all to a folder" for the recordings. Typed text and tap
   positions are not logged. The stored settings are encrypted with a key of the Android key store and excluded from backups.
-- *Service.* The permanent notification names who is connected. The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
+- *Files to and from a controlled phone.* A folder with a file of 1 GB, a name with umlauts and an empty file went to Download and
+  back with equal checksums, at about 70 MB per second. With the network gone for ten seconds in the middle, the copy went on where
+  it was. (used from Linux with Android 14, without the permission for all files, where the phone gives back only what RustDesk
+  itself has put there, and with 16)
+- *Service.* The permanent notification names who is connected. Where Android hides private content on the lock screen, it says only
+  that somebody is. A call can be answered from its notification while the screen is shared, which Android 15 and later prevent for
+  private ones. (both used on 16) The page shows the real state of the port and the reason when it is closed. Stop, a quick Start afterwards and the
   end of a session each finish on their own. If Android does not let the service start again, a notice says so.
 - *Video.* The codecs use the NEON instructions of the processor, which takes a third to a sixth of the work of before. How fast
   a phone is with them has not been measured.
 - *As viewer.* The clip of the phone goes to every open session, whenever it was copied.
 
-**Open: in an emulator and on a phone** sending files, swiping the app away, changing
-the network, Stop during a transfer, a call beside a second session, saving recordings, typing on Android 11 to 16,
-and files without the permission for all files. And the attacks: broken data sent to the exported entry, a window of another
+**Open: in an emulator and on a phone** sending files from a phone as the viewer, swiping the app away, changing
+from one network to another, Stop during a transfer, a call beside a second session, saving recordings, and typing on Android 11 to 16. And the attacks: broken data sent to the exported entry, a window of another
 app over a dangerous button, and twenty crashes of the entry in a row.
+
+**Open, seen in the emulator:**
+
+- A tap on the notification of a call opens the page "Connection". The question whether to accept is on "Share screen".
+- Android shows private content on the lock screen unless its owner turned that off. Then the permanent notification shows the
+  name and the address there, too.
 
 **Open, missing for an unattended phone:**
 

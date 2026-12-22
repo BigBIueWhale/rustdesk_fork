@@ -2264,6 +2264,8 @@ pub enum CmFileResponseKind {
         generation: u64,
         file_num: i32,
         error: String,
+        // Only this file failed.
+        continues: bool,
     },
     ReadDigest {
         id: i32,
@@ -2381,6 +2383,14 @@ pub enum FS {
         file_num: i32,
         conn_id: i32,
         err: String,
+        generation: u64,
+    },
+    /// The peer could not send this file and goes on with the next one.
+    SkipWrite {
+        id: i32,
+        file_num: i32,
+        conn_id: i32,
+        reason: String,
         generation: u64,
     },
     CheckDigest {

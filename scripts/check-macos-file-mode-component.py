@@ -15,7 +15,7 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin")
 PACKAGE = "rustdesk-macos-file-mode-compile"
 CASES = ("config", "transfer", "paste", "placeholder",
          "config_fixed", "paste_fixed", "placeholder_fixed")
-INPUTS = ("libs/hbb_common/src/config.rs", "libs/hbb_common/src/fs.rs",
+INPUTS = ("libs/hbb_common/src/config.rs", "libs/hbb_common/src/fs/folder.rs",
           "libs/clipboard/src/platform/unix/macos/paste_task.rs",
           "libs/clipboard/src/platform/unix/macos/pasteboard_context.rs",
           "libs/hbb_common/src/lib.rs", "Cargo.lock", "scripts/macos-file-mode-fixture-build.rs")

@@ -25,6 +25,7 @@ pub(super) async fn before_handle_read_jobs_tick(
                     generation,
                     file_num: job.file_num(),
                     error: err.to_string(),
+                    continues: false,
                 })?;
                 finished.push((job.id, generation, job.conn_id));
                 continue;
@@ -41,6 +42,7 @@ pub(super) async fn before_handle_read_jobs_tick(
                     generation,
                     file_num: job.file_num(),
                     error: err.to_string(),
+                    continues: false,
                 })?;
                 finished.push((job.id, generation, job.conn_id));
             }
@@ -63,6 +65,7 @@ pub(super) async fn before_handle_read_jobs_tick(
                                 generation,
                                 file_num: job.file_num(),
                                 error: err,
+                                continues: false,
                             })?;
                         }
                         None => {

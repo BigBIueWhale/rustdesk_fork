@@ -188,9 +188,10 @@ def mappings(
     online_root: pathlib.Path,
     wix_root: pathlib.Path,
     olefile_version: str,
-    source_ref: str,
-    fix_commit: str,
+    libsodium_version: str,
+    libvpx_ref: str,
     libyuv_commit: str,
+    opus_version: str,
 ) -> list[Mapping]:
     return [
         Mapping("cargo-vendor", online_root / "cargo-vendor", online_root),
@@ -201,18 +202,18 @@ def mappings(
         ),
         Mapping("pub-cache", online_root / "pub-cache", online_root),
         Mapping(
-            f"vcpkg-distfiles/libvpx-{source_ref}.tar.gz",
-            online_root / "vcpkg-distfiles" / f"libvpx-{source_ref}.tar.gz",
+            f"vcpkg-distfiles/libsodium-{libsodium_version}.tar.gz",
+            online_root / "vcpkg-distfiles" / f"libsodium-{libsodium_version}.tar.gz",
             online_root,
         ),
         Mapping(
-            f"vcpkg-distfiles/libvpx-{fix_commit}.patch",
-            online_root / "vcpkg-distfiles" / f"libvpx-{fix_commit}.patch",
+            f"vcpkg-distfiles/libvpx-{libvpx_ref}.tar.gz",
+            online_root / "vcpkg-distfiles" / f"libvpx-{libvpx_ref}.tar.gz",
             online_root,
         ),
         Mapping(
-            "vcpkg-distfiles/libvpx-native-key.txt",
-            online_root / "vcpkg-distfiles" / "libvpx-native-key.txt",
+            f"vcpkg-distfiles/opus-v{opus_version}.tar.gz",
+            online_root / "vcpkg-distfiles" / f"opus-v{opus_version}.tar.gz",
             online_root,
         ),
         Mapping(
@@ -238,9 +239,10 @@ def calculate_manifest(
     online_root: pathlib.Path,
     wix_root: pathlib.Path,
     olefile_version: str,
-    source_ref: str,
-    fix_commit: str,
+    libsodium_version: str,
+    libvpx_ref: str,
     libyuv_commit: str,
+    opus_version: str,
 ) -> dict[str, object]:
     online_root = require_real_directory(online_root, "online root")
     wix_root = require_real_directory(wix_root, "WiX local-package source")
@@ -287,7 +289,8 @@ def calculate_manifest(
         files.append({"path": relative, "sha256": digest, "size": size})
 
     for mapping in mappings(
-        online_root, wix_root, olefile_version, source_ref, fix_commit, libyuv_commit
+        online_root, wix_root, olefile_version,
+        libsodium_version, libvpx_ref, libyuv_commit, opus_version,
     ):
         source = mapping.source_path
         try:
@@ -353,13 +356,16 @@ def write_manifest(manifest: dict[str, object], output: pathlib.Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def create_fixture(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, str, str, str, str]:
+def create_fixture(
+    root: pathlib.Path,
+) -> tuple[pathlib.Path, pathlib.Path, str, str, str, str, str]:
     online = root / "online"
     wix = root / "wix"
     olefile_version = "0.47"
-    source_ref = "source"
-    fix_commit = "fix"
+    libsodium_version = "sodium"
+    libvpx_ref = "vpx"
     libyuv_commit = "yuv"
+    opus_version = "opus"
     for directory in (
         online / "cargo-vendor",
         online / "pub-cache" / "package" / "module",
@@ -372,14 +378,17 @@ def create_fixture(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, str,
     license_path = online / "pub-cache" / "package" / "LICENSE"
     license_path.write_bytes(b"license bytes\n")
     os.symlink("../LICENSE", online / "pub-cache" / "package" / "module" / "LICENSE")
-    (online / "vcpkg-distfiles" / f"libvpx-{source_ref}.tar.gz").write_bytes(b"source\n")
-    (online / "vcpkg-distfiles" / f"libvpx-{fix_commit}.patch").write_bytes(b"patch\n")
-    (online / "vcpkg-distfiles" / "libvpx-native-key.txt").write_bytes(b"key\n")
+    for name in (
+        f"libsodium-{libsodium_version}",
+        f"libvpx-{libvpx_ref}",
+        f"opus-v{opus_version}",
+    ):
+        (online / "vcpkg-distfiles" / f"{name}.tar.gz").write_bytes(b"source\n")
     (online / "vcpkg-distfiles" / "windows-tools" / "tool").write_bytes(b"tool\n")
     (online / f"libyuv-{libyuv_commit}.tar.gz").write_bytes(b"libyuv\n")
     (online / f"olefile-{olefile_version}-py2.py3-none-any.whl").write_bytes(b"wheel\n")
     (wix / "package" / "content").write_bytes(b"wix\n")
-    return online, wix, olefile_version, source_ref, fix_commit, libyuv_commit
+    return online, wix, olefile_version, libsodium_version, libvpx_ref, libyuv_commit, opus_version
 
 
 def expect_failure(label: str, mutation: Callable[[pathlib.Path, pathlib.Path], None]) -> None:
@@ -411,7 +420,10 @@ def self_test() -> None:
         for expected_path in (
             "python-wheels/olefile-0.47-py2.py3-none-any.whl",
             "wix-nuget-packages/package/content",
+            "vcpkg-distfiles/libsodium-sodium.tar.gz",
+            "vcpkg-distfiles/libvpx-vpx.tar.gz",
             "vcpkg-distfiles/libyuv-yuv.tar.gz",
+            "vcpkg-distfiles/opus-vopus.tar.gz",
         ):
             if expected_path not in entries:
                 fail(f"self-test omitted media mapping {expected_path}")
@@ -470,9 +482,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--online-root", type=pathlib.Path)
     parser.add_argument("--wix-root", type=pathlib.Path)
     parser.add_argument("--olefile-version")
+    parser.add_argument("--libsodium-version")
     parser.add_argument("--libvpx-source-ref")
-    parser.add_argument("--libvpx-fix-commit")
     parser.add_argument("--libyuv-commit")
+    parser.add_argument("--opus-version")
     parser.add_argument("--output", type=pathlib.Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
@@ -480,9 +493,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         args.online_root,
         args.wix_root,
         args.olefile_version,
+        args.libsodium_version,
         args.libvpx_source_ref,
-        args.libvpx_fix_commit,
         args.libyuv_commit,
+        args.opus_version,
         args.output,
     )
     if args.self_test:
@@ -502,9 +516,10 @@ def main(argv: list[str]) -> int:
         args.online_root,
         args.wix_root,
         args.olefile_version,
+        args.libsodium_version,
         args.libvpx_source_ref,
-        args.libvpx_fix_commit,
         args.libyuv_commit,
+        args.opus_version,
     )
     write_manifest(manifest, args.output)
     return 0

@@ -307,7 +307,7 @@ void main() {
       'port-in-use': 'another app uses it',
       'bind-failed:Permission denied (os error 13)': 'Android refused',
       'closing': 'earlier connections are still ending',
-      'unreleased': 'about to open',
+      'unreleased': 'has not been released yet',
     };
     causes.forEach((listener, text) {
       expect(state.observeListener(listener), isTrue);

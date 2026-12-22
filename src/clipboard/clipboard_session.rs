@@ -54,11 +54,9 @@ mod tests {
     };
     use hbb_common::{message_proto::PeerInfo, rendezvous_proto::ConnType};
 
-    type TestSession = Session<ViewerPipelineUi>;
-
     /// A Remote session that is logged in and shares its clipboard.
-    fn logged_in() -> (TestSession, ViewerCommandReceiver) {
-        let session = TestSession::default();
+    fn logged_in() -> (Session<ViewerPipelineUi>, ViewerCommandReceiver) {
+        let session = Session::<ViewerPipelineUi>::default();
         let (sender, receiver) = viewer_command_channel();
         *session.sender.write().unwrap() = Some(sender);
         for permission in [
@@ -96,7 +94,7 @@ mod tests {
 
     #[test]
     fn every_missing_condition_refuses_clips() {
-        let refusals: [(&str, fn(&TestSession)); 9] = [
+        let refusals: [(&str, fn(&Session<ViewerPipelineUi>)); 9] = [
             ("view-only mode", |s| {
                 s.lc.write().unwrap().get_config().view_only.v = true
             }),

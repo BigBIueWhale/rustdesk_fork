@@ -49,7 +49,8 @@ pub const STRIDE_ALIGN: usize = 64; // commonly used in libvpx vpx_img_alloc cal
 pub const HW_STRIDE_ALIGN: usize = 0; // recommended by av_frame_get_buffer
 /// Maximum decoded RGB image bytes accepted from a peer-controlled native video
 /// decoder output. Encoded frame length is capped separately; this bounds the
-/// compressed-to-RGB expansion before resizing the output buffer.
+/// compressed-to-RGB expansion before resizing the output buffer. libvpx refuses frames with more pixels
+/// before it allocates its own buffers (`DECODE_PIXEL_LIMIT` in res/vcpkg/libvpx/0009-decoder-pixel-limit.patch).
 pub const MAX_NATIVE_VIDEO_DECODED_BYTES: usize = 160 * 1024 * 1024;
 
 #[cfg(not(any(target_os = "ios")))]
@@ -354,6 +355,9 @@ pub enum Error {
     FailedCall(String),
     BadPtr(String),
     UnsupportedImage { format: u32, bit_depth: u32 },
+    /// The peer declared a frame larger than this fork decodes. Asking for another key frame does not
+    /// help: the next one has the same size until the peer's display changes.
+    FrameTooLarge,
 }
 
 impl std::fmt::Display for Error {
@@ -446,9 +450,7 @@ pub trait GoogleImage {
             anyhow!("native video decoded buffer size overflow")
         })?;
         if decoded_len > MAX_NATIVE_VIDEO_DECODED_BYTES {
-            bail!(
-                "native video decoded buffer too large: {decoded_len} > {MAX_NATIVE_VIDEO_DECODED_BYTES}"
-            );
+            return Err(Error::FrameTooLarge.into());
         }
         rgb.raw.try_reserve_exact(decoded_len.saturating_sub(rgb.raw.len()))?;
         rgb.raw.resize(decoded_len, 0);

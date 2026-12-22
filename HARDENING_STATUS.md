@@ -12358,9 +12358,10 @@ sandbox implementation and checker-repair history remain in Git.
   file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
   `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
   which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
-  publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
-  that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused. On 2026-12-22
-  a mirror also served the same bytes for each of the 1,218 signed files, so the first list of keys rests on both.
+  publisher's digest matches and a mirror of another operator serves the same bytes; two were vendored crate files
+  that `Cargo.lock` authenticated; they left the list with the rustls verifier. No staged file differed. Fifteen
+  altered files were all refused. On 2026-12-22 a mirror also served the same bytes for each of the 1,218 signed
+  files, so the first list of keys rests on both.
   - `flutter/android/gradle/signing-keys.tsv` lists the 80 keys and the groups that each may sign. The tool refuses
     any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
     not prove who owns a key.
@@ -16591,6 +16592,11 @@ sandbox implementation and checker-repair history remain in Git.
   separate file-block crate pass. With the legacy decoders compiled in again (`f9fdedbc`, not landed), the same test
   fails because a v0.7 frame that declares a 128 MiB window decodes. Peers of earlier fork versions stay compatible
   by reasoning only: the frame format is unchanged, and for a file block both compressors declare at most 128 KiB.
+  At `1867397b` the six tests of the clipboard image decoder pass: documented layouts, truncation at every length, and
+  every value of every header byte. The main crate compiles for Linux with the smaller lockfile, without the
+  `flutter` feature, and libtest records 39 clipboard and `common` tests as passed and 8 as ignored, which need an X11
+  display. `run-named-tests.py` still ended that run as failed: it expects one summary line, and two of the tests start
+  the test binary again, which prints its own.
 
   On an installed Windows machine the clipboard is read by the `--cm` process with the logged-on user's token from
   `WTSQueryUserToken` (`run_connection_manager_user_helper`, `windows.cc:90`); without such a token it is not

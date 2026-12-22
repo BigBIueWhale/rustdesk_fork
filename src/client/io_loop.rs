@@ -5029,12 +5029,12 @@ impl<T: InvokeUiSession> Remote<T> {
             self.peer_info.support_terminal = features.terminal;
         }
         if self.handler.lc.read().unwrap().wants_administrator() && !pi.features.is_administrator {
-            self.handler.msgbox(
-                "custom-nook-nocancel-hasclose",
-                "Administrator rights",
-                "The remote computer has not given them: its user has none, or its RustDesk is too old. This session has ordinary rights.",
-                "",
-            );
+            let reason = match pi.features.no_administrator.as_str() {
+                "" => "The RustDesk there is too old for that.".to_owned(),
+                reason => hbb_common::config::bound_peer_config_string(reason),
+            };
+            let text = format!("This session has ordinary rights. {reason}");
+            self.handler.msgbox("custom-nook-nocancel-hasclose", "Administrator rights", &text, "");
         }
 
         self.peer_info.is_installed = false;

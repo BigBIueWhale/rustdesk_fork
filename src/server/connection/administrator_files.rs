@@ -50,6 +50,7 @@ impl AdministratorFiles {
                 cm_auth_token,
                 bootstrap_complete,
                 WithoutCm::Ends,
+                true,
             );
             let end = Connection::run_cm_ipc_until_owner_closed(owner_closed, bootstrap_completed, bridge);
             if let Some(Err(err)) = end.await {
@@ -68,13 +69,15 @@ pub(super) struct AdministratorProcess(Arc<CmProcessGeneration<PlatformCmProcess
 
 #[cfg(windows)]
 impl AdministratorProcess {
-    /// Fails if the user has no administrator rights.
-    pub(super) fn start() -> ResultType<Self> {
+    /// Fails with what the viewer has to know.
+    pub(super) fn start() -> Result<Self, String> {
+        use crate::platform::{check_administrator_rights, get_current_process_session_id, SessionRights};
+        let session_id = get_current_process_session_id().ok_or("Windows does not name the session there.")?;
+        check_administrator_rights(session_id)?;
         let role = crate::common::ADMINISTRATOR_FILES_ARG;
-        let process = crate::platform::run_connection_manager_user_helper(
-            role,
-            crate::platform::SessionRights::Administrator,
-        )?;
+        let process =
+            crate::platform::run_connection_manager_user_helper(role, SessionRights::Administrator)
+                .map_err(|err| err.to_string())?;
         Ok(Self(Arc::new(CmProcessGeneration {
             role,
             identity: process.identity(),

@@ -1092,6 +1092,107 @@ void main() {
     }
   });
 
+  testWidgets('a forged list deletes nothing outside of the chosen folder',
+      (tester) async {
+    for (final (platform, folder, name, isBelow) in [
+      ('Windows', r'C:\junk\sub', r'more\a.txt', true),
+      ('Windows', r'C:\junk\sub', r'C:\Windows\notepad.exe', false),
+      ('Windows', r'C:\junk\sub', r'\Windows\notepad.exe', false),
+      ('Windows', r'C:\junk\sub', r'\\server\share\a.txt', false),
+      ('Windows', r'C:\junk\sub', r'more\..\..\a.txt', false),
+      ('Windows', r'C:\junk\sub', '../a.txt', false),
+      ('Windows', r'C:\junk\sub', 'D:a.txt', false),
+      ('Windows', r'C:\junk\sub', '', false),
+      ('Linux', '/home/me/junk', r'more/C:\a.txt', true),
+      ('Linux', '/home/me/junk', '/etc/passwd', false),
+      ('Linux', '/home/me/junk', 'more/../../a.txt', false),
+    ]) {
+      late BuildContext context;
+      await tester.pumpWidget(MaterialApp(
+          home: Builder(builder: (value) {
+        context = value;
+        return const SizedBox.shrink();
+      })));
+      final session = const Uuid().v4obj();
+      final manager = _DialogHarness(context);
+      var nextJobId = 0;
+      final removed = <String>[];
+      late FileFetcher fileFetcher;
+      final jobController = JobController(() => session, () => manager,
+          isCurrentSession: (actual) => actual == session,
+          requests: _jobRequests(),
+          nextJobId: () => ++nextJobId);
+      fileFetcher = FileFetcher(() => session,
+          requests: FileFetcherRequests(
+            readDirectory: (actual, path, _) async {
+              fileFetcher.tryCompleteTask(actual,
+                  jsonEncode({'id': 0, 'path': path, 'entries': []}), 'false');
+            },
+            readEmptyDirectories: (_, __, ___) async {},
+            readDirectoryTree: (actual, id, path, _, __) async {
+              fileFetcher.tryCompleteTask(
+                  actual,
+                  jsonEncode({
+                    'id': id,
+                    // Whoever forges the list can name another folder as well.
+                    'path': '/somewhere/else',
+                    'entries': [
+                      {
+                        'entry_type': 4,
+                        'name': name,
+                        'size': 1,
+                        'modified_time': 1
+                      }
+                    ]
+                  }),
+                  'false');
+            },
+          ));
+      Future<void> remove(SessionID actual, int id, String path, int fileNum) async {
+        removed.add(path);
+        scheduleMicrotask(() => jobController.jobDone(
+            {'id': '$id', 'file_num': '$fileNum', 'speed': '0'}, actual));
+      }
+
+      final controller = FileController(
+        isLocal: false,
+        getSessionID: () => session,
+        // Without one, the refusal is only written to the log.
+        getDialogManager: () => isBelow ? manager : null,
+        isCurrentSession: (actual) => actual == session,
+        getPeerPlatform: () => platform,
+        comparePeerVersion: (_) => 1,
+        jobController: jobController,
+        fileFetcher: fileFetcher,
+        getOtherSideDirectoryData: () =>
+            DirectoryData(FileDirectory(), DirectoryOptions()),
+        translateText: _identityTranslate,
+        requests: _controllerRequests(
+          removeFile: (actual, id, path, _, fileNum) =>
+              remove(actual, id, path, fileNum),
+          removeEmptyDirectories: (actual, id, path, _) =>
+              remove(actual, id, path, 0),
+        ),
+      );
+      controller.options.value.isWindows = platform == 'Windows';
+      controller.directory.value.path =
+          PathUtil.dirname(folder, platform == 'Windows');
+      final removal = controller.removeAction(SelectedItems(isLocal: false)
+        ..add(Entry()
+          ..entryType = 0
+          ..name = 'sub'
+          ..path = folder));
+      if (isBelow) {
+        await manager.opened.future;
+        await manager.dialog.onSubmit!.call();
+      }
+      expect(await removal, isBelow, reason: name);
+      final separator = platform == 'Windows' ? r'\' : '/';
+      expect(removed, isBelow ? ['$folder$separator$name', folder] : isEmpty,
+          reason: name);
+    }
+  });
+
   testWidgets('directory-link deletion is one leaf command', (tester) async {
     late BuildContext context;
     await tester.pumpWidget(MaterialApp(

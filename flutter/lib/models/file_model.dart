@@ -1257,14 +1257,9 @@ class FileController {
         if (jobID == null) return;
         title = _translate("Not an empty directory");
         manager?.showLoading(_translate("Waiting"));
-        final fd = await fileFetcher.fetchDirectoryRecursiveToRemove(
-            jobID, item.path, items.isLocal, true,
-            expectedSessionId: selectedSessionId);
+        final fd = await _listToRemove(
+            jobID, item.path, isWindows, selectedSessionId);
         if (!_isCurrentSession(selectedSessionId)) return;
-        if (fd.path.isEmpty) {
-          fd.path = item.path;
-        }
-        fd.format(isWindows);
         manager?.dismissAll();
         if (fd.entries.isEmpty) {
           final deleteJobId = jobController.addDeleteDirJob(
@@ -1388,12 +1383,9 @@ class FileController {
         before += entries.length;
         final listId = jobController.allocateJobId(selectedSessionId);
         if (listId == null) return;
-        final next = await fileFetcher.fetchDirectoryRecursiveToRemove(
-            listId, item.path, items.isLocal, true,
-            expectedSessionId: selectedSessionId);
+        final next = await _listToRemove(
+            listId, item.path, isWindows, selectedSessionId);
         if (!_isCurrentSession(selectedSessionId)) return;
-        if (next.path.isEmpty) next.path = item.path;
-        next.format(isWindows);
         entries = next.entries
             .map(_FileOperationEntry.fromEntry)
             .toList(growable: false);
@@ -1411,6 +1403,20 @@ class FileController {
     if (_isCurrentSession(selectedSessionId)) {
       await refresh(expectedSessionId: selectedSessionId);
     }
+  }
+
+  /// What is in [folder], to be deleted there. The list comes from the other
+  /// computer, but nothing outside of the folder that the user has chosen is
+  /// deleted.
+  Future<FileDirectory> _listToRemove(
+      int id, String folder, bool isWindows, SessionID session) async {
+    final fd = await fileFetcher.fetchDirectoryRecursiveToRemove(
+        id, folder, isLocal, true,
+        expectedSessionId: session);
+    fd.path = folder;
+    if (!isLocal) fd.checkPathsBelow(isWindows);
+    fd.format(isWindows);
+    return fd;
   }
 
   Future<bool?> _showRemoveDialog(
@@ -2838,6 +2844,20 @@ class FileDirectory {
       if (!PathUtil.isSingleName(entry.name, isWindows)) {
         throw FormatException(
             'The other computer listed an invalid file name', entry.name);
+      }
+    }
+  }
+
+  // The list of a whole folder names what is below it, for example `sub\a.txt`.
+  void checkPathsBelow(bool isWindows) {
+    for (final entry in entries) {
+      final names = entry.name.split(isWindows ? RegExp(r'[/\\]') : '/');
+      if (!names.every((name) =>
+          PathUtil.isSingleName(name, isWindows) &&
+          !(isWindows && name.contains(':')))) {
+        throw FormatException(
+            'The other computer listed a file outside of the folder',
+            entry.name);
       }
     }
   }

@@ -684,6 +684,10 @@ fn administrator_shell() -> Result<CommandBuilder> {
     let mut cmd = CommandBuilder::new(&shell);
     cmd.arg(without_profile);
     configure_utf8_shell_command(&shell, &mut cmd);
+    if without_profile == "-NoProfile" {
+        // The history is a file of the user as well. This one does not exist, and none is written.
+        cmd.arg(r"; Set-PSReadLineOption -HistorySaveStyle SaveNothing -HistorySavePath $PSHOME\no-history");
+    }
     // It begins with the variables of the user, which it reads from the registry.
     cmd.env_clear();
     for (name, value) in std::env::vars_os() {

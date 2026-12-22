@@ -5307,7 +5307,7 @@ mod tests {
             assert_controlled_route_vacant(id);
             peer.send(&Data::Close).await.unwrap();
             // The session was told nothing about the clipboard, and it lasted until this end.
-            assert!(!matches!(peer.next().await, Ok(Some(_))));
+            assert!(!matches!(next_after_login(&mut peer).await, Ok(Some(_))));
             join_cm_route_test_runner(task).await;
             assert_eq!(lock_cm_egress_test(&ui.removed).len(), 1);
         }

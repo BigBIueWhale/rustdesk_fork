@@ -4,6 +4,7 @@
 #include <comdef.h>
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <intrin.h>
 #include <algorithm>
 #include <string>
@@ -13,6 +14,8 @@
 #include <versionhelpers.h>
 #include <vector>
 #include <sddl.h>
+#include <aclapi.h>
+#include <winternl.h>
 #include <memory>
 #include <utility>
 
@@ -126,8 +129,82 @@ static bool token_has_administrator_rights(HANDLE token)
     return has;
 }
 
+static bool tokens_have_same_user(HANDLE one, HANDLE other)
+{
+    struct
+    {
+        TOKEN_USER token;
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+    } first, second;
+    DWORD size = 0;
+    return GetTokenInformation(one, TokenUser, &first, sizeof(first), &size) &&
+           GetTokenInformation(other, TokenUser, &second, sizeof(second), &size) &&
+           EqualSid(first.token.User.Sid, second.token.User.Sid);
+}
+
+// Each logon has drives of its own, in a folder of the kernel that Windows makes when they are needed first. For the
+// rights of an administrator this can be on behalf of a program without them. That program would own the folder and
+// could lead C: elsewhere.
+static bool administrator_owns_the_drives(HANDLE token)
+{
+    TOKEN_STATISTICS statistics;
+    DWORD size = 0;
+    HANDLE client = NULL;
+    if (!GetTokenInformation(token, TokenStatistics, &statistics, sizeof(statistics), &size) ||
+        !DuplicateTokenEx(token, TOKEN_QUERY | TOKEN_IMPERSONATE, NULL, SecurityImpersonation, TokenImpersonation, &client))
+    {
+        return false;
+    }
+    // Whoever asks for a drive has the folder made if it is not there yet.
+    BOOL isClient = ImpersonateLoggedOnUser(client);
+    if (isClient)
+    {
+        WCHAR drive[MAX_PATH];
+        QueryDosDeviceW(L"C:", drive, MAX_PATH);
+        if (!RevertToSelf())
+        {
+            abort();
+        }
+    }
+    CloseHandle(client);
+    typedef NTSTATUS(NTAPI * OpenDirectoryObject)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES);
+    auto open = reinterpret_cast<OpenDirectoryObject>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtOpenDirectoryObject"));
+    if (!isClient || open == NULL)
+    {
+        return false;
+    }
+    WCHAR path[64];
+    int length = swprintf_s(path, L"\\Sessions\\0\\DosDevices\\%08x-%08x",
+                            static_cast<unsigned>(statistics.AuthenticationId.HighPart),
+                            static_cast<unsigned>(statistics.AuthenticationId.LowPart));
+    UNICODE_STRING name;
+    name.Buffer = path;
+    name.Length = static_cast<USHORT>(length * sizeof(WCHAR));
+    name.MaximumLength = name.Length;
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    HANDLE folder = NULL;
+    if (length <= 0 || open(&folder, READ_CONTROL, &attributes) != 0)
+    {
+        return false;
+    }
+    PSID owner = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    bool isOwned = GetSecurityInfo(folder, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL,
+                                   &descriptor) == ERROR_SUCCESS &&
+                   (IsWellKnownSid(owner, WinBuiltinAdministratorsSid) || IsWellKnownSid(owner, WinLocalSystemSid));
+    if (descriptor != NULL)
+    {
+        LocalFree(descriptor);
+    }
+    CloseHandle(folder);
+    return isOwned;
+}
+
 // The rights that a program of this user has after he has allowed it in the question of Windows. Windows
-// keeps them as the other half of his logon.
+// keeps them as the other half of his logon. With "Administrator protection" it makes a new logon of another
+// account for each such program. That is ERROR_NOT_SUPPORTED here.
 static BOOL query_administrator_token(DWORD dwSessionId, LPHANDLE lphUserToken, DWORD *pDwTokenPid)
 {
     HANDLE hToken = NULL;
@@ -149,7 +226,19 @@ static BOOL query_administrator_token(DWORD dwSessionId, LPHANDLE lphUserToken, 
         TOKEN_LINKED_TOKEN linked = {};
         BOOL found = GetTokenInformation(hToken, TokenLinkedToken, &linked, sizeof(linked), &returned);
         DWORD error = GetLastError();
+        if (found && !tokens_have_same_user(hToken, linked.LinkedToken))
+        {
+            CloseHandle(linked.LinkedToken);
+            found = FALSE;
+            error = ERROR_NOT_SUPPORTED;
+        }
         CloseHandle(hToken);
+        if (found && !administrator_owns_the_drives(linked.LinkedToken))
+        {
+            CloseHandle(linked.LinkedToken);
+            found = FALSE;
+            error = ERROR_INVALID_OWNER;
+        }
         if (!found)
         {
             SetLastError(error);

@@ -107,6 +107,10 @@ These limits come from the former releases, and end when that computer is update
 - **Windows: setting the password** opens a small window that asks for administrator rights. `rustdesk --password` needs them too.
 - **Windows: administrator rights** for the far files and the far terminal. In the menu of the file manager, or of the terminal's tab, choose
   "Administrator rights"; on a phone, in the menu of the computer. Nobody has to answer a question there. It is off until you choose it.
+  The terminal is then Windows PowerShell without your profile, your own modules, `PATH` and history, because every program of yours could change
+  those. What you start in it may load them again. Drive letters that only you have connected are missing, and most files in `System32` belong to
+  Windows itself. If the user there has no such rights, or Windows keeps them for another account ("Administrator protection"), you get the
+  ordinary ones and a message.
 - **Windows: `rustdesk-setup.exe` installs.** The former one also ran the program without installing it when you just opened it. That is gone for now.
 - **Linux without a desktop and without a login screen,** for example after a failed update of a graphics driver: after 30 seconds the terminal and
   the files are there, with the rights of **root**.

@@ -4961,8 +4961,9 @@ pub struct Connection {
     /// The viewer has asked for files or a terminal with administrator rights.
     #[cfg(windows)]
     wants_administrator: bool,
+    /// Whether it has got them, or why not.
     #[cfg(windows)]
-    is_administrator: bool,
+    administrator: Result<(), String>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     administrator_files: Option<AdministratorFiles>,
     #[cfg(target_os = "android")]
@@ -6622,7 +6623,7 @@ impl Connection {
             #[cfg(windows)]
             wants_administrator: false,
             #[cfg(windows)]
-            is_administrator: false,
+            administrator: Err(String::new()),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             administrator_files: None,
             #[cfg(target_os = "android")]
@@ -8283,7 +8284,9 @@ impl Connection {
             terminal,
             file_list_pieces: true,
             #[cfg(windows)]
-            is_administrator: self.is_administrator,
+            is_administrator: self.administrator.is_ok(),
+            #[cfg(windows)]
+            no_administrator: self.administrator.clone().err().unwrap_or_default(),
             ..Default::default()
         })
         .into();
@@ -9267,20 +9270,17 @@ impl Connection {
         if let Some(p) = self.start_cm_ipc_para.take() {
             #[cfg(windows)]
             if self.wants_administrator && self.file_transfer.is_some() {
-                match administrator_files::AdministratorProcess::start() {
-                    Ok(process) => {
-                        self.is_administrator = true;
-                        self.administrator_files = Some(AdministratorFiles::serve(
-                            process,
-                            p.conn_id,
-                            p.cm_auth_token.clone(),
-                            p.tx_from_cm.clone(),
-                        ));
-                    }
-                    Err(err) => log::warn!("The files get the ordinary rights of the user: {err}"),
-                }
+                self.administrator = administrator_files::AdministratorProcess::start().map(|process| {
+                    self.administrator_files = Some(AdministratorFiles::serve(
+                        process,
+                        p.conn_id,
+                        p.cm_auth_token.clone(),
+                        p.tx_from_cm.clone(),
+                    ));
+                });
             }
-            let without_cm = if self.administrator_files.is_some() {
+            let works_with_files = self.administrator_files.is_none();
+            let without_cm = if !works_with_files {
                 WithoutCm::GoesOn(None)
             } else if self.file_transfer.is_some() {
                 WithoutCm::Ends
@@ -9311,6 +9311,7 @@ impl Connection {
                         p.cm_auth_token,
                         bootstrap_complete,
                         without_cm,
+                        works_with_files,
                     ),
                 )
                 .await;
@@ -11098,12 +11099,16 @@ impl Connection {
         }
         use crate::platform::SessionRights;
         if self.wants_administrator {
-            match terminal_service::windows_session_launch_authority(session_id, SessionRights::Administrator) {
+            let authority = crate::platform::check_administrator_rights(session_id).and_then(|_| {
+                terminal_service::windows_session_launch_authority(session_id, SessionRights::Administrator)
+                    .map_err(|err| err.to_string())
+            });
+            match authority {
                 Ok(authority) => {
-                    self.is_administrator = true;
+                    self.administrator = Ok(());
                     return Ok(authority);
                 }
-                Err(err) => log::warn!("The terminal gets the ordinary rights of the user: {err}"),
+                Err(reason) => self.administrator = Err(reason),
             }
         }
         terminal_service::windows_session_launch_authority(session_id, SessionRights::User)
@@ -14218,6 +14223,10 @@ mod cm_startup_lifecycle_tests {
 
     impl Session {
         fn new(conn_id: i32, without_cm: WithoutCm) -> Self {
+            Self::with_files(conn_id, without_cm, true)
+        }
+
+        fn with_files(conn_id: i32, without_cm: WithoutCm, works_with_files: bool) -> Self {
             let (commands, rx_to_cm) = mpsc::channel(CM_COMMAND_QUEUE_CAPACITY);
             let (terminal, cm_terminal) = oneshot::channel();
             let (tx_from_cm, events) = crate::ui_cm_interface::cm_egress_channel();
@@ -14228,7 +14237,7 @@ mod cm_startup_lifecycle_tests {
                 let token = "token".to_owned();
                 start_ipc(
                     Managers(source), rx_to_cm, cm_terminal, tx_from_cm, None, conn_id, token, bootstrap,
-                    without_cm,
+                    without_cm, works_with_files,
                 )
                 .await
             };
@@ -14298,6 +14307,38 @@ mod cm_startup_lifecycle_tests {
 
     fn chat(text: &str) -> ipc::Data {
         ipc::Data::ChatMessage { text: text.to_owned() }
+    }
+
+    #[tokio::test]
+    async fn a_manager_cannot_answer_for_the_process_with_administrator_rights() {
+        const ID: i32 = 6_300_010;
+        let forged = |token: &str| {
+            ipc::Data::CmFileResponse(ipc::CmFileResponse {
+                conn_id: ID,
+                cm_auth_token: token.to_owned(),
+                response: Box::new(ipc::CmFileResponseKind::ReadDone { id: 1, generation: 1, file_num: 0 }),
+            })
+        };
+        for works_with_files in [true, false] {
+            let mut session = Session::with_files(ID, WithoutCm::GoesOn(None), works_with_files);
+            let mut manager = session.next_manager().await;
+            session.tell(login(ID)).await;
+            assert_eq!(manager.hears().await, format!("login {ID}"));
+            // Whoever reaches into the manager knows this token.
+            manager.0.send(&forged("token")).await.unwrap();
+            if !works_with_files {
+                session.hears_that_the_manager_is_lost().await;
+                // The session itself goes on.
+                let mut next = session.next_manager().await;
+                assert_eq!(next.hears().await, format!("login {ID}"));
+                continue;
+            }
+            let event = time::timeout(Duration::from_secs(5), session.events.recv()).await.unwrap();
+            assert!(matches!(
+                event,
+                Some(crate::ui_cm_interface::CmEgressItem::Data(ipc::Data::CmFileResponse(_)))
+            ));
+        }
     }
 
     /// The manager shows the session, but the programs of the user can reach into it.
@@ -15149,6 +15190,7 @@ async fn start_ipc<C: CmSource>(
     cm_auth_token: String,
     bootstrap_complete: oneshot::Sender<()>,
     mut without_cm: WithoutCm,
+    works_with_files: bool,
 ) -> ResultType<()>
 where
     C::Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -15191,6 +15233,7 @@ where
             &cm_auth_token,
             cm_source.patience(),
             &cm.process,
+            works_with_files,
         );
         let (err, undelivered) = match end.await? {
             CmEnd::SessionOver => return Ok(()),
@@ -15227,6 +15270,7 @@ async fn serve_cm<S>(
     cm_auth_token: &str,
     patience: Duration,
     process: &Weak<CmProcessGeneration<PlatformCmProcess>>,
+    works_with_files: bool,
 ) -> ResultType<CmEnd>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -15265,6 +15309,12 @@ where
                         if let Some(process) = process.upgrade() {
                             process.note_answer();
                         }
+                    }
+                    // Every program of the user can speak through the manager. It must not tell the viewer, or
+                    // write there, what another process with more rights then does with files.
+                    Ok(Some(ipc::Data::CmFileResponse(_))) if !works_with_files => {
+                        let err = anyhow!("the connection manager answers about files that it has no part in");
+                        return Ok(CmEnd::Lost(err, None));
                     }
                     Ok(Some(data)) => {
                         match data {

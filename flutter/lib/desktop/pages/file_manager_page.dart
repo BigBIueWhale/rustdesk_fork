@@ -1083,7 +1083,7 @@ class _FileManagerViewState extends State<FileManagerView> {
         padding: kDesktopMenuPadding,
         dismissOnClicked: true,
       ),
-      if (!isLocal && _ffi.ffiModel.pi.platform == kPeerPlatformWindows)
+      if (!isLocal && controller.options.value.isWindows)
         MenuEntrySwitch<String>(
           switchType: SwitchType.scheckbox,
           text: translate(AdministratorRights.label),

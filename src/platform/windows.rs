@@ -4874,6 +4874,27 @@ pub fn get_session_token(session_id: u32, rights: SessionRights) -> HANDLE {
     }
 }
 
+/// Whether the user who is logged on in this session has administrator rights that a viewer can use, or else what
+/// the viewer has to know.
+pub fn check_administrator_rights(session_id: u32) -> Result<(), String> {
+    let token = get_session_token(session_id, SessionRights::Administrator);
+    if !token.is_null() {
+        unsafe { CloseHandle(token) };
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    Err(match err.raw_os_error().unwrap_or_default() as DWORD {
+        ERROR_ELEVATION_REQUIRED => "The user who is logged on there has none.".to_owned(),
+        ERROR_NOT_SUPPORTED => {
+            "Windows gives them only to another account there (\"Administrator protection\").".to_owned()
+        }
+        ERROR_INVALID_OWNER => {
+            "Another program there has made the drives that they would use. A new logon helps.".to_owned()
+        }
+        _ => format!("Windows does not give them there: {err}"),
+    })
+}
+
 // R-X9 (slices 2-4): `run_uac` (ShellExecuteW "runas" self-relaunch), `elevate`,
 // `run_as_system` (impersonate_system token-theft to SYSTEM), and
 // `elevate_or_run_as_system` (the --elevate/--run-as-system/--quick_support /

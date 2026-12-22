@@ -1584,6 +1584,10 @@ class FfiModel with ChangeNotifier {
     if (isMobile) {
       virtualMouseMode.loadOptions();
     }
+    Map<String, dynamic> features = json.decode(evt['features']);
+    _pi.features.privacyMode = features['privacy_mode'] == true;
+    _pi.features.fileListPieces = features['file_list_pieces'] == true;
+    _pi.features.isAdministrator = features['is_administrator'] == true;
     if (connType == ConnType.fileTransfer) {
       await parent.target?.fileModel.onReady(expectedSessionId);
       if (!isCurrentDisplayTopology(
@@ -1636,10 +1640,6 @@ class FfiModel with ChangeNotifier {
         waitForFirstImage.value = true;
         isRefreshing = false;
       }
-      Map<String, dynamic> features = json.decode(evt['features']);
-      _pi.features.privacyMode = features['privacy_mode'] == true;
-      _pi.features.fileListPieces = features['file_list_pieces'] == true;
-      _pi.features.isAdministrator = features['is_administrator'] == true;
       if (!isCache) {
         _pi.setResolutions(evt['resolutions']);
       }

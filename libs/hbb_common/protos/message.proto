@@ -122,6 +122,8 @@ message Features {
   bool file_list_pieces = 3;
   // The files or the terminal of this session have the administrator rights of the logged-on user.
   bool is_administrator = 4;
+  // Why they do not, if the viewer has asked for that.
+  string no_administrator = 5;
 }
 
 message CodecAbility {

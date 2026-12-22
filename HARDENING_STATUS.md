@@ -656,9 +656,12 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   version that already has it, so it works from the second update on.
 - The file manager and the terminal can have the administrator rights of the logged-on user, if the owner chooses that in the viewer. The
   service takes them from his logon, so nobody has to answer at the computer. A process of its own gets them, never the connection manager,
-  because the other programs of the user can reach into that. It takes neither the variables, the PowerShell profile nor the modules of the
-  user, and follows a link of his only to places that he can change himself. A user without these rights keeps his own, and the viewer
-  says so. (tested in parts, not yet used)
+  because the other programs of the user can reach into that; what the manager says about files does not count in such a session. The
+  process takes neither the variables, the PowerShell profile, the history nor the modules of the user, and behind a link of his it changes
+  only what he can change himself. It gets no rights if another program may have made the drives of this logon. A user without these rights
+  keeps his own, and the viewer says why. (used: a copy below `Program Files`, also with the server killed in the middle; the terminal with
+  traps in the profile of the user. The last corrections are only tested)
+- The viewer deletes nothing outside of the chosen folder, whatever the list says that the other computer has sent. (tested)
 - The password can be changed by every administrator, also over Remote Desktop, SSH or in a task. (read; used at the screen)
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
   sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)
@@ -669,7 +672,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   computer has worked. Ctrl+P at the computer ends it, also on the sign-in page; typed by the viewer, it reaches the program there. (used with two monitors: it lies over the desktop, the question for
   administrator rights, the lock screen and the sign-in page, and the viewer sees all of them. It goes when the server is killed or the
   service restarts, and about 30 seconds after the network of the viewer is gone)
-- The wallpaper is hidden without changing the settings of the user. If the server is killed meanwhile, the next one shows it again. (compiled)
+- The wallpaper is hidden without changing the settings of the user. If the server is killed meanwhile, the next one shows it again. (used)
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.

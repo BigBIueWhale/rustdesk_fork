@@ -17,6 +17,8 @@ const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-185329
 const CHANGE_LINK: u32 = 0x5000_0000 | 0x000d_0000 | 0x0000_0102;
 // Add files and directories, and delete.
 const CHANGE_DIRECTORY: u32 = 0x0001_0006;
+const DELETE: u32 = 0x0001_0000;
+const DELETE_CHILD: u32 = 0x40;
 const GENERIC_ALL: u32 = 0x1000_0000;
 
 /// Whether this account can change everything anyway, or is the trusted `user`.
@@ -37,20 +39,27 @@ pub(super) fn who_can_change(link: &WindowsObjectSecurity, user: Option<&str>) -
 
 /// Whether each of these accounts can create and remove files in this directory.
 pub(super) fn all_can_change(directory: &WindowsObjectSecurity, accounts: &[String]) -> bool {
-    accounts.iter().all(|account| {
-        // The built-in guest is no authenticated user.
-        let authenticated = account == AUTHENTICATED_USERS
-            || account.starts_with("S-1-5-21-") && !account.ends_with("-501");
-        let concerns = |sid: &str| !sid.is_empty()
-            && (sid == account || sid == EVERYONE || sid == AUTHENTICATED_USERS && authenticated);
-        let (mut granted, mut denied) = (0, 0);
-        for ace in directory.aces.iter().filter(|ace| ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0) {
-            // The account can be a member of any group that is denied something.
-            if !ace.allow { denied |= ace.mask; }
-            else if concerns(&ace.sid) { granted |= if ace.mask & GENERIC_ALL != 0 { u32::MAX } else { ace.mask }; }
-        }
-        granted & !denied & CHANGE_DIRECTORY == CHANGE_DIRECTORY
-    })
+    accounts.iter().all(|account| has_rights(directory, account, CHANGE_DIRECTORY))
+}
+
+/// Whether each of these accounts can remove this file or directory itself. There are two ways to be allowed that.
+pub(super) fn all_can_remove(directory: &WindowsObjectSecurity, object: &WindowsObjectSecurity, accounts: &[String]) -> bool {
+    accounts.iter().all(|account| has_rights(object, account, DELETE) || has_rights(directory, account, DELETE_CHILD))
+}
+
+fn has_rights(object: &WindowsObjectSecurity, account: &str, rights: u32) -> bool {
+    // The built-in guest is no authenticated user.
+    let authenticated = account == AUTHENTICATED_USERS
+        || account.starts_with("S-1-5-21-") && !account.ends_with("-501");
+    let concerns = |sid: &str| !sid.is_empty()
+        && (sid == account || sid == EVERYONE || sid == AUTHENTICATED_USERS && authenticated);
+    let (mut granted, mut denied) = (0, 0);
+    for ace in object.aces.iter().filter(|ace| ace.flags & WindowsObjectSecurity::INHERIT_ONLY == 0) {
+        // The account can be a member of any group that is denied something.
+        if !ace.allow { denied |= ace.mask; }
+        else if concerns(&ace.sid) { granted |= if ace.mask & GENERIC_ALL != 0 { u32::MAX } else { ace.mask }; }
+    }
+    granted & !denied & rights == rights
 }
 
 /// Where a junction, a mounted volume or a symbolic link leads, from its reparse data. The path is
@@ -136,6 +145,22 @@ mod tests {
         let mut inherited = object(ADMIN, &[(OTHER, MODIFY), (OWNER_RIGHTS, MODIFY)]);
         inherited.aces[2].flags = WindowsObjectSecurity::INHERIT_ONLY;
         assert!(follows(&inherited, &system) && !follows(&link, &inherited));
+    }
+
+    #[test]
+    fn a_file_is_removed_only_for_those_who_could_do_that_themselves() {
+        const ADMIN: &str = WindowsObjectSecurity::ADMINISTRATORS;
+        const FULL: u32 = WindowsObjectSecurity::FULL;
+        let removes = |directory: &WindowsObjectSecurity, file: &WindowsObjectSecurity| {
+            all_can_remove(directory, file, &[USER.to_owned(), OTHER.to_owned()])
+        };
+        let both = |mask| object(ADMIN, &[(USER, mask), (OTHER, mask)]);
+        // At the top of a drive everybody can create something, but not remove what others have there.
+        let top = object(ADMIN, &[(AUTHENTICATED_USERS, MODIFY)]);
+        assert!(!removes(&top, &both(READ)) && removes(&top, &both(MODIFY)));
+        assert!(!removes(&top, &object(ADMIN, &[(USER, MODIFY)])), "one of them could not");
+        assert!(removes(&both(FULL), &both(READ)), "it is in a directory of theirs");
+        assert!(removes(&object(ADMIN, &[(USER, FULL)]), &object(ADMIN, &[(OTHER, MODIFY)])));
     }
 
     /// They have his account, and could lead a process with administrator rights to any place.

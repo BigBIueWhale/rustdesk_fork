@@ -155440,3 +155440,76 @@ uses to apply a renewal, with a simulated console owner and clock.
 Not compiled: Windows, macOS, Android and the Flutter feature. The Windows and macOS recorder, the macOS
 terminal refusal, and the reading of the Windows transition flag outside a test are therefore supported by
 reasoning only, and so is privacy mode itself, which Linux does not have.
+
+## 2026-12-22 — dead sessions, stopped captures, vanished displays and terminals of a former password
+
+Source audit and correction, from base `d2de8c55`. Line numbers refer to the base commit. The support is
+reasoning over the source; the tests listed at the end have not run yet.
+
+**1. A dead session kept its viewer out (MEDIUM for availability, confirmed).** A keyed connection holds one of
+16 places until it ends (`raii::ConnectionID::reserve`), and a session whose network is gone ends only after 30
+seconds without a message (`expiry_reason`). At the cap the next login got a login error, and
+`check_if_retry` retries connection errors only. Below the cap the dead session could still hold privacy mode
+or be attached to a persistent terminal, and both refusals were login errors too.
+
+A login now names its viewer by the session ID in `LoginRequest`, together with the peer's ID, name and the
+session type. If a session with the same four values is silent, the host ends it, waits at most 5 seconds until
+it is gone, and gives its place to the login. At the cap up to four connections may wait with their login, each
+for 10 seconds. If the former session is not silent yet, the viewer gets a reason after which it tries again.
+
+*Can a peer use this against another one?* All four values come from the peer, so they prove nothing by
+themselves. Two facts protect a healthy session:
+
+- The viewer draws the 64-bit session ID at random (`LoginConfigHandler::initialize`) and sends it only in
+  `create_login_msg`, over a connection that is already keyed. The host stores it in its registry, does not log
+  it and sends it to no peer. Another peer would have to guess it. A session ID of zero matches nothing.
+- Silence is found by the host alone. The loop of the session counts the periods of its latency probe in which
+  nothing arrived, and any message sets the count back to zero. The request to end and the check of the
+  silence happen under the lock of the registry. A peer that answers is therefore never replaced, not even by
+  its own viewer.
+
+What remains is a peer that knows the password and opens connections until every place is taken. That was
+possible before, and R-T1(a) accepts it.
+
+The periods are counted and not measured. A handler can block the loop of a session for seconds, for example
+while privacy mode is turned on. A clock would then blame the peer for messages that are waiting in the socket.
+
+**2. A dead session slowed down every viewer (LOW, confirmed).** One latency probe that was overdue for two
+seconds capped the shared rate at 2 frames per second (`video_qos.rs:711`), and its age also lowered the
+bitrate, until the session timed out. Silent sessions no longer count while another viewer answers. Congestion
+control is unchanged for a viewer that is slow and still answers. While nobody answers, the rate stays low.
+
+**3. The last picture was sent again after the Android owner had ended the screen sharing (LOW for privacy,
+confirmed).** The frame slot reports a stopped capture as `WouldBlock`, like an unchanged screen. The run then
+encoded its retained picture again, up to ten times, or without an end if the encoder had returned nothing
+(`video_service.rs:1476-1503`). The capture state is now read at the top of the loop, while the loop waits for its
+viewers, and once more between the encoder and the sessions. A stop and a new start within one of these intervals
+is not noticed. It happens when only the density of the screen changes, and the picture is of the same screen
+then. A frame that a session already has in its queue can still leave.
+
+**4. A request for a vanished display ended the session (LOW, confirmed).** The viewer learns of a removed display
+later than the host. The session now remembers the largest number of displays that it has announced. An index
+below that number which has no display is ignored, and a capture list keeps the displays that are left. If all of
+them are gone, the running captures stay as they are. The check of negative, duplicate and too many entries is
+unchanged.
+
+**5. The Windows connection manager gave every session a file-clipboard route (LOW, confirmed).** Files that were
+copied on the host were offered to all of them, and a session without the file clipboard set the process-wide
+stop flag, which abandons a waiting paste (`wf_cliprdr.c:1748`). Only `Remote` has a route now. Two `Remote`
+sessions still share the flag.
+
+**6. Terminals of a former password (MEDIUM, confirmed; decided by the coordinator).** A persistent terminal service
+survived its session without a limit, and 100 of them refuse every new one (`terminal_service.rs:412`). Each
+service now stores the keyed digest of the credential of its last session. The cleanup thread compares it with
+the one in force ten times a second and notes when they first differ. After ten minutes it stops the service,
+unless a session is attached or has attached with the credential in force. Storing the former password again
+within that time keeps the terminal. The silence of the credential's owner on macOS and a change that Windows is
+still storing are not another credential. The shell and the processes of its terminal are stopped as at every other
+end of a service; a program that has detached itself survives.
+
+**Tests.** New tests cover a peer with only a different session ID, a different type, a session ID of zero and a
+session that answers again; two session loops over loopback sockets, one of which answers, while a third connection
+logs in at the cap; the promotion of a waiting login and the bound on them; the rate with silent and answering
+viewers; an encoder whose capture stops; each display request with an announced, an unannounced and a negative
+index; the ten minutes of a terminal; and, on Windows only, the clipboard route of each session type. None of them
+loses a real network, unplugs a display, runs on Android or logs in through the connection manager.

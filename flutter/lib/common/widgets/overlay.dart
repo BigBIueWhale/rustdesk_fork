@@ -255,7 +255,8 @@ class DraggableKeyPosition {
   Offset _pos;
   late Debouncer<int> _debouncerStore;
   DraggableKeyPosition(this.key, {String Function(String key)? readOption})
-      : _readOption = readOption ?? ((key) => bind.getLocalFlutterOption(k: key)),
+      : _readOption =
+            readOption ?? ((key) => bind.getLocalFlutterOption(k: key)),
         _pos = DraggablePositions.kInvalidDraggablePosition;
 
   get pos => _pos;
@@ -402,8 +403,8 @@ class _DraggableState extends State<Draggable> {
 
   checkScreenSize() {
     // Ensure the draggable always stays within current screen bounds
-    widget.position.tryAdjust(
-        widget.width, widget.height, 1, MediaQuery.of(context).size);
+    widget.position
+        .tryAdjust(widget.width, widget.height, 1, MediaQuery.of(context).size);
   }
 
   checkKeyboard() {
@@ -535,8 +536,8 @@ class IOSDraggableState extends State<IOSDraggable> {
             onPanUpdate: (details) {
               setState(() {
                 position.update(position.pos + details.delta);
-                position.tryAdjust(
-                    widget.width, widget.height, 1, MediaQuery.of(context).size);
+                position.tryAdjust(widget.width, widget.height, 1,
+                    MediaQuery.of(context).size);
               });
               _chatModel?.setChatWindowPosition(position.pos);
             },
@@ -595,8 +596,7 @@ class QualityMonitor extends StatelessWidget {
                       _row("Speed", qualityMonitorModel.data.speed ?? '-'),
                       _row("FPS", qualityMonitorModel.data.fps ?? '-'),
                       _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay ?? '-'}ms",
+                          "Delay", "${qualityMonitorModel.data.delay ?? '-'}ms",
                           rightColor: Colors.green),
                       _row("Target Bitrate",
                           "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),

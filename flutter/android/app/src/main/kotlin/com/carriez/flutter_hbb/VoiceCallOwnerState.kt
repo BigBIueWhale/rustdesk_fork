@@ -15,8 +15,11 @@ internal class VoiceCallOwnerState {
     private var outgoingOwner: OutgoingVoiceCallOwner? = null
     private var outgoingVoiceCallActive = false
 
-    val requiresVoiceCapture: Boolean
-        get() = activeControlledConnections.isNotEmpty() || outgoingVoiceCallActive
+    val hasControlledVoiceCall: Boolean
+        get() = activeControlledConnections.isNotEmpty()
+
+    val hasOutgoingVoiceCall: Boolean
+        get() = outgoingVoiceCallActive
 
     fun beginControlledServiceGeneration(generation: Long): Boolean {
         if (generation <= 0) {

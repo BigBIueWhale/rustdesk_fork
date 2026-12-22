@@ -95,10 +95,25 @@ fn growth<T>(decode: impl FnOnce() -> T) -> (T, usize) {
     (result, address_space("VmPeak:") - before)
 }
 
+fn libvpx_version() -> &'static str {
+    extern "C" {
+        fn vpx_codec_version_str() -> *const std::os::raw::c_char;
+    }
+    unsafe { std::ffi::CStr::from_ptr(vpx_codec_version_str()) }.to_str().unwrap()
+}
+
 fn assert_refused(decoder: &mut VpxDecoder, packet: &[u8], case: &str) {
-    let (refused, grown) = growth(|| matches!(decoder.decode(packet), Err(Error::FrameTooLarge)));
-    assert!(refused, "{} was not refused", case);
-    assert!(grown < 32 * MIB, "{} was refused after allocating {} MiB", case, grown / MIB);
+    let (result, grown) = growth(|| {
+        decoder.decode(packet).map(|image| image.map(|image| (image.width(), image.height())))
+    });
+    assert!(
+        matches!(result, Err(Error::FrameTooLarge)) && grown < 32 * MIB,
+        "{}: libvpx {} returned {:?}, and the peak rose by {} MiB",
+        case,
+        libvpx_version(),
+        result,
+        grown / MIB,
+    );
 }
 
 fn assert_decodes(decoder: &mut VpxDecoder, packet: &[u8], width: usize, height: usize) {

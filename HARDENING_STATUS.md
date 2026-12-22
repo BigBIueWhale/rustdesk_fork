@@ -12268,9 +12268,9 @@ Android libraries are now built for API 21, the level the application links agai
 All of this is reasoning over sources, plus digest comparisons. No port has been compiled since the change.
 
 OPEN, in this order: rebuild and reproduce the `x64-linux`, `arm64-android` and `x64-android` trees, and pin their digests. Until
-then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`. Then prove
-with a symbol check that the application links the new code. The new libvpx changes encoded bytes and rate control, so check
-picture quality and latency natively.
+then no Flutter peer, Android emulator or focused Android build works, because the cached trees lack `libsodium.a`; the two Android
+ones also wait for the change to one new Flutter version. Then prove with a symbol check that the application links the new code.
+The new libvpx changes encoded bytes and rate control, so check picture quality and latency natively.
 
 **Release builds need more than the native trees — OPEN.** `build-debian.sh`, `build-android.sh`, the Windows builders and the gates
 `verify.sh` and `dart-verify.sh` authenticate all of `online/inputs` with one digest. On 2026-12-22 that directory lacked the
@@ -12305,8 +12305,11 @@ port now refuses more than 41,943,040 pixels first, and `VpxDecoder::decode` and
   when its resolution changes, so the first one that decodes must clear the message. Other displays must go on.
 - *Memory for all displays, OPEN.* The limit holds for one frame. A host can still make one decoder hold about 720 MiB, or 1.3 GiB
   with 4:4:4 color, and `accept_peer_video_display` admits 16 displays by their index alone. Decided: the viewer creates decoders
-  only for displays that it has asked for, refuses 4:4:4 color that it did not ask for, and keeps the sum of the declared pixels of
-  all displays within one fixed budget.
+  only for displays that it has asked for, refuses 4:4:4 color that it did not ask for, and keeps the memory of all decoders within
+  one fixed budget. The budget must count bytes that the decoders hold, not the pixels of their present frames, because a VP9
+  decoder keeps each buffer at the largest size it ever had. `vpx_codec_set_frame_buffer_functions` lets the viewer count and
+  refuse VP9's buffers exactly. VP8 has no such callback, but it reallocates its buffers for each new size, so there the size of the
+  last key frame gives them.
 - *A failed allocation.* VP8 answered it with a value outside `vpx_codec_err_t`, which was undefined behavior in Rust. The port
   returns a defined error now. `VpxEncoder` also built its configuration from zeros, which is no valid bit depth, before libvpx
   filled it; it now waits for libvpx's defaults.

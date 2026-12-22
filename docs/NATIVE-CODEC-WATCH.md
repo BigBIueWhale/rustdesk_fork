@@ -96,7 +96,8 @@ second frame of a packet.
 The limit still allows much memory for one display. VP9 can hold nine buffers, for eight references and the current frame. Each has
 61 to 66 MiB, or 122 to 132 MiB with 4:4:4 color, and 7.5 MiB of motion vectors. With 51 to 55 MiB for the rest of the decoder, that
 is about 670 to 720 MiB, or 1.2 to 1.3 GiB with 4:4:4, and 160 MiB for the converted picture. A host may use 16 displays. The viewer
-needs a budget for all of them together, which is open in HARDENING_STATUS.md.
+needs a budget for all of them together, which is open in HARDENING_STATUS.md. A VP9 decoder does not give its buffers back when
+the frames get smaller, so the size of the present frame says nothing about the memory that it holds.
 
 `0010-vp8-decoder-status.patch` is the fork's own, too. When VP8 could not allocate the buffers for a new frame size, `vp8_decode`
 returned -1, which is no `vpx_codec_err_t`. Rust reads that type as an enum, so the value was undefined behavior, and a host could
@@ -257,11 +258,10 @@ fail to delete it.
 1. Make sure that nobody needs the old trees. The VM launcher of every worktree reads `online/` of the main checkout, whatever commit
    it tests.
    - Ask the lanes to start nothing new, and stop scripts that still have runs to start. The checks below cannot see those.
-   - `pgrep -af -- '--norc -p -s -- .*/scripts '` must print no launcher. It runs under that command line, not under its file name.
-     `pgrep -af online-fetch` must print nothing either. This check decides, because a launcher need not wait for a slot yet.
-   - `grep ":$(stat -c %i LOCK) " /proc/locks` must print nothing, where `LOCK` is `locks/heavy.lock` on the SSD. It lists the run
-     that holds the slot and every run that waits for it. Check every other slot lock that scripts/README.md names in the same way.
-   - Delete the old trees (step 2) only under `flock -n LOCK`, so that no run can start in between.
+   - `bash scripts/smoke-verifier-vm-authority.sh --queue` must show no run and none that waits.
+   - `pgrep -af -- '--norc -p -s -- .*/scripts'` must print no launcher. It runs under that command line, not under its file name.
+     `pgrep -af online-fetch` must print nothing either. These find a launcher that has not joined the queue yet.
+   - Delete the old trees (step 2) only under `flock -n` on `locks/heavy.lock` on the SSD, so that no run can start in between.
 2. Copy these six out of `online/`, to `evidence/old-native-libraries/` on the SSD: the three trees named above, and
    `libvpx-v1.15.2.tar.gz`, `libvpx-d5f35ac8d93cba7f7a3f7ddb8f9dc8bd28f785e1.patch` and `libvpx-native-key.txt` from
    `online/inputs/vcpkg-distfiles/`, which nothing reads any more. Compare each tree with its copy with
@@ -286,8 +286,9 @@ digest with `--maintenance-print-online-closure`, and run a Windows build. Until
 - gates: `verify.sh`, `dart-verify.sh`, `frb-codegen.sh`, `test-android-gradle-cache.sh`, and `android-rust-check.sh` except
   for its focused target check.
 
-The Flutter peer build, the Android emulator lane and that focused check authenticate only the inputs they use, so they work
-after step 5. `dart-verify.sh` is the only gate that tests the release libsodium and libvpx, so those tests wait as well.
+The Flutter peer build, the Android emulator lane and that focused check authenticate only the inputs they use. After step 5 the
+peer build works. The two Android ones still fail until the change to one new Flutter version has landed, because
+`flutter/pubspec.lock` does not resolve with the Flutter that they use. `dart-verify.sh` is the only gate that tests the release libsodium and libvpx, so those tests wait as well.
 
 ## Release Rule
 

@@ -89,8 +89,8 @@ launcher refuses to run from group-writable source.
 
 ### Running chosen Rust tests
 
-`--named-tests` builds the test targets of one workspace package from the current commit and
-runs the tests that the filters match:
+`--named-tests` builds the test targets of one or more packages from the current commit and runs the
+tests that the filters match:
 
 ```
 bash scripts/smoke-verifier-vm-authority.sh --named-tests PACKAGE TARGETS FEATURES FILTER... [+ PACKAGE ...]

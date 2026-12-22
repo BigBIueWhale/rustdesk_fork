@@ -1,0 +1,249 @@
+#!/usr/bin/python3 -I
+"""Build the finished program from the current commit.
+
+    scripts/build deb [--once]
+
+It builds twice from nothing and compares, so the package is what the commit and the pinned inputs give, and nothing
+else; --once leaves out the second build. The result goes to build/packages/VERSION-COMMIT/ on the SSD.
+
+What it rests on:
+- The source is the commit itself, taken out of Git, not the files of the worktree.
+- Every input is compared with its own pin first. Inside, only these inputs exist, read-only.
+- The build runs in the sandbox of scripts/fast: no network, no privileges, and it can write only to its own directory.
+"""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+SCRIPTS = Path(__file__).resolve().parent
+TREE = SCRIPTS.parent
+NEED = 5 * 1024 ** 3    # what the compiler takes for the main crate
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name, str(SCRIPTS / name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+fast = load("fast")
+INPUTS = fast.ONLINE / "inputs"
+STORE = fast.queue.STORAGE_PROJECT / "build"
+PINS = dict(re.findall(r'^(\w+)="([^"]*)"', (SCRIPTS / "pins.env").read_text(), re.MULTILINE))
+FLUTTER_VERSION, FLUTTER_SHA256 = PINS["FLUTTER_VERSION"], PINS["SHA256_FLUTTER_LINUX"]
+FLUTTER_TOOLS_LOCK = PINS["SHA256_FLUTTER_TOOLS_LOCK"]
+FLUTTER, PUB_CACHE, PUB_CACHE_SHA256 = fast.flutter_inputs(PINS)
+
+ENVIRONMENT = {
+    "PATH": "/tmp/shim:/opt/flutter/bin:/opt/flutter/bin/cache/dart-sdk/bin:/opt/rust/bin:/online/frb-tool/bin"
+            ":/usr/bin:/bin",
+    "HOME": "/tmp/home", "LC_ALL": "C.UTF-8", "CI": "true", "SOURCE_DATE_EPOCH": PINS["SOURCE_DATE_EPOCH_PIN"],
+    "CARGO_HOME": "/tmp/cargo-home", "CARGO_NET_OFFLINE": "true", "LIBCLANG_PATH": "/opt/llvm/lib",
+    "VCPKG_ROOT": "/native", "PUB_CACHE": "/online/pub-cache", "PUB_HOSTED_URL": "https://pub.dev",
+    "REAL_FLUTTER": "/opt/flutter/bin/flutter", "FLUTTER_SUPPRESS_ANALYTICS": "true", "GIT_CONFIG_GLOBAL": "/dev/null",
+}
+
+UNPACK = fast.LAYERS.replace("verifier-images/devcheck", "build-images/deb-builder") + r"""
+rm -rf layers; mkdir -p root/src root/native root/online root/opt/llvm root/opt/rust
+tar -xf /online/rust-1.75.tar.xz -C root/opt/rust --no-same-owner --strip-components=2 --exclude=manifest.in \
+    rust-1.75.0-x86_64-unknown-linux-gnu/{rustc,cargo,rust-std-x86_64-unknown-linux-gnu,rustfmt-preview}
+tar -xf /flutter.tar.xz -C root/opt --no-same-owner --exclude=flutter/.pub-preload-cache \
+    --exclude=flutter/bin/cache/flutter_web_sdk '--exclude=flutter/bin/cache/artifacts/engine/android-*'
+llvm=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
+tar -xf /online/llvm-15.0.6.tar.xz -C root/opt/llvm --no-same-owner --strip-components=1 \
+    "$llvm"/lib/libclang.so{,.15,.15.0.6} "$llvm/lib/clang/15.0.6/include"
+printf 'root:x:0:0:root:/root:/bin/sh\nbuild:x:1000:1000:build:/tmp/home:/bin/sh\n' >root/etc/passwd
+"""
+SHIM = """mkdir /tmp/shim; cp /src/scripts/flutter-offline-shim.sh /tmp/shim/flutter; chmod 755 /tmp/shim/flutter
+"""
+FINISH_FLUTTER = SHIM + """cd /opt/flutter/packages/flutter_tools; dart pub get --offline --enforce-lockfile
+/src/scripts/finalize-flutter-tools-offline.sh /opt/flutter "$1" "$2"; flutter --version
+"""
+# Flutter itself has to resolve the packages: `dart pub get` does not connect the plugins.
+BUILD = SHIM + r"""step() { echo "build: $* after $SECONDS s"; }
+bash scripts/build-native-libraries.sh x64-linux /online /native
+step native libraries
+(cd flutter; "$REAL_FLUTTER" pub get --offline --enforce-lockfile)
+flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart \
+    --llvm-path /opt/llvm --llvm-compiler-opts=-I/opt/llvm/lib/clang/15.0.6/include >/tmp/bridge 2>&1 \
+    || { grep -vF '[WARN]' /tmp/bridge; exit 1; }
+if grep -F '[SEVERE]' /tmp/bridge; then exit 1; fi
+step bridge
+python3 build.py --flutter --unix-file-copy-paste
+# The root service loads these libraries. A search path into a build directory, which does not exist on the owner's
+# computer, would let any account there create it and put a library of its own into the service.
+dpkg-deb -x rustdesk-*.deb /tmp/package
+find /tmp/package -type f | while IFS= read -r file; do
+    if readelf -d "$file" 2>/dev/null | grep -E '\((RPATH|RUNPATH)\)' | grep -vE '\[\$ORIGIN(/lib)?\]$'; then
+        echo "$file searches for libraries outside the package"; exit 1
+    fi
+done
+step package
+"""
+
+
+def check_file(path, digest, algorithm="sha256"):
+    with open(path, "rb") as stream:
+        if hashlib.file_digest(stream, algorithm).hexdigest() != digest:
+            sys.exit(f"build: {path} differs from its pin")
+
+
+def checked_inputs():
+    """Compare what the build uses with its pins, and return the mounts that show exactly that."""
+    files = {
+        "frb-tool/bin/flutter_rust_bridge_codegen": PINS["SHA256_FLUTTER_PEER_FRB_CODEGEN"],
+        "cargo-vendor-config.toml": PINS["SHA256_CARGO_VENDOR_CONFIG"],
+    }
+    for name, digest in files.items():
+        check_file(INPUTS / name, digest)
+    # Our ports name these archives with their SHA-512.
+    archives = {"libyuv": f"libyuv-{PINS['LIBYUV_COMMIT']}.tar.gz"}
+    for port, name in (("libsodium", "libsodium-{}"), ("libvpx", "libvpx-v{}"), ("opus", "opus-v{}")):
+        version = re.search(r'"version": "([^"]+)"', (TREE / f"res/vcpkg/{port}/vcpkg.json").read_text())[1]
+        archives[port] = f"vcpkg-distfiles/{name.format(version)}.tar.gz"
+    for port, name in archives.items():
+        digest = re.search(r"\b[0-9a-f]{128}\b", (TREE / f"res/vcpkg/{port}/portfile.cmake").read_text())[0]
+        check_file(INPUTS / name, digest, "sha512")
+    python = ["/usr/bin/python3", "-I", "-S"]
+    subprocess.run([*python, SCRIPTS / "online-input-provenance.py", "verify-subtree", "--tree", INPUTS / "cargo-vendor",
+                    "--expected", PINS["SHA256_CARGO_VENDOR_CLOSURE_V1"]], check=True, stdout=subprocess.DEVNULL)
+    receipt = subprocess.run([*python, SCRIPTS / "online-pub-cache-output.py", "check-complete", "--online",
+                              PUB_CACHE.parent, "--uid", str(os.getuid()), "--gid", str(os.getgid())],
+                             check=True, stdout=subprocess.PIPE, text=True).stdout
+    if receipt != f"sha256={PUB_CACHE_SHA256}\n":
+        sys.exit(f"build: {PUB_CACHE} differs from its pin")
+    mounts = ["--tmpfs", "/online"]
+    for name in ("cargo-vendor", *files, *archives.values()):
+        mounts += ["--ro-bind", INPUTS / name, f"/online/{name}"]
+    for name in ("hosted", "hosted-hashes", "git"):
+        mounts += ["--ro-bind", PUB_CACHE / name, f"/online/pub-cache/{name}"]
+    return [*mounts, "--ro-bind", INPUTS / "cargo-vendor-config.toml", "/tmp/cargo-home/config.toml"]
+
+
+def inside(image):
+    return ["--ro-bind", image, "/", "--proc", "/proc", "--dev", "/dev", "--perms", "0700", "--tmpfs", "/tmp",
+            "--dir", "/tmp/home"]
+
+
+def prepare_image(inputs):
+    """Unpack the builder image and the tools once for these pins; no build can change them."""
+    archives = {
+        INPUTS / "build-images/deb-builder.docker.tar.gz": PINS["SHA256_DEB_BUILDER_IMAGE_ARCHIVE"],
+        INPUTS / "rust-1.75.tar.xz": PINS["SHA256_RUST_1_75"],
+        INPUTS / "llvm-15.0.6.tar.xz": PINS["SHA256_LLVM_15_0_6"],
+        FLUTTER: FLUTTER_SHA256,
+    }
+    recipe = "".join([*archives.values(), UNPACK, FINISH_FLUTTER])
+    image = STORE / f"images/deb-{hashlib.sha256(recipe.encode()).hexdigest()[:12]}"
+    if image.exists():
+        return image
+    held = fast.lock(image.parent)
+    if not image.exists():
+        print("build: unpacking the tools", flush=True)
+        for archive, digest in archives.items():
+            check_file(archive, digest)
+        new = image.parent / "new"
+        fast.remove(new)
+        new.mkdir()
+        host = [*inside("/usr"), "--ro-bind", INPUTS, "/online", "--ro-bind", FLUTTER, "/flutter.tar.xz", "--bind", new, "/out"]
+        host[:3] = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+                    "--symlink", "usr/lib64", "/lib64"]
+        tools = ["--bind", new / "root/opt/flutter", "/opt/flutter", "--ro-bind", TREE, "/src"]
+        if fast.sandbox("", host, UNPACK) or fast.sandbox("", [*inside(new / "root"), *inputs, *tools], FINISH_FLUTTER,
+                                                          FLUTTER_VERSION, FLUTTER_TOOLS_LOCK, environment=ENVIRONMENT):
+            sys.exit("build: the tools could not be unpacked")
+        (new / "root").rename(image)
+        fast.remove(new)
+    os.close(held)
+    return image
+
+
+def git(*words, **options):
+    return subprocess.run(["/usr/bin/git", "--no-replace-objects", "-C", TREE, *words], check=True, **options)
+
+
+def build_deb(commit, image, inputs, work):
+    """Build once from nothing. Return the package."""
+    fast.remove(work)
+    (work / "src").mkdir(parents=True)
+    source = subprocess.Popen(["/usr/bin/git", "--no-replace-objects", "-C", TREE, "archive", "--format=tar", commit],
+                              stdout=subprocess.PIPE)
+    subprocess.run(["tar", "-x", "-C", work / "src"], stdin=source.stdout, check=True)
+    if source.wait():
+        sys.exit("build: Git could not write out the commit")
+    # Flutter writes into its own directory. Let it do that in a layer that is new for every build. This also runs when
+    # the build starts again after it had to give way to a VM.
+    layer = work / "flutter"
+    setup = f"rm -rf {layer} {work}/native; mkdir -p {layer}/up {layer}/work {layer}/all {work}/native\n" \
+            f"mount -t overlay overlay -o userxattr,lowerdir={image}/opt/flutter,upperdir={layer}/up," \
+            f"workdir={layer}/work {layer}/all"
+    mounts = [*inside(image), *inputs, "--bind", work / "src", "/src", "--bind", work / "native", "/native",
+              "--bind", layer / "all", "/opt/flutter"]
+    if status := fast.sandbox(setup, mounts, "cd /src\n" + BUILD, need=NEED, limit=12 * fast.GIB, seconds=3600,
+                              environment=ENVIRONMENT, show=lambda line: print(line, flush=True)):
+        sys.exit(f"build: failed with status {status}")
+    [package] = (work / "src").glob("rustdesk-*.deb")
+    return package
+
+
+def check_deb(package, version):
+    def output(*words):
+        return subprocess.run(words, check=True, stdout=subprocess.PIPE).stdout
+    if output("dpkg-deb", "-f", package, "Version").decode().strip() != version:
+        sys.exit("build: the version of the package is not that of FORK_VERSION")
+    library = output("bash", "-o", "pipefail", "-c",
+                     'dpkg-deb --fsys-tarfile "$1" | tar -xO ./usr/share/rustdesk/lib/librustdesk.so', "bash", package)
+    # Only the libvpx in res/vcpkg has these texts. Another copy would decode frames of any size.
+    for text in (b"Frame size beyond the allowed number of pixels", b"beyond allowed %d pixels"):
+        if text not in library:
+            sys.exit("build: the package does not contain the patched libvpx")
+
+
+def main():
+    if sys.argv[1:] not in (["deb"], ["deb", "--once"]):
+        sys.exit(__doc__)
+    os.umask(0o022)
+    fast.queue.storage_device()  # Refuses when the SSD is not mounted.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if git("status", "--porcelain", "--untracked-files=no", stdout=subprocess.PIPE).stdout:
+        sys.exit("build: commit your changes first; a package has to come from a commit")
+    commit = git("rev-parse", "HEAD", stdout=subprocess.PIPE, text=True).stdout.strip()
+    version = git("show", f"{commit}:FORK_VERSION", stdout=subprocess.PIPE, text=True).stdout.strip()
+    base = re.search(r'^version = "([^"]+)"', git("show", f"{commit}:Cargo.toml", stdout=subprocess.PIPE, text=True).stdout,
+                     re.MULTILINE)[1]
+    if not version.startswith(f"{base}-hardened."):
+        sys.exit("build: FORK_VERSION does not belong to the version in Cargo.toml")
+    began = time.monotonic()
+    inputs = checked_inputs()
+    image = prepare_image(inputs)
+    held = fast.lock(STORE / f"work-{commit[:12]}")
+    packages, digests = [], []
+    for name in ("first", "second")[:1 if "--once" in sys.argv else 2]:
+        package = build_deb(commit, image, inputs, STORE / f"work-{commit[:12]}/{name}")
+        check_deb(package, version)
+        packages.append(package)
+        digests.append(hashlib.sha256(package.read_bytes()).hexdigest())
+        print(f"build: {name} package {digests[-1]}, {package.stat().st_size} bytes", flush=True)
+    if len(set(digests)) != 1:
+        sys.exit(f"build: the two builds differ; both are in {STORE}/work-{commit[:12]}")
+    result = STORE / f"packages/{version}-{commit[:12]}/{packages[0].name}"
+    result.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(packages[0], result)
+    (result.parent / "SHA256SUMS").write_text(f"{digests[0]}  {result.name}\n")
+    fast.remove(STORE / f"work-{commit[:12]}")
+    os.close(held)
+    print(f"build: {result} after {(time.monotonic() - began) / 60:.0f} minutes, built {len(digests)} time(s)")
+
+
+if __name__ == "__main__":
+    main()

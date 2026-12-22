@@ -59,23 +59,32 @@ fn screenshot_copy_waits_for_native_publication() {
 
 #[test]
 #[ignore = "requires the owned private X11 clipboard VM"]
-fn screenshot_copy_refuses_a_full_dispatcher() {
+fn screenshot_copy_wins_over_an_older_clip() {
     seed();
     let owner = ClipboardWriteOwner::controlled();
     let native_lock = ARBOARD_MTX.lock().unwrap();
     owner.writer().update_controlled(vec![Clipboard {
         format: hbb_common::message_proto::ClipboardFormat::Text.into(),
-        content: b"admitted-before-screenshot".to_vec().into(),
+        content: b"copied-before-screenshot".to_vec().into(),
         ..Default::default()
     }]);
     let barrier = wait_for_native_lock();
-    let error = screenshot(bytes::Bytes::from(png()));
+    let older = CLIPBOARD_UPDATES.newest();
+    let caller = std::thread::spawn(|| screenshot(bytes::Bytes::from(png())));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while CLIPBOARD_UPDATES.is_newest(older) {
+        assert!(std::time::Instant::now() < deadline, "screenshot did not reach the queue");
+        std::thread::yield_now();
+    }
     drop(native_lock);
     barrier.recv_timeout(Duration::from_secs(2)).unwrap();
-    let unchanged = native_text() == "admitted-before-screenshot";
-    println!("SCREENSHOT_COPY_BUSY=observed refused={} admitted_write_preserved={unchanged}", !error.is_empty());
-    assert!(unchanged);
-    assert!(!error.is_empty(), "full dispatcher was reported as screenshot copy success");
+    assert!(caller.join().unwrap().is_empty());
+    let mut observer = arboard::Clipboard::new().unwrap();
+    let formats = [ClipboardFormat::Text, ClipboardFormat::ImagePng];
+    let data = observer.get_formats(&formats).unwrap();
+    assert!(!data.iter().any(|data| matches!(data, ClipboardData::Text(_))));
+    assert!(data.iter().any(|data| matches!(data,
+        ClipboardData::Image(arboard::ImageData::Png(bytes)) if **bytes == png())));
 }
 
 #[test]
@@ -83,9 +92,9 @@ fn screenshot_copy_refuses_a_full_dispatcher() {
 fn screenshot_copy_returns_payload_refusal_without_changing_clipboard() {
     seed();
     let error = screenshot(bytes::Bytes::from(vec![0; MAX_NATIVE_CLIPBOARD_PAYLOAD_BYTES + 1]));
-    if let Some(Ok(sender)) = CLIPBOARD_UPDATE_TX.get() {
+    if CLIPBOARD_UPDATER.get().is_some() {
         let (done, completion) = mpsc::sync_channel(1);
-        sender.send(ClipboardUpdateRequest::Barrier(done)).unwrap();
+        CLIPBOARD_UPDATES.add(ClipboardUpdateRequest::Barrier(done));
         completion.recv_timeout(Duration::from_secs(2)).unwrap();
     }
     let unchanged = native_text() == "before-screenshot-copy";

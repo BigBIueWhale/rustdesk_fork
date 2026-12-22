@@ -11,7 +11,7 @@
 //! An answer is about the moment in which it was given. When the content comes, the receiver looks again. A file that has
 //! appeared meanwhile stays, as one that appears while a file arrives.
 
-use super::{report::Recent, FileDigest};
+use super::FileDigest;
 use crate::{bail, message_proto::*, ResultType};
 use std::{collections::{BTreeMap, VecDeque}, convert::TryFrom};
 
@@ -39,16 +39,14 @@ pub(super) struct Announcements {
     files: VecDeque<Announced>,
     /// The first file that has not been announced.
     next: i32,
-    /// For each message without an answer: how many files it has, and which one was sent next then.
-    on_the_way: VecDeque<(usize, i32)>,
-    /// All files before this one have arrived.
-    arrived: i32,
+    /// For each message without an answer: how many files it has.
+    on_the_way: VecDeque<usize>,
     /// The file that the receiver has named last as the first one that it has not saved.
     saved: Option<(i32, String)>,
 }
 
 impl Announcements {
-    pub(super) fn new(first: i32) -> Self { Self { next: first, arrived: first, ..Default::default() } }
+    pub(super) fn new(first: i32) -> Self { Self { next: first, ..Default::default() } }
 
     pub(super) fn next(&self) -> i32 { self.next }
 
@@ -61,7 +59,7 @@ impl Announcements {
 
     /// Notes the files from `next` on. One without a digest cannot be read, and that is told at its turn. Returns what the
     /// receiver has to be asked.
-    pub(super) fn announce(&mut self, current: i32, files: Vec<Option<FileDigest>>) -> Vec<AheadFile> {
+    pub(super) fn announce(&mut self, files: Vec<Option<FileDigest>>) -> Vec<AheadFile> {
         let mut asked = Vec::new();
         for digest in files {
             let file_num = self.next;
@@ -72,14 +70,14 @@ impl Announcements {
             let answer = if digest.is_some() { None } else { Some(Answer::AtItsTurn) };
             self.files.push_back(Announced { file_num, digest: digest.unwrap_or_default(), answer });
         }
-        if !asked.is_empty() { self.on_the_way.push_back((asked.len(), current)); }
+        if !asked.is_empty() { self.on_the_way.push_back(asked.len()); }
         asked
     }
 
     /// The answers come in the order of the questions, each for all files of one message.
     pub(super) fn answer(&mut self, answers: &FileAheadAnswers) -> ResultType<()> {
         let refused = || crate::anyhow::anyhow!("the other computer answered for files that were not announced");
-        let (count, current) = *self.on_the_way.front().ok_or_else(refused)?;
+        let count = *self.on_the_way.front().ok_or_else(refused)?;
         if answers.files.len() != count || answers.answers.len() != count { return Err(refused()); }
         let mut asked: Vec<_> = self.files.iter_mut().filter(|file| file.answer.is_none()).take(count).collect();
         if asked.len() != count || asked.iter().zip(&answers.files).any(|(file, file_num)| file.file_num != *file_num) {
@@ -90,7 +88,6 @@ impl Announcements {
             file.answer = Some(answer.enum_value().unwrap_or(Answer::AtItsTurn));
         }
         self.on_the_way.pop_front();
-        self.arrived = self.arrived.max(current);
         Ok(())
     }
 
@@ -122,15 +119,11 @@ impl Announcements {
         if let Some(file) = self.files.iter_mut().find(|file| file.file_num == file_num) { file.answer = Some(Answer::AtItsTurn); }
     }
 
-    /// The receiver has answered for this file at its turn, so it has everything before.
-    pub(super) fn has_arrived(&mut self, file_num: i32) { self.arrived = self.arrived.max(file_num); }
-
     pub(super) fn has_saved(&mut self, file_num: i32, name: String) { self.saved = Some((file_num, name)); }
 
-    /// Where a later attempt starts, if that is not the beginning of this one.
-    pub(super) fn resume_point<'a>(&'a self, recent: &'a Recent) -> Option<&'a (i32, String)> {
-        self.saved.iter().chain(recent.first_before(self.arrived)).max_by_key(|(file_num, _)| *file_num)
-    }
+    /// Where a later attempt starts, if that is not the beginning of this one. Only the receiver knows it: what has arrived may
+    /// not be saved yet, and there can be any number of files between that it did not want.
+    pub(super) fn resume_point(&self) -> Option<&(i32, String)> { self.saved.as_ref() }
 }
 
 /// What the receiver has answered, for files whose turn has not come.

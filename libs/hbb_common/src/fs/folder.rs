@@ -214,6 +214,8 @@ impl Folder {
         let folder = self.directory.as_raw_fd();
         let from = self.name(from, "received file")?;
         let to = self.name(to, "destination")?;
+        #[cfg(all(test, target_os = "linux"))]
+        super::power_cut::is_renamed(&self.directory, &from, &to);
         if unsafe { libc::renameat(folder, from.as_ptr(), folder, to.as_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -222,7 +224,13 @@ impl Folder {
 
     /// Fails with `AlreadyExists` if something has the name.
     pub(super) fn rename_new(&self, from: &OsStr, _file: &File, to: &OsStr) -> io::Result<()> {
-        super::unix_rename_no_replace(&self.directory, &self.name(from, "received file")?, &self.name(to, "destination")?)
+        let (from, to) = (self.name(from, "received file")?, self.name(to, "destination")?);
+        #[cfg(all(test, target_os = "linux"))]
+        super::power_cut::is_renamed(&self.directory, &from, &to);
+        let renamed = super::unix_rename_no_replace(&self.directory, &from, &to);
+        #[cfg(all(test, target_os = "linux"))]
+        if renamed.is_err() { super::power_cut::is_not_renamed(&self.directory, &to); }
+        renamed
     }
 
     /// Removes `name` if it is still `file`.
@@ -260,7 +268,13 @@ fn create_new_file(folder: &File, name: &std::ffi::CStr) -> io::Result<File> {
             | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY, 0o666 as libc::c_uint)
     };
     if fd < 0 { return Err(io::Error::last_os_error()); }
-    Ok(unsafe { File::from_raw_fd(fd) })
+    let file = unsafe { File::from_raw_fd(fd) };
+    #[cfg(all(test, target_os = "linux"))]
+    {
+        super::power_cut::name_is_new(folder, name);
+        super::power_cut::content_is_new(&file);
+    }
+    Ok(file)
 }
 
 #[cfg(windows)]

@@ -30,6 +30,7 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 const PART_SUFFIX: &str = ".rustdesk.part";
@@ -307,8 +308,23 @@ pub(super) fn inspect(target: &Target, digest: &FileDigest, may_wait: bool) -> i
     Ok((saved, existing))
 }
 
-/// So much of a file is given to the drive at once.
-pub(super) const PIECE: u64 = 4 << 20;
+/// So much of a file is given to the drive at once. Where the system has only one operation for the whole file, more
+/// arrives while the drive works.
+pub(super) const PIECE: u64 = if cfg!(target_os = "linux") { 4 << 20 } else { 16 << 20 };
+
+/// Fails if content is lost. The system tells that only once, so a later `sync_file` would not know of it.
+#[cfg(target_os = "linux")]
+fn write_range(file: &File, start: u64, length: u64, flags: u32) -> io::Result<()> {
+    use crate::libc::{sync_file_range, EINVAL, ENOSYS, EOPNOTSUPP, ESPIPE};
+    use std::os::unix::io::AsRawFd;
+    if unsafe { sync_file_range(file.as_raw_fd(), start as i64, length as i64, flags) } == 0 { return Ok(()); }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // The filesystem does not have this operation.
+        Some(EINVAL | ENOSYS | EOPNOTSUPP | ESPIPE) => Ok(()),
+        _ => Err(error),
+    }
+}
 
 /// A file while it arrives.
 #[derive(Debug)]
@@ -379,6 +395,8 @@ impl Incoming {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
                 "cannot continue after {offset} bytes: {available} of {} have arrived", digest.size)));
         }
+        #[cfg(all(test, target_os = "linux"))]
+        super::power_cut::content_is_new(&file);
         // The user has agreed to replace the file that was there when the part began. A newer one stays.
         let began = file.metadata()?.created().ok().or(target.since);
         let replaces = Self::may_replace(folder.existing(&name)?.as_ref(), began);
@@ -416,27 +434,26 @@ impl Incoming {
             "the file is too large for this drive: {size} bytes")))
     }
 
-    /// Lets the drive begin with the piece that ends at `end`, and waits for the one before it. Otherwise a slow drive would
-    /// get a large file only at its end, and need minutes for it, in which its job can neither show how far it is nor be
-    /// cancelled.
-    #[cfg(target_os = "linux")]
+    /// Lets the drive work on what has arrived up to `end`. Otherwise a slow drive would get a large file only at its end, and
+    /// need minutes for it, in which nobody sees how far it is. The result does not return before the drive has the piece
+    /// before the last one.
     pub(super) fn write_on(&self, end: u64) -> io::Result<impl FnOnce() -> io::Result<()> + Send + 'static> {
-        use crate::libc::{sync_file_range, EDQUOT, EIO, ENOSPC, SYNC_FILE_RANGE_WAIT_AFTER, SYNC_FILE_RANGE_WAIT_BEFORE,
-            SYNC_FILE_RANGE_WRITE};
-        use std::os::unix::io::AsRawFd;
         let file = self.file.try_clone()?;
         Ok(move || {
-            let sync = |start: u64, flags| {
-                if unsafe { sync_file_range(file.as_raw_fd(), start as i64, PIECE as i64, flags) } == 0 { return Ok(()); }
-                let error = io::Error::last_os_error();
-                // Not every filesystem can do it. But what has gone wrong with the content is reported only once.
-                let is_lost = matches!(error.raw_os_error(), Some(EIO | ENOSPC | EDQUOT));
-                if is_lost { Err(error) } else { Ok(()) }
-            };
-            let Some(start) = end.checked_sub(PIECE) else { return Ok(()) };
-            sync(start, SYNC_FILE_RANGE_WRITE)?;
-            let Some(before) = start.checked_sub(PIECE) else { return Ok(()) };
-            sync(before, SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER)
+            #[cfg(target_os = "linux")]
+            {
+                use crate::libc::{SYNC_FILE_RANGE_WAIT_AFTER, SYNC_FILE_RANGE_WAIT_BEFORE, SYNC_FILE_RANGE_WRITE};
+                let Some(start) = end.checked_sub(PIECE) else { return Ok(()) };
+                write_range(&file, start, PIECE, SYNC_FILE_RANGE_WRITE)?;
+                let Some(before) = start.checked_sub(PIECE) else { return Ok(()) };
+                let waits = SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER;
+                write_range(&file, before, PIECE, waits)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = end;
+                super::unless_unsupported(file.sync_data())
+            }
         })
     }
 
@@ -610,54 +627,87 @@ impl Group {
             || self.since.map_or(false, |since| since.elapsed() >= Self::TIME)
     }
 
+    /// Gives the files their names. When this returns, the files that it does not name are on the drive, with their names.
     /// `keeps_both`: see `Incoming::publish`.
-    pub(super) fn save(self, keeps_both: bool) -> Vec<Saved> {
+    pub(super) fn save(self, keeps_both: &AtomicBool) -> Vec<Saved> {
         let mut group = self;
         let files = std::mem::take(&mut group.files);
         // All at once, because the drive or the journal of the filesystem then does it in few steps.
         #[cfg(target_os = "linux")]
-        for (_, _, incoming) in &files {
-            use std::os::unix::io::AsRawFd;
-            unsafe { crate::libc::sync_file_range(incoming.file.as_raw_fd(), 0, 0, crate::libc::SYNC_FILE_RANGE_WRITE); }
-        }
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let synced: Vec<_> = files.iter().map(|_| std::sync::Mutex::new(Ok(()))).collect();
-        std::thread::scope(|scope| {
-            let sync = || loop {
-                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some((_, _, incoming)) = files.get(index) else { break };
-                *synced[index].lock().unwrap() = super::sync_file(&incoming.file);
-            };
-            for _ in 1..files.len().min(8) {
-                // Without a thread, this one does it.
-                if std::thread::Builder::new().spawn_scoped(scope, sync).is_err() { break; }
+        let begun: Vec<_> = files.iter()
+            .map(|(_, _, incoming)| write_range(&incoming.file, 0, 0, crate::libc::SYNC_FILE_RANGE_WRITE)).collect();
+        #[cfg(not(target_os = "linux"))]
+        let begun = files.iter().map(|_| Ok(()));
+        let synced = at_once(&files, |(_, _, incoming)| super::sync_file(&incoming.file));
+        let mut published = Vec::new();
+        for (((file_num, listed, mut incoming), begun), synced) in files.into_iter().zip(begun).zip(synced) {
+            let keeps_both = keeps_both.load(Ordering::Relaxed);
+            let result = begun.and(synced).and_then(|()| incoming.publish(keeps_both));
+            if result.is_err() {
+                if let Err(error) = incoming.discard() { log::warn!("cannot remove the part of {listed}: {error}"); }
+                published.push((file_num, listed, None, result));
+                continue;
             }
-            sync();
-        });
-        let mut saved = Vec::new();
-        let mut folders = std::collections::HashSet::new();
-        for ((file_num, listed, mut incoming), synced) in files.into_iter().zip(synced) {
-            let result = synced.into_inner().unwrap().and_then(|()| incoming.publish(keeps_both));
-            if result.is_ok() && folders.insert(incoming.folder.identity().unwrap_or_default()) {
-                // The names are not worth an error: the files are there.
-                if let Err(error) = incoming.folder.sync() { log::warn!("cannot synchronize a directory: {error}"); }
-            }
-            if result.is_ok() && incoming.cleans {
+            if incoming.cleans {
                 if let Err(error) = remove_leftovers(&incoming.folder, &incoming.name) {
                     log::warn!("cannot look for earlier parts of received files: {error}");
                 }
             }
-            let result = match result {
-                Err(error) => {
-                    if let Err(error) = incoming.discard() { log::warn!("cannot remove the part of {listed}: {error}"); }
-                    Err(error)
-                }
-                saved => saved,
-            };
-            saved.push((file_num, listed, result));
+            published.push((file_num, listed, Some(incoming), result));
         }
-        saved
+        sync_names(&mut published);
+        published.into_iter().map(|(file_num, listed, _, result)| (file_num, listed, result)).collect()
     }
+}
+
+/// With the file, if it has got its name.
+type Published = (i32, String, Option<Incoming>, io::Result<Option<OsString>>);
+
+/// A new name is not on the drive before its folder is, and nothing else tells that it is not.
+#[cfg(not(windows))]
+fn sync_names(published: &mut [Published]) {
+    let mut folders: std::collections::HashMap<(u64, u64), Result<(), (io::ErrorKind, Option<i32>)>> = Default::default();
+    for (_, _, incoming, result) in published {
+        let Some(incoming) = incoming else { continue };
+        let sync = || incoming.folder.sync().map_err(|error| (error.kind(), error.raw_os_error()));
+        let synced = match incoming.folder.identity() {
+            Ok(identity) => *folders.entry(identity).or_insert_with(sync),
+            Err(_) => sync(),
+        };
+        if let Err((kind, code)) = synced {
+            *result = Err(code.map_or_else(|| kind.into(), io::Error::from_raw_os_error));
+        }
+    }
+}
+
+/// There is no such operation for a folder. But what is flushed for a file includes the changes of its name before that.
+#[cfg(windows)]
+fn sync_names(published: &mut [Published]) {
+    let synced = at_once(published, |(_, _, incoming, _)| {
+        incoming.as_ref().map_or(Ok(()), |incoming| super::sync_file(&incoming.file))
+    });
+    for ((_, _, _, result), synced) in published.iter_mut().zip(synced) {
+        if let Err(error) = synced { *result = Err(error); }
+    }
+}
+
+/// Does something slow for each of them, and for some at the same time.
+fn at_once<T: Sync>(items: &[T], work: impl Fn(&T) -> io::Result<()> + Sync) -> Vec<io::Result<()>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<_> = items.iter().map(|_| std::sync::Mutex::new(Ok(()))).collect();
+    std::thread::scope(|scope| {
+        let work_on = || loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else { break };
+            *results[index].lock().unwrap() = work(item);
+        };
+        for _ in 1..items.len().min(8) {
+            // Without a thread, this one does it.
+            if std::thread::Builder::new().spawn_scoped(scope, work_on).is_err() { break; }
+        }
+        work_on();
+    });
+    results.into_iter().map(|result| result.into_inner().unwrap()).collect()
 }
 
 #[cfg(test)]
@@ -676,7 +726,7 @@ impl Drop for Group {
         // The connection was lost or the job was cancelled. These files had arrived. A later attempt brings
         // them again if their names are taken.
         if self.files.is_empty() { return; }
-        for (_, name, result) in std::mem::take(self).save(false) {
+        for (_, name, result) in std::mem::take(self).save(&AtomicBool::new(false)) {
             if let Err(error) = result { log::warn!("cannot save {name}: {error}"); }
         }
     }
@@ -1022,7 +1072,7 @@ mod tests {
         let gone = std::fs::read_dir(dir.0.join("2")).unwrap().map(|entry| entry.unwrap().path())
             .find(|path| path.file_name().unwrap().to_str().unwrap().starts_with("5.")).unwrap();
         std::fs::remove_file(gone).unwrap();
-        for (file_num, name, result) in group.save(true) {
+        for (file_num, name, result) in group.save(&AtomicBool::new(true)) {
             let index: usize = name.split('/').nth(1).unwrap().parse().unwrap();
             assert_eq!(file_num as usize, index);
             match index {

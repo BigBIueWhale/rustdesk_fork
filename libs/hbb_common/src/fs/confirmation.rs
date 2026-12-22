@@ -366,6 +366,7 @@ mod tests {
                 .with_files(vec![FileEntry { name: "received.zip".into(), size: self.size,
                     modified_time: 31, ..Default::default() }]).unwrap();
             job.is_resume = true;
+            job.in_pieces = true;
             let result = job.inspect_receive_digest(&FileTransferDigest {
                 id, file_num: 0, file_size: self.size, last_modified: 31, ..Default::default()
             }, true).await.unwrap();

@@ -31,7 +31,10 @@ pub use confirmation::{Completion as FileConfirmationCompletion, FileConfirmatio
 mod folder;
 mod links;
 mod receive;
+#[cfg(all(test, target_os = "linux"))]
+mod power_cut;
 mod report;
+mod saving;
 mod walk;
 #[cfg(any(windows, test))]
 mod windows_links;
@@ -43,6 +46,7 @@ use folder::Folder;
 pub use links::Links;
 use receive::{Group, Incoming, Target};
 use report::{Recent, Report};
+use saving::{Done, Saving};
 pub use report::SavedReport;
 use walk::{Found, FoundFile, Limits, Walk};
 use file_block::SIZE as FILE_TRANSFER_BLOCK_SIZE;
@@ -475,6 +479,9 @@ pub struct TransferJob {
     // Complete files that wait for their names.
     #[serde(skip_serializing)]
     unsaved: Group,
+    // What the drive is doing.
+    #[serde(skip_serializing)]
+    saving: Option<Saving>,
     // An announced file whose part another job has, and since when.
     #[serde(skip_serializing)]
     waiting: Option<(std::time::Instant, FileTransferDigest)>,
@@ -849,6 +856,8 @@ fn walk_folder(start: Option<std::fs::File>, selected: &Path, below: &Path, crea
                 let error = std::io::Error::last_os_error();
                 if error.kind() != std::io::ErrorKind::AlreadyExists { return Err(error); }
             } else if sync {
+                #[cfg(all(test, target_os = "linux"))]
+                power_cut::name_is_new(&folder, &name);
                 if let Ok(parent) = open(folder.as_raw_fd(), &current, crate::libc::O_RDONLY) { sync_folder(&parent)?; }
             }
             pending.push((name, false));
@@ -1455,6 +1464,8 @@ fn unless_unsupported(result: std::io::Result<()>) -> std::io::Result<()> {
 
 fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
     unless_unsupported(file.sync_all())?;
+    #[cfg(all(test, target_os = "linux"))]
+    power_cut::content_is_synced(file);
     // Darwin's fsync only pushes host caches to the drive. F_FULLFSYNC additionally asks the device
     // to flush its own cache.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -1481,7 +1492,10 @@ fn sync_folder(folder: &std::fs::File) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
     let search_only = false;
     if search_only { return Ok(()); }
-    unless_unsupported(folder.sync_all())
+    unless_unsupported(folder.sync_all())?;
+    #[cfg(all(test, target_os = "linux"))]
+    power_cut::folder_is_synced(folder);
+    Ok(())
 }
 
 /// Takes the file for this process. Returns false if another transfer has it. A filesystem without
@@ -2797,6 +2811,7 @@ impl TransferJob {
     /// Takes the list of the files that will come, or its next piece. This completes the file before it.
     pub async fn take_list(&mut self, files: Vec<FileEntry>, piece: Option<FileListPiece>) -> ResultType<()> {
         if self.role != TransferRole::Receive { bail!("a send job takes no file list"); }
+        self.saved().await?;
         self.in_pieces = piece.is_some();
         let piece = piece.unwrap_or_default();
         if self.files_admitted {
@@ -2852,12 +2867,21 @@ impl TransferJob {
             (stored != name).then(|| (ChangedNames::new(name, &stored), stored))
         });
         if base.is_none() && names.names.is_empty() { return Ok(none); }
+        let names_of = |path: PathBuf| tokio::task::spawn_blocking(move || receive::names_of_drive(&path));
+        let mut changed = None;
+        if let Some((change, stored)) = base {
+            let around = self.path.parent().unwrap_or(&self.path).to_owned();
+            if names_of(around).await? == receive::DriveNames::OfWindows {
+                self.path.set_file_name(stored);
+                changed = Some(change);
+            }
+        }
+        self.note_names_changed_here(changed);
+        if names.names.is_empty() { return Ok(none); }
+        // The selected folder can be a drive of its own.
         let kept = match self.names_of_drive {
             Some(kept) => kept,
-            None => {
-                let around = self.path.parent().unwrap_or(&self.path).to_owned();
-                tokio::task::spawn_blocking(move || receive::names_of_drive(&around)).await?
-            }
+            None => names_of(self.path.clone()).await?,
         };
         self.names_of_drive = Some(kept);
         if kept == receive::DriveNames::All { return Ok(none); }
@@ -2869,22 +2893,18 @@ impl TransferJob {
                 if last != last_here { changed = Some(ChangedNames::new(last, last_here).and(changed.take())); }
                 Some((name, here))
             }).collect();
-            self.names_changed_here = match self.names_changed_here.take() {
-                Some(earlier) => Some(earlier.and(changed)),
-                None => changed,
-            };
+            self.note_names_changed_here(changed);
             return Ok(stored);
         }
-        let mut changed = names.changed_names.as_ref().and_then(ChangedNames::from_message);
-        if let Some((change, stored)) = base {
-            self.path.set_file_name(stored);
-            changed = Some(change.and(changed));
-        }
+        self.note_names_changed_here(names.changed_names.as_ref().and_then(ChangedNames::from_message));
+        Ok(names.names.into_iter().zip(names.stored).collect())
+    }
+
+    fn note_names_changed_here(&mut self, changed: Option<ChangedNames>) {
         self.names_changed_here = match self.names_changed_here.take() {
             Some(earlier) => Some(earlier.and(changed)),
             None => changed,
         };
-        Ok(names.names.into_iter().zip(names.stored).collect())
     }
 
     /// What this drive could not store under its own name, since the last call. The sender does not know it.
@@ -2905,11 +2925,22 @@ impl TransferJob {
         let (base, mut drive) = (self.path.clone(), self.drive);
         let (failed, drive) = tokio::task::spawn_blocking(move || {
             let mut failed = Vec::new();
+            // Many of them can be in one folder, so each folder is synchronized once.
+            let mut around = std::collections::BTreeMap::new();
             for name in names {
                 match Folder::make(&base, Path::new(&name), drive) {
-                    Ok(made_on) => drive = Some(made_on),
+                    Ok(made_on) => {
+                        drive = Some(made_on);
+                        for folder in Path::new(&name).ancestors().skip(1) {
+                            around.entry(folder.to_owned()).or_insert_with(|| name.clone());
+                        }
+                    }
                     Err(error) => failed.push((name, crate::anyhow::Error::from(error))),
                 }
+            }
+            for (folder, name) in around {
+                let synced = Folder::open(&base, &folder, false, drive).and_then(|folder| folder.sync());
+                if let Err(error) = synced { failed.push((name, error.into())); }
             }
             (failed, drive)
         }).await?;
@@ -2929,12 +2960,16 @@ impl TransferJob {
 
     /// What the receiver does while nothing arrives: the connection may be dead without a notice.
     pub async fn tick(&mut self) -> ResultType<()> {
+        match crate::futures::FutureExt::now_or_never(self.saved()) {
+            Some(saved) => saved?,
+            None => return Ok(()),
+        }
         if self.incoming.as_ref().map_or(false, Incoming::gives_way) {
             self.data_stream = None;
             self.incoming = None;
             self.give_up_received_file(anyhow!("another transfer of the same file goes on with it"))?;
         }
-        if self.unsaved.is_due() { self.save_files().await?; }
+        if self.unsaved.is_due() { self.give_to_drive(); }
         Ok(())
     }
 
@@ -3000,6 +3035,7 @@ impl TransferJob {
         if digest.id != self.id {
             bail!("digest job {} does not match active job {}", digest.id, self.id);
         }
+        self.saved().await?;
         if !self.can_advance_to(digest.file_num) {
             bail!(
                 "digest file number {} does not match active file {}",
@@ -3035,6 +3071,8 @@ impl TransferJob {
         self.digest = FileDigest { size, modified };
         let waits_since = self.waiting.take().map_or_else(std::time::Instant::now, |(since, _)| since);
         let may_wait = is_resume && waits_since.elapsed() < receive::PATIENCE;
+        // To go on with a part takes a proof of its content, which earlier versions do not have.
+        let is_resume = is_resume && self.in_pieces;
         let inspected = match self.target() {
             Ok(target) => tokio::task::spawn_blocking(move || {
                 inspect_write_destination(is_resume, may_wait, &target, &request)
@@ -3045,11 +3083,11 @@ impl TransferJob {
         match inspected {
             Ok(inspected) => {
                 // The answer of the user can take a while, and a file that is skipped does not wait for the others.
-                if matches!(inspected, DigestCheckResult::NeedConfirm(_)) { self.save_files().await?; }
+                if matches!(inspected, DigestCheckResult::NeedConfirm(_)) { self.begin_saving().await?; }
                 Ok((inspected, path))
             }
             Err(error) => {
-                self.save_files().await?;
+                self.begin_saving().await?;
                 self.give_up_received_file(error)?;
                 self.leave_received_file();
                 Ok((DigestCheckResult::Refused, path))
@@ -3115,15 +3153,36 @@ impl TransferJob {
         Ok(())
     }
 
-    /// Gives the files that are complete their names.
-    async fn save_files(&mut self) -> ResultType<()> {
-        if self.unsaved.is_empty() { return Ok(()); }
-        let group = self.unsaved.take();
-        let started = std::time::Instant::now();
+    /// Whether the drive is at work for this job. Then the next message for it would wait, and `saved` tells for how long.
+    pub fn is_busy(&self) -> bool { self.saving.is_some() }
+
+    /// Whether the job can take a message with so many files now, without a wait for the drive.
+    pub fn has_room(&mut self, files: usize) -> bool {
+        if !self.is_busy() && (self.unsaved.is_due() || !self.unsaved.has_place_for(files)) { self.give_to_drive(); }
+        !self.is_busy()
+    }
+
+    /// Returns when the drive has done what it had to do. It can be cancelled at any time.
+    pub async fn saved(&mut self) -> ResultType<()> { std::future::poll_fn(|context| self.poll_saved(context)).await }
+
+    pub fn poll_saved(&mut self, context: &mut std::task::Context) -> std::task::Poll<ResultType<()>> {
+        let Some(saving) = &mut self.saving else { return std::task::Poll::Ready(Ok(())) };
+        let done = std::task::ready!(saving.poll(context));
+        self.saving = None;
+        std::task::Poll::Ready(match done {
+            Err(error) => Err(error.into()),
+            Ok(Done::Piece(Ok(()))) => Ok(()),
+            Ok(Done::Piece(Err(error))) => self.give_up_received_file(error.into()),
+            Ok(Done::Files(files, took)) => {
+                self.unsaved.adapt(took);
+                self.note_saved(files)
+            }
+        })
+    }
+
+    fn note_saved(&mut self, files: Vec<receive::Saved>) -> ResultType<()> {
         let mut failure = None;
-        let saved = tokio::task::spawn_blocking(move || group.save(true)).await?;
-        self.unsaved.adapt(started.elapsed());
-        for (file_num, name, result) in saved {
+        for (file_num, name, result) in files {
             match result {
                 Ok(None) => {}
                 Ok(Some(other)) => self.not_transferred.rename(file_num, &name, &other.to_string_lossy()),
@@ -3135,6 +3194,28 @@ impl TransferJob {
             }
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    fn give_to_drive(&mut self) {
+        if !self.unsaved.is_empty() { self.saving = Some(Saving::files(self.unsaved.take())); }
+    }
+
+    /// Begins to give the files that are complete their names.
+    async fn begin_saving(&mut self) -> ResultType<()> {
+        self.saved().await?;
+        self.give_to_drive();
+        Ok(())
+    }
+
+    /// Gives the files that are complete their names.
+    async fn save_files(&mut self) -> ResultType<()> {
+        self.begin_saving().await?;
+        self.saved().await
+    }
+
+    /// The number and the name of the first file that may not be saved yet, of those that have arrived.
+    fn first_unsaved(&self) -> Option<(i32, String)> {
+        self.saving.as_ref().and_then(|saving| saving.first().cloned()).or_else(|| self.unsaved.first())
     }
 
     /// Goes on without the current file, unless it is the only one or the others would fail, too.
@@ -3171,6 +3252,7 @@ impl TransferJob {
     pub async fn skip_received_file(&mut self, file_num: i32, reason: &str) -> ResultType<()> {
         if self.role != TransferRole::Receive { bail!("a send job receives no files"); }
         if self.resume_preparing { bail!("previous resume preparation did not complete"); }
+        self.saved().await?;
         if file_num < 0 {
             self.not_transferred.add(self.file_num, "", reason);
             return Ok(());
@@ -3247,7 +3329,7 @@ impl TransferJob {
             self.agreements.insert(file_num, Agreed { digest, is_wanted: answer == Answer::Send, is_new });
         }
         self.pass_left_out();
-        message.saved = self.unsaved.first().map_or(self.file_num, |(file_num, _)| file_num);
+        message.saved = self.first_unsaved().map_or(self.file_num, |(file_num, _)| file_num);
         Ok(message)
     }
 
@@ -3276,6 +3358,7 @@ impl TransferJob {
     pub async fn write_bundle(&mut self, bundle: FileTransferBundle) -> ResultType<()> {
         if self.role != TransferRole::Receive || bundle.id != self.id { bail!("nobody expects these files here"); }
         if self.resume_preparing { bail!("previous resume preparation did not complete"); }
+        self.saved().await?;
         if bundle.files.is_empty() || bundle.files.len() != bundle.sizes.len()
             || bundle.files.len() > ahead::FILES_IN_A_MESSAGE {
             bail!("the other computer sent files without a form");
@@ -3341,7 +3424,7 @@ impl TransferJob {
         }
         self.transferred = transferred;
         self.pass_left_out();
-        if self.unsaved.is_due() { self.save_files().await?; }
+        if self.unsaved.is_due() { self.begin_saving().await?; }
         Ok(())
     }
 
@@ -3389,7 +3472,7 @@ impl TransferJob {
         self.receive_file_offset = 0;
         self.recent.push(self.file_num, listed.clone());
         self.unsaved.add(self.file_num, listed, incoming, expected_size);
-        if self.unsaved.is_due() { self.save_files().await?; }
+        if self.unsaved.is_due() { self.begin_saving().await?; }
         Ok(())
     }
 
@@ -3402,12 +3485,20 @@ impl TransferJob {
     /// Other terminal commands are incomplete or stale. A job that had to leave out files fails here with
     /// their names.
     pub async fn finalize_write(&mut self, done_file_num: i32) -> ResultType<()> {
+        self.finish_files(done_file_num).await?;
+        self.saved().await?;
+        self.whole_job_received()
+    }
+
+    /// Everything of `finalize_write` that needs no wait for the drive. As long as the job is busy then, it is not complete.
+    pub async fn finish_files(&mut self, done_file_num: i32) -> ResultType<()> {
         if self.role != TransferRole::Receive {
             bail!("cannot finalize a send job as a receive write");
         }
         if !self.files_admitted {
             bail!("cannot finalize a receive job before file-list admission");
         }
+        self.saved().await?;
         // The last files may be some that this side did not want.
         if !self.agreements.is_empty() { self.advance_to(done_file_num).await?; }
         if self.data_stream.is_some() || self.receive_failed {
@@ -3431,8 +3522,7 @@ impl TransferJob {
             }
             self.finish_current_write_file().await?;
             self.file_num = done_file_num;
-            self.save_files().await?;
-            return self.whole_job_received();
+            return self.begin_saving().await;
         }
 
         if self.file_num < 0
@@ -3447,8 +3537,7 @@ impl TransferJob {
                 done_file_num
             );
         }
-        self.save_files().await?;
-        self.whole_job_received()
+        self.begin_saving().await
     }
 
     /// The files that arrived stay. The user has to learn about the others.
@@ -3511,6 +3600,7 @@ impl TransferJob {
         if block.id != self.id {
             bail!("Wrong id");
         }
+        self.saved().await?;
         let listed_size = self.file(block.file_num).ok_or_else(|| anyhow!("Wrong file number"))?.size;
         if self.agreements.is_unwanted(block.file_num) {
             bail!("the other computer sent file {}, which was to be left out", block.file_num);
@@ -3524,7 +3614,7 @@ impl TransferJob {
             );
         }
         // While a large file arrives, the small ones before it do not wait.
-        if self.unsaved.is_due() { self.save_files().await?; }
+        if self.unsaved.is_due() { self.begin_saving().await?; }
         let bytes = file_block::decode(&block.data, block.compressed)?;
         let receive_file_offset = if block.file_num != self.file_num {
             0
@@ -3589,12 +3679,13 @@ impl TransferJob {
         file.write_all(bytes).await?;
         // Native writes must finish within the owning receive operation.
         file.flush().await?;
-        #[cfg(target_os = "linux")]
-        if let Some(incoming) = &self.incoming {
-            let (before, now) = (self.receive_file_offset, self.receive_file_offset.saturating_add(bytes.len() as u64));
-            if before / receive::PIECE != now / receive::PIECE {
+        let (before, now) = (self.receive_file_offset, self.receive_file_offset.saturating_add(bytes.len() as u64));
+        // An earlier version ends the session if it has to wait for long. It has always got all of it into the memory.
+        if self.in_pieces && before / receive::PIECE != now / receive::PIECE {
+            if let Some(incoming) = &self.incoming {
                 let write_on = incoming.write_on(now / receive::PIECE * receive::PIECE)?;
-                tokio::task::spawn_blocking(write_on).await??;
+                self.saved().await?;
+                self.saving = Some(Saving::piece(write_on));
             }
         }
         // A slow drive is no dead connection.
@@ -3934,7 +4025,7 @@ impl TransferJob {
             }).await?;
             let current = self.file_num;
             let Some(announced) = self.announcements.as_mut() else { break };
-            let files = announced.announce(current, found);
+            let files = announced.announce(found);
             if !files.is_empty() {
                 return Ok(Some(FileTransferAhead {
                     id: self.id,
@@ -4254,7 +4345,6 @@ impl TransferJob {
             )
         })?;
         self.validate_confirmation_target(self.id, file_num)?;
-        if let Some(announced) = self.announcements.as_mut() { announced.has_arrived(file_num); }
         let mut prepared = if offset > 0 {
             self.set_stream_offset(file_num as usize, offset as u64, None).await.map(Some)
         } else {
@@ -4327,8 +4417,11 @@ impl TransferJob {
 
     pub async fn confirm(&mut self, r: &FileTransferSendConfirmRequest) -> ResultType<()> {
         self.validate_confirmation_target(r.id, r.file_num)?;
-        if let Some(announced) = self.announcements.as_mut() { announced.has_arrived(r.file_num); }
-        let prefix = receive_confirmation_prefix(r)?;
+        self.saved().await?;
+        // An earlier version goes on with a part without a proof of its content, and is not worse off than before.
+        let is_unproven = self.role == TransferRole::Send && !self.in_pieces
+            && matches!(r.union, Some(file_transfer_send_confirm_request::Union::OffsetBlk(_)));
+        let prefix = if is_unproven { None } else { receive_confirmation_prefix(r)? };
         match self.apply_confirmation(r, prefix).await {
             // The sender knows only that this file was confirmed, and sends it.
             Err(error) if self.role == TransferRole::Receive => {
@@ -4357,6 +4450,10 @@ impl TransferJob {
                 self.set_stream_offset(r.file_num as usize, resume.offset as u64, prefix).await?;
                 self.set_file_confirmed(true);
             }
+            Some(file_transfer_send_confirm_request::Union::OffsetBlk(offset)) if *offset > 0 => {
+                self.set_stream_offset(r.file_num as usize, u64::from(*offset), None).await?;
+                self.set_file_confirmed(true);
+            }
             Some(file_transfer_send_confirm_request::Union::OffsetBlk(_)) => {
                 self.confirm_fresh_receive().await?;
                 self.set_file_confirmed(true);
@@ -4369,13 +4466,13 @@ impl TransferJob {
     /// Where a later attempt has to start: the number and the name of the first file that may be missing.
     fn resume_point(&self) -> (i32, String) {
         if let Some(announced) = &self.announcements {
-            return announced.resume_point(&self.recent).cloned()
+            return announced.resume_point().cloned()
                 .unwrap_or_else(|| (self.start_num, self.start_at.clone()));
         }
         if self.in_pieces && self.role == TransferRole::Receive {
             // The receiver knows what it has saved. Files that it did not want are not among the recent ones.
             let current = || self.file(self.file_num).map(|file| (self.file_num, file.name.clone()));
-            if let Some(missing) = self.unsaved.first().or_else(current) { return missing; }
+            if let Some(missing) = self.first_unsaved().or_else(current) { return missing; }
         }
         if self.in_pieces || !self.files_admitted {
             return self.recent.first().cloned().unwrap_or_else(|| (self.start_num, self.start_at.clone()));
@@ -4384,7 +4481,7 @@ impl TransferJob {
         // not find out what has arrived.
         let first = match self.role {
             _ if !self.enable_overwrite_detection => self.file_num,
-            TransferRole::Receive => self.unsaved.first().map_or(self.file_num, |(file_num, _)| file_num),
+            TransferRole::Receive => self.first_unsaved().map_or(self.file_num, |(file_num, _)| file_num),
             TransferRole::Send => self.file_num - Group::FILES as i32 - 1,
         };
         (first.max(0), String::new())
@@ -4831,7 +4928,6 @@ fn read_announced(path: PathBuf, digest: &FileDigest) -> ResultType<Option<Vec<u
     Ok((content.len() as u64 == digest.size).then_some(content))
 }
 
-/// What the receiver says about a file whose turn has not come, and whether there is no file with its name.
 /// The name for a drive on which two names that differ only in their case are one. `stored` is what Windows would get. Of
 /// that, this drive needs only what keeps two names apart.
 fn told_apart(name: &str, stored: &str) -> Option<String> {
@@ -4843,6 +4939,7 @@ fn told_apart(name: &str, stored: &str) -> Option<String> {
     Some(here.join("/")).filter(|here| here != name)
 }
 
+/// What the receiver says about a file whose turn has not come, and whether there is no file with its name.
 fn answer_ahead(target: &Target, digest: &FileDigest, overwrite: Option<bool>, resumes: bool) -> (Answer, bool) {
     // A part that another job has is a fault here: at the turn of the file, that job lets go or keeps it.
     match receive::inspect(target, digest, true) {
@@ -8003,6 +8100,7 @@ mod tests {
             if steps % 25 == 0 { wire.receiver.save_files().await.unwrap(); }
             let meta = wire.receiver.gen_meta();
             // Nothing that is not saved yet lies before it.
+            wire.receiver.saved().await.unwrap();
             let first_missing = (0..1000).find(|index| !tmp.join("to").join(format!("{index:04}")).exists()).unwrap_or(1000);
             assert!(meta.file_num as usize <= first_missing, "{} {first_missing}", meta.file_num);
             // The sender knows it less exactly, and must not take a file for saved that has only arrived.
@@ -8163,6 +8261,19 @@ mod tests {
     }
 
     #[cfg(unix)]
+    impl TransferJob {
+        /// What this job has given to the drive is done, and nobody hears of it any more.
+        async fn drive_ends(&mut self, unheard: &mut Vec<String>) {
+            let Some(mut saving) = self.saving.take() else { return };
+            if let Done::Files(files, _) = std::future::poll_fn(|context| saving.poll(context)).await.unwrap() {
+                for (_, name, result) in files {
+                    if let Ok(Some(other)) = result { unheard.push(format!("another name: {name} as {other:?}")); }
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
     struct Random(u64);
 
     #[cfg(unix)]
@@ -8184,12 +8295,12 @@ mod tests {
         use std::{collections::{BTreeMap, HashMap}, os::unix::fs::PermissionsExt};
         const FILES: usize = 200;
         let rounds = std::env::var("ROUNDS").ok().and_then(|rounds| rounds.parse().ok()).unwrap_or(200);
-        let mut breaks = [0; 4];
+        let mut breaks = [0; 5];
         let mut ahead_rounds = 0;
         for round in 0..rounds {
             let mut random = Random(0x9e37_79b9_7f4a_7c15 ^ (round as u64 + 1).wrapping_mul(0xff51_afd7_ed55_8ccd));
             let tmp = TestTempDir::new("rustdesk_interrupted");
-            let (from, to) = (tmp.join("from"), tmp.join("to"));
+            let (from, to) = (tmp.join("from"), tmp.join("power cut"));
             let folders = ["", "a", "a/b?", "a/b_", "a/empty", "c.d", "c", "c/x/y", "z."];
             for folder in folders { std::fs::create_dir_all(from.join(folder)).unwrap(); }
             // What each file has contained. No two contents are equal, and no two versions have the same size.
@@ -8272,7 +8383,9 @@ mod tests {
                     }
                     // The viewer saves its list from time to time.
                     if random.once_in(20) { meta = wire.viewer().gen_meta(); }
-                    if random.once_in(200) { drop(wire.dead.pop()); }
+                    if random.once_in(200) {
+                        if let Some(mut job) = wire.dead.pop() { job.drive_ends(&mut wire.unheard).await; }
+                    }
                     if random.once_in(150) {
                         let path = paths[random.below(paths.len())].clone();
                         match random.below(3) {
@@ -8289,14 +8402,17 @@ mod tests {
                 }
                 unheard = std::mem::take(&mut wire.unheard);
                 if let Some(end) = wire.end.take() { dead = std::mem::take(&mut wire.dead); break end; }
-                let kind = random.below(4);
+                let kind = random.below(5);
                 breaks[kind] += 1;
                 dead = std::mem::take(&mut wire.dead);
                 match kind {
                     // The network is gone, and both sides notice it.
-                    0 => meta = wire.viewer().gen_meta(),
-                    // The receiving computer is killed, with all jobs on it.
-                    1 => {
+                    0 => {
+                        meta = wire.viewer().gen_meta();
+                        wire.receiver.drive_ends(&mut unheard).await;
+                    }
+                    // The receiving computer is killed, with all jobs on it. Or it loses its power.
+                    1 | 4 => {
                         if upload { meta = wire.viewer().gen_meta(); }
                         // Two jobs had the same files, because one of them was dead. After such a kill, the parts of only one
                         // of them are found again.
@@ -8305,20 +8421,26 @@ mod tests {
                             abandoned.extend(parts.filter(|(_, is_found)| is_dead || !is_found).map(|(name, _)| name));
                         }
                         for mut job in std::mem::take(&mut dead).into_iter().chain([wire.receiver]) {
+                            job.drive_ends(&mut unheard).await;
                             std::mem::take(&mut job.unsaved).crash();
                             if let Some(incoming) = job.incoming.take() { incoming.crash(); }
                         }
+                        #[cfg(target_os = "linux")]
+                        if kind == 4 { power_cut::cut(&to); }
                     }
                     // The sending computer is killed.
-                    2 => if !upload { meta = wire.viewer().gen_meta(); },
+                    2 => {
+                        if !upload { meta = wire.viewer().gen_meta(); }
+                        wire.receiver.drive_ends(&mut unheard).await;
+                    }
                     // The network is gone, and the receiver does not notice it for some time.
                     _ => {
                         meta = wire.viewer().gen_meta();
-                        if upload { dead.push(wire.receiver); }
+                        if upload { dead.push(wire.receiver); } else { wire.receiver.drive_ends(&mut unheard).await; }
                     }
                 }
             };
-            drop(dead);
+            for mut job in dead { job.drive_ends(&mut unheard).await; }
             let told = end.unwrap_or_default();
             let mut arrived: HashMap<Vec<u8>, usize> = HashMap::new();
             for entry in get_recursive_files(&get_string(&to), true).unwrap() {
@@ -8357,8 +8479,8 @@ mod tests {
             std::fs::set_permissions(from.join(&unreadable), PermissionsExt::from_mode(0o600)).ok();
         }
         PIECE_FILES.store(10_000, Ordering::SeqCst);
-        println!("INTERRUPTED rounds={rounds} ahead={ahead_rounds} network={} receiver_killed={} sender_killed={} unnoticed={}",
-            breaks[0], breaks[1], breaks[2], breaks[3]);
+        println!("INTERRUPTED rounds={rounds} ahead={ahead_rounds} network={} receiver_killed={} sender_killed={} unnoticed={} power={}",
+            breaks[0], breaks[1], breaks[2], breaks[3], breaks[4]);
     }
 
     #[cfg(unix)]
@@ -8541,8 +8663,10 @@ mod tests {
         let files = files.iter().map(|(name, size)| FileEntry {
             name: (*name).to_owned(), size: *size, modified_time: 31, ..Default::default()
         }).collect();
-        TransferJob::new_write(9, JobType::Generic, String::new(), directory.to_owned(), 0, false, false, true)
-            .with_files(files).unwrap()
+        let mut job = TransferJob::new_write(9, JobType::Generic, String::new(), directory.to_owned(), 0, false, false, true)
+            .with_files(files).unwrap();
+        job.in_pieces = true;
+        job
     }
 
     fn receive_digest(file_num: i32, file_size: u64) -> FileTransferDigest {
@@ -8627,6 +8751,45 @@ mod tests {
         job.finalize_write(2).await.unwrap();
         assert_eq!(std::fs::read(tmp.join("folder/second")).unwrap(), b"gh");
         assert_eq!(std::fs::read_dir(&tmp.path).unwrap().count(), 2);
+    }
+
+    /// Versions up to hardened.5 know neither a proof of the content nor a receiver that takes its time.
+    #[tokio::test]
+    async fn an_earlier_version_goes_on_as_before() {
+        let tmp = TestTempDir::new("rustdesk_earlier_version");
+        for in_pieces in [true, false] {
+            let size = receive::PIECE + 6;
+            let mut job = receive_job(&tmp.path, &[("file", size)]);
+            job.in_pieces = in_pieces;
+            job.inspect_receive_digest(&receive_digest(0, size), true).await.unwrap();
+            job.confirm_with_offset(0, 0).await.unwrap();
+            let piece = vec![7; FILE_TRANSFER_BLOCK_SIZE];
+            for _ in 0..receive::PIECE / FILE_TRANSFER_BLOCK_SIZE as u64 { job.write(receive_block(0, &piece)).await.unwrap(); }
+            // Only a sender that can wait has to.
+            assert_eq!(job.is_busy(), in_pieces);
+            job.saved().await.unwrap();
+            drop(job);
+            // Only a sender that can prove what it has sent goes on with the part.
+            let mut job = receive_job(&tmp.path, &[("file", size)]);
+            job.in_pieces = in_pieces;
+            let found = job.inspect_receive_digest(&receive_digest(0, size), true).await.unwrap().0;
+            assert_eq!(matches!(&found, DigestCheckResult::NeedConfirm(saved) if saved.transferred_size == receive::PIECE), in_pieces);
+            assert_eq!(matches!(found, DigestCheckResult::NoSuchFile), !in_pieces);
+            drop(job);
+            std::fs::remove_dir_all(&tmp.path).unwrap();
+        }
+        // An earlier receiver just names a position.
+        std::fs::create_dir_all(&tmp.path).unwrap();
+        std::fs::write(tmp.join("file"), b"abcdef").unwrap();
+        for in_pieces in [true, false] {
+            let mut job = TransferJob::new_read(9, JobType::Generic, String::new(), tmp.join("file"), 0, true, false, true).unwrap();
+            job.in_pieces = in_pieces;
+            job.init_data_stream_for_cm().await.unwrap();
+            let request = FileTransferSendConfirmRequest { id: 9, file_num: 0,
+                union: Some(file_transfer_send_confirm_request::Union::OffsetBlk(3)), ..Default::default() };
+            assert_eq!(job.confirm(&request).await.is_ok(), !in_pieces);
+            if !in_pieces { assert_eq!(job.read().await.unwrap().unwrap().data.as_ref(), b"def"); }
+        }
     }
 
     #[tokio::test]

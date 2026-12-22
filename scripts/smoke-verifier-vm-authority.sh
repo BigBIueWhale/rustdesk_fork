@@ -9933,8 +9933,8 @@ elif [ "$FLUTTER_INSTALLED_SETTINGS" -ne 0 ]; then
             'retained Linux application packaged by the production Debian constructor'
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 5 ]; then
         require_exact_fixed_receipt \
-            "LINUX_DEBIAN_CONCURRENT_STOP_NATIVE=pass cases=3 app_commit=$FLUTTER_APP_COMMIT manifest_sha256=$FLUTTER_APP_EXPECTED_MANIFEST_SHA256 dependencies=apt-checked install=dpkg replace=unpack-configure clients=actual-root-cli service=actual queued=2 shutdown=package-prerm barrier=ptrace stop_deadline=extended outcomes=Applied post_stop=refused restart=retained cpace=3 stale_refusals=1 reinstall=same-version remove=preserved purge=retired cleanup=joined" \
-            'dependency-complete package replacement drains concurrent credential changes'
+            "LINUX_DEBIAN_CONCURRENT_STOP_NATIVE=pass cases=3 app_commit=$FLUTTER_APP_COMMIT manifest_sha256=$FLUTTER_APP_EXPECTED_MANIFEST_SHA256 dependencies=apt-checked install=dpkg replace=install clients=actual-root-cli service=actual queued=2 shutdown=systemctl barrier=ptrace stop_deadline=extended outcomes=Applied post_stop=refused restart=retained cpace=3 stale_refusals=1 reinstall=same-version remove=preserved purge=retired cleanup=joined" \
+            'installed service drains concurrent credential changes before it stops'
     elif [ "$FLUTTER_INSTALLED_SETTINGS" -eq 4 ]; then
         require_exact_fixed_receipt \
             'LINUX_INSTALLED_RECORDING_GRAPHICAL=pass cancellation=gtk-selection-and-password cancelled=2 fresh_authorizations=4 helpers=reaped protected=preserved profile=unchanged retry=same-gui-and-agent enabled=confirmed disabled=confirmed' \

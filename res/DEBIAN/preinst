@@ -48,14 +48,15 @@ done
 # The last lines of apt or dpkg shall reach the owner before the connection ends.
 sleep 2
 case "$(state)" in
-    unpacked|half-configured|triggers-*)
+    installed) ;;
+    half-installed|unpacked|half-configured|triggers-*)
+        # A half-installed package cannot be configured, but dpkg then clears up what stops apt from another attempt.
         if ! at_work; then
             export DEBIAN_FRONTEND=noninteractive
             dpkg --force-confdef --force-confold --configure "$package" \
                 || dpkg --force-confdef --force-confold --configure --pending
         fi
         ;;
-    installed|half-installed) ;;
     *) exit 0 ;;
 esac
 if [ -z "$sysv" ]; then /bin/systemctl --system daemon-reload; fi

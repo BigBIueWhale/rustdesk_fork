@@ -789,8 +789,8 @@ pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> 
                 description: "no copied files to announce".to_owned(),
             }
         })?;
-        send_data_to_all(files, data, |owner| {
-            matches!(owner, ClipboardFileRouteOwner::Controlled)
+        send_data_to_all(files, data, |route| {
+            matches!(route.owner, ClipboardFileRouteOwner::Controlled)
         });
         return Ok(());
     }
@@ -803,9 +803,19 @@ pub fn announce_files_to_viewers(
     files: platform::unix::serv_files::SharedFileList,
     format_list: ClipboardFile,
 ) {
-    send_data_to_all(files, format_list, |owner| {
-        matches!(owner, ClipboardFileRouteOwner::Viewer { .. })
+    send_data_to_all(files, format_list, |route| {
+        matches!(route.owner, ClipboardFileRouteOwner::Viewer { .. })
     });
+}
+
+/// Tells one connection about files that were copied before it was there.
+#[cfg(feature = "unix-file-copy-paste")]
+pub fn announce_files(
+    conn_id: i32,
+    files: platform::unix::serv_files::SharedFileList,
+    format_list: ClipboardFile,
+) {
+    send_data_to_all(files, format_list, |route| route.conn_id == conn_id);
 }
 
 #[inline]
@@ -848,7 +858,7 @@ pub fn send_data_exclude(conn_id: i32, data: ClipboardFile) {
 fn send_data_to_all(
     files: platform::unix::serv_files::SharedFileList,
     format_list: ClipboardFile,
-    is_recipient: impl Fn(&ClipboardFileRouteOwner) -> bool,
+    is_recipient: impl Fn(&ClipboardFileRoute) -> bool,
 ) {
     let ClipboardFile::FormatList {
         format_list: formats,
@@ -865,7 +875,7 @@ fn send_data_to_all(
         .read()
         .unwrap()
         .iter()
-        .filter(|route| is_recipient(&route.owner))
+        .filter(|route| is_recipient(route))
         .map(|route| route.sender.clone())
         .collect::<Vec<_>>();
     for sender in senders {
@@ -1185,6 +1195,23 @@ mod tests {
             retire_file_announcement(told);
             assert!(fetch().is_err());
             assert!(served_files(told).is_none());
+        }
+
+        #[test]
+        fn files_copied_before_a_connection_are_announced_to_it_alone() {
+            let _turn = super::VIEWER_ROUTES.lock().unwrap();
+            let file = Fixture::new(b"content");
+            let (old, _old_receiver, _old_lease) = register_cliprdr_viewer("exchange-old");
+            let (new, mut receiver, _new_lease) = register_cliprdr_viewer("exchange-new");
+            let files = file.list();
+            announce_files(new, files.clone(), formats());
+            assert!(matches!(
+                receiver.blocking_recv(),
+                Some(ClipboardFileEgressItem::Message(ClipboardFile::FormatList { .. }))
+            ));
+            admit_peer_message(new, &FETCH).unwrap();
+            assert!(Arc::ptr_eq(&serve_announced_files(new).unwrap(), &files));
+            assert!(admit_peer_message(old, &FETCH).is_err());
         }
 
         #[test]

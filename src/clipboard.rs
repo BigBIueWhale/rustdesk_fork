@@ -5,6 +5,8 @@ use arboard::{ClipboardData, ClipboardFormat};
 use hbb_common::{log, message_proto::*};
 #[cfg(not(target_os = "android"))]
 use hbb_common::{bail, ResultType};
+#[cfg(not(target_os = "android"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(target_os = "android", test))]
 mod android_clip;
 #[cfg(target_os = "android")]
@@ -107,8 +109,6 @@ fn is_linux_file_clipboard_url_for_side(file: &str, side: ClipboardSide) -> bool
 #[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
     static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
-    // cache the clipboard msg
-    static ref LAST_MULTI_CLIPBOARDS: Arc<Mutex<MultiClipboards>> = Arc::new(Mutex::new(MultiClipboards::new()));
     // For updating in server and getting content in cm.
     // Clipboard on Linux is "server--clients" mode.
     // The clipboard content is owned by the server and passed to the clients when requested.
@@ -230,14 +230,18 @@ mod reading_order_tests {
     }
 }
 
+/// Counts the clips that the listener has read, each because the clipboard had changed.
+#[cfg(not(target_os = "android"))]
+static CLIPS_READ: AtomicU64 = AtomicU64::new(0);
+
 #[cfg(not(target_os = "android"))]
 pub fn check_clipboard(
     ctx: &mut Option<ClipboardContext>,
     side: ClipboardSide,
     force: bool,
 ) -> Option<Message> {
-    let (msg, clipboards) = read_clipboard_message(ctx, side, force)?;
-    *LAST_MULTI_CLIPBOARDS.lock().unwrap() = clipboards;
+    let (msg, _) = read_clipboard_message(ctx, side, force)?;
+    CLIPS_READ.fetch_add(1, Ordering::Relaxed);
     Some(msg)
 }
 
@@ -1083,45 +1087,26 @@ pub fn is_support_multi_clipboard(peer_version: &str, peer_platform: &str) -> bo
     true
 }
 
+/// What is on the clipboard when a session begins. The owner of the clipboard may take seconds to
+/// answer.
 #[cfg(not(target_os = "android"))]
 pub fn get_current_clipboard_msg(
     peer_version: &str,
     peer_platform: &str,
     side: ClipboardSide,
 ) -> Option<Message> {
-    let mut multi_clipboards = LAST_MULTI_CLIPBOARDS.lock().unwrap();
-    if multi_clipboards.clipboards.is_empty() {
-        let mut ctx = ClipboardContext::new().ok()?;
-        // Also what another peer has put here: people copy on one computer, connect to the next one
-        // and paste there.
-        *multi_clipboards = match proto::create_multi_clipboards(ctx.get(side, true).ok()?) {
-            Ok(clipboards) => clipboards,
-            Err(err) => {
-                log::warn!("Clipboard compression failed: {err}");
-                return None;
-            }
-        };
-    }
-    if multi_clipboards.clipboards.is_empty() {
+    let read_before = CLIPS_READ.load(Ordering::Relaxed);
+    // Also what another peer has put here: people copy on one computer, connect to the next one and
+    // paste there.
+    let (msg, clipboards) = read_clipboard_message(&mut None, side, true)?;
+    if CLIPS_READ.load(Ordering::Relaxed) != read_before {
+        // The listener has sent a newer clip in the meantime.
         return None;
     }
-
     if is_support_multi_clipboard(peer_version, peer_platform) {
-        let mut msg = Message::new();
-        msg.set_multi_clipboards(multi_clipboards.clone());
-        Some(msg)
-    } else {
-        // Find the first text clipboard and send it.
-        multi_clipboards
-            .clipboards
-            .iter()
-            .find(|c| c.format.enum_value() == Ok(hbb_common::message_proto::ClipboardFormat::Text))
-            .map(|c| {
-                let mut msg = Message::new();
-                msg.set_clipboard(c.clone());
-                msg
-            })
+        return Some(msg);
     }
+    get_msg_if_not_support_multi_clip(peer_version, peer_platform, &clipboards)
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]

@@ -2065,6 +2065,54 @@ impl<T: InvokeUiSession> Remote<T> {
         Ok(())
     }
 
+    /// Sends what was copied before the session began. This has a thread of its own, because the picture
+    /// and the input must not wait for the program that owns the clipboard.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn send_initial_clipboard(&self, peer_version: String, peer_platform: String) {
+        use crate::clipboard::{get_current_clipboard_msg, ClipboardSide};
+        let sender = self.sender.clone();
+        let config = self.handler.get_permission_config();
+        #[cfg(feature = "unix-file-copy-paste")]
+        let conn_id = self.client_conn_id;
+        let read = move || {
+            #[cfg(feature = "unix-file-copy-paste")]
+            if config.is_file_clipboard_required() {
+                use crate::clipboard_file::unix_file_clip;
+                let files =
+                    crate::clipboard::check_clipboard_files(&mut None, ClipboardSide::Client, false);
+                #[cfg(target_os = "macos")]
+                let files =
+                    files.filter(|urls| !crate::clipboard::is_file_url_set_by_rustdesk(urls));
+                if let Some(files) = files {
+                    match clipboard::platform::unix::serv_files::list_local_files(&files) {
+                        Ok(files) => clipboard::announce_files(
+                            conn_id,
+                            files,
+                            unix_file_clip::get_format_list(),
+                        ),
+                        Err(err) => log::error!("Failed to list the copied files: {err}"),
+                    }
+                    return;
+                }
+            }
+            if !config.is_text_clipboard_required() {
+                return;
+            }
+            let message =
+                get_current_clipboard_msg(&peer_version, &peer_platform, ClipboardSide::Client);
+            // The user may have changed the option during the read.
+            if let Some(message) = message.filter(|_| config.is_text_clipboard_required()) {
+                if let Err(err) = sender.send(Data::Message(message)) {
+                    log::debug!("initial clipboard update outlived its viewer round: {err}");
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("rustdesk-initial-clip".to_owned());
+        if let Err(err) = thread.spawn(read) {
+            log::error!("Failed to read the clipboard for a new session: {err}");
+        }
+    }
+
     async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
         match data {
             Data::Close => {
@@ -3336,23 +3384,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
                             if self.handler.lc.read().unwrap().sync_init_clipboard.v {
-                                if let Some(msg_out) = crate::clipboard::get_current_clipboard_msg(
-                                    &peer_version,
-                                    &peer_platform,
-                                    crate::clipboard::ClipboardSide::Client,
-                                ) {
-                                    let sender = self.sender.clone();
-                                    let permission_config = self.handler.get_permission_config();
-                                    tokio::spawn(async move {
-                                        if permission_config.is_text_clipboard_required() {
-                                            if let Err(err) = sender.send(Data::Message(msg_out)) {
-                                                log::debug!(
-                                                    "initial clipboard update outlived its viewer round: {err}"
-                                                );
-                                            }
-                                        }
-                                    });
-                                }
+                                self.send_initial_clipboard(peer_version, peer_platform);
                             }
                             // to-do: Android, is `sync_init_clipboard` really needed?
                             // https://github.com/rustdesk/rustdesk/discussions/9010

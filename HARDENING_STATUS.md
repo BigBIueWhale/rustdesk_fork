@@ -677,8 +677,7 @@ measured.
 - The Android app has an old target SDK (33).
 - The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
   places.
-- Two old tests (`scripts/run-android-key-modifier-tests.py`, `scripts/test-*tunnel*.rs`) cut functions out of the source, and nothing
-  runs them. What they check should become ordinary tests of the crates. The VM launcher is still larger than what it does.
+- The VM launcher is still larger than what it does.
 - `scripts/publish-github-release.sh` demands four packages and one manifest that no script makes at present. It should publish the
   packages that exist, with their checksums.
 

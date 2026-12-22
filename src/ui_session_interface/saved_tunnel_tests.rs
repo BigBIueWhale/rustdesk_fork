@@ -196,3 +196,20 @@ async fn only_a_session_for_a_remote_desktop_starts_its_program() {
     assert!(asked.await.unwrap().unwrap_err().to_string().contains("is not active"));
     tunnels.end(&[]).await;
 }
+
+/// 0 stands for any free port, and only the tunnel of a remote desktop may have that one.
+#[tokio::test]
+async fn any_free_port_is_only_for_a_remote_desktop() {
+    for (kind, port) in [(ConnType::PORT_FORWARD, 0), (ConnType::RDP, free_port().await)] {
+        let tunnels = Tunnels::new(kind, vec![]);
+        assert!(tunnels.supervisor.add(tunnel(port).into()).await.is_err(), "{kind:?}");
+        tunnels.end(if port == 0 { &[] } else { std::slice::from_ref(&port) }).await;
+    }
+    for port in [0, -1, 65536] {
+        let (_control, receiver) = crate::port_forward::port_forward_control();
+        let session = Session::<ViewerPipelineUi>::default();
+        let listener = crate::port_forward::listen_one_off(String::new(), port, session, receiver, "localhost".to_owned(), 22);
+        let error = tokio::time::timeout(std::time::Duration::from_secs(5), listener).await.unwrap().unwrap_err().to_string();
+        assert!(error.contains("Invalid local port-forward port"), "{error}");
+    }
+}

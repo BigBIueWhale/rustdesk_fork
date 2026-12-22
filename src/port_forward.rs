@@ -913,14 +913,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn process_reaper_joins_one_off_owner_and_reports_result() {
-        let thread = std::thread::Builder::new()
-            .name("port-forward-one-off-reaper-test".to_owned())
-            .spawn(|| Ok(()))
-            .expect("test owner thread");
-        join_one_off_owner_off_runtime(thread)
-            .await
-            .expect("process reaper must report the owner result");
+    async fn a_tunnel_that_still_runs_keeps_no_other_from_ending() {
+        use std::thread::spawn;
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let mut running = Box::pin(join_port_forward_supervisor_off_runtime(spawn(move || {
+            let _ = released.recv();
+        })));
+        assert!(hbb_common::futures::poll!(&mut running).is_pending());
+        let end = |owner| async move {
+            let end = join_one_off_owner_off_runtime(owner);
+            let end = tokio::time::timeout(std::time::Duration::from_secs(5), end).await;
+            end.expect("it waits for the other one").map_err(|error| error.to_string())
+        };
+        assert_eq!(end(spawn(|| Ok(()))).await, Ok(()));
+        assert_eq!(end(spawn(|| Err(anyhow!("refused")))).await, Err("refused".to_owned()));
+        let panicked = end(spawn(|| panic!("on purpose"))).await;
+        assert_eq!(panicked, Err("Port-forward owner thread panicked".to_owned()));
+        assert!(hbb_common::futures::poll!(&mut running).is_pending());
+        drop(release);
+        running.await.unwrap();
     }
 
     #[test]

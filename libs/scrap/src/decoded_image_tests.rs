@@ -56,10 +56,11 @@ fn convert_native_images(warmed: bool) {
                 } else {
                     assert!(!unused_refusal);
                     let error = result.unwrap_err();
-                    assert!(error.downcast_ref::<std::collections::TryReserveError>().is_some());
+                    assert!(matches!(error.downcast_ref(), Some(crate::Error::NoMemory { .. })));
                     assert_eq!(refusals(), before + 1);
-                    assert_eq!((destination.w, destination.h), (3, 1));
-                    assert_eq!(destination.raw, b"old frame");
+                    // The old picture was given up for the new one, and says so.
+                    assert_eq!((destination.w, destination.h), (0, 0));
+                    assert!(destination.raw.is_empty());
                     image.to(&mut destination).unwrap();
                 }
                 assert_eq!((destination.w, destination.h), (34, 32));
@@ -72,17 +73,17 @@ fn convert_native_images(warmed: bool) {
                 assert_eq!((invalid.w, invalid.h), (3, 1));
                 assert_eq!(invalid.raw, b"old frame");
                 combinations += 1;
-                println!("VIDEO_RGB_ALLOC_CASE=pass codec={codec:?} i444={i444} format={pixel_format:?} alignment={alignment} warmed={warmed} pixels=exact state=preserved");
+                println!("VIDEO_RGB_ALLOC_CASE=pass codec={codec:?} i444={i444} format={pixel_format:?} alignment={alignment} warmed={warmed} pixels=exact");
             }
         }
     }
     assert_eq!(combinations, 12);
     assert_eq!(refusals(), if warmed { 0 } else { 12 });
-    println!("VIDEO_RGB_ALLOC_NATIVE=pass warmed={warmed} combinations=12 refusals={} pixels=exact state=preserved", refusals());
+    println!("VIDEO_RGB_ALLOC_NATIVE=pass warmed={warmed} combinations=12 refusals={} pixels=exact", refusals());
 }
 
 #[test]
-fn decoded_image_allocation_failure_preserves_output_and_retries() {
+fn a_picture_without_memory_is_refused_and_the_next_one_converted() {
     convert_native_images(false);
 }
 

@@ -163,8 +163,10 @@ void main() {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await tester.binding.setSurfaceSize(const Size(600, 600));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      // The columns follow the window, not only the surface laid out in it.
+      tester.view.physicalSize =
+          const Size(600, 600) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       final narrow = view.width(tester, 'Name');

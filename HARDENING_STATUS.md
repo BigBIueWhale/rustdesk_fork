@@ -494,6 +494,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- What the server process needs to know of a desktop is read from other programs of it, such as `xdg-desktop-portal`. When one of these
+  starts again or names nothing for a moment, the former values stay, and sessions go on. Another value, another login or the end of the
+  desktop still replace the server process. (tested without a desktop)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
@@ -584,6 +587,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- Wayland: when the user of the desktop has a second one, over xrdp for example, the programs of that one can name its display to the
+  service. The server process is replaced then and gets the wrong values. (read: `observe_desktop_processes` in `src/platform/linux.rs`)
 - While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
   account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or

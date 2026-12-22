@@ -198,7 +198,13 @@ impl Sessions for &Shared<'_> {
     }
 
     fn send(&self, session: &u8, (key, is_press, step): Self::Message) {
-        self.borrow_mut().sent.push((*session, key, is_press, step));
+        let mut world = self.borrow_mut();
+        // The window can have left while the key was encoded. Only releases may follow it.
+        if is_press {
+            let owner = world.route.wanted().0;
+            assert_eq!(owner, Some(id(*session)), "{key:?} in {:?}", world.script);
+        }
+        world.sent.push((*session, key, is_press, step));
     }
 }
 

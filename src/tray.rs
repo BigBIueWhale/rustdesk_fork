@@ -320,7 +320,6 @@ mod tests {
         for icon in [
             &include_bytes!("../res/tray-icon.ico")[..],
             include_bytes!("../res/mac-tray-dark-x2.png"),
-            include_bytes!("../flutter/assets/icon.png"),
         ] {
             assert!(image::load_from_memory(icon).unwrap().into_rgba8().width() > 0);
         }

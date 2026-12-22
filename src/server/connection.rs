@@ -30,8 +30,6 @@ use crate::common::DEVICE_NAME;
 use crate::flutter::connection_manager::run_channel;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 use hbb_common::anyhow::anyhow;
-#[cfg(target_os = "android")]
-use hbb_common::protobuf::EnumOrUnknown;
 use hbb_common::tokio::sync::oneshot;
 mod latency_probe;
 use latency_probe::LatencyProbe;
@@ -45,6 +43,10 @@ mod idle_timeout_tests;
 mod session_type_tests;
 #[cfg(any(target_os = "android", test))]
 mod phone_files;
+#[cfg(any(target_os = "android", test))]
+mod held_modifiers;
+#[cfg(target_os = "android")]
+use held_modifiers::hold_modifiers;
 mod host_end;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) use host_end::settled_password;
@@ -57,6 +59,8 @@ mod host_end_tests;
 mod peer_display_tests;
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod session_place_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod tunnel_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod voice_call_tests;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8019,7 +8023,10 @@ impl Connection {
             res.set_peer_info(pi);
             let mut msg_out = Message::new();
             msg_out.set_login_response(res);
-            self.send(msg_out).await;
+            if let Err(error) = self.send_login_response(msg_out, auth_conn_type).await {
+                log::warn!("#{}: a tunnel gets no login response: {error}", self.inner.id());
+                return None;
+            }
             return Some(CmLoginFollowup::NoAction);
         }
         if self.file_transfer.is_some() || self.terminal {
@@ -9483,54 +9490,7 @@ impl Connection {
                         );
                         return false;
                     }
-                    let key = match (&me.union, me.mode.enum_value()) {
-                        (Some(key_event::Union::ControlKey(key)), _)
-                            if crate::is_modifier(&me) =>
-                        {
-                            key.enum_value().ok()
-                        }
-                        (
-                            Some(key_event::Union::Chr(code)),
-                            Ok(KeyboardMode::Map | KeyboardMode::Translate),
-                        ) => {
-                            // Android KeyEvent keycodes, independent of the viewer platform.
-                            match *code {
-                                57 => Some(ControlKey::Alt),
-                                58 => Some(ControlKey::RAlt),
-                                59 => Some(ControlKey::Shift),
-                                60 => Some(ControlKey::RShift),
-                                113 => Some(ControlKey::Control),
-                                114 => Some(ControlKey::RControl),
-                                117 => Some(ControlKey::Meta),
-                                118 => Some(ControlKey::RWin),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    };
-
-                    // A press is a complete tap; it cannot change an existing hold.
-                    if !me.press {
-                        if let Some(key) = key {
-                            if me.down {
-                                self.pressed_modifiers.insert(key);
-                            } else {
-                                self.pressed_modifiers.remove(&key);
-                            }
-                        }
-                    }
-
-                    for key in self
-                        .pressed_modifiers
-                        .iter()
-                        .copied()
-                        .chain(key.filter(|_| me.press))
-                    {
-                        let modifier = EnumOrUnknown::new(key);
-                        if !me.modifiers.contains(&modifier) {
-                            me.modifiers.push(modifier);
-                        }
-                    }
+                    hold_modifiers(&mut self.pressed_modifiers, &mut me);
 
                     if let Err(err) = validate_key_input(&me) {
                         log::warn!(
@@ -10462,7 +10422,7 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
-                            crate::platform::restart_computer();
+                            self.restart_computer();
                         }
                     }
                     Some(misc::Union::AudioFormat(format)) => {
@@ -11910,6 +11870,27 @@ impl Connection {
                 );
             }
         }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn restart_computer(&self) {
+        const LIMIT: Duration = Duration::from_secs(90);
+        crate::platform::restart_computer();
+        let mut inner = self.inner.clone();
+        tokio::spawn(async move {
+            // After a restart, nobody is here any more.
+            time::sleep(LIMIT).await;
+            #[cfg(target_os = "linux")]
+            crate::platform::linux::forget_restart();
+            let mut msg_out = Message::new();
+            msg_out.set_message_box(MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Restart remote device".to_owned(),
+                text: "The remote computer has not restarted.".to_owned(),
+                ..Default::default()
+            });
+            inner.send(Arc::new(msg_out));
+        });
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

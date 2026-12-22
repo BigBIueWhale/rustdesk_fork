@@ -116,7 +116,6 @@ mod win {
                 JobObjects::{
                     JobObjectExtendedLimitInformation, QueryInformationJobObject,
                     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 },
                 LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
                 SystemInformation::GetSystemDirectoryW,
@@ -497,11 +496,12 @@ mod win {
         }
     }
 
-    /// Whether this process ends when somebody closes its job, and may start one outside of it.
+    /// Whether this process belongs to a job and may start another one outside of it.
     ///
-    /// The programs in the RustDesk terminal belong to such a job. It ends with the RustDesk
-    /// service, which the installation stops.
-    fn ends_with_its_job() -> bool {
+    /// The programs in the RustDesk terminal belong to a job that ends with the RustDesk service, which
+    /// the installation stops. Windows shows only the innermost job. After its question for administrator
+    /// rights this is one of its own, inside that of the terminal, so whether a job ends us is not to be seen.
+    fn may_leave_its_job() -> bool {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         let in_a_job = unsafe {
             QueryInformationJobObject(
@@ -513,14 +513,13 @@ mod win {
             )
         }
         .is_ok();
-        let both = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        in_a_job && limits.BasicLimitInformation.LimitFlags.contains(both)
+        in_a_job && limits.BasicLimitInformation.LimitFlags.contains(JOB_OBJECT_LIMIT_BREAKAWAY_OK)
     }
 
     /// Lets Windows' own installer program do the work outside of this job. Setup itself is not
     /// started again for this, because its file may lie where any program can exchange it.
     ///
-    /// This process ends halfway. The staged package stays behind then, until the next setup.
+    /// This process can end halfway. The staged package stays behind then, until the next setup.
     fn run_staged_msi_outside_of_job(msi: &Path, silent: bool) -> Result<u32, String> {
         let mut system = vec![0u16; 1024];
         let length = unsafe { GetSystemDirectoryW(Some(&mut system)) } as usize;
@@ -593,7 +592,7 @@ mod win {
     }
 
     fn run_staged_msi(msi: &Path, silent: bool) -> Result<u32, String> {
-        if ends_with_its_job() {
+        if may_leave_its_job() {
             return run_staged_msi_outside_of_job(msi, silent).and_then(accept_msi_exit_code);
         }
         let package_path = wide(msi.as_os_str());

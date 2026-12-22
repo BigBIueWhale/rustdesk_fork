@@ -1,11 +1,12 @@
-//! `rustdesk-screen picture|input SESSION VT SERVICE`, `rustdesk-screen convert CARD`
+//! `rustdesk-screen test`: see `trial.rs`.
+//! `rustdesk-screen picture|input SESSION VT SERVICE NUMBER`, `rustdesk-screen convert CARD`: these are started by RustDesk.
 //!
 //! The service starts it twice beside the server process of a Wayland desktop. The kernel shows
 //! displayed buffers and takes typing only from root, and GNOME refuses its own interfaces to everybody
 //! while the screen is locked. So one of the two reads the picture and the other one types, for one
 //! session and only while that session is displayed. They are two so that a graphics driver that hangs
-//! cannot hold up the release of a key. Each has its own socket to the server process as standard input,
-//! and ends with it or with the service.
+//! cannot hold up the release of a key. Each has its own way to the server process, and ends with it or
+//! with the service.
 //!
 //! The third one is started by the server process itself, with its rights: see `convert.rs`.
 #![cfg(target_os = "linux")]
@@ -17,6 +18,7 @@ mod kernel;
 mod rights;
 mod session;
 mod socket;
+mod trial;
 
 use card::Card;
 use gpu::Gpu;
@@ -27,7 +29,7 @@ use rustdesk_screen::{
     Converted, Displays, Done, Picture, Request, DARK, NOT_SHOWN, OK, REFUSED, SAME,
 };
 use session::Session;
-use socket::{receive, send, Received};
+use socket::{send, Received, Requests};
 use std::{
     fs::File,
     io,
@@ -49,6 +51,8 @@ fn card_path(number: usize) -> String {
 fn status_of(err: io::Error) -> i32 {
     match err.kind() {
         io::ErrorKind::InvalidInput => REFUSED,
+        // No card yet: it has no number of its own.
+        io::ErrorKind::NotFound => libc::ENOENT,
         _ => err.raw_os_error().unwrap_or(libc::EIO),
     }
 }
@@ -59,10 +63,10 @@ trait Work {
     fn look(&mut self) -> io::Result<Option<Duration>>;
 }
 
-fn serve(mut work: impl Work) -> io::Result<()> {
+fn serve(mut requests: Requests, mut work: impl Work) -> io::Result<()> {
     let mut look_again: Option<Instant> = None;
     loop {
-        match receive(look_again)? {
+        match requests.receive(look_again)? {
             Received::Request(request) => work.answer(&request)?,
             Received::TimeIsUp => {}
             Received::End => return Ok(()),
@@ -272,7 +276,7 @@ impl Work for Typing {
 
 /// Pictures come in, and go out through the memory that the partner has sent.
 fn convert(card: u32, any: bool) -> io::Result<()> {
-    socket::check()?;
+    socket::check_converter()?;
     // Other programs of the user must not look into this one.
     if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
@@ -316,13 +320,18 @@ fn run() -> io::Result<()> {
             *rest == ["any"],
         );
     }
-    let [part, id, vt, service] = arguments[..] else {
+    match &arguments[..] {
+        ["test"] => return trial::run(),
+        ["look", numbers @ ..] => return trial::look(numbers),
+        _ => {}
+    }
+    let [part, id, vt, service, requests] = arguments[..] else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the service starts this program",
+            "to test this computer, start it as: sudo rustdesk-screen test",
         ));
     };
-    socket::check()?;
+    let requests = Requests::new(requests)?;
     let session = Session::new(id, vt)?;
     let service: libc::pid_t = service.parse().map_err(|_| io::ErrorKind::InvalidInput)?;
     match part {
@@ -334,7 +343,7 @@ fn run() -> io::Result<()> {
             groups.sort_unstable();
             groups.dedup();
             rights::give_up(service, &groups, rights::CAP_SYS_ADMIN, &kernel::OF_CARDS)?;
-            serve(Pictures {
+            serve(requests, Pictures {
                 session,
                 cards: Default::default(),
                 try_unknown: Instant::now(),
@@ -346,7 +355,7 @@ fn run() -> io::Result<()> {
             })?;
             let consoles = File::options().write(true).open("/dev/tty0").ok();
             rights::give_up(service, &[], rights::CAP_SYS_TTY_CONFIG, &kernel::OF_INPUT)?;
-            serve(Typing {
+            serve(requests, Typing {
                 session,
                 input,
                 consoles,

@@ -119,9 +119,11 @@ mod tests {
 
     #[test]
     fn a_system_without_ipv6_gets_ipv4() {
-        let refuses_ipv6 = |socket: &TcpSocket| match SockRef::from(socket).only_v6() {
-            Ok(_) => Err(io::ErrorKind::AddrNotAvailable.into()),
-            Err(_) => Ok(()),
+        // The first socket is the one for IPv6. On Windows, one for IPv4 also has the options of IPv6.
+        let is_ipv6 = std::cell::Cell::new(TcpSocket::new_v6().is_ok());
+        let refuses_ipv6 = |_: &TcpSocket| match is_ipv6.take() {
+            true => Err(io::ErrorKind::AddrNotAvailable.into()),
+            false => Ok(()),
         };
         let host = bind(0, refuses_ipv6).unwrap();
         assert!(host.local_addr().unwrap().is_ipv4());

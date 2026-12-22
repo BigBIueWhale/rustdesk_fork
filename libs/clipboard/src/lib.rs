@@ -28,6 +28,8 @@ mod paste_names;
 mod copied_files;
 #[cfg(any(windows, test))]
 mod dropped_files;
+#[cfg(any(windows, test))]
+mod pasted_range;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",

@@ -805,7 +805,10 @@ List<TToggleMenu> toolbarPrivacyMode(
         onChanged: enabled
             ? (value) {
                 if (value == null) return;
-                if (!allowDisplaySwitchInPrivacyMode(pi) &&
+                // Turning privacy mode off is always possible. The displays cannot be switched
+                // while it is on.
+                if (privacyModeState.isEmpty &&
+                    !allowDisplaySwitchInPrivacyMode(pi) &&
                     ffiModel.pi.currentDisplay != 0 &&
                     ffiModel.pi.currentDisplay != kAllDisplayValue) {
                   msgBox(
@@ -835,7 +838,15 @@ List<TToggleMenu> toolbarPrivacyMode(
     ];
   }
   if (privacyModeImpls.isEmpty) {
-    return [];
+    if (privacyModeState.isEmpty) return [];
+    // The host offered nothing at login, for example because it did not know yet. Whoever turned
+    // privacy mode on must still be able to turn it off.
+    return [
+      getDefaultMenu((sid, opt) async {
+        bind.sessionTogglePrivacyMode(
+            sessionId: sid, implKey: privacyModeState.value, on: false);
+      })
+    ];
   }
 
   if (privacyModeImpls.length == 1) {

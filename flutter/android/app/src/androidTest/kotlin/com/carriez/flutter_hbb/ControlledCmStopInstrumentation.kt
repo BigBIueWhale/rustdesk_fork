@@ -51,25 +51,23 @@ class ControlledCmStopInstrumentation : Instrumentation() {
     private fun exerciseRace() {
         val monitor = addMonitor(MainActivity::class.java.name, null, false)
         Log.i(TAG, "READY")
-        val activity = waitForMonitorWithTimeout(monitor, 90_000) as? MainActivity
-            ?: error("production MainActivity did not launch")
-        removeMonitor(monitor)
-        val serviceField = MainActivity::class.java.getDeclaredField("mainService").apply {
-            isAccessible = true
+        check(waitForMonitorWithTimeout(monitor, 90_000) is MainActivity) {
+            "production MainActivity did not launch"
         }
+        removeMonitor(monitor)
         var service: MainService? = null
         var generation = 0L
         check(waitUntil(90_000) {
             val status = MainService.currentStatus()
-            val bound = serviceField.get(activity) as? MainService
-            if (status != null && status.mediaProjectionReady && bound != null) {
+            val started = startedMainService()
+            if (status != null && status.mediaProjectionReady && started != null) {
                 generation = status.generation
-                service = bound
+                service = started
                 true
             } else {
                 false
             }
-        }) { "production Service did not become capture-ready and Activity-bound" }
+        }) { "production Service did not become capture-ready" }
         val owner = service ?: error("capture-ready Service object disappeared")
         synchronized(owner) {
             Log.i(TAG, "MONITOR_HELD generation=$generation")
@@ -87,6 +85,14 @@ class ControlledCmStopInstrumentation : Instrumentation() {
             status != null && status.generation > generation && status.mediaProjectionReady
         }) { "same-process Service restart did not restore a fresh capture-ready generation" }
         Log.i(TAG, "RESTART_READY generation=${MainService.currentStatus()?.generation}")
+    }
+
+    // The product keeps no reference to the Service, so take it from the framework's own list.
+    private fun startedMainService(): MainService? {
+        val activityThread = Class.forName("android.app.ActivityThread")
+        val current = activityThread.getMethod("currentActivityThread").invoke(null)
+        val services = activityThread.getDeclaredField("mServices").apply { isAccessible = true }
+        return (services.get(current) as Map<*, *>).values.filterIsInstance<MainService>().singleOrNull()
     }
 
     private fun overlappingStacks(): Boolean {

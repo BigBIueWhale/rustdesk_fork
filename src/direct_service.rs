@@ -1190,18 +1190,12 @@ async fn turn_away() {
 /// the caller has marked the credential as seen ends this at once.
 async fn news(
     credential: &mut tokio::sync::watch::Receiver<hbb_common::config::PermanentPasswordState>,
-    next_look: Option<tokio::time::Instant>,
+    next_look: tokio::time::Instant,
 ) {
-    let next_look = async {
-        match next_look {
-            Some(next_look) => tokio::time::sleep_until(next_look).await,
-            None => std::future::pending().await,
-        }
-    };
     tokio::select! {
         Ok(()) = credential.changed() => {}
         _ = door::NEWS.notified() => {}
-        _ = next_look => {}
+        _ = tokio::time::sleep_until(next_look) => {}
     }
 }
 
@@ -1357,7 +1351,7 @@ async fn direct_server(
                         report_direct_connection_task(completed);
                     }
                 }
-                _ = news(&mut credential, Some(next_look)) => {}
+                _ = news(&mut credential, next_look) => {}
                 _ = turn_away() => {}
             }
             continue;
@@ -1400,8 +1394,6 @@ async fn direct_server(
         } else {
             None
         };
-        // Whether `door::NEWS` comes when it is worth another attempt.
-        let mut is_told = false;
         match opened {
             None => {}
             Some(Ok(Some(port))) => {
@@ -1429,8 +1421,6 @@ async fn direct_server(
             // Whoever holds the door tries again, at first soon and then every few seconds.
             Some(Err(err)) => {
                 listener = None;
-                is_told = gets_port_from_service()
-                    && matches!(err.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::NotFound);
                 note_listener_closed(&if err.kind() == std::io::ErrorKind::AddrInUse {
                     "port-in-use".to_owned()
                 } else {
@@ -1439,15 +1429,20 @@ async fn direct_server(
                 log::debug!("The direct server has no port: {err}");
             }
         }
+        // It rests only while somebody can connect, and never for longer than a minute: whatever became of the
+        // news, the next look finds what has changed.
         let now = tokio::time::Instant::now();
-        let next_attempt = door.next_attempt(now.into()).map(tokio::time::Instant::from);
-        let next_look = match listener {
-            Some(_) if LOOKS_AGAIN => Some(now + LOOK_INTERVAL),
-            Some(_) if gets_port_from_service() => None,
-            Some(_) => Some(next_attempt.map_or(next_look_at_port, |attempt| attempt.min(next_look_at_port))),
-            None if is_told && !LOOKS_AGAIN => None,
-            None => Some(next_attempt.filter(|_| !LOOKS_AGAIN).unwrap_or(now + LOOK_INTERVAL / 5)),
+        let mut next_look = match listener {
+            Some(_) if LOOKS_AGAIN => now + LOOK_INTERVAL,
+            Some(_) if gets_port_from_service() => now + PORT_LOOK_INTERVAL,
+            Some(_) => next_look_at_port,
+            None => now + LOOK_INTERVAL / 5,
         };
+        if !LOOKS_AGAIN {
+            if let Some(attempt) = door.next_attempt(now.into()) {
+                next_look = attempt.into();
+            }
+        }
         let accept = async {
             match listener.as_ref() {
                 Some((listener, _)) => listener.accept().await,

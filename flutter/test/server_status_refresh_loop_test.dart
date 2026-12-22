@@ -239,7 +239,7 @@ void main() {
     loop.wake();
     loop.start();
     await tester.pump(Duration.zero);
-    await tester.pump(const Duration(hours: 1));
+    await tester.pump(const Duration(seconds: 59));
     expect(turns, 1, reason: 'the first turn finds out what is there');
 
     // It is woken while the last turn has not ended yet.
@@ -283,11 +283,14 @@ void main() {
     expect(turns, 3);
     binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     await tester.pump(interval);
-    await tester.pump(const Duration(hours: 1));
+    await tester.pump(const Duration(seconds: 59));
     expect(turns, 4, reason: 'only what was planned before');
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 59));
+    expect(turns, 5, reason: 'a look in a minute, whatever the system says');
     binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump(Duration.zero);
-    expect(turns, 5, reason: 'at once when it is seen again');
+    expect(turns, 6, reason: 'at once when it is seen again');
     visibility.dispose();
     await loop.close();
   });

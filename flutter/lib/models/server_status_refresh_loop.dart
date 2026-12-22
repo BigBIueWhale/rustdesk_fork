@@ -21,7 +21,9 @@ AppLifecycleListener wakeWhenVisible(ServerStatusRefreshLoop loop) =>
 /// pending timer and waits for an in-flight turn before retirement completes.
 ///
 /// It rests while [isNeeded] says that nobody sees what it refreshes. Whatever
-/// changes that answer calls [wake], and the next turn begins at once.
+/// changes that answer calls [wake], and the next turn begins at once. If the
+/// system does not say that a window is shown again, its turn of each minute
+/// keeps it from showing something old for good.
 class ServerStatusRefreshLoop {
   ServerStatusRefreshLoop({
     required Duration interval,
@@ -38,6 +40,10 @@ class ServerStatusRefreshLoop {
   final void Function(Object error, StackTrace stackTrace) _onError;
   final bool Function()? _isNeeded;
 
+  static const _rest = Duration(minutes: 1);
+
+  /// The timer is that of the rest.
+  bool _rests = false;
   Timer? _timer;
   Future<void>? _activeTurn;
   bool _started = false;
@@ -55,7 +61,9 @@ class ServerStatusRefreshLoop {
   }
 
   void wake() {
-    if (_started && _timer == null && _activeTurn == null) {
+    if (_rests) {
+      _timer?.cancel();
+      _timer = null;
       _arm(Duration.zero, null);
     }
   }
@@ -75,6 +83,7 @@ class ServerStatusRefreshLoop {
     if (_timer != null || _activeTurn != null) {
       throw StateError('server status refresh loop already owns scheduled work');
     }
+    _rests = false;
     _timer = Timer(delay, () {
       _timer = null;
       _beginTurn(initialReady);
@@ -88,9 +97,10 @@ class ServerStatusRefreshLoop {
       if (identical(_activeTurn, turn)) {
         _activeTurn = null;
       }
-      if (!_closed && (_isNeeded?.call() ?? true)) {
-        _arm(_interval, null);
-      }
+      if (_closed) return;
+      final rests = !(_isNeeded?.call() ?? true);
+      _arm(rests ? _rest : _interval, null);
+      _rests = rests;
     }));
   }
 

@@ -3658,6 +3658,7 @@ fn open_existing_config_parent(path: &Path) -> crate::ResultType<Option<fs::File
     let path = path
         .parent()
         .ok_or_else(|| anyhow!("Configuration path has no parent directory"))?;
+    let path = linux_directory::without_links(path)?;
     let mut names = Vec::new();
     for component in path.components() {
         let name = match component {
@@ -4150,7 +4151,7 @@ fn store_config_bytes_without(
         path,
         data,
         fault,
-        &fatal_config_durability,
+        &report_unsynced_directory,
         &|parent, _, _| {
             let Some(name) = &obsolete else {
                 return Ok(());
@@ -4168,10 +4169,12 @@ fn store_config_bytes_without(
     )
 }
 
+/// The new settings are in place and in use. Some file systems cannot sync a directory, and only a
+/// power failure within the next seconds could bring the old settings back.
 #[cfg(unix)]
-fn fatal_config_durability(message: &str) -> Result<()> {
-    log::error!("Fatal config durability failure after replacement: {message}");
-    std::process::abort()
+fn report_unsynced_directory(message: &str) -> Result<()> {
+    log::error!("The settings were saved, but {message}");
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -6508,7 +6511,7 @@ where
             let serialized = toml::to_string_pretty(&candidate)?;
             store_config_bytes_transaction_unix_at(
                 &file, serialized.as_bytes(), ConfigStoreFault::None,
-                &fatal_config_durability,
+                &report_unsynced_directory,
                 &|_, _, _| lease.require_current(&parent), Some(&parent),
             )?;
         }
@@ -7943,15 +7946,19 @@ unrelated = "preserved"
         fs::create_dir_all(&real).unwrap();
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
-        let linked_parent = directory.join("linked-parent");
-        symlink(&real, &linked_parent).unwrap();
-        assert!(store_config_bytes_transaction(
-            &linked_parent.join("config.toml"),
-            b"blocked",
-            ConfigStoreFault::None,
-        )
-        .is_err());
-        assert!(!real.join("config.toml").exists());
+        // Linux follows a linked folder: settings_behind_a_linked_folder_are_read_and_saved.
+        #[cfg(not(target_os = "linux"))]
+        {
+            let linked_parent = directory.join("linked-parent");
+            symlink(&real, &linked_parent).unwrap();
+            assert!(store_config_bytes_transaction(
+                &linked_parent.join("config.toml"),
+                b"blocked",
+                ConfigStoreFault::None,
+            )
+            .is_err());
+            assert!(!real.join("config.toml").exists());
+        }
 
         let victim = directory.join("victim");
         fs::write(&victim, b"victim").unwrap();

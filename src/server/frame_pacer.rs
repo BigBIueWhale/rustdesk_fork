@@ -27,6 +27,9 @@ const QUEUE: Duration = Duration::from_millis(30);
 /// A frame that takes this much longer than the fastest one is late. If all are for a while, the way may have become longer.
 const LATE: Duration = Duration::from_millis(30);
 const LATE_FOR: Duration = Duration::from_millis(500);
+/// A frame that takes longer than this, and four times as long as its size explains, was held up by a pause of the network. The
+/// next one tells how fast the line is now.
+const PAUSE: Duration = Duration::from_secs(1);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
 /// A rest shows whether the way is shorter than it seems, and then it is measured. That is more likely while it is new.
 const REST: Duration = Duration::from_millis(50);
@@ -96,11 +99,13 @@ pub(super) struct FramePacer {
     rest: Option<Rest>,
     next_rest: Option<Instant>,
     other_data: OtherData,
-    /// When the last other data was known to have arrived. A frame from before may have waited for it.
-    other_data_arrived: Option<Instant>,
+    /// A frame that was sent before this may have waited for other data, or for the end of a pause.
+    held_up_until: Option<Instant>,
     last_receipt: Option<Instant>,
     late_since: Option<Instant>,
     no_doubt_before: Option<Instant>,
+    /// The frames that arrived in the last second: when, of which display, and how long the line was busy with each.
+    recent: VecDeque<(Instant, usize, Duration)>,
     // Sums over the last frames, in which each older one counts less.
     frames: f64,
     bytes: f64,
@@ -124,10 +129,11 @@ impl Default for FramePacer {
             rest: None,
             next_rest: None,
             other_data: OtherData::None,
-            other_data_arrived: None,
+            held_up_until: None,
             last_receipt: None,
             late_since: None,
             no_doubt_before: None,
+            recent: VecDeque::new(),
             frames: 0.0,
             bytes: 0.0,
             took: 0.0,
@@ -231,10 +237,16 @@ impl FramePacer {
         self.fastest = self.fastest.min(took);
         self.round_trip = self.round_trip.min(took);
         if self.other_data != OtherData::None
-            || self.other_data_arrived.map_or(false, |arrived| frame.sent < arrived)
+            || self.held_up_until.map_or(false, |end| frame.sent < end)
         {
-            // It may have waited for that. So it is not late, and the line not slow.
+            // So it is not late, and the line not slow.
             self.late_since = None;
+            return;
+        }
+        if self.frames > 0.0 && beyond > PAUSE.max(self.busy_with(frame.bytes) * 4) {
+            self.held_up_until = Some(received);
+            self.late_since = None;
+            self.forget_the_line();
             return;
         }
         if took <= self.fastest + LATE {
@@ -251,6 +263,10 @@ impl FramePacer {
         self.bytes = self.bytes * KEPT + frame.bytes as f64;
         self.took = self.took * KEPT + took.as_secs_f64();
         self.busy = self.busy * KEPT + busy.as_secs_f64();
+        self.recent.push_back((received, frame.display, busy));
+        while self.recent.front().map_or(false, |(arrived, ..)| *arrived + Duration::from_secs(1) < received) {
+            self.recent.pop_front();
+        }
         self.rest_now_and_then(frame.sent, received);
     }
 
@@ -264,7 +280,7 @@ impl FramePacer {
             // This was no measurement. If more has gone since the question, the next one asks for that.
             if self.other_data == OtherData::Asked {
                 self.other_data = OtherData::None;
-                self.other_data_arrived = Some(now);
+                self.held_up_until = Some(now);
                 if self.way == Way::Asked {
                     self.way = Way::Unknown;
                 }
@@ -283,7 +299,7 @@ impl FramePacer {
                 self.no_doubt_before = Some(now + TRUSTED_FOR);
             }
             // What a longer way took had counted as the time of a slow line.
-            (self.frames, self.bytes, self.took, self.busy) = (0.0, 0.0, 0.0, 0.0);
+            self.forget_the_line();
             self.late_since = None;
             self.fastest = Duration::MAX;
             self.way = Way::Known;
@@ -308,7 +324,7 @@ impl FramePacer {
             }
         } else if self.next_rest.map_or(false, |next| now >= next) && self.other_data == OtherData::None {
             // First what waits now has to go. Only what comes on top can make a frame faster than the way seems to be.
-            let waits = Duration::from_secs_f64(self.took / self.frames).saturating_sub(self.round_trip);
+            let waits = Duration::from_secs_f64(self.took / self.frames).saturating_sub(self.round_trip).min(REST * 4);
             self.rest = Some(Rest {
                 ends: now + waits + self.round_trip.min(REST),
                 round_trip_before: self.round_trip,
@@ -341,9 +357,24 @@ impl FramePacer {
         }
     }
 
-    /// How long the line is busy with a frame, on average.
-    pub(super) fn busy_per_frame(&self) -> Duration {
-        Duration::from_secs_f64(if self.frames > 0.0 { self.busy / self.frames } else { 0.0 })
+    fn forget_the_line(&mut self) {
+        (self.frames, self.bytes, self.took, self.busy) = (0.0, 0.0, 0.0, 0.0);
+        self.recent.clear();
+    }
+
+    /// How much of the line the pictures take, measured over the last second. If it was hardly ever free, it may not carry
+    /// them. Then this is how much they would take at the wanted rate, and can be more than one.
+    pub(super) fn load(&self, interval: Duration, now: Instant) -> f32 {
+        let recent = || self.recent.iter().filter(|(arrived, ..)| now < *arrived + Duration::from_secs(1));
+        let busy = recent().map(|(_, _, busy)| busy.as_secs_f32()).sum::<f32>();
+        if busy < 0.8 {
+            return busy;
+        }
+        let mut displays: Vec<_> = recent().map(|(_, display, _)| *display).collect();
+        displays.sort_unstable();
+        displays.dedup();
+        let wanted = (self.busy / self.frames.max(1.0)) as f32 * displays.len() as f32;
+        busy.max(wanted / interval.as_secs_f32().max(0.001))
     }
 
     /// When the line had carried the last frame that has arrived.

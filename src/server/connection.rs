@@ -6763,8 +6763,7 @@ impl Connection {
                                         continue;
                                     }
                                     if let Some(video) = conn.video_peer() {
-                                        let busy = pictures.busy();
-                                        video.update_qos(|qos, id| qos.user_line_busy(id, busy));
+                                        video.update_qos(|qos, id| qos.user_line_load(id, pictures.load(qos.spf())));
                                     }
                                 }
                                 let msg_in = if conn.is_authed_remote_conn() {

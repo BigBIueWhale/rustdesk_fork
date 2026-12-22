@@ -15,11 +15,8 @@ pub(super) struct VideoDelivery {
     captures: Vec<VideoFrameIdentity>,
     /// A session has one source.
     source: Option<VideoSource>,
-    /// The displays that this session sends, and when each of them sent last.
-    displays: Vec<(usize, Instant)>,
-    /// What the connection has sent for this delivery, and for others until the last look.
-    own_bytes: u64,
-    other_bytes: u64,
+    /// What the connection had sent at the last look or picture.
+    sent_bytes: u64,
 }
 
 impl VideoDelivery {
@@ -30,9 +27,7 @@ impl VideoDelivery {
             writing: VecDeque::new(),
             captures: Vec::new(),
             source: None,
-            displays: Vec::new(),
-            own_bytes: 0,
-            other_bytes: 0,
+            sent_bytes: 0,
         }
     }
 
@@ -46,12 +41,11 @@ impl VideoDelivery {
     /// Lets each capture go on whose next picture may go. Returns when to look again. If that is not later than now, a picture
     /// may go: `take` returns it.
     pub(super) fn look(&mut self, mailbox: &VideoEgressReceiver, sent_bytes: u64) -> Option<Instant> {
-        let other_bytes = sent_bytes.saturating_sub(self.own_bytes);
-        if other_bytes > self.other_bytes + SMALL {
+        if sent_bytes > self.sent_bytes + SMALL {
             // A part of a clip, a screenshot, or whatever else is large.
             self.pacer.sends_other_data();
         }
-        self.other_bytes = other_bytes;
+        self.sent_bytes = sent_bytes;
         let (interval, now) = (interval(), Instant::now());
         let Self { connection_id, pacer, captures, .. } = self;
         let mut next = mailbox.opens(now, |display| pacer.opening(display, interval, now));
@@ -87,10 +81,9 @@ impl VideoDelivery {
         stream: &mut super::super::Stream,
         network_delay: u32,
     ) -> ResultType<()> {
-        let (picture, now) = (frame.identity(), Instant::now());
+        let picture = frame.identity();
         let bytes = usize::try_from(frame.message.compute_size())?;
-        let sent_before = stream.sent_bytes();
-        let question = self.pacer.send(picture.display, picture.generation, bytes, now);
+        let question = self.pacer.send(picture.display, picture.generation, bytes, Instant::now());
         if let Some(number) = question {
             // The viewer shows the two other values, so they are those of the last latency probe.
             let mut message = Message::new();
@@ -103,11 +96,7 @@ impl VideoDelivery {
             stream.send(&message).await?;
         }
         self.writing.push_back(stream.send_with_receipt(frame.message.as_ref()).await?);
-        self.own_bytes += stream.sent_bytes() - sent_before;
-        self.displays.retain(|(display, sent)| {
-            *display != picture.display && now.duration_since(*sent) < Duration::from_secs(1)
-        });
-        self.displays.push((picture.display, now));
+        self.sent_bytes = stream.sent_bytes();
         self.captures.retain(|waiting| waiting.display != picture.display);
         self.captures.push(picture);
         self.source = Some(picture.source);
@@ -146,9 +135,10 @@ impl VideoDelivery {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
     }
 
-    /// How long the line is busy with one picture of each display.
-    pub(super) fn busy(&self) -> Duration {
-        self.pacer.busy_per_frame() * self.displays.len() as u32
+    /// How much of the line the pictures take, see `FramePacer`. It takes the interval from the caller, who holds the lock of
+    /// the rate control.
+    pub(super) fn load(&self, interval: Duration) -> f32 {
+        self.pacer.load(interval, Instant::now())
     }
 
     fn trace(&self, event: &str, display: usize, generation: u64) {

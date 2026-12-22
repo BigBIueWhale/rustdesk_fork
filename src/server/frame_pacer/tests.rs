@@ -566,6 +566,63 @@ fn a_clip_beside_the_pictures_is_not_measured_as_the_way() {
     assert!(pacer.way == Way::Known && pacer.round_trip == ms(20));
 }
 
+/// A viewer 20 ms away. Each frame goes when the one before has arrived, and the line needs `busy` for it.
+struct Exchange {
+    pacer: FramePacer,
+    now: Instant,
+    generation: u64,
+}
+
+impl Exchange {
+    fn new() -> Self {
+        let mut exchange = Self { pacer: FramePacer::default(), now: Instant::now(), generation: 0 };
+        exchange.frames(1, 0, Duration::ZERO);
+        exchange
+    }
+
+    fn frames(&mut self, count: usize, bytes: usize, busy: Duration) {
+        for _ in 0..count {
+            self.generation += 1;
+            let question = self.pacer.send(0, self.generation, bytes, self.now);
+            self.pacer.written();
+            if let Some(number) = question {
+                assert!(self.pacer.answer(number, self.now + Duration::from_millis(20)));
+            }
+            self.now += Duration::from_millis(20) + busy;
+            assert!(self.pacer.receipt(0, self.generation, self.now));
+        }
+    }
+
+    fn load(&self) -> f32 {
+        self.pacer.load(A_FRAME, self.now)
+    }
+}
+
+#[test]
+fn a_still_screen_does_not_load_the_line() {
+    let mut exchange = Exchange::new();
+    exchange.frames(20, 100_000, Duration::from_millis(1000));
+    assert!(exchange.load() > 2.0, "a line that is always busy: {}", exchange.load());
+    // The owner reads. A cursor blinks.
+    exchange.now += Duration::from_secs(2);
+    assert_eq!(exchange.load(), 0.0);
+    exchange.frames(1, 1000, Duration::from_millis(1));
+    assert!(exchange.load() < 0.1, "{}", exchange.load());
+}
+
+#[test]
+fn a_pause_of_the_network_is_not_a_slow_line() {
+    let mut exchange = Exchange::new();
+    exchange.frames(20, 10_000, Duration::from_millis(1));
+    assert!(exchange.load() < 0.1);
+    exchange.frames(1, 10_000, Duration::from_secs(2));
+    exchange.frames(5, 10_000, Duration::from_millis(1));
+    assert!(exchange.load() < 0.1, "{}", exchange.load());
+    // A line that needs so long for every frame is slow.
+    exchange.frames(3, 10_000, Duration::from_secs(2));
+    assert!(exchange.load() > 2.0, "{}", exchange.load());
+}
+
 #[test]
 fn no_more_than_eight_frames_wait_among_the_other_messages() {
     let now = Instant::now();

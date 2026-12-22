@@ -1024,8 +1024,8 @@ mod test {
         VOICE_CALL_INPUT_STATE.lock().unwrap().device = None;
     }
 
-    /// The peer of a second call gets nothing from a recording that began before that call, also not what
-    /// is recorded during the call. The next recording is for both.
+    /// The peer of a second call gets nothing from a recording that began before that call, which ends when
+    /// he comes. The next recording is for both.
     #[tokio::test(flavor = "current_thread")]
     async fn nobody_hears_the_microphone_from_before_the_own_call() {
         let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
@@ -1040,9 +1040,9 @@ mod test {
             assert!(hears(&mut first).await);
             let mut second = listener(&service, 43);
             play(&mut capture).await;
-            assert!(hears(&mut first).await);
             play(&mut capture).await;
             assert!(!hears(&mut second).await);
+            while hears(&mut first).await {}
             second
         };
         let (ended, mut second) = tokio::join!(recording, script);
@@ -1057,7 +1057,6 @@ mod test {
             service.on_unsubscribe(43);
             let mut second = listener(&service, 43);
             play(&mut capture).await;
-            assert!(hears(&mut first).await);
             play(&mut capture).await;
             assert!(!hears(&mut second).await);
         };
@@ -1084,6 +1083,31 @@ mod test {
         };
         let (ended, ()) = tokio::join!(recording, script);
         assert!(ended.is_err(), "the capture process left");
+    }
+
+    /// The capture process sees the end of its right only by the end of the stream, so this must not wait for
+    /// the next sound. There is none while nothing plays and the sound server has suspended the device.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_recording_ends_with_its_last_listener_also_while_there_is_no_sound() {
+        let _lock = PA_CAPTURE_AUTHORITY_TEST_LOCK.lock().unwrap();
+        for has_ended in [false, true] {
+            let service = EmptyExtraFieldService::new(NAME.to_owned(), true).sp;
+            let _listeners = [listener(&service, 42), listener(&service, 43)];
+            let (recording, mut capture) = open(&service, Recording::SystemSound);
+            let script = async {
+                let wait = std::time::Duration::from_millis(300);
+                requested_device(&mut capture).await;
+                service.on_unsubscribe(42);
+                assert!(tokio::time::timeout(wait, capture.next_raw()).await.is_err(), "it goes on");
+                match has_ended {
+                    true => service.stop(),
+                    false => service.on_unsubscribe(43),
+                }
+                assert!(tokio::time::timeout(wait, capture.next_raw()).await.unwrap().is_err());
+            };
+            let (ended, ()) = tokio::join!(recording, script);
+            ended.unwrap();
+        }
     }
 
     /// Runs the recording of an Android phone on a thread, with a recorder that delivers a frame for each

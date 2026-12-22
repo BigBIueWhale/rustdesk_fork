@@ -36,6 +36,9 @@ pub struct ServiceInner<T: Subscriber + From<ConnInner>> {
     // Video services survive encoder/capture-loop restarts. Keeping the wire generation here
     // prevents a restarted controller from reusing a generation on a live authenticated session.
     video_frame_generation: u64,
+    /// For a service whose thread waits in asynchronous code: somebody has come or left, or it has to end.
+    #[cfg(target_os = "linux")]
+    changed: Arc<tokio::sync::Notify>,
 }
 
 pub trait Reset {
@@ -103,6 +106,12 @@ impl<T: Subscriber + From<ConnInner>> ServiceInner<T> {
         if let Some(handle) = &self.handle {
             handle.thread().unpark();
         }
+        self.tell_change();
+    }
+
+    fn tell_change(&self) {
+        #[cfg(target_os = "linux")]
+        self.changed.notify_one();
     }
 }
 
@@ -135,6 +144,7 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         if let None = lock.subscribes.remove(&id) {
             lock.new_subscribes.remove(&id);
         }
+        lock.tell_change();
     }
 
     fn stop(&self) {
@@ -210,6 +220,12 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
     #[inline]
     pub fn has_subscribes(&self) -> bool {
         self.0.read().unwrap().has_subscribes()
+    }
+
+    /// Only the thread of the service waits for this. A change that comes before the wait ends it at once.
+    #[cfg(target_os = "linux")]
+    pub fn changed(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.0.read().unwrap().changed)
     }
 
     pub fn subscriber_ids(&self) -> Vec<i32> {

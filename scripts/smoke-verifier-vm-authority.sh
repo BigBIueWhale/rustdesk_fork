@@ -1469,7 +1469,7 @@ elif [ "$MODE" = android-owner-tests ]; then
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = debian-maintainer-tests ]; then
-    readonly VM_TIMEOUT_SECONDS=150
+    readonly VM_TIMEOUT_SECONDS=420
     readonly OVERLAY_SIZE=6G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = libyuv-port-tests ]; then
@@ -5124,6 +5124,14 @@ elif [ "$MODE" = debian-maintainer-tests ]; then
         || fail 'Debian prerm baseline digest differs'
     /usr/bin/chmod 400 "$debian_prerm_baseline"
     lifecycle_payload_grafts+=("repo/res/DEBIAN/prerm-before=$debian_prerm_baseline")
+    # The last package scripts that stopped the service for an update.
+    for script in preinst postinst prerm; do
+        (set -o noclobber; git_closed -C "$REPO_ROOT" show \
+            "d65cb3420b2c9b167d681eef91188b219fbf4b97:res/DEBIAN/$script" >"$VM_TRANSIENT/debian-former-$script") \
+            || fail 'cannot export the former Debian scripts'
+        /usr/bin/chmod 400 "$VM_TRANSIENT/debian-former-$script"
+        lifecycle_payload_grafts+=("repo/res/DEBIAN/former-$script=$VM_TRANSIENT/debian-former-$script")
+    done
 elif [ "$MODE" = libyuv-port-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=("deb-builder.docker.tar.gz=$DEB_BUILDER_ARCHIVE"
@@ -6749,6 +6757,7 @@ elif [ "$MODE" = debian-package-tests ]; then
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'Debian package guest completion'
     printf '%s\n' "$debian_package_receipt"
 elif [ "$MODE" = debian-maintainer-tests ]; then
+    require_exact_fixed_receipt 'DEBIAN_UPDATE_NATIVE=pass former=service-down dpkg=ok apt=ok unconfigured=finished killed=old-goes-on hangup=old-goes-on power-cut=new-runs programs=actual product=unexecuted' 'updates from the RustDesk terminal'
     require_exact_fixed_receipt 'DEBIAN_UNIT_MOUNT_NATIVE=pass former=hidden shipped=visible sudo=root systemd=actual' 'mounts of the shipped unit on the desktop'
     require_exact_fixed_receipt 'DEBIAN_MAINTAINER_NATIVE=pass baseline=disabled-state-lost candidate=disabled-state-preserved remove-purge=ok deconfigure=ok tools=actual package=fixture service=oneshot product=unexecuted' 'Debian maintainer native regression'
     require_exact_fixed_receipt "DEBIAN_MAINTAINER_VM=pass fixture_sha256=$(/usr/bin/sha256sum "$SCRIPT_DIR/test-debian-maintainer-native.py" | /usr/bin/awk '{print $1}') prerm_sha256=$(/usr/bin/sha256sum "$REPO_ROOT/res/DEBIAN/prerm" | /usr/bin/awk '{print $1}') source=readonly network=none docker=retired cleanup=joined" 'Debian maintainer finality'

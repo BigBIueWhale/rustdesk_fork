@@ -5891,7 +5891,9 @@ requirement and verifier traceability; it does not upgrade source evidence into 
   never ran on an ordinary Ubuntu desktop. No signal reaches the forked child between its UID change and the end of
   its core dumps, so a program of the desktop's account gets no core of the supervisor's memory.
 - A stop of the unit ends the supervisor, its server child and their helpers, but not the owner's programs
-  (`KillMode=process`), so `sudo apt install ./rustdesk.deb` in the RustDesk terminal lives to start the new version.
+  (`KillMode=process`). An update does not stop the service at all: the package starts an observer of its own that
+  waits for the end of `apt` or `dpkg`, finishes their work if they died, and restarts the service (`preinst`).
+  `--debian-maintainer-tests` does this with the real programs, `dpkg` killed and the terminal hung up included.
   The unit has no limit on tasks. The package depends on `fuse3 | fuse`, which pasting files needs.
 - When logind names no display, as in GNOME sessions on Xorg, the X server is found on kernels before 6.5 too, and
   also when it runs outside of the session's own cgroup. Before, Debian 12 and Ubuntu 22.04 showed no picture.
@@ -5900,9 +5902,8 @@ requirement and verifier traceability; it does not upgrade source evidence into 
 - `--debian-maintainer-tests` starts the shipped unit and one with the former settings under a real systemd, and
   looks from outside for files that their processes mount.
 - Open: `--linux-service-owner-access-tests` on an installed service (logins under a flood by another account, `sudo`,
-  a mount that the desktop sees); an update from the RustDesk terminal in the VM; `dpkg -i` there dies when the
-  terminal hangs up and leaves the service stopped, so the package has to finish such a change by itself; the pinned
-  closure of the package's dependencies (`stage-debian-runtime-candidate.py`) lacks `fuse3` and has to be fetched
+  a mount that the desktop sees); the pinned closure of the package's dependencies
+  (`stage-debian-runtime-candidate.py`) lacks `fuse3` and has to be fetched
   again; a program that runs as the desktop's own account can still occupy the places of the settings sockets, which
   no longer affects a login.
 

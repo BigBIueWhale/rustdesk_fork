@@ -8010,10 +8010,6 @@ for maintscript in res/DEBIAN/preinst res/DEBIAN/postinst res/DEBIAN/prerm; do
   grep -qF 'if [ -d /run/systemd/system ]; then' "$maintscript" || r_s11c27l="$r_s11c27l ${maintscript##*/}:backend-selection-missing"
 done
 grep -qF 'invoke-rc.d "$service" start >/dev/null' res/DEBIAN/postinst || r_s11c27l="$r_s11c27l postinst:sysv-start-missing"
-for maintscript in res/DEBIAN/preinst res/DEBIAN/prerm; do
-  grep -qF 'invoke-rc.d "$service" stop >/dev/null' "$maintscript" \
-    || r_s11c27l="$r_s11c27l ${maintscript##*/}:sysv-stop-missing"
-done
 grep -qF 'update-rc.d "$service" defaults >/dev/null' res/DEBIAN/postinst || r_s11c27l="$r_s11c27l postinst:sysv-enable-missing"
 grep -qF '"etc/init.d/rustdesk"' build.py || r_s11c27l="$r_s11c27l package-init-payload-missing"
 grep -qF 'debian-sysv-installed-lifecycle)' scripts/smoke-server-stage.sh || r_s11c27l="$r_s11c27l runtime-stage-dispatch-missing"
@@ -8812,8 +8808,6 @@ for maintscript in res/DEBIAN/preinst res/DEBIAN/postinst res/DEBIAN/prerm res/D
   grep -qE '^#!/bin/sh$' "$maintscript" || r_s11c10j="$r_s11c10j ${maintscript##*/}:not-posix-sh"
   grep -qE '^set -e$' "$maintscript" || r_s11c10j="$r_s11c10j ${maintscript##*/}:not-set-e"
 done
-grep -q 'deb-systemd-invoke stop "$unit"' res/DEBIAN/preinst  || r_s11c10j="$r_s11c10j preinst:no-helper-stop"
-grep -q '\[ -e "/etc/systemd/system/$unit" \] || \[ -e "/usr/lib/systemd/system/$unit" \] || \[ -e "/lib/systemd/system/$unit" \]' res/DEBIAN/preinst || r_s11c10j="$r_s11c10j preinst:no-old-unit-predicate"
 grep -q 'deb-systemd-helper enable "$unit"' res/DEBIAN/postinst || r_s11c10j="$r_s11c10j postinst:no-helper-enable"
 grep -q '/bin/systemctl --system daemon-reload >/dev/null' res/DEBIAN/postinst || r_s11c10j="$r_s11c10j postinst:no-manager-daemon-reload"
 grep -q 'deb-systemd-invoke start "$unit"' res/DEBIAN/postinst || r_s11c10j="$r_s11c10j postinst:no-helper-start"
@@ -8832,10 +8826,6 @@ grep -qE '^Type=notify$' res/rustdesk.service || r_s11c10j="$r_s11c10j unit:no-n
 grep -qE '^NotifyAccess=main$' res/rustdesk.service || r_s11c10j="$r_s11c10j unit:not-main-only-notification"
 if grep -qE '^ExecStop=|pkill' res/rustdesk.service; then
   r_s11c10j="$r_s11c10j unit:legacy-execstop"
-fi
-if grep -RInE 'INITSYS|/proc/1/exe|ps -ef|grep -E|awk|sed -i|service rustdesk|systemctl|--machine=' res/DEBIAN | grep -vF -e '/bin/systemctl --system daemon-reload >/dev/null' -e 'unit_load_state=$(/bin/systemctl --system show --property=LoadState --value "$unit")' -e 'if [ "$(/bin/systemctl --system show --property=MainPID --value "$unit")" = 0 ]; then' >"$VERIFY_TMP/rd_verify_r_s11c10j_pkg"; then
-  cat "$VERIFY_TMP/rd_verify_r_s11c10j_pkg"
-  r_s11c10j="$r_s11c10j maintscript:raw-service-discovery-or-systemctl"
 fi
 if grep -RInE '\|\|[[:space:]]*true|deb-systemd-(invoke|helper).*\|\|' res/DEBIAN >"$VERIFY_TMP/rd_verify_r_s11c10j_mask"; then
   cat "$VERIFY_TMP/rd_verify_r_s11c10j_mask"

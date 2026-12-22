@@ -11,20 +11,62 @@ fi
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/startwm.sh -- "$@"
 dpkg-maintscript-helper rm_conffile /etc/rustdesk/xorg.conf -- "$@"
 
-unit=rustdesk.service
-service=rustdesk
+# The owner may run this update in the RustDesk terminal of an unattended computer. Stopping the service would hang
+# up that terminal and end dpkg halfway, with nobody there to start the service again. So the old version keeps
+# running, and this observer, a process of its own, ends the update. It waits until apt and dpkg have finished or
+# died, or until the new files have been in place for a minute, finishes the configuration if nobody else did, and
+# makes the installed version the running one.
+finish_update='
+package=$1
+sysv=$2
+locks=/var/lib/dpkg
+at_work() {
+    for lock in "$locks/lock-frontend" "$locks/lock"; do
+        inode=$(stat -c %i "$lock" 2>/dev/null) || continue
+        if grep -q ":$inode 0 EOF" /proc/locks; then return 0; fi
+    done
+    return 1
+}
+state() { dpkg-query -W -f="\${db:Status-Status}" "$package" 2>/dev/null; }
+supervisor() {
+    if [ -n "$sysv" ]; then cat /run/rustdesk.pid 2>/dev/null
+    else /bin/systemctl --system show --property=MainPID --value rustdesk.service; fi
+}
+is_old() {
+    pid=$(supervisor)
+    [ "${pid:-0}" != 0 ] && [ -e "/proc/$pid/exe" ] && ! [ "/proc/$pid/exe" -ef /usr/share/rustdesk/rustdesk ]
+}
+manage() {
+    if [ -n "$sysv" ]; then invoke-rc.d rustdesk "$1"
+    else deb-systemd-invoke "$1" rustdesk.service; fi
+}
+seconds=0
+while at_work && [ "$seconds" -lt 60 ]; do
+    if is_old && [ "$(state)" != half-installed ]; then seconds=$((seconds + 1)); fi
+    sleep 1
+done
+# The last lines of apt or dpkg shall reach the owner before the connection ends.
+sleep 2
+case "$(state)" in
+    unpacked|half-configured|triggers-*)
+        if ! at_work; then
+            export DEBIAN_FRONTEND=noninteractive
+            dpkg --force-confdef --force-confold --configure "$package" \
+                || dpkg --force-confdef --force-confold --configure --pending
+        fi
+        ;;
+    installed|half-installed) ;;
+    *) exit 0 ;;
+esac
+if [ -z "$sysv" ]; then /bin/systemctl --system daemon-reload; fi
+if is_old; then manage restart; else manage start; fi
+'
 
-# Every running supervisor holds a lock on this file. This script stops only the one that systemd or the init
-# script started, so one that runs under runit or another manager must be stopped there first. Descriptor 9
-# keeps the file reachable if an administrator's unit lets systemd delete its folder at the stop.
+# Every running supervisor holds a lock on this file. Only the one that systemd or the init script started can be
+# restarted here, so one that runs under runit or another manager must be stopped there first.
 lease=/run/rustdesk/service-supervisor.lock
-if [ -e "$lease" ]; then
-    exec 9<"$lease"
-else
-    lease=
-fi
-require_supervisor_stopped() {
-    if [ -n "$lease" ] && ! flock -n 9; then
+refuse_other_manager() {
+    if [ -e "$lease" ] && ! flock -n "$lease" true; then
         printf '%s\n' \
             'rustdesk: the RustDesk service is still running, so this package cannot be changed.' \
             'rustdesk: stop it where it was started (for runit: sv stop rustdesk), then retry.' \
@@ -35,19 +77,21 @@ require_supervisor_stopped() {
 
 case "$1" in
     upgrade)
+        # Without its observer, no file is changed.
         if [ -d /run/systemd/system ]; then
-            # A unit without a process has nothing to stop, and such a unit would only delete the file.
-            if [ "$(/bin/systemctl --system show --property=MainPID --value "$unit")" = 0 ]; then
-                require_supervisor_stopped
+            if [ "$(/bin/systemctl --system show --property=MainPID --value rustdesk.service)" = 0 ]; then
+                refuse_other_manager
             fi
-            if [ -e "/etc/systemd/system/$unit" ] || [ -e "/usr/lib/systemd/system/$unit" ] || [ -e "/lib/systemd/system/$unit" ]; then
-                deb-systemd-invoke stop "$unit" >/dev/null
-            fi
+            systemd-run --system --quiet --collect --unit="rustdesk-update-$$" \
+                --description='End of the RustDesk update' /bin/sh -c "$finish_update" rustdesk-update "$DPKG_MAINTSCRIPT_PACKAGE" ''
         elif [ -x /etc/init.d/rustdesk ]; then
-            invoke-rc.d "$service" stop >/dev/null
+            pid=$(cat /run/rustdesk.pid 2>/dev/null) || pid=
+            if [ -z "$pid" ] || ! [ -e "/proc/$pid/exe" ]; then
+                refuse_other_manager
+            fi
+            setsid /bin/sh -c "$finish_update" rustdesk-update "$DPKG_MAINTSCRIPT_PACKAGE" sysv \
+                </dev/null >/dev/null 2>&1 &
         fi
-        sleep 1
-        require_supervisor_stopped
         ;;
 esac
 

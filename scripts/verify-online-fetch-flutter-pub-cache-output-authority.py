@@ -93,17 +93,17 @@ def validate(sources: Dict[str, str]) -> None:
 
     output_sha256 = pin_value(pins, "SHA256_FLUTTER_PUB_CACHE")
     output_size = pin_value(pins, "SIZE_FLUTTER_PUB_CACHE")
-    flutter_sha256 = pin_value(pins, "SHA256_FLUTTER_3_24_5")
+    flutter_sha256 = pin_value(pins, "SHA256_FLUTTER_LINUX")
     tools_lock = pin_value(pins, "SHA256_FLUTTER_TOOLS_LOCK")
     builder = pin_value(pins, "ANDROID_BUILDER_IMAGE_ID")
     if output_sha256 != (
-        "69db14598f59440d4c2b16e017b2266f3b011cd1cc6854c65b6caaea8db946ae"
+        "3a418fba340c157083e6ac3f87aa99cf3c258f2727dcb42152eb39aee812ca9a"
     ):
         raise AuthorityError("Flutter Pub-cache SHA-256 differs from the reviewed pin")
-    if output_size != "18771131":
+    if output_size != "21951994":
         raise AuthorityError("Flutter Pub-cache size differs from the reviewed pin")
     if tools_lock != (
-        "66955192347d2d4eb24476745462c80a11d9bbf19a461f3504bbbd86e366ee8e"
+        "6a98afb61c0cc72f31631ab444932f072fd275aa04d56cde2bf6831ba02fc8f8"
     ):
         raise AuthorityError("flutter_tools lock SHA-256 differs from the reviewed pin")
     if re.fullmatch(r"[0-9a-f]{64}", flutter_sha256) is None:
@@ -243,7 +243,7 @@ def validate(sources: Dict[str, str]) -> None:
         ("> /online/flutter-pub-cache.tar.gz", "direct final write"),
         ('[ -f "$out" ]', "presence-only reuse"),
         ("zcat \"$out\"", "single-member archive check"),
-        ("grep -q 'hosted/pub.dev/test-1.25.7", "single-member archive verdict"),
+        ("grep -q 'hosted/pub.dev/test-1.31.1", "single-member archive verdict"),
         ("rm -f \"$destination\"", "destructive final cleanup"),
         ("mv \"$staging/output\"", "unchecked shell publication"),
     ):
@@ -279,18 +279,18 @@ def validate(sources: Dict[str, str]) -> None:
         ),
         ('DESTINATION = "flutter-pub-cache.tar.gz"', "fixed final name"),
         ("MAX_ARCHIVE_BYTES = 256 * 1024 * 1024", "archive byte bound"),
-        ("HOSTED_LOCK_RECORDS = 95", "exact hosted lock record count"),
+        ("HOSTED_LOCK_RECORDS = 101", "exact hosted lock record count"),
         ("PRODUCTION_CONTRACT = ArchiveContract(", "logical archive contract"),
-        ("member_count=7_778", "exact member count"),
-        ("directory_count=1_054", "exact directory count"),
-        ("file_count=6_724", "exact regular-file count"),
-        ("total_bytes=86_925_556", "exact uncompressed bytes"),
+        ("member_count=11_608", "exact member count"),
+        ("directory_count=1_396", "exact directory count"),
+        ("file_count=10_212", "exact regular-file count"),
+        ("total_bytes=114_675_568", "exact uncompressed bytes"),
         (
-            '"fa1189aa532a4444dcd2c0643030e7a41dae0421968843fa2ee48c258ac69c80"',
+            '"658bc3618e7c887b1a0eab9cd9a5965518ea3ef006feeee29732c4f11712e789"',
             "exact metadata digest",
         ),
         (
-            '"d9b7aa737bea93d62fb46cfa1e2a49339040f8f594c8ac1d61459b3e895106e8"',
+            '"764350e87101cadeca20d2bf8815e7649ac08487a4776add31a99a22edabcb96"',
             "name-bound payload digest",
         ),
         (
@@ -546,7 +546,7 @@ def mutations() -> Tuple[Mutation, ...]:
         ),
         Mutation(
             "helper",
-            "HOSTED_LOCK_RECORDS = 95",
+            "HOSTED_LOCK_RECORDS = 101",
             "HOSTED_LOCK_RECORDS = 94",
             "exact hosted lock record count",
         ),
@@ -600,7 +600,7 @@ def mutations() -> Tuple[Mutation, ...]:
         ),
         Mutation(
             "pins",
-            'SIZE_FLUTTER_PUB_CACHE="18771131"',
+            'SIZE_FLUTTER_PUB_CACHE="21951994"',
             'SIZE_FLUTTER_PUB_CACHE="18771132"',
             "exact compressed size",
         ),

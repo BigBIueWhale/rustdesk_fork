@@ -236,7 +236,7 @@ def validate_gate(gate: str) -> None:
     for token, label in (
         ("require_online_complete", "online closure authentication"),
         ("require_verifier_vm_android_builder", "builder provenance"),
-        ("gradle-${ANDROID_GRADLE_WRAPPER}-all", "pinned Gradle distribution"),
+        ("gradle-${ANDROID_GRADLE_WRAPPER}-bin", "pinned Gradle distribution"),
         ("same-filesystem nested bind", "private mount-crossing fixture"),
         (
             "source=$SCRIPT_DIR/android-gradle-cache.py,target=$CONTAINER_TEST_ROOT/android-gradle-cache.py,readonly,bind-recursive=disabled",

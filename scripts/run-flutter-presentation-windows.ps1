@@ -117,7 +117,7 @@ public static class PresentationExecutionStateNative {
     $env:PATH = "C:\flutter\bin;C:\Program Files\Git\cmd;$env:PATH"
     $sourcePubCache = Join-Path $sourceRoot 'pub-cache'
     $sourcePubCacheIdentity = Join-Path $sourceRoot 'pub-cache.identity'
-    $expectedPubCacheIdentity = 'source_sha256=e3e364cd012f19a374655ade92fc49e5c1aa631de367575ad9c5368908264c12 projection_sha256=949ad80194975f2a64253a4b59cad9051105cada07137b5e7de39d034f4cc1ea packages=8 semantics=exact-probe-lock'
+    $expectedPubCacheIdentity = 'source_sha256=6bd4de84061e541f7fd954adf449b676202538b3d6504f595642049e17465e68 projection_sha256=ae6188af3fd060dd813ab7e18a3638ed92d4fd5a254017b6a60157b8043916e5 packages=8 semantics=exact-probe-lock'
     if (([IO.File]::ReadAllText($sourcePubCacheIdentity, [Text.Encoding]::ASCII).Trim()) -cne
         $expectedPubCacheIdentity) {
         Fail 'exact-manifested presentation Pub-cache identity differs'
@@ -137,14 +137,14 @@ public static class PresentationExecutionStateNative {
             -Destination (Join-Path $env:PUB_CACHE $cacheRoot) -Recurse -Force
     }
     $expectedPackages = [ordered]@{
-        'characters-1.3.0' = '04a925763edad70e8443c99234dc3328f442e811f1d8fd1a72f1c8ad0f69a605'
-        'collection-1.18.0' = 'ee67cb0715911d28db6bf4af1026078bd6f0128b07a5f66fb2ed94ec6783c09a'
-        'material_color_utilities-0.11.1' = 'f7142bb1154231d7ea5f96bc7bde4bda2a0945d2806bb11670e30b850d56bdec'
-        'meta-1.15.0' = 'bdb68674043280c3428e9ec998512fb681678676b3c54e773629ffe74419f8c7'
+        'characters-1.4.1' = 'faf38497bda5ead2a8c7615f4f7939df04333478bf32e4173fcb06d428b5716b'
+        'collection-1.19.1' = '2f5709ae4d3d59dd8f7cd309b4e023046b57d8a6c82130785d2b0e5868084e76'
+        'material_color_utilities-0.13.0' = '9c337007e82b1889149c82ed242ed1cb24a66044e30979c44912381e9be4c48b'
+        'meta-1.19.0' = '307249ce4ff29d58a18e97f6345f539382eb9c9c29ecda628900f31de0443dd9'
         'plugin_platform_interface-2.1.8' = '4820fbfdb9478b1ebae27888254d445073732dae3d6ea81f0b7e06d5dedc3f02'
         'url_launcher_platform_interface-2.3.2' = '552f8a1e663569be95a8190206a38187b531910283c3e982193e4f2733f01029'
         'url_launcher_windows-3.1.4' = '3284b6d2ac454cf34f114e1d3319866fdd1e19cdc329999057e44ffe936cfa77'
-        'vector_math-2.1.4' = '80b3257d1492ce4d091729e3a67a60407d227c27241d6927be0130c98e741803'
+        'vector_math-2.4.3' = '92b9910f66ed1057fd4da7b040ae7c74cafacf885bdc81be496928d5049b032d'
     }
     foreach ($package in $expectedPackages.Keys) {
         $packagePath = Join-Path $env:PUB_CACHE "hosted\pub.dev\$package"
@@ -197,7 +197,7 @@ public static class PresentationExecutionStateNative {
     Copy-Item -LiteralPath (Join-Path $sourceRoot 'scripts\flutter-presentation-probe-windows-pubspec.lock') `
         -Destination $probeLock -Force
     $probeLockBefore = (Get-FileHash -LiteralPath $probeLock -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($probeLockBefore -cne 'e1fbe433a385594ed67dfd0bfd9b65be5f9cd07865e6ee190c9193a737648038') {
+    if ($probeLockBefore -cne 'c8573d00170123b6439fab076be74e3dc27ad35451db90a476b1dec9b61ac493') {
         Fail 'committed presentation Pub lock digest differs'
     }
     Copy-Item -LiteralPath (Join-Path $sourceRoot 'scripts\flutter-presentation-d3d11-preflight-windows.cpp') `

@@ -27,19 +27,12 @@ case "$#:${1:-}" in
     1:--flutter-peer-archives)
         REQUEST=$1
         ;;
-    1:--maintenance-stage-flutter-plugin-cache|1:--maintenance-probe-android-candidate-gradle|\
-    1:--maintenance-stage-next-flutter|1:--maintenance-discover-gradle-dependencies|\
-    1:--maintenance-stage-next-engine-sources|\
-    1:--maintenance-discover-flutter-plugin-archives|1:--maintenance-discover-android-gradle|1:--fixed-archives|\
-    1:--rust-test-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-discover-flutter-android-maven|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|1:--maintenance-stage-flutter-presentation-candidate|1:--maintenance-discover-flutter-presentation-pub|\
+    1:--maintenance-discover-gradle-dependencies|\
+    1:--maintenance-stage-flutter-engine-sources|\
+    1:--fixed-archives|\
+    1:--rust-test-inputs|1:--flutter-inputs|1:--flutter-test-inputs|1:--flutter-peer-inputs|1:--android-build-inputs|1:--libvpx-distfiles|1:--wix-nuget-packages|1:--dart-audit-inputs|1:--maintenance-discover-osv-pub-database|1:--maintenance-discover-android-emulator-inputs|1:--maintenance-discover-rust-android-x86-input|1:--maintenance-stage-android-emulator-inputs|1:--maintenance-stage-rust-android-x86-input|1:--maintenance-stage-vcpkg-x64-android|\
     1:--maintenance-build-deb-builder-bootstrap-candidate|\
-    1:--maintenance-discover-flutter-linux-engine-bootstrap|\
     1:--maintenance-acquire-verifier-media-kernel|\
-    1:--maintenance-stage-flutter-linux-engine-bootstrap|\
-    1:--maintenance-probe-flutter-linux-engine-bootstrap|\
-    1:--maintenance-stage-flutter-linux-engine-graph|\
-    1:--maintenance-stage-flutter-linux-engine-git-metadata|\
-    1:--maintenance-stage-flutter-linux-engine-sysroots|\
     1:--maintenance-build-android-builder-bootstrap-candidate|\
     1:--maintenance-build-win-helper-bootstrap-candidate|\
     1:--maintenance-promote-deb-builder-bootstrap-candidate|\
@@ -72,7 +65,7 @@ case "$#:${1:-}" in
         REQUEST=$1
         ;;
     *)
-        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-stage-flutter-presentation-candidate|--maintenance-discover-flutter-presentation-pub|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
+        printf 'usage: scripts/online-fetch.sh [--verifier-vm-inputs|--fixed-archives|--self-test-vm-authority|--rust-test-inputs|--flutter-inputs|--flutter-test-inputs|--flutter-peer-inputs|--android-build-inputs|--libvpx-distfiles|--wix-nuget-packages|--dart-audit-inputs|--maintenance-discover-osv-pub-database|--maintenance-discover-android-emulator-inputs|--maintenance-discover-rust-android-x86-input|--maintenance-stage-android-emulator-inputs|--maintenance-build-deb-builder-bootstrap-candidate|--maintenance-build-android-builder-bootstrap-candidate|--maintenance-build-win-helper-bootstrap-candidate|--maintenance-promote-deb-builder-bootstrap-candidate|--maintenance-promote-win-helper-bootstrap-candidate|--maintenance-build-deb-builder-certified-candidate|--maintenance-promote-deb-builder-certified-candidate|--maintenance-build-android-builder-certified-candidate|--maintenance-promote-android-builder-certified-candidate|--maintenance-build-win-helper-certified-candidate|--maintenance-promote-win-helper-certified-candidate|--maintenance-discover-devcheck-image|--maintenance-build-devcheck-image-candidate|--maintenance-promote-devcheck-image-candidate|--maintenance-build-apple-check-image-candidate|--maintenance-promote-apple-check-image-candidate|--maintenance-build-dart-audit-image-candidate|--maintenance-promote-dart-audit-image-candidate|--maintenance-build-rust-audit-image-candidate|--maintenance-promote-rust-audit-image-candidate|--maintenance-reproduce-vcpkg-x64|--devcheck-image|--apple-check-image|--dart-audit-image|--rust-audit-image|--maintenance-print-online-closure|--maintenance-print-cargo-vendor-candidate|--maintenance-write-online-closure|--verify-offline-inputs|--debian-systemd-smoke-image]\n' >&2
         exit 2
         ;;
 esac
@@ -113,18 +106,11 @@ elif [ "$REQUEST" = --fixed-archives ]; then
     readonly VM_TIMEOUT_SECONDS=1800
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --maintenance-discover-flutter-linux-engine-bootstrap ] \
-     || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-bootstrap ] \
-     || [ "$REQUEST" = --maintenance-probe-flutter-linux-engine-bootstrap ] \
-     || [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
+elif [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=4096
 elif [ "$REQUEST" = --maintenance-stage-polkit-runtime-candidate ] \
-     || [ "$REQUEST" = --maintenance-discover-flutter-android-maven ] \
-     || [ "$REQUEST" = --maintenance-discover-android-gradle ] \
-     || [ "$REQUEST" = --maintenance-discover-flutter-plugin-archives ] \
-     || [ "$REQUEST" = --maintenance-stage-flutter-presentation-candidate ] \
      || [ "$REQUEST" = --maintenance-stage-debian-runtime-candidate ] \
      || [ "$REQUEST" = --maintenance-stage-heaptrack-candidate ] \
      || [ "$REQUEST" = --maintenance-stage-polkit-agent-candidate ] \
@@ -134,52 +120,28 @@ elif [ "$REQUEST" = --maintenance-stage-polkit-runtime-candidate ] \
     readonly VM_TIMEOUT_SECONDS=300
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --maintenance-stage-flutter-plugin-cache ]; then
-    # The SDK, the project and both caches are on the guest's disk. Memory holds one container
-    # that is limited to 2 GiB, tmpfs included, and 1 GiB for the kernel, Docker and BuildKit.
-    # Model tests do more with the same SDK image and cache in smaller guests.
-    readonly VM_TIMEOUT_SECONDS=1200
-    readonly OVERLAY_SIZE=12G
-    readonly VM_MEMORY=3072
-    ONLINE_GROWTH_GIB=2
-elif [ "$REQUEST" = --maintenance-stage-next-flutter ]; then
-    # Two archives stream to disk; nothing is unpacked.
-    readonly VM_TIMEOUT_SECONDS=1200
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
-    ONLINE_GROWTH_GIB=4
+elif [ "$REQUEST" = --flutter-inputs ]; then
+    # The producers unpack the SDK, 2.4 GiB, into their tmpfs, and the Windows engine beside it.
+    readonly VM_TIMEOUT_SECONDS=7200
+    readonly OVERLAY_SIZE=16G
+    readonly VM_MEMORY=8192
+    ONLINE_GROWTH_GIB=6
 elif [ "$REQUEST" = --maintenance-discover-gradle-dependencies ]; then
     # Toolchains, SDK, Gradle home and outputs are on the guest's disk. The build container is
     # limited to 5 GiB: a 1 GiB Gradle heap, and the Dart compiler that Gradle starts and awaits.
     readonly VM_TIMEOUT_SECONDS=3600
     readonly OVERLAY_SIZE=24G
     readonly VM_MEMORY=6144
-elif [ "$REQUEST" = --maintenance-stage-next-engine-sources ]; then
+elif [ "$REQUEST" = --maintenance-stage-flutter-engine-sources ]; then
     # The five stages run one after another; the graph stage sets the memory and the disk.
     readonly VM_TIMEOUT_SECONDS=7200
     readonly OVERLAY_SIZE=32G
     readonly VM_MEMORY=4096
     ONLINE_GROWTH_GIB=10
-elif [ "$REQUEST" = --maintenance-probe-android-candidate-gradle ]; then
-    readonly VM_TIMEOUT_SECONDS=900
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=12288
 elif [ "$REQUEST" = --maintenance-stage-pa-runtime-candidate ]; then
     readonly VM_TIMEOUT_SECONDS=900
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-graph ]; then
-    readonly VM_TIMEOUT_SECONDS=3600
-    readonly OVERLAY_SIZE=32G
-    readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-git-metadata ]; then
-    readonly VM_TIMEOUT_SECONDS=900
-    readonly OVERLAY_SIZE=16G
-    readonly VM_MEMORY=4096
-elif [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-sysroots ]; then
-    readonly VM_TIMEOUT_SECONDS=300
-    readonly OVERLAY_SIZE=8G
-    readonly VM_MEMORY=2048
 else
     readonly VM_TIMEOUT_SECONDS=43200
     readonly OVERLAY_SIZE=64G
@@ -730,19 +692,6 @@ if [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ]; then
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'media kernel candidate is occupied; review it before another acquisition'
 fi
-if [ "$REQUEST" = --maintenance-discover-flutter-linux-engine-bootstrap ] \
-   || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-bootstrap ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-bootstrap"
-    [ "$REQUEST" != --maintenance-stage-flutter-linux-engine-bootstrap ] \
-        || candidate="${candidate}-tools"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'engine bootstrap discovery already exists; review or explicitly reconcile it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-graph ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-graph"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail 'engine source/package graph already exists; review or explicitly reconcile it before another acquisition'
-fi
 if [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ]; then
     candidate="$REPO_ROOT/online/candidates/ledger-tokenizer"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
@@ -772,29 +721,6 @@ if [ "$REQUEST" = --maintenance-stage-polkit-agent-candidate ]; then
     candidate="$REPO_ROOT/online/candidates/polkit-agent"
     [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
         || fail 'polkit agent candidate is occupied; inspect it before another acquisition'
-fi
-if [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-git-metadata ] \
-   || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-sysroots ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-${REQUEST##*engine-}"
-    [ ! -e "$candidate" ] && [ ! -L "$candidate" ] \
-        || fail "engine ${REQUEST##*engine-} already exists; reuse or explicitly reconcile it before another acquisition"
-    graph="$REPO_ROOT/online/candidates/flutter-linux-engine-graph"
-    [ -d "$graph" ] && [ ! -L "$graph" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$graph")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ -f "$graph/manifest.json" ] && [ ! -L "$graph/manifest.json" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$graph/manifest.json")" = \
-             "$HOST_UID:$HOST_GID:400:1:$SIZE_FLUTTER_ENGINE_GRAPH_MANIFEST" ] \
-        || fail 'sealed engine graph manifest is absent or ambiguous'
-fi
-if [ "$REQUEST" = --maintenance-probe-flutter-linux-engine-bootstrap ] \
-   || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-graph ]; then
-    candidate="$REPO_ROOT/online/candidates/flutter-linux-engine-bootstrap-tools"
-    [ -d "$candidate" ] && [ ! -L "$candidate" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$candidate")" = "$HOST_UID:$HOST_GID:700" ] \
-        && [ -f "$candidate/manifest.json" ] && [ ! -L "$candidate/manifest.json" ] \
-        && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$candidate/manifest.json")" = \
-             "$HOST_UID:$HOST_GID:400:1:$SIZE_FLUTTER_ENGINE_BOOTSTRAP_TOOLS_MANIFEST" ] \
-        || fail 'sealed engine bootstrap candidate is absent or ambiguous'
 fi
 if [ -e "$RUN_ROOT" ] || [ -L "$RUN_ROOT" ]; then
     [ -d "$RUN_ROOT" ] && [ ! -L "$RUN_ROOT" ] \
@@ -840,7 +766,6 @@ for source in "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$BOOT_DERIVER" \
     "$CAPTURE_HELPER" "$CLEANUP_HELPER" "$VIRTIOFSD_LAUNCHER" \
     "$SCRIPT_DIR/discover-android-emulator-inputs.py" \
     "$SCRIPT_DIR/discover-rust-android-x86-input.py" \
-    "$SCRIPT_DIR/discover-flutter-android-maven.py" \
     "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" \
     "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" \
     "$SCRIPT_DIR/acquire-verifier-media-kernel.sh" \
@@ -953,21 +878,15 @@ elif [ -e "$CACHE_EXPORT/retired" ] || [ -L "$CACHE_EXPORT/retired" ]; then
 fi
 if [ "$MODE" != authority-smoke ]; then
     cache_child="$CACHE_EXPORT/candidates"
-    if [ "$REQUEST" = --maintenance-stage-flutter-presentation-candidate ] \
-       || [ "$REQUEST" = --maintenance-stage-android-emulator-inputs ] \
-       || [ "$REQUEST" = --maintenance-discover-flutter-presentation-pub ] \
-       || [ "$REQUEST" = --maintenance-discover-flutter-linux-engine-bootstrap ] \
-       || [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ] \
-       || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-bootstrap ] \
-       || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-graph ] \
-       || [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ] \
+    if [ "$REQUEST" = --maintenance-stage-android-emulator-inputs ] \
+       || [ "$REQUEST" = --maintenance-stage-flutter-engine-sources ] \
+           || [ "$REQUEST" = --maintenance-acquire-verifier-media-kernel ] \
+           || [ "$REQUEST" = --maintenance-stage-ledger-tokenizer ] \
        || [ "$REQUEST" = --maintenance-stage-debian-runtime-candidate ] \
        || [ "$REQUEST" = --maintenance-stage-heaptrack-candidate ] \
        || [ "$REQUEST" = --maintenance-stage-xrandr-runtime-candidate ] \
        || [ "$REQUEST" = --maintenance-stage-window-manager-candidate ] \
-       || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-git-metadata ] \
-       || [ "$REQUEST" = --maintenance-stage-flutter-linux-engine-sysroots ] \
-       || [ -e "$cache_child" ] || [ -L "$cache_child" ]; then
+           || [ -e "$cache_child" ] || [ -L "$cache_child" ]; then
         if [ -e "$cache_child" ] || [ -L "$cache_child" ]; then
             [ -d "$cache_child" ] && [ ! -L "$cache_child" ] \
                 && [ "$(/usr/bin/stat -c '%u:%g:%a' -- "$cache_child")" = "$HOST_UID:$HOST_GID:700" ] \
@@ -1052,7 +971,7 @@ polkit_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stag
 debian_runtime_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-debian-runtime-candidate.py"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-debian-runtime-candidate.py")"
 xrandr_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-xrandr-runtime-candidate.sh")"
 window_manager_stage_before="$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-window-manager-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-window-manager-candidate.sh")"
-source_before="$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-android-maven.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")"
+source_before="$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")"
 capture_listeners >"$LISTENERS_BEFORE"
 
 vm_iso_command /usr/bin/xorriso -as mkisofs -quiet -iso-level 3 -volid RD_ONLINE_FETCH \
@@ -1343,7 +1262,7 @@ fi
     || fail 'xrandr runtime acquisition source changed during acquisition'
 [ "$(/usr/bin/stat -c '%d:%i:%u:%g:%a:%h:%s' "$SCRIPT_DIR/stage-window-manager-candidate.sh"):$(/usr/bin/sha256sum "$SCRIPT_DIR/stage-window-manager-candidate.sh")" = "$window_manager_stage_before" ] \
     || fail 'window-manager acquisition source changed during acquisition'
-[ "$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-android-maven.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")" = "$source_before" ] \
+[ "$SOURCE_COMMIT:$SOURCE_TREE:$(/usr/bin/sha256sum "$GUEST_SCRIPT" "$ENTRY_PREFLIGHT" "$SCRIPT_DIR/online-fetch.sh" "$SCRIPT_DIR/online-fetch-vm.sh" "$VIRTIOFSD_LAUNCHER" "$RUN_SOCKETS" "$VM_STORAGE_SOURCE" "$SCRIPT_DIR/vm-transient-storage.sh" "$SCRIPT_DIR/discover-android-emulator-inputs.py" "$SCRIPT_DIR/discover-rust-android-x86-input.py" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.sh" "$SCRIPT_DIR/discover-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-bootstrap.py" "$SCRIPT_DIR/stage-flutter-linux-engine-graph.py" "$SCRIPT_DIR/stage-flutter-linux-engine-sysroots.py" "$SCRIPT_DIR/verify-online-fetch-virtiofs-rename.py")" = "$source_before" ] \
     || fail 'live orchestration source changed during acquisition'
 [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_COMMIT" ] \
     && [ "$(git_closed -C "$REPO_ROOT" rev-parse --verify 'HEAD^{tree}')" = "$SOURCE_TREE" ] \

@@ -679,7 +679,7 @@ PY
       RUSTDESK_LLVM_VERSION RUSTDESK_LLVM_SHA256 RUSTDESK_LLVM_SIZE \
       RUSTDESK_FRB_SHA256 RUSTDESK_FRB_SIZE \
       RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256 RUSTDESK_FLUTTER_TOOLS_MODE \
-      RUSTDESK_EVIDENCE_PUB_CACHE_SHA256 RUSTDESK_PROJECT_LOCK_MODE \
+      RUSTDESK_EVIDENCE_PUB_CACHE_SHA256 RUSTDESK_PROJECT_LOCK_SHA256 \
       RUSTDESK_ENGINE_DART_LINK RUSTDESK_ENGINE_CORE_BYTES RUSTDESK_ENGINE_CORE_SHA256 \
       RUSTDESK_ENGINE_ICU_BYTES RUSTDESK_ENGINE_ICU_SHA256; do
       [ -n "${!variable:-}" ] || fail "missing build identity: $variable"
@@ -820,43 +820,42 @@ CFG
     cp "$BUILD_SOURCE/scripts/flutter-offline-shim.sh" "$SHIM/flutter"
     chmod 0700 "$SHIM/flutter"
     export PATH="$SHIM:$PATH"
-    if [ "$RUSTDESK_PROJECT_LOCK_MODE" = candidate-pinned ]; then
-      for variable in \
-        RUSTDESK_FLUTTER_CANDIDATE_FRAMEWORK_REVISION \
-        RUSTDESK_FLUTTER_CANDIDATE_ENGINE_REVISION \
-        RUSTDESK_FLUTTER_CANDIDATE_DART_VERSION \
-        RUSTDESK_FLUTTER_CANDIDATE_VERSION_JSON_SHA256; do
-        [ -n "${!variable:-}" ] || fail "missing candidate identity: $variable"
-      done
-      for input in \
-        "$FLUTTER_ROOT/bin/cache/flutter.version.json" \
-        "$FLUTTER_ROOT/bin/cache/dart-sdk/version" \
-        "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot" \
-        "$FLUTTER_ROOT/bin/internal/engine.version"; do
-        verify_regular "$input"
-      done
-      [ "$(sha256sum "$FLUTTER_ROOT/bin/cache/flutter.version.json" | awk '{print $1}')" = \
-        "$RUSTDESK_FLUTTER_CANDIDATE_VERSION_JSON_SHA256" ] \
-        || fail 'candidate Flutter version manifest digest differs'
-      [ "$(<"$FLUTTER_ROOT/bin/internal/engine.version")" = \
-        "$RUSTDESK_FLUTTER_CANDIDATE_ENGINE_REVISION" ] \
-        || fail 'candidate Flutter engine revision differs'
-      [ "$(<"$FLUTTER_ROOT/bin/cache/dart-sdk/version")" = \
-        "$RUSTDESK_FLUTTER_CANDIDATE_DART_VERSION" ] \
-        || fail 'candidate Dart SDK version differs'
-      /usr/bin/python3 -I -S - \
-        "$FLUTTER_ROOT/bin/cache/flutter.version.json" \
-        "$RUSTDESK_FLUTTER_VERSION" \
-        "$RUSTDESK_FLUTTER_CANDIDATE_FRAMEWORK_REVISION" \
-        "$RUSTDESK_FLUTTER_CANDIDATE_ENGINE_REVISION" \
-        "$RUSTDESK_FLUTTER_CANDIDATE_DART_VERSION" <<'PY'
+    for variable in \
+      RUSTDESK_FLUTTER_FRAMEWORK_REVISION \
+      RUSTDESK_FLUTTER_ENGINE_REVISION \
+      RUSTDESK_FLUTTER_DART_VERSION \
+      RUSTDESK_FLUTTER_VERSION_JSON_SHA256; do
+      [ -n "${!variable:-}" ] || fail "missing Flutter identity: $variable"
+    done
+    for input in \
+      "$FLUTTER_ROOT/bin/cache/flutter.version.json" \
+      "$FLUTTER_ROOT/bin/cache/dart-sdk/version" \
+      "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot" \
+      "$FLUTTER_ROOT/bin/internal/engine.version"; do
+      verify_regular "$input"
+    done
+    [ "$(sha256sum "$FLUTTER_ROOT/bin/cache/flutter.version.json" | awk '{print $1}')" = \
+      "$RUSTDESK_FLUTTER_VERSION_JSON_SHA256" ] \
+      || fail 'pinned Flutter version manifest digest differs'
+    [ "$(<"$FLUTTER_ROOT/bin/internal/engine.version")" = \
+      "$RUSTDESK_FLUTTER_ENGINE_REVISION" ] \
+      || fail 'pinned Flutter engine revision differs'
+    [ "$(<"$FLUTTER_ROOT/bin/cache/dart-sdk/version")" = \
+      "$RUSTDESK_FLUTTER_DART_VERSION" ] \
+      || fail 'pinned Dart SDK version differs'
+    /usr/bin/python3 -I -S - \
+      "$FLUTTER_ROOT/bin/cache/flutter.version.json" \
+      "$RUSTDESK_FLUTTER_VERSION" \
+      "$RUSTDESK_FLUTTER_FRAMEWORK_REVISION" \
+      "$RUSTDESK_FLUTTER_ENGINE_REVISION" \
+      "$RUSTDESK_FLUTTER_DART_VERSION" <<'PY'
 import json
 import pathlib
 import sys
 
 manifest = pathlib.Path(sys.argv[1])
 if manifest.stat().st_size > 4096:
-    raise SystemExit("candidate Flutter version manifest exceeds its bound")
+    raise SystemExit("Flutter version manifest exceeds its bound")
 data = json.loads(manifest.read_text(encoding="utf-8"))
 expected = {
     "frameworkVersion": sys.argv[2],
@@ -869,15 +868,14 @@ expected = {
 }
 for key, value in expected.items():
     if data.get(key) != value:
-        raise SystemExit(f"candidate Flutter version field differs: {key}")
+        raise SystemExit(f"Flutter version field differs: {key}")
 PY
-      candidate_snapshot_sha="$(
-        sha256sum "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot" | awk '{print $1}'
-      )"
-      candidate_version_sha="$(
-        sha256sum "$FLUTTER_ROOT/bin/cache/flutter.version.json" | awk '{print $1}'
-      )"
-    fi
+    snapshot_sha="$(
+      sha256sum "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot" | awk '{print $1}'
+    )"
+    version_json_sha="$(
+      sha256sum "$FLUTTER_ROOT/bin/cache/flutter.version.json" | awk '{print $1}'
+    )"
     flutter_tools_lock_before="$(
       sha256sum "$FLUTTER_ROOT/packages/flutter_tools/pubspec.lock" | awk '{print $1}'
     )"
@@ -897,46 +895,26 @@ PY
       "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256"
     printf 'FLUTTER_PEER_BUILD_PHASE=flutter-tools-offline-complete version=%s implicit_pub=prevented\n' \
       "$RUSTDESK_FLUTTER_VERSION"
-    if [ "$RUSTDESK_PROJECT_LOCK_MODE" = candidate-pinned ]; then
-      "$REAL_FLUTTER" --suppress-analytics --version > /tmp/flutter-candidate-version.out
-      grep -Fq "Flutter $RUSTDESK_FLUTTER_VERSION" /tmp/flutter-candidate-version.out \
-        || fail 'candidate Flutter executable reports a different version'
-      [ "$(sha256sum "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot" | awk '{print $1}')" = \
-        "$candidate_snapshot_sha" ] \
-        && [ "$(sha256sum "$FLUTTER_ROOT/bin/cache/flutter.version.json" | awk '{print $1}')" = \
-             "$candidate_version_sha" ] \
-        && [ "$(sha256sum "$FLUTTER_ROOT/packages/flutter_tools/pubspec.lock" | awk '{print $1}')" = \
-             "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ] \
-        || fail 'candidate Flutter invocation rebuilt or changed its pinned SDK state'
-      printf 'FLUTTER_PEER_CANDIDATE_SDK_OK version=%s framework=%s engine=%s dart=%s snapshot_sha256=%s tools=offline-resolved network=none\n' \
-        "$RUSTDESK_FLUTTER_VERSION" \
-        "$RUSTDESK_FLUTTER_CANDIDATE_FRAMEWORK_REVISION" \
-        "$RUSTDESK_FLUTTER_CANDIDATE_ENGINE_REVISION" \
-        "$RUSTDESK_FLUTTER_CANDIDATE_DART_VERSION" \
-        "$candidate_snapshot_sha"
-    fi
-    case "$RUSTDESK_PROJECT_LOCK_MODE" in
-      source-current)
-        [ "$RUSTDESK_FLUTTER_TOOLS_MODE" = offline-resolved ] \
-          && [ -z "${RUSTDESK_PROJECT_LOCK_SHA256:-}" ] \
-          || fail 'source-current project lock is paired with the wrong Flutter mode or pin'
-        ;;
-      candidate-pinned)
-        [ "$RUSTDESK_FLUTTER_TOOLS_MODE" = offline-resolved ] \
-          && [[ "${RUSTDESK_PROJECT_LOCK_SHA256:-}" =~ ^[0-9a-f]{64}$ ]] \
-          || fail 'candidate project lock identity is missing or paired with the wrong Flutter mode'
-        verify_regular "$BUILD_SOURCE/flutter/pubspec.lock"
-        [ "$(sha256sum "$BUILD_SOURCE/flutter/pubspec.lock" \
-              | awk '{print $1}')" = "$RUSTDESK_PROJECT_LOCK_SHA256" ] \
-          || fail 'committed application project lock differs from its pin'
-        ;;
-      *) fail 'project Pub lock mode differs' ;;
-    esac
+    "$REAL_FLUTTER" --suppress-analytics --version > /tmp/flutter-version.out
+    grep -Fq "Flutter $RUSTDESK_FLUTTER_VERSION" /tmp/flutter-version.out \
+      || fail 'pinned Flutter executable reports a different version'
+    [ "$(sha256sum "$FLUTTER_ROOT/bin/cache/flutter_tools.snapshot" | awk '{print $1}')" = \
+      "$snapshot_sha" ] \
+      && [ "$(sha256sum "$FLUTTER_ROOT/bin/cache/flutter.version.json" | awk '{print $1}')" = \
+           "$version_json_sha" ] \
+      && [ "$(sha256sum "$FLUTTER_ROOT/packages/flutter_tools/pubspec.lock" | awk '{print $1}')" = \
+           "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" ] \
+      || fail 'pinned Flutter invocation rebuilt or changed its pinned SDK state'
+    printf 'FLUTTER_PEER_SDK_OK version=%s framework=%s engine=%s dart=%s snapshot_sha256=%s tools=offline-resolved network=none\n' \
+      "$RUSTDESK_FLUTTER_VERSION" \
+      "$RUSTDESK_FLUTTER_FRAMEWORK_REVISION" \
+      "$RUSTDESK_FLUTTER_ENGINE_REVISION" \
+      "$RUSTDESK_FLUTTER_DART_VERSION" \
+      "$snapshot_sha"
+    verify_regular "$BUILD_SOURCE/flutter/pubspec.lock"
     pub_lock_before="$(sha256sum "$BUILD_SOURCE/flutter/pubspec.lock" | awk '{print $1}')"
-    if [ -n "${RUSTDESK_PROJECT_LOCK_SHA256:-}" ]; then
-      [ "$pub_lock_before" = "$RUSTDESK_PROJECT_LOCK_SHA256" ] \
-        || fail 'selected project lock differs before offline resolution'
-    fi
+    [ "$pub_lock_before" = "$RUSTDESK_PROJECT_LOCK_SHA256" ] \
+      || fail 'committed application project lock differs from its pin'
     (
       cd "$BUILD_SOURCE/flutter"
       rm -rf linux/flutter/ephemeral/.plugin_symlinks \

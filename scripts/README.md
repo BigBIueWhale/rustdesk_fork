@@ -123,7 +123,8 @@ Run the following entrypoints from the repository root:
    `bash scripts/online-fetch.sh --verifier-vm-inputs`.
 2. Acquire the canonical `online/inputs` closure through
    `bash scripts/online-fetch.sh` in its acquisition VM. Explicit maintenance
-   candidates remain outside that closure.
+   candidates remain outside that closure. After a change of `FLUTTER_VERSION`,
+   `--flutter-inputs` acquires only what that change replaces.
 3. Select the required workload through
    `bash scripts/smoke-verifier-vm-authority.sh`.
    Its default mode exercises authority fixtures; product scenarios use their
@@ -174,6 +175,8 @@ the key required by the committed certificate pin. Verify artifacts using
 | [apple-conform-check.sh](./apple-conform-check.sh) | macOS/iOS source conformance and target compilation; signed artifacts and native Apple execution require their own acceptance. |
 | [authenticate-gradle-dependencies.py](./authenticate-gradle-dependencies.py) | Authenticates an acquired Gradle cache from two independent sources per file and writes Gradle's verification metadata. |
 | [vm-run-sockets.py](./vm-run-sockets.py) | Refuses an acquisition run when one of its own processes has a network listener. |
+| [link-android-sdk.sh](./link-android-sdk.sh) | Joins the pinned NDK to the read-only Android SDK for Gradle. |
+| [stage-flutter-engine-sources.sh](./stage-flutter-engine-sources.sh) | Acquires every source of the patched Linux engine for the pinned Flutter in one run. |
 | [gen-android-keystore.sh](./gen-android-keystore.sh) | Guest-only creation of a new signing identity, subject to the signing-recovery restriction above. |
 | [windows-helper-runtime.sh](./windows-helper-runtime.sh), [provision-windows-vm.sh](./provision-windows-vm.sh) | Windows helper authority and golden-VM preparation, subject to the storage restriction above. |
 | [build-windows.ps1](./build-windows.ps1) | Windows x86_64 executable/MSI recipe executed inside the disposable Windows guest. |

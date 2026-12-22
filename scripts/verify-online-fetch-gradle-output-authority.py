@@ -315,16 +315,15 @@ def validate(sources: Dict[str, str]) -> None:
         ),
         (
             '[ -z "${RUSTDESK_ANDROID_SDK_HOME+x}" ] \\\n'
-            '        || { echo "[FATAL] warm builds may not redirect the '
+            '    || { echo "[FATAL] no build may redirect the '
             'read-only Android SDK" >&2; exit 1; }',
-            "warm SDK redirection rejection",
+            "SDK redirection rejection in every mode",
         ),
-        ("ANDROID_BUILD_SDK=/online/android-sdk", "read-only SDK selection"),
+        ("readonly ANDROID_BUILD_SDK=/tmp/android-sdk", "one linked SDK directory"),
         (
-            'read-only Android SDK" >&2; exit 1; }\n'
-            "    ANDROID_BUILD_SDK=/online/android-sdk\n"
-            "else",
-            "warm read-only SDK selection",
+            "link-android-sdk.sh /online/android-sdk /online/android-ndk "
+            '"$ANDROID_BUILD_SDK"',
+            "links to the read-only SDK and NDK",
         ),
         (
             'export GRADLE_USER_HOME="$RUSTDESK_GRADLE_WARM_HOME"',
@@ -344,7 +343,7 @@ def validate(sources: Dict[str, str]) -> None:
         "warm writable SDK selection",
     )
 
-    wrapper_pin = pin_value(pins, "SHA256_ANDROID_GRADLE_WRAPPER_ALL")
+    wrapper_pin = pin_value(pins, "SHA256_ANDROID_GRADLE_WRAPPER_BIN")
     matches = re.findall(
         r"^distributionSha256Sum=([0-9a-f]{64})$",
         wrapper,
@@ -362,8 +361,8 @@ def validate(sources: Dict[str, str]) -> None:
     require(
         wrapper,
         "distributionUrl=https\\://services.gradle.org/distributions/"
-        "gradle-8.7-all.zip",
-        "pinned complete Gradle distribution",
+        "gradle-8.14.7-bin.zip",
+        "pinned Gradle distribution",
     )
 
     for token, label in (
@@ -795,24 +794,20 @@ MUTATIONS: Tuple[Mutation, ...] = (
     Mutation(
         "android",
         '[ -z "${RUSTDESK_ANDROID_SDK_HOME+x}" ] \\\n'
-        '        || { echo "[FATAL] warm builds may not redirect the '
+        '    || { echo "[FATAL] no build may redirect the '
         'read-only Android SDK" >&2; exit 1; }',
         "true # writable SDK redirection accepted",
         "SDK redirection rejection",
     ),
     Mutation(
         "android",
-        'read-only Android SDK" >&2; exit 1; }\n'
-        "    ANDROID_BUILD_SDK=/online/android-sdk\n"
-        "else",
-        'read-only Android SDK" >&2; exit 1; }\n'
-        '    ANDROID_BUILD_SDK="$RUSTDESK_ANDROID_SDK_HOME"\n'
-        "else",
+        "readonly ANDROID_BUILD_SDK=/tmp/android-sdk",
+        'readonly ANDROID_BUILD_SDK="$RUSTDESK_ANDROID_SDK_HOME"',
         "read-only SDK selection",
     ),
     Mutation("wrapper", "distributionSha256Sum=",
              "disabledDistributionSha256Sum=", "wrapper checksum"),
-    Mutation("pins", "SHA256_ANDROID_GRADLE_WRAPPER_ALL=",
+    Mutation("pins", "SHA256_ANDROID_GRADLE_WRAPPER_BIN=",
              "SHA256_ANDROID_GRADLE_WRAPPER_DISABLED=", "wrapper pin"),
     Mutation(
         "projector",

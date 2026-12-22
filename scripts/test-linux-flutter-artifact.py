@@ -32,7 +32,7 @@ spec.loader.exec_module(app)
 CONTEXT = {
     "source_commit": "1" * 40, "source_tree": "2" * 40,
     "builder_config": "sha256:" + "3" * 64, "build_recipe_sha256": "4" * 64,
-    "rust_toolchain": "1.75.0-x86_64-unknown-linux-gnu", "flutter_version": "3.47.5",
+    "rust_toolchain": "1.75.0-x86_64-unknown-linux-gnu", "flutter_version": "3.47.9",
     "source_date_epoch": "1700000000", "inputs": {key: "5" * 64 for key in app.INPUTS},
 }
 ELF = Path("/usr/bin/true").read_bytes()

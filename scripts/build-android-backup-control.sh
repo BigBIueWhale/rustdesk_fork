@@ -3,7 +3,7 @@
 set -euo pipefail
 [ "$#" -eq 3 ] || exit 2
 readonly SOURCE=$1 SDK=$2 OUTPUT=$3
-readonly TOOLS=$SDK/build-tools/34.0.0
+readonly TOOLS=$SDK/build-tools/35.0.0
 readonly PLATFORM_INPUT=$SDK/platforms/android-34/android.jar
 WORK=$(mktemp -d /tmp/android-backup-control.XXXXXXXXXX)
 readonly WORK

@@ -66,12 +66,11 @@ verify_android_sdk_root() {
         --builder "$ANDROID_BUILDER_CONFIG_ID" \
         --package-pin "cmdline-tools=$SHA256_ANDROID_CMDLINE_TOOLS" \
         --package-pin "platform-tools=$SHA256_ANDROID_PLATFORM_TOOLS_37_0_1" \
-        --package-pin "build-tools-30.0.3=$SHA256_ANDROID_BUILD_TOOLS_30_0_3" \
-        --package-pin "build-tools-34.0.0=$SHA256_ANDROID_BUILD_TOOLS_34_0_0" \
+        --package-pin "build-tools-35.0.0=$SHA256_ANDROID_BUILD_TOOLS_35_0_0" \
         --package-pin "platform-31=$SHA256_ANDROID_PLATFORM_31" \
-        --package-pin "platform-32=$SHA256_ANDROID_PLATFORM_32" \
         --package-pin "platform-33=$SHA256_ANDROID_PLATFORM_33" \
-        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34"
+        --package-pin "platform-34=$SHA256_ANDROID_PLATFORM_34" \
+        --package-pin "platform-36=$SHA256_ANDROID_PLATFORM_36"
 }
 
 verify_gradle_maven_projection() {
@@ -167,7 +166,7 @@ verify_android_online_inputs() {
         || die 'Android online input root is absent or ambiguous'
     verify_online_shas \
         "rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
-        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
+        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
         "llvm-${LLVM_VERSION}.tar.xz" "$SHA256_LLVM_15_0_6" \
         "android-ndk-${ANDROID_NDK_VERSION}.zip" "$SHA256_ANDROID_NDK_R28C" \
         android-cmdline-tools.zip "$SHA256_ANDROID_CMDLINE_TOOLS" \
@@ -206,7 +205,7 @@ verify_android_online_inputs() {
     python3 -I -S "$SCRIPT_DIR/online-gradle-output.py" check-complete \
         --online "$ONLINE_DIR" --uid "$BUILD_UID" --gid "$BUILD_GID" \
         --gradle-version "$ANDROID_GRADLE_WRAPPER" \
-        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_ALL" \
+        --gradle-sha256 "$SHA256_ANDROID_GRADLE_WRAPPER_BIN" \
         --build-tools "$ANDROID_BUILD_TOOLS" \
         --compile-sdk "$ANDROID_COMPILE_SDK"
 }
@@ -390,6 +389,7 @@ verify_gradle_maven_projection \
     "$GRADLE_MAVEN_SOURCE_ID" "$GRADLE_MAVEN_PROJECTION_ID"
 verify_flutter_maven_root "$FLUTTER_MAVEN_PROJECTION" repository
 
+mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache 1000 1000)
 BUILD_CONTAINER="$(vm_docker create \
     --name rustdesk-android-emulator-app-build \
     --pull=never --network=none --read-only \
@@ -407,7 +407,7 @@ BUILD_CONTAINER="$(vm_docker create \
     --env "RUSTDESK_ANDROID_X86_STD_SIZE=$SIZE_RUST_STD_ANDROID_X86_64_1_75" \
     --env "RUSTDESK_ANDROID_X86_STD_SHA256=$SHA256_RUST_STD_ANDROID_X86_64_1_75" \
     --env "RUSTDESK_ANDROID_X86_VCPKG_SHA256=$SHA256_ANDROID_EMULATOR_VCPKG_X64_ANDROID_CLOSURE_V1" \
-    --env "RUSTDESK_FLUTTER_ANDROID_ENGINE_REVISION=$FLUTTER_ANDROID_ENGINE_REVISION" \
+    --env "RUSTDESK_FLUTTER_ENGINE_REVISION=$FLUTTER_ENGINE_REVISION" \
     --env "RUSTDESK_FLUTTER_ANDROID_MAVEN_VERSION=$FLUTTER_ANDROID_MAVEN_VERSION" \
     --env "RUSTDESK_FLUTTER_ANDROID_EMBEDDING_JAR_SIZE=$SIZE_FLUTTER_ANDROID_EMBEDDING_RELEASE_JAR" \
     --env "RUSTDESK_FLUTTER_ANDROID_EMBEDDING_JAR_SHA256=$SHA256_FLUTTER_ANDROID_EMBEDDING_RELEASE_JAR" \
@@ -421,6 +421,7 @@ BUILD_CONTAINER="$(vm_docker create \
     --mount "type=bind,source=$BUILD_SOURCE,target=/src,bind-recursive=disabled" \
     --mount "type=bind,source=$SOURCE_AUTHORITY/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
+    "${pub_cache_mounts[@]}" \
     --mount "type=bind,source=$GRADLE_SDK_PROJECTION,target=/online/android-sdk,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$GRADLE_MAVEN_PROJECTION,target=/online/cargo-vendor/rustls-platform-verifier-android-0.1.1/maven,readonly,bind-recursive=disabled" \
     --mount "type=bind,source=$FLUTTER_MAVEN_PROJECTION,target=/flutter-storage,readonly,bind-recursive=disabled" \

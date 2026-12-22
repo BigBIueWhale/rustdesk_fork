@@ -450,10 +450,9 @@ fixture. Historical release/script transitions, other migration/error paths,
 cross-base version upgrades and the complete release matrix remain **OPEN**.
 These scenarios do not establish remote rendered
 pixels/input, physical-seat switching or a complete desktop session workload.
-Canonical input promotion also remains open: the Debian recipe selects stock
-Flutter 3.24.5 while the accepted app uses the 3.47.5 candidate and patched engine.
-The candidate lock requires Dart >=3.11.0-0, so this needs coherent Android/Windows
-input migration as well. Candidate Android first-pin provenance now passes at
+The Debian recipe still uses the stock engine of the pinned SDK, while the accepted app uses the
+patched one: **OPEN**, because only an engine build of the pinned version can give the digest that
+a release input needs. Candidate Android first-pin provenance now passes at
 `8ebb6205`, TUF `YlFxrmrMzM`: all six embedding/ARM64/x86_64 JAR/POM objects match
 the exact Google object generations, publisher metadata size/MD5, and SHA-256 of
 CFUG's server. (2026-12-22: that server passes on Google's own objects, so it was not a
@@ -12313,26 +12312,23 @@ sandbox implementation and checker-repair history remain in Git.
   Since `d8d31d75`, `flutter/pubspec.lock` needs Flutter 3.47 and sqflite 2.4.6, but
   `generate_focused_rust_flutter_bridge` still resolved it with Flutter 3.24.5 and
   `online/inputs/pub-cache`. `--option-ack-tests` at `cba90831` therefore stopped before it compiled
-  anything. The function now uses the SDK and the migrated cache of `--flutter-model-tests`, with a private
+  anything. The function now uses the one pinned SDK and `online/inputs/pub-cache`, with a private
   writable Pub root over the read-only package trees. It serves twelve profiles: `--option-ack-tests`,
   `--linux-file-receive-caller-tests`, `--remote-restart-tests`, `--viewer-credential-tests`,
   `--viewer-resume-tests`, `--local-file-listing-tests`, `--android-client-drain-tests`,
   `--cm-read-tick-tests`, `--cm-file-log-tests`, `--cm-duration-tests`, `--idle-timeout-tests` and
-  `--android-rust-lifecycle-tests` without a shard. All of them need the staged cache
-  `online/candidates/flutter-plugin-migration`, which was absent from this machine on 2026-12-21.
+  `--android-rust-lifecycle-tests` without a shard.
   - *What one passing `--option-ack-tests` run leaves open.* It proves the generator, the option-ack Dart
     client and that profile's tests. The unsharded profile, the file-listing Dart client and the tests of the
     other ten profiles have not compiled since `d8d31d75`.
-  - *Builders that still select Flutter 3.24.5.* `build-debian.sh` and `build-android.sh` do not get as far
-    as resolving packages: they refuse first at the staged native libraries, which do not come from the pinned
-    recipe (`require_current_vcpkg_natives`). `--android-rust-target-check` and `--android-emulator-app` also
-    select 3.24.5 and the older cache, which cannot resolve the current lock.
+  - *Android.* `build-android.sh`, `--android-rust-target-check` and `--android-emulator-app` refuse first at the
+    staged native libraries, which do not come from the pinned recipe (`require_current_vcpkg_natives`).
 
 - **Android dependencies — every download is checked; not yet executed by Gradle, OPEN.**
   `flutter/android/gradle/verification-metadata.xml` makes Gradle refuse every plugin, library and metadata
   file that it does not list, also for Flutter's included build and the plugins' own build classpaths.
-  `scripts/authenticate-gradle-dependencies.py` wrote its 1,785 entries from the staged `online/inputs/gradle-home`,
-  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 565 the
+  `scripts/authenticate-gradle-dependencies.py` wrote its 1,782 entries from the staged `online/inputs/gradle-home`,
+  which until now had been trusted on first use. For 1,218 files a signature by a listed key verifies; for 562 the
   publisher's digest matches and a mirror of another operator serves the same bytes; two are vendored crate files
   that `Cargo.lock` authenticates. No staged file differed. Fifteen altered files were all refused. On 2026-12-22
   a mirror also served the same bytes for each of the 1,218 signed files, so the first list of keys rests on both.
@@ -12340,56 +12336,58 @@ sandbox implementation and checker-repair history remain in Git.
     any other key, and a new one counts only with a mirror. The list was learned from these files, so it does
     not prove who owns a key.
   - *Weak records.* 434 of the signatures were made by keys that have expired since, and 209 sign a SHA-1. Of the
-    files that a mirror confirms, 49 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
+    files that a mirror confirms, 46 have only a SHA-1 from the publisher. Bintray signed 9 with one key for all its users, so
     those files rely on a mirror instead. The owner of key `5FA41C40…`, which signs `org.json`, could not be confirmed.
-    `XXPermissions` is built by JitPack, not by its author.
   - `flutter/android/settings.gradle` refuses to build when verification is off, lenient or replaced by one of
     Gradle's writing options, when the file trusts
     anything without a SHA-256, or when `FLUTTER_STORAGE_BASE_URL` redirects the engine. The Flutter tool setup
     and the Windows builder refuse that variable too.
-  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. JitPack may serve only
-    `com.github.getActivity:XXPermissions`, and Flutter's own repository only the group `io.flutter`. No locked plugin
+  - `flutter/android/build.gradle` uses Maven Central instead of `jcenter()`. Flutter's own repository may serve
+    only the group `io.flutter`. JitPack is gone, since the app no longer uses `XXPermissions`. No locked plugin
     declares either `jcenter()` or JitPack. The unused `androidsvg-aar` and three unreferenced Flutter patches are gone.
   - *Open.* No mode reaches Gradle today, so none of these Gradle files has run. The entries belong to
-    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21. The change to the current Flutter SDK brings other versions, must
-    regenerate the file, and must add Flutter's own engine artifacts, which it leaves out. The staged Gradle home
+    Gradle 8.7, AGP 8.5.2 and Kotlin 2.0.21, while the project now uses 8.14.7, 8.11.1 and 2.2.21. Gradle therefore
+    refuses every Android build until the list of `--maintenance-discover-gradle-dependencies` is committed; it also
+    adds Flutter's own engine artifacts, which the present list leaves out. The staged Gradle home
     was filled without verification and holds 2.2 GB of derived files that Gradle does not check. It must be
     warmed again from empty with this file in place before a release build uses it.
 
-- **One Flutter version for every platform — 3.47.9; acquisition prepared, switch OPEN.** Debian, Android,
-  Windows, `dart-verify.sh`, `frb-codegen.sh` and the Android Rust check still select 3.24.5, which cannot resolve
-  `flutter/pubspec.lock`; model tests, bridge profiles and the Linux app use 3.47.5. 3.47.9 adds the Windows
-  timer-thread hang fix and newer BoringSSL. Its tools lock equals that of 3.47.5, no `pubspec` changed, and
-  nothing that `res/flutter/linux-accessibility-retirement.patch` touches changed.
-  - *Acquisition, not run yet* (`NEXT_FLUTTER_*` pins). All three run from the main checkout, which must not move
-    meanwhile: `--maintenance-stage-next-flutter` (both SDKs, 3.5 GB; 9 GiB of host memory; under
-    `online/candidates/flutter-sdk`, because the builders accept only one Flutter archive in `online/inputs`),
-    `--maintenance-discover-gradle-dependencies` (needs the first and `online/candidates/flutter-plugin-migration`;
-    13 GiB) and `--maintenance-stage-next-engine-sources` (needs the first; 8 GB, 11 GiB).
-  - The first and the third keep files on the root disk and refuse to start unless 30 GiB stay free there. The
-    second keeps only two lists. Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the build, the run fails and
-    publishes nothing; the next size is an 8 GiB guest with a 7 GiB container, which needs 15 GiB of host memory.
-  - *Engine files for Gradle.* Google Storage gives only an MD5, and CFUG's server passes on the same objects. The second
-    source is the pinned SDK archive: its `flutter.jar` files hold every class and library, and its generator writes the
-    same POM files. This held for the six files of 3.47.9 on 2026-12-22, and an added class and a changed POM were
-    refused. The SDK archive itself still has only Google as its source.
-  - The engine run compares each CIPD package whose version is unchanged with the package of the present engine.
+- **One Flutter version for every platform — 3.47.9; switched in source, inputs and all evidence OPEN.** Every
+  builder, test mode, code generator and acquisition reads one block of pins, one SDK, one lock and
+  `online/inputs/pub-cache`. The pins and modes of 3.24.5 and 3.47.5, the candidate, seed and probe acquisitions and the
+  peer mode with the stock SDK are gone. Dart 3.13 writes into the root of the Pub cache, so each container gets a private
+  root over read-only packages (`pub_cache_mount_args` in `scripts/lib.sh`).
+  - *Digests taken without a build.* The Pub cache (253 hosted and three Git packages), the Pub archive for Windows,
+    the Windows engine archive, the Android SDK tree and the Windows probe's package set were computed on 2026-12-22 from
+    verified files. The same steps first reproduced the former pin of each one. An acquisition must still reproduce
+    them, and refuses otherwise.
+  - *Pending, and refused until then:* the Gradle list, five manifests of the engine sources and the digest of the
+    whole of `online/inputs`. `--linux-flutter-engine-build`, every Android build and every release build stop at these.
+  - *Order after landing.* Move `flutter-3.24.5.tar.xz`, `flutter-windows-3.24.5.zip` and `android-sdk` out of
+    `online/inputs`; `scripts/online-fetch.sh --flutter-inputs` (8 GiB guest, 15 GiB of host memory, 6 GiB on the root
+    disk) names them if they are still there. From then on, older commits cannot run their Flutter modes from this
+    checkout. The two SDKs of `online/candidates/flutter-sdk` can be moved to `online/inputs` before, which saves a
+    download of 3.5 GB. The Gradle home follows after the native Android libraries were rebuilt.
+  - *Second sources (R-B12).* The Internet Archive's copies of Google's release lists, Scoop Extras `ca07a4b9` and the MD5 in
+    AUR `flutter-bin` `384ab62d` agree with the SDK pins. The first two repeat Google's own digest, so they show
+    that it did not change. How the third was made is not stated. Each file of the 13 new pub.dev archives equals the
+    publishers' Git trees. The Windows engine archive has only Google as its source: **OPEN**.
+  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0 and platforms 31, 33, 34 and 36. The application
+    keeps compile SDK 34, because no library of the new embedding needs more. Each plugin keeps the level it
+    declares; `sqflite_android` and `file_selector_android` need platform 36. Target SDK 33 stays, which AGP 8.11.1's
+    lint accepts. `scripts/link-android-sdk.sh` joins the pinned NDK to the SDK directory; without it Flutter
+    configures a CMake build to download one.
+  - *Deep links.* Flutter's own handling is off in `AndroidManifest.xml`, where the APK gate requires it, and in the iOS
+    `Info.plist`. Links reach Dart through `uni_links` only.
+  - *Windows.* Pinned but unproven: no golden image was built with this SDK, and Pub has not checked the
+    probe's new lock.
+  - *Engine.* The 3.47.5 build took 724 seconds on another machine with a 16 GiB guest and four jobs, which needs
+    23 GiB of free host memory and up to 16 GiB of scratch on the SSD. A build with less memory has not been tried.
+  - *Discovery.* Its build container has 5 GiB, which is an estimate. If that is too little, the kernel stops the
+    build, the run fails and publishes nothing; the next size is an 8 GiB guest with a 7 GiB container.
   - Firewall rules in the acquisition guest deny the host's loopback, the addresses that the host has at the
-    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets a container try the host and
-    requires that a rule counts it. It has not run yet and comes before any other acquisition.
-  - *Engine.* `--linux-flutter-engine-build` runs from any landed commit. The 3.47.5 build took 724 seconds on
-    another machine with a 16 GiB guest and four jobs, which needs 23 GiB of free host memory and up to 16 GiB of
-    scratch on the SSD. A build with less memory has not been tried.
-  - *Android.* Gradle 8.14.7, AGP 8.11.1, Kotlin 2.2.21, Build Tools 35.0.0. The application keeps compile SDK 34:
-    no library of the new embedding needs more. Each
-    plugin keeps the level it declares; `sqflite_android` and `file_selector_android` need platform 36. Target
-    SDK 33 stays, which AGP 8.11.1's lint accepts, so no runtime behaviour changes with it. The pinned NDK must
-    appear inside the SDK directory, or Flutter configures a CMake build to download one.
-  - *Same landing as the switch.* Delete the 3.24.5 and 3.47.5 pins and modes and the stock-Flutter peer mode;
-    regenerate `verification-metadata.xml`; give every builder the private writable Pub root; turn off Flutter's
-    own deep linking, which is on by default since 3.27, in the Android manifest and the iOS `Info.plist`.
-  - *`XXPermissions`.* The app makes three calls to it for four permissions. From API 30 the platform offers all of
-    them directly, so replacing it removes JitPack instead of trusting it.
+    start, and private networks. `scripts/online-fetch.sh --self-test-vm-authority` lets the guest and a container try the
+    host and requires that the rule counts both. It has not run yet and comes before any other acquisition.
 
 - **Android entry from other apps (R-X6) — OPEN; corrected in source; not compiled, no device evidence yet.**
   `MainActivity` was exported and handed the caller's Intent to Flutter. An unknown `cached_engine_id`, a

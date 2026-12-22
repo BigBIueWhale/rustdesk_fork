@@ -130,7 +130,7 @@ require_cmd git python3 realpath sha256sum tar
 require_online_complete
 verify_online_shas \
   "rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
-  "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
+  "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
   "llvm-${LLVM_VERSION}.tar.xz" "$SHA256_LLVM_15_0_6" \
   "frb-${FLUTTER_RUST_BRIDGE_VERSION}.tar.gz" "$SHA256_FRB_1_80_1"
 
@@ -201,6 +201,7 @@ chmod -R u+rwX "$ANALYSIS_ROOT"
 cp -a "$FRB_OUTPUT/." "$ANALYSIS_ROOT/"
 
 echo "== flutter pub/analyze/test + shipped-feature Rust check in the disposable snapshot =="
+mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_SNAPSHOT/pub-cache" /online/pub-cache "$BUILD_UID" "$BUILD_GID")
 verifier_vm_docker run --rm --pull=never --network=none --read-only \
   --user "$BUILD_UID:$BUILD_GID" \
   --cap-drop=ALL --security-opt=no-new-privileges \
@@ -208,6 +209,7 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
   --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=10g \
   --mount "type=bind,source=$ANALYSIS_ROOT,target=/src" \
   --mount "type=bind,source=$ONLINE_SNAPSHOT,target=/online,readonly" \
+  "${pub_cache_mounts[@]}" \
   --env "RUSTDESK_RUST_VERSION=$RUST_VERSION" \
   --env "RUSTDESK_FLUTTER_VERSION=$FLUTTER_VERSION" \
   --env "RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256=$SHA256_FLUTTER_TOOLS_LOCK" \
@@ -218,7 +220,7 @@ verifier_vm_docker run --rm --pull=never --network=none --read-only \
     cargo_home=/tmp/rustdesk-dart-cargo-home
     mkdir -p "$toolchain" "$home" "$cargo_home"
     tar -C "$toolchain" -xf "/online/rust-${RUSTDESK_RUST_VERSION}.tar.xz"
-    tar -C "$toolchain" -xf "/online/flutter-${RUSTDESK_FLUTTER_VERSION}.tar.xz"
+    tar -C "$toolchain" --exclude=flutter/.pub-preload-cache -xf "/online/flutter-${RUSTDESK_FLUTTER_VERSION}.tar.xz"
     rust_installers=("$toolchain"/rust-1.*/install.sh)
     [ "${#rust_installers[@]}" -eq 1 ] && [ -f "${rust_installers[0]}" ]
     "${rust_installers[0]}" --prefix="$toolchain/rustinstall" --disable-ldconfig \

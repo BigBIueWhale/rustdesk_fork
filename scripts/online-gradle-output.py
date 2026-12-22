@@ -698,10 +698,10 @@ def validate_semantics(
     modules = gradle / "caches" / "modules-2"
     if not modules.is_dir() or modules.is_symlink():
         fail("Gradle dependency module cache is absent")
-    distribution_root = gradle / "wrapper" / "dists" / f"gradle-{gradle_version}-all"
+    distribution_root = gradle / "wrapper" / "dists" / f"gradle-{gradle_version}-bin"
     if not distribution_root.is_dir() or distribution_root.is_symlink():
         fail("pinned Gradle wrapper distribution directory is absent")
-    archives = sorted(distribution_root.glob(f"*/gradle-{gradle_version}-all.zip"))
+    archives = sorted(distribution_root.glob(f"*/gradle-{gradle_version}-bin.zip"))
     if len(archives) != 1:
         fail("Gradle wrapper cache does not contain exactly one pinned distribution archive")
     require_file(archives[0], nonempty=True)
@@ -2299,9 +2299,9 @@ def create_fake_sdk(root: Path, build_tools: str, compile_sdk: str) -> None:
 
 def create_fake_gradle(root: Path, version: str, archive: bytes) -> None:
     (root / "caches" / "modules-2").mkdir(parents=True)
-    distribution = root / "wrapper" / "dists" / f"gradle-{version}-all" / "token"
+    distribution = root / "wrapper" / "dists" / f"gradle-{version}-bin" / "token"
     distribution.mkdir(parents=True)
-    (distribution / f"gradle-{version}-all.zip").write_bytes(archive)
+    (distribution / f"gradle-{version}-bin.zip").write_bytes(archive)
     launcher = distribution / f"gradle-{version}" / "bin"
     launcher.mkdir(parents=True)
     (launcher / "gradle").write_bytes(b"#!/bin/sh\n")
@@ -2336,10 +2336,10 @@ def remove_stage(staging: Path) -> None:
 def self_test() -> None:
     uid = os.geteuid()
     gid = os.getegid()
-    version = "8.7"
+    version = "8.14.7"
     archive = b"publisher-pinned-gradle-distribution\n"
     archive_hash = hashlib.sha256(archive).hexdigest()
-    build_tools = "34.0.0"
+    build_tools = "35.0.0"
     compile_sdk = "34"
 
     def fixture(base: Path) -> tuple[Path, Path]:
@@ -2641,9 +2641,9 @@ def self_test() -> None:
             gradle
             / "wrapper"
             / "dists"
-            / f"gradle-{version}-all"
+            / f"gradle-{version}-bin"
             / "token"
-            / f"gradle-{version}-all.zip"
+            / f"gradle-{version}-bin.zip"
         )
         launcher_path = (
             archive_path.parent / f"gradle-{version}" / "bin" / "gradle"

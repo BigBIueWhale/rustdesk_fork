@@ -142,6 +142,16 @@ require_current_vcpkg_natives() {
         || die "the $kind native libraries do not come from the pinned recipe; move online/inputs/vcpkg/installed/$kind aside, then rebuild it with online-fetch.sh, which never replaces a stale tree"
 }
 
+# Dart 3.13 records in the root of the Pub cache which projects use it, also with --offline. Give the container a
+# private root, and the packages of the pinned cache read-only inside it. Prints NUL-separated Docker arguments.
+pub_cache_mount_args() { # CACHE TARGET UID GID
+    local part
+    printf '%s\0' --tmpfs "$2:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=$3,gid=$4"
+    for part in hosted hosted-hashes git; do
+        printf '%s\0' --mount "type=bind,source=$1/$part,target=$2/$part,readonly,bind-recursive=disabled"
+    done
+}
+
 assert_single_online_match() {
     [ "$#" -eq 2 ] || die "assert_single_online_match requires PATTERN EXPECTED_BASENAME"
     local pattern="$1" expected="$2" matches=()
@@ -162,8 +172,8 @@ verify_online_pinned_archives() {
     verify_online_shas \
         "rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75" \
         "rust-std-${RUST_VERSION}-aarch64-linux-android.tar.xz" "$SHA256_RUST_STD_ANDROID_1_75" \
-        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_3_24_5" \
-        "flutter-windows-${FLUTTER_VERSION}.zip" "$SHA256_FLUTTER_WIN_3_24_5" \
+        "flutter-${FLUTTER_VERSION}.tar.xz" "$SHA256_FLUTTER_LINUX" \
+        "flutter-windows-${FLUTTER_VERSION}.zip" "$SHA256_FLUTTER_WINDOWS" \
         "flutter-windows-engine.tar.gz" "$SHA256_FLUTTER_WIN_ENGINE" \
         "flutter-pub-cache.tar.gz" "$SHA256_FLUTTER_PUB_CACHE" \
         "llvm-${LLVM_VERSION}.tar.xz" "$SHA256_LLVM_15_0_6" \

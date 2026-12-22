@@ -462,7 +462,7 @@ preflight() {
     verify_online_shas \
         "rust-${RUST_VERSION}.tar.xz"                           "${SHA256_RUST_1_75}" \
         "rust-std-${RUST_VERSION}-aarch64-linux-android.tar.xz" "${SHA256_RUST_STD_ANDROID_1_75}" \
-        "flutter-${FLUTTER_VERSION}.tar.xz"                     "${SHA256_FLUTTER_3_24_5}" \
+        "flutter-${FLUTTER_VERSION}.tar.xz"                     "${SHA256_FLUTTER_LINUX}" \
         "llvm-${LLVM_VERSION}.tar.xz"                           "${SHA256_LLVM_15_0_6}" \
         "android-ndk-${ANDROID_NDK_VERSION}.zip"               "${SHA256_ANDROID_NDK_R28C}" \
         "android-cmdline-tools.zip"                            "${SHA256_ANDROID_CMDLINE_TOOLS}"
@@ -551,7 +551,9 @@ verify_apk_artifact() {
 android_compiler_run() {
     [ "$#" -ge 2 ] || die "Android compiler launch requires IMAGE COMMAND [ARG...]"
     local image=$1
+    local -a pub_cache_mounts
     shift
+    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache "$BUILD_UID" "$BUILD_GID")
     android_docker_run \
         --pids-limit=512 --memory=12g --memory-swap=12g --cpus=4 \
         --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=10g \
@@ -563,6 +565,7 @@ android_compiler_run() {
         --mount "type=bind,source=$BUILD_SOURCE_ROOT,target=/src" \
         --mount "type=bind,source=$SOURCE_AUTHORITY_ROOT/scripts/android-apk-build.sh,target=/authority/android-apk-build.sh,readonly" \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly" \
+        "${pub_cache_mounts[@]}" \
         --workdir /src \
         "$image" "$@"
 }
@@ -836,6 +839,7 @@ run_vm_authority_self_test() {
     ONLINE_DIR=$OWNED_WORKSPACE/online
     SOURCE_AUTHORITY_ROOT=$REPO_ROOT
     /usr/bin/mkdir -m 0700 "$BUILD_SOURCE_ROOT" "$ONLINE_DIR"
+    /usr/bin/mkdir -p "$ONLINE_DIR/pub-cache"/{hosted,hosted-hashes,git}
     containers_before="$(verifier_vm_docker ps --all --quiet --no-trunc | /usr/bin/sort)" \
         || die "cannot record the initial guest container inventory"
     profile_probe='
@@ -850,6 +854,11 @@ run_vm_authority_self_test() {
         [ "$RUSTDESK_FLUTTER_TOOLS_LOCK_SHA256" = "$3" ]
         [ -r /authority/android-apk-build.sh ]
         [ -d /src ] && [ -d /online ]
+        # The root of the Pub cache is private and writable, the packages inside it are not.
+        (: >/online/pub-cache/forgotten)
+        for part in hosted hosted-hashes git; do
+            if (: >"/online/pub-cache/$part/forbidden-write") 2>/dev/null; then exit 96; fi
+        done
         printf "epoch=%s canary=1 mode=offline flutter=%s tools_lock=%s\n" "$SOURCE_DATE_EPOCH" "$2" "$3"
     '
     profile_output="$(android_compiler_run "$PROBE_IMAGE_ID" \

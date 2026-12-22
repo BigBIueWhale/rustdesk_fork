@@ -242,5 +242,5 @@ fun main() {
     serviceGenerationCommitsOnlyCompleteStartup()
     serviceGenerationRetirementPlansAreStableAndExact()
     check(ownerAssertions == 206) { "owner-state assertion inventory changed: $ownerAssertions" }
-    println("ANDROID_OWNER_STATE_TEST=pass scenarios=8 assertions=$ownerAssertions kotlin=2.0.21")
+    println("ANDROID_OWNER_STATE_TEST=pass scenarios=8 assertions=$ownerAssertions kotlin=2.2.21")
 }

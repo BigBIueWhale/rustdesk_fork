@@ -4,7 +4,7 @@
 # Install the pinned toolchain from the toolchains CD attached by provision-windows-vm.sh;
 # missing offline inputs fail provisioning. Per-build guests are disposable no-NIC overlays.
 #
-# Pinned set (pins.env): Rust 1.75 (MSVC), Flutter 3.24.5 (windows), LLVM 15.0.6 (windows),
+# Pinned set (pins.env): Rust 1.75 (MSVC), Flutter 3.47.9 (windows), LLVM 15.0.6 (windows),
 # VS Build Tools (MSVC + Win SDK), vcpkg @120deac3, Git. The vcpkg x64-windows natives are
 # warmed against res/vcpkg; the WiX v4 NuGet closure is staged on the per-build OFFLINE media
 # by scripts/online-fetch.sh and consumed by scripts/build-windows.ps1.
@@ -36,9 +36,9 @@ Log "win-guest-setup starting; FS drives: $((Get-PSDrive -PSProvider FileSystem)
 
 # --- locate the toolchains CD (the drive holding the staged ./online windows artifacts) ------
 $tc = (Get-PSDrive -PSProvider FileSystem |
-       Where-Object { Test-Path (Join-Path $_.Root 'flutter-windows-3.24.5.zip') } |
+       Where-Object { Test-Path (Join-Path $_.Root 'flutter-windows-3.47.9.zip') } |
        Select-Object -First 1).Root
-if (-not $tc) { Die 'toolchains CD not found (no drive has flutter-windows-3.24.5.zip)' }
+if (-not $tc) { Die 'toolchains CD not found (no drive has flutter-windows-3.47.9.zip)' }
 Log "toolchains media: $tc"
 $win = Join-Path $tc 'win'          # the captured installers (Git, rust-msvc.msi, rustup)
 
@@ -81,9 +81,9 @@ if (-not (Test-Path $pyExe)) { Die 'Python install did not land python.exe at C:
 # resolve to the same pinned installation.
 Copy-Item $pyExe (Join-Path (Split-Path $pyExe) 'python3.exe') -Force
 
-# --- Flutter 3.24.5 (windows) ----------------------------------------------------------------
-Log 'extracting Flutter 3.24.5 (windows) -> C:\flutter'
-Expand-Archive -Force -Path (Join-Path $tc 'flutter-windows-3.24.5.zip') -DestinationPath 'C:\'
+# --- Flutter 3.47.9 (windows) ----------------------------------------------------------------
+Log 'extracting Flutter 3.47.9 (windows) -> C:\flutter'
+Expand-Archive -Force -Path (Join-Path $tc 'flutter-windows-3.47.9.zip') -DestinationPath 'C:\'
 
 # Both provisioning and per-build guests have no NIC. Place the captured engine and complete
 # flutter_tools package cache before resolving the lock and reconciling engine stamps offline.
@@ -107,10 +107,10 @@ $pc = "$env:LOCALAPPDATA\Pub\Cache"
 New-Item -ItemType Directory -Force -Path $pc | Out-Null
 Invoke-SetupProcess -FilePath 'C:\Windows\System32\tar.exe' `
     -ArgumentList '-xf',(Join-Path $tc 'flutter-pub-cache.tar.gz'),'-C',$pc
-if (-not (Test-Path (Join-Path $pc 'hosted\pub.dev\test-1.25.7'))) { Die 'flutter_tools pub cache extraction failed -- test-1.25.7 absent after tar; the offline resolve would fail "version solving failed"' }
+if (-not (Test-Path (Join-Path $pc 'hosted\pub.dev\test-1.31.1'))) { Die 'flutter_tools pub cache extraction failed -- test-1.31.1 absent after tar; the offline resolve would fail "version solving failed"' }
 Log "flutter_tools pub cache extracted to $pc"
 
-# The exact 95-package projection deliberately excludes hosted\pub.dev\.cache. That metadata is
+# The exact 101-package projection deliberately excludes hosted\pub.dev\.cache. That metadata is
 # time-varying and an old-but-present advisory response can make Pub apply its TTL and attempt a
 # refresh even during an offline resolve. Absence is therefore part of the pinned archive contract,
 # and the separate networkless semantic replay proves this exact package/hash closure resolves the

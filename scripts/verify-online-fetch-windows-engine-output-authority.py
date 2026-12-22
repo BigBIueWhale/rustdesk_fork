@@ -90,13 +90,13 @@ def validate(sources: Dict[str, str]) -> None:
 
     output_sha256 = pin_value(pins, "SHA256_FLUTTER_WIN_ENGINE")
     output_size = pin_value(pins, "SIZE_FLUTTER_WIN_ENGINE")
-    source_sha256 = pin_value(pins, "SHA256_FLUTTER_3_24_5")
+    source_sha256 = pin_value(pins, "SHA256_FLUTTER_LINUX")
     builder = pin_value(pins, "ANDROID_BUILDER_IMAGE_ID")
     if output_sha256 != (
-        "413c7117cc60545629367f73545aa5b3720687eddc77d7d48f93477e4f05440e"
+        "9ac1bde663017a18bfbd3b5bba582f13fc7e5c944c7d4fd24b7aaa5b8d1440c0"
     ):
         raise AuthorityError("Windows-engine SHA-256 differs from the reviewed pin")
-    if output_size != "207343264":
+    if output_size != "228418960":
         raise AuthorityError("Windows-engine compressed size differs from the reviewed pin")
     if re.fullmatch(r"[0-9a-f]{64}", source_sha256) is None:
         raise AuthorityError("Flutter source SHA-256 is malformed")
@@ -180,7 +180,7 @@ def validate(sources: Dict[str, str]) -> None:
             "exact release-engine projection",
         ),
         ("bin/cache/libimobiledevice.stamp", "exact libimobiledevice stamp"),
-        ("bin/cache/usbmuxd.stamp", "exact usbmuxd stamp"),
+        ("bin/cache/libusbmuxd.stamp", "exact usbmuxd stamp"),
         ("bin/cache/windows-sdk.stamp", "exact Windows SDK stamp"),
         (
             '/usr/bin/printf "%s\\n" \\',
@@ -246,7 +246,7 @@ def validate(sources: Dict[str, str]) -> None:
         ('DESTINATION = "flutter-windows-engine.tar.gz"', "fixed final name"),
         ("MAX_ARCHIVE_BYTES = 256 * 1024 * 1024", "archive byte bound"),
         ("PRODUCTION_CONTRACT = ArchiveContract(", "closed semantic contract"),
-        ("total_bytes=817_399_293", "exact uncompressed bytes"),
+        ("total_bytes=893_681_885", "exact uncompressed bytes"),
         ("if uid <= 0 or gid <= 0:", "non-root transaction identity"),
         ("reject_mount_at_or_below(staging)", "nested mount refusal"),
         ("os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW", "no-follow reads"),

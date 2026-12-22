@@ -386,7 +386,7 @@ preflight() {
     # against their pins BEFORE building — a corrupt cache or a stray version-renamed tarball dies here.
     verify_online_shas \
         "rust-${RUST_VERSION}.tar.xz"       "${SHA256_RUST_1_75}" \
-        "flutter-${FLUTTER_VERSION}.tar.xz" "${SHA256_FLUTTER_3_24_5}" \
+        "flutter-${FLUTTER_VERSION}.tar.xz" "${SHA256_FLUTTER_LINUX}" \
         "llvm-${LLVM_VERSION}.tar.xz"       "${SHA256_LLVM_15_0_6}"
     require_current_vcpkg_natives x64-linux "$VCPKG_X64_LINUX_OUTPUT_KEY_V1"
     case "$SHA256_BASEIMAGE_UBUNTU_1804" in *"${SHA_PENDING}"*) die "the ubuntu:18.04 base digest is the R-B12 sentinel — record it in pins.env first" ;; esac
@@ -469,7 +469,9 @@ verify_deb_control_scripts() {
 debian_compiler_run() {
     [ "$#" -ge 2 ] || die "Debian compiler launch requires IMAGE COMMAND [ARG...]"
     local image=$1
+    local -a pub_cache_mounts
     shift
+    mapfile -d '' pub_cache_mounts < <(pub_cache_mount_args "$ONLINE_DIR/pub-cache" /online/pub-cache "$BUILD_UID" "$BUILD_GID")
     verifier_vm_docker run --rm --pull=never \
         --network=none \
         --read-only \
@@ -494,6 +496,7 @@ debian_compiler_run() {
         --mount "type=bind,source=$BUILD_SOURCE_ROOT,target=/src,bind-recursive=disabled" \
         --tmpfs /src/.git:ro,noexec,nosuid,nodev,mode=0555,size=1m \
         --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
+        "${pub_cache_mounts[@]}" \
         --workdir /src \
         "$image" "$@"
 }
@@ -522,6 +525,7 @@ run_vm_authority_self_test() {
     BUILD_SOURCE_ROOT=$OWNED_WORKSPACE/source
     ONLINE_DIR=$OWNED_WORKSPACE/online
     /usr/bin/mkdir "$BUILD_SOURCE_ROOT" "$BUILD_SOURCE_ROOT/.git" "$ONLINE_DIR"
+    /usr/bin/mkdir -p "$ONLINE_DIR/pub-cache"/{hosted,hosted-hashes,git}
     /usr/bin/chmod 0700 "$BUILD_SOURCE_ROOT" "$BUILD_SOURCE_ROOT/.git" "$ONLINE_DIR"
     printf 'must be hidden\n' >"$BUILD_SOURCE_ROOT/.git/host-only"
     printf 'immutable input\n' >"$ONLINE_DIR/input"
@@ -576,6 +580,11 @@ run_vm_authority_self_test() {
         if (: >/src/.git/forbidden-write) 2>/dev/null; then exit 92; fi
         [ "$(IFS= read -r line </online/input; printf %s "$line")" = "immutable input" ]
         if (: >/online/forbidden-write) 2>/dev/null; then exit 93; fi
+        # The root of the Pub cache is private and writable, the packages inside it are not.
+        (: >/online/pub-cache/forgotten)
+        for part in hosted hosted-hashes git; do
+            if (: >"/online/pub-cache/$part/forbidden-write") 2>/dev/null; then exit 96; fi
+        done
         printf "private build output\n" >/src/profile-output
         tmp_options= git_options=
         while IFS=" " read -r device mountpoint filesystem options remainder; do
@@ -633,13 +642,13 @@ build_one() {
             # comes from /online (R-B5a), nothing is fetched (--network=none).
             TC=/tmp/tc; mkdir -p "$TC"
             # Extract the pinned toolchains from the ./online tarballs that
-            # online-fetch.sh materialized (Rust 1.75, Flutter 3.24.5, NDK, LLVM 15,
+            # online-fetch.sh materialized (Rust 1.75, Flutter, NDK, LLVM 15,
             # vcpkg snapshot) and put their bins on PATH. vcpkg then builds the
             # native set offline from res/vcpkg overlay ports.
             # rust-1.* (NOT rust-*) so the glob does not also grab the android cross-std
             # online/rust-std-1.75-aarch64-linux-android.tar.xz (added for the .apk build).
-            for t in /online/rust-1.*.tar.xz /online/flutter-*.tar.xz /online/llvm-*.tar.xz; do
-                [ -e "$t" ] && tar -C "$TC" -xf "$t"
+            for t in /online/rust-1.*.tar.xz "/online/flutter-$RUSTDESK_FLUTTER_VERSION.tar.xz" /online/llvm-*.tar.xz; do
+                tar -C "$TC" --exclude=flutter/.pub-preload-cache -xf "$t"
             done
             # Rust: the standalone tarball extracts to rust-1.75.0-.../ with an install.sh
             # (there is no top-level bin/) — install it to a prefix. LLVM: the tarball is

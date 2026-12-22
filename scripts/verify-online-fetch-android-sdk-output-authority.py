@@ -83,18 +83,16 @@ PIN_VALUES = {
         "a66d5ef0238fc0162e9c1446602ce0dd41702d4dd7a94d2ce42d12b7f80baf7e",
     "SHA256_ANDROID_PLATFORM_TOOLS_37_0_1":
         "d230f13842f60f782a8645f9c813f8f845bf36089ea7289f28c48f17979313f1",
-    "SHA256_ANDROID_BUILD_TOOLS_30_0_3":
-        "24593500aa95d2f99fb4f10658aae7e65cb519be6cd33fa164f15f27f3c4a2d6",
-    "SHA256_ANDROID_BUILD_TOOLS_34_0_0":
-        "e858c4b60069d0431051b225d384413b1643e1289b00a4825aed347f25bd510f",
+    "SHA256_ANDROID_BUILD_TOOLS_35_0_0":
+        "bd3a4966912eb8b30ed0d00b0cda6b6543b949d5ffe00bea54c04c81e1561d88",
     "SHA256_ANDROID_PLATFORM_31":
         "1d69fe1d7f9788d82ff3a374faf4f6ccc9d1d372aa84a86b5bcfb517523b0b3f",
-    "SHA256_ANDROID_PLATFORM_32":
-        "01d8da1c900e70fcf5da39767d5444e39928935b1a5927055ce749fc348ca7ae",
     "SHA256_ANDROID_PLATFORM_33":
         "b32b10f787867987f03ae8e101d217e053a9065b7136379fb353b388379aed1d",
     "SHA256_ANDROID_PLATFORM_34":
         "16fdb74c55e59ae3ef52def135aec713508467bd56d7dabcd8c9be31fa8b20f3",
+    "SHA256_ANDROID_PLATFORM_36":
+        "37607369a28c5b640b3a7998868d45898ebcb777565a0e85f9acf36f29631d2e",
 }
 
 
@@ -227,25 +225,21 @@ def validate(sources: Dict[str, str]) -> None:
         ("MAX_FILES = 50000", "file bound"),
         ("MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024", "expanded byte bound"),
         (
-            '"build-tools_r30.0.3-linux.zip",\n        53134793',
-            "build-tools 30 archive",
-        ),
-        (
             '"platform-tools_r37.0.1-linux.zip",\n        9054187',
             "platform-tools 37.0.1 archive",
         ),
-        ('"build-tools_r34-linux.zip",\n        61224257', "build-tools 34 archive"),
+        ('"build-tools_r35_linux.zip",\n        61958799', "build-tools 35 archive"),
         ('"platform-31_r01.zip",\n        56475526', "platform 31 archive"),
-        ('"platform-32_r01.zip",\n        66108299', "platform 32 archive"),
         ('"platform-33-ext3_r03.zip",\n        67334237', "platform 33 archive"),
         ('"platform-34-ext7_r03.zip",\n        63180081', "platform 34 archive"),
+        ('"platform-36_r02.zip",\n        65878410', "platform 36 archive"),
         (
-            '"f7fa90b41ea168fc385f46e9c5f48f3cee28bddddd44abd5036d97d17a72fd2b"',
+            '"b30d7ef1d1f3eb8adb6f29957413f56a5e87007e7aafc901b29bd0a8c02ecc75"',
             "independent tree digest",
         ),
-        ("EXPECTED_TREE_FILES = 43480", "exact file count"),
-        ("EXPECTED_TREE_DIRECTORIES = 11295", "exact directory count"),
-        ("EXPECTED_TREE_BYTES = 898205722", "exact expanded bytes"),
+        ("EXPECTED_TREE_FILES = 43997", "exact file count"),
+        ("EXPECTED_TREE_DIRECTORIES = 11386", "exact directory count"),
+        ("EXPECTED_TREE_BYTES = 750807668", "exact expanded bytes"),
         ("response.status != 200", "HTTP status check"),
         ("response.geturl() != url", "redirect rejection"),
         ('response.headers.get("Content-Encoding")', "content encoding check"),
@@ -378,12 +372,10 @@ def validate(sources: Dict[str, str]) -> None:
         "shared focused gate",
     )
 MUTATIONS: Tuple[Mutation, ...] = (
-    Mutation("pins", "SHA256_ANDROID_BUILD_TOOLS_30_0_3=",
-             "SHA256_ANDROID_BUILD_TOOLS_30_0_3_DISABLED=", "build-tools 30 pin"),
     Mutation("pins", "SHA256_ANDROID_PLATFORM_TOOLS_37_0_1=",
              "SHA256_ANDROID_PLATFORM_TOOLS_37_0_1_DISABLED=", "platform-tools pin"),
-    Mutation("pins", "SHA256_ANDROID_BUILD_TOOLS_34_0_0=",
-             "SHA256_ANDROID_BUILD_TOOLS_34_0_0_DISABLED=", "build-tools 34 pin"),
+    Mutation("pins", "SHA256_ANDROID_BUILD_TOOLS_35_0_0=",
+             "SHA256_ANDROID_BUILD_TOOLS_35_0_0_DISABLED=", "build-tools 35 pin"),
     Mutation("pins", "SHA256_ANDROID_PLATFORM_31=",
              "SHA256_ANDROID_PLATFORM_31_DISABLED=", "platform 31 pin"),
     Mutation("pins", "SHA256_ANDROID_PLATFORM_34=",

@@ -156,5 +156,5 @@ fun main() {
     controlledAndOutgoingDomainsRetireIndependently()
     activityInvalidationPreservesControlledOwners()
     check(assertions == 99) { "test assertion inventory changed: $assertions" }
-    println("ANDROID_VOICE_OWNER_STATE_TEST=pass scenarios=7 assertions=$assertions kotlin=2.0.21")
+    println("ANDROID_VOICE_OWNER_STATE_TEST=pass scenarios=7 assertions=$assertions kotlin=2.2.21")
 }

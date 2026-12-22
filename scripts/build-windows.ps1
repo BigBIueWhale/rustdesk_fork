@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 
 # --- Pins (the Windows subset of scripts/pins.env, kept in sync) -------------
 $RUST_VERSION    = '1.75'
-$FLUTTER_VERSION = '3.24.5'
+$FLUTTER_VERSION = '3.47.9'
 $LLVM_VERSION    = '15.0.6'
 $LLVM_RC_EXE     = 'C:\Program Files\LLVM\bin\llvm-rc.exe'
 $LLVM_READOBJ_EXE = 'C:\Program Files\LLVM\bin\llvm-readobj.exe'

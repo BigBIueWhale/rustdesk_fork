@@ -262,6 +262,7 @@ async fn an_upload_is_saved_until_the_host_has_answered() {
         for _ in 0..8 {
             TestRemote::enqueue_file_transfer_step(&mut remote.file_writes, &mut remote.read_jobs, &mut viewer,
                 ViewerFileWriteContext::control(Some(371), 0, "test")).await.unwrap();
+            while !remote.file_writes.is_empty() { remote.file_writes.next().await.unwrap().result.unwrap(); }
         }
         // Everything is sent. If the network goes now, the host may miss the last files.
         assert!(remote.read_jobs[0].awaits_answer() && is_saved(&remote) == 1);
@@ -273,7 +274,7 @@ async fn an_upload_is_saved_until_the_host_has_answered() {
             if matches!(Message::parse_from_bytes(&bytes).unwrap().union, Some(message::Union::FileResponse(_))) { break bytes; }
         };
         #[cfg(not(target_os = "ios"))]
-        assert!(remote.handle_msg_from_peer(&bytes, Instant::now(), &mut viewer, None).await);
+        assert!(remote.handle_msg_from_peer(&bytes, std::time::Instant::now(), &mut viewer, None).await);
         assert!(remote.read_jobs.is_empty() && is_saved(&remote) == 0);
         remote.audio_thread.close_and_join().await;
     }

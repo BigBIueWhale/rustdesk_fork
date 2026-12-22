@@ -35,11 +35,7 @@ const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
 const val EXT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
 
 // Activity requestCode
-const val REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION = 101
 const val REQ_REQUEST_MEDIA_PROJECTION = 201
-
-// Activity responseCode
-const val RES_FAILED = -100
 
 // Flutter channel
 const val START_ACTION = "start_action"
@@ -73,6 +69,17 @@ fun requestPermission(context: Context, type: String, id: String) {
             }
         })
 }
+
+/**
+ * The Intent of every start of [MainActivity], which is not exported. It is not a member of that
+ * class, because [LaunchActivity] would then initialize the Flutter embedding in its own process.
+ */
+internal fun mainActivityIntent(context: Context, link: String? = null): Intent =
+    Intent(context, MainActivity::class.java).apply {
+        action = if (link == null) Intent.ACTION_MAIN else Intent.ACTION_VIEW
+        data = link?.let(Uri::parse)
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+    }
 
 fun startAction(context: Context, action: String) {
     try {

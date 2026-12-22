@@ -23,6 +23,7 @@ readonly -a PRODUCTION_SOURCES=(
     "$KOTLIN_SOURCE_ROOT/ControlledCaptureOwnerState.kt"
     "$KOTLIN_SOURCE_ROOT/ControlledInputOwner.kt"
     "$KOTLIN_SOURCE_ROOT/ExactOwnerBoundedQueue.kt"
+    "$KOTLIN_SOURCE_ROOT/ExternalLink.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceGenerationOwner.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceStatusOwner.kt"
     "$KOTLIN_SOURCE_ROOT/VoiceCallOwnerState.kt"
@@ -30,6 +31,7 @@ readonly -a PRODUCTION_SOURCES=(
 readonly -a TEST_SOURCES=(
     "$KOTLIN_TEST_ROOT/AndroidPermissionCallbackTest.kt"
     "$KOTLIN_TEST_ROOT/AndroidOwnerStateTest.kt"
+    "$KOTLIN_TEST_ROOT/ExternalLinkTest.kt"
     "$KOTLIN_TEST_ROOT/VoiceCallOwnerStateTest.kt"
 )
 
@@ -144,6 +146,10 @@ owner_result="$(
   'ANDROID_OWNER_STATE_TEST=pass scenarios=8 assertions=206 kotlin=2.0.21' ] \
     || { echo "Android owner-state result differs: $owner_result" >&2; exit 1; }
 printf '%s\n' "$voice_result" "$owner_result"
+/usr/bin/timeout --signal=TERM --kill-after=2s 10s \
+    /usr/bin/java -ea -Xms16m -Xmx64m -Djava.io.tmpdir="$WORK_ROOT" \
+        -cp "$WORK_ROOT/classes:$TEST_CLASSPATH" \
+        com.carriez.flutter_hbb.ExternalLinkTestKt
 permission_artifacts() {
     /usr/bin/find "$WORK_ROOT/classes" -type f -name 'AndroidPermissionCallback*.class' -print0 \
         | LC_ALL=C /usr/bin/sort -z | /usr/bin/xargs -0 -r /usr/bin/sha256sum

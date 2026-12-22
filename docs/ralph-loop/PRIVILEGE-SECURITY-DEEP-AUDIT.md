@@ -155200,9 +155200,14 @@ depth of 64 and one second, and so is the sending. Android itself waits up to 5 
 session connects is queued for it and sent before its login is answered, and marks of password managers are ignored.
 A desktop viewer does not send what was on the clipboard at login, unless the setting `sync-init-clipboard` is on.
 
-**What supports this.** Reasoning over the sources named above. In the verifier VM (`--named-tests`, Rust 1.75, Linux
-x86_64) the unit tests of the clip owner, the size limit, the notice interval and the character check pass at
-`ccf1f61f`. That scratch commit is `84503791` plus a change that lets the JNI bridge of `scrap`, the clipboard
-handlers, `android_viewer.rs` and a copy of the session list compile on Linux, so their types are checked there. The
-change and the log are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches in
-`client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.
+**What supports this.** Reasoning over the sources named above, and these runs in the verifier VM (`--named-tests`,
+Rust 1.75, Linux x86_64):
+
+- `c901bcf6`: 53 tests of the main crate, among them the clip owner, the size limit, the notice interval and the
+  character check.
+- `3cf81737`: the pointer tests of `scrap`. This scratch commit is `7656df47` plus a change that lets the JNI bridge of
+  `scrap` compile on Linux, so its types are checked there. The same change at `ccf1f61f`, on `84503791`, did this for
+  the clipboard handlers, `android_viewer.rs` and a copy of the session list as well.
+
+The change and the logs are in `evidence/android-jni-clipboard/` on the SSD. Not compiled at all: the Android branches
+in `client.rs`, `connection.rs` and `flutter.rs`, and all Kotlin. No test calls Java, and nothing ran on a device.

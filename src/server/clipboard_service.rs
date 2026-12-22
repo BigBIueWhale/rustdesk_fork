@@ -344,4 +344,28 @@ mod tests {
         age::testing::unknown();
         assert!(age_of_clip().is_none());
     }
+
+    #[tokio::test]
+    #[ignore = "needs an X server: runs in the VM with --native-tests x11"]
+    async fn the_clip_that_was_here_before_goes_to_the_viewer_that_asks() {
+        let text = arboard::ClipboardData::Text("office".to_owned());
+        crate::clipboard::set_native_clipboard_data(vec![text], ClipboardSide::Host).unwrap();
+        let service = EmptyExtraFieldService::new(NAME.to_owned(), false);
+        let mut receivers = Vec::new();
+        for id in [41, 42] {
+            let (sender, receiver) = crate::server::connection::control_egress_channel();
+            service.on_subscribe(ConnInner::new(id, Some(sender), None));
+            receivers.push(receiver);
+        }
+        let followed = service.clone();
+        let thread = std::thread::spawn(move || run(followed));
+        answer_with_clip(42, false);
+        let answer = hbb_common::timeout(5_000, receivers[1].recv()).await.unwrap().unwrap();
+        let ControlEgressItem::Message(answer) = answer else { panic!("the connection has failed") };
+        let Some(message::Union::MultiClipboards(clips)) = &answer.union else { panic!("{answer:?}") };
+        assert!(clips.clipboards.iter().any(|clip| clip.content.as_ref() == b"office"), "{clips:?}");
+        assert!(receivers[0].recv().now_or_never().is_none());
+        for id in [41, 42] { service.on_unsubscribe(id); }
+        thread.join().unwrap().unwrap();
+    }
 }

@@ -158,7 +158,8 @@ def x11():
         tests("rustdesk", LISTENER + "the_end_of_the_server", environment=environment)
     with x_server() as environment:
         tests("rustdesk", *(LISTENER + name for name in (
-            "a_display", "a_listener", "a_silent", "a_thread", "an_old", "the_last", "the_listener")), environment=environment)
+            "a_display", "a_listener", "a_silent", "a_thread", "an_old", "the_age", "the_last", "the_listener")), environment=environment)
+        tests("rustdesk", "server::clipboard_service::", environment=environment)
         tests("arboard", "tests::all_tests", environment=environment)
         tests("rustdesk", "clipboard::write_", "whiteboard::linux::", environment=environment)
         # Without the library XDO the state of the keyboard cannot be read, and held keys are released all the same.

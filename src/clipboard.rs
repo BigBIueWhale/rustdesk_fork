@@ -2060,6 +2060,13 @@ pub mod clipboard_listener {
             }
 
             fn run(&mut self) -> io::Result<()> {
+                let result = self.follow();
+                // The end of the connection is no fault then.
+                if self.connection.stream().stopped.load(Ordering::Acquire) { return Ok(()); }
+                result
+            }
+
+            fn follow(&mut self) -> io::Result<()> {
                 let mut found = self.look_back()?;
                 loop {
                     // Continuous native traffic must not starve exact shutdown.

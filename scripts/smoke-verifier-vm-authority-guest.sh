@@ -13231,16 +13231,12 @@ run_flutter_model_tests() {
                         "$rust_archive_root/rustc" "$rust_archive_root/cargo" \
                         "$rust_archive_root/rust-std-x86_64-unknown-linux-gnu" \
                         "$rust_archive_root/rustfmt-preview"
-                    if [[ "$FLUTTER_TEST_PROFILE" = connect-password || "$FLUTTER_TEST_PROFILE" = credential-dialog || "$FLUTTER_TEST_PROFILE" = terminal-output || "$FLUTTER_TEST_PROFILE" = settings-navigation || "$FLUTTER_TEST_PROFILE" = recording-directory || "$FLUTTER_TEST_PROFILE" = settings-sidebar || "$FLUTTER_TEST_PROFILE" = mobile-build-date || "$FLUTTER_TEST_PROFILE" = cm-duration || "$FLUTTER_TEST_PROFILE" = desktop-theme || "$FLUTTER_TEST_PROFILE" = peer-data || "$FLUTTER_TEST_PROFILE" = file-progress || "$FLUTTER_TEST_PROFILE" = file-search || "$FLUTTER_TEST_PROFILE" = file-columns || "$FLUTTER_TEST_PROFILE" = screenshot-save || "$FLUTTER_TEST_PROFILE" = clipboard-keystrokes || "$FLUTTER_TEST_PROFILE" = floating-position || "$FLUTTER_TEST_PROFILE" = virtual-joystick || "$FLUTTER_TEST_PROFILE" = virtual-mouse-buttons || "$FLUTTER_TEST_PROFILE" = restart-dialog || "$FLUTTER_TEST_PROFILE" = custom-scale || "$FLUTTER_TEST_PROFILE" = trackpad-speed || "$FLUTTER_TEST_PROFILE" = audio-input || "$FLUTTER_TEST_PROFILE" = reconnect || "$FLUTTER_TEST_PROFILE" = connection-page || "$FLUTTER_TEST_PROFILE" = status-refresh || "$FLUTTER_TEST_PROFILE" = credential-badge || "$FLUTTER_TEST_PROFILE" = peer-search || "$FLUTTER_TEST_PROFILE" = tab-selection || "$FLUTTER_TEST_PROFILE" = file-navigation || "$FLUTTER_TEST_PROFILE" = directory-ordering || "$FLUTTER_TEST_PROFILE" = modifier-release || "$FLUTTER_TEST_PROFILE" = auto-disconnect || "$FLUTTER_TEST_PROFILE" = combo-box || "$FLUTTER_TEST_PROFILE" = image-quality ]]; then
-                        llvm_root=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
-                        tar -C /work/toolchain -xf /inputs/llvm.tar.xz \
-                            "$llvm_root/lib/libclang.so" \
-                            "$llvm_root/lib/libclang.so.15" \
-                            "$llvm_root/lib/libclang.so.15.0.6" \
-                            "$llvm_root/lib/clang/15.0.6/include"
-                    else
-                        tar -C /work/toolchain -xf /inputs/llvm.tar.xz
-                    fi
+                    llvm_root=clang+llvm-15.0.6-x86_64-linux-gnu-ubuntu-18.04
+                    tar -C /work/toolchain -xf /inputs/llvm.tar.xz \
+                        "$llvm_root/lib/libclang.so" \
+                        "$llvm_root/lib/libclang.so.15" \
+                        "$llvm_root/lib/libclang.so.15.0.6" \
+                        "$llvm_root/lib/clang/15.0.6/include"
                     rust_installer=(/work/toolchain/rust-1.*/install.sh)
                     [ "${#rust_installer[@]}" -eq 1 ] && [ -f "${rust_installer[0]}" ]
                     "${rust_installer[0]}" --prefix=/work/toolchain/rustinstall \

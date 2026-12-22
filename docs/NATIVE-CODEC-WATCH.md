@@ -63,7 +63,8 @@ So all pictures of the program share one budget, two fifths of the memory of the
 what is held and not the size of the present pictures:
 
 - VP9 gets every buffer from us (`vpx_codec_set_frame_buffer_functions`). A quarter is added for the motion vectors and modes that libvpx
-  allocates by itself. Buffers of a former size are freed. A buffer must have its `priv` set, or libvpx never gives it back.
+  allocates by itself. Buffers of a former size are freed when libvpx has released them. After an error it reads no earlier picture until a
+  key frame or an intra-only frame has emptied its list (`need_resync`), so a wrong count (`0007`) cannot lead it to a freed one.
 - VP8 has no such function. Its key frame tells the size, and the decoder holds 8 bytes for each pixel before libvpx allocates.
 - The converted picture, and four copies for each window with a texture or eight where Dart draws, count from the first picture on.
 

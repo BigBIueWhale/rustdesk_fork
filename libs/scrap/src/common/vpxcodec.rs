@@ -100,7 +100,7 @@ impl FramePool {
             Ok(buffer) => {
                 (*to).data = buffer.data.as_mut_ptr();
                 (*to).size = size;
-                // libvpx never releases a buffer without this.
+                // Without our patch 0007, libvpx never releases a buffer that has none.
                 (*to).priv_ = (*to).data as _;
                 0
             }

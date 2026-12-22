@@ -592,13 +592,17 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_option(&self, name: String) {
-        let msg = self.lc.write().unwrap().toggle_option(name.clone());
+        let (msg, saved) = self.lc.write().unwrap().toggle_option(name.clone());
         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
         if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
             self.send(Data::ToggleClipboardFile);
         }
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
+        }
+        if let Err(err) = saved {
+            log::error!("A setting of this host was not saved: {err}");
+            self.msgbox("custom-error", "Settings", &err.to_string(), "");
         }
     }
 
@@ -916,16 +920,6 @@ impl<T: InvokeUiSession> Session<T> {
             v = lc.get_all_remote_dir(v);
         }
         lc.set_option(k, v);
-    }
-
-    #[inline]
-    pub fn load_config(&self) -> PeerConfig {
-        self.lc.read().unwrap().load_config()
-    }
-
-    #[inline]
-    pub(super) fn save_config(&self, config: PeerConfig) {
-        self.lc.write().unwrap().save_config(config);
     }
 
     pub fn is_restarting_remote_device(&self) -> bool {
@@ -1917,7 +1911,13 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn load_last_jobs(&self) {
         self.clear_all_jobs();
-        let pc = self.load_config();
+        let pc = match PeerConfig::load(&self.get_id()) {
+            Ok(config) => config,
+            Err(err) => {
+                log::error!("Saved transfers were not restored: {err}");
+                return;
+            }
+        };
         if pc.transfer.write_jobs.is_empty() && pc.transfer.read_jobs.is_empty() {
             // no last jobs
             return;

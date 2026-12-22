@@ -932,7 +932,13 @@ impl Decoder {
         if id.is_empty() {
             return (PreferCodec::Auto, Chroma::I420);
         }
-        let options = PeerConfig::load(id).options;
+        let options = match PeerConfig::load(id) {
+            Ok(config) => config.options,
+            Err(err) => {
+                log::error!("The codec preference could not be read: {err}");
+                Default::default()
+            }
+        };
         let codec = match options.get("codec-preference").map(String::as_str) {
             Some("vp8") => PreferCodec::VP8,
             Some("vp9") => PreferCodec::VP9,

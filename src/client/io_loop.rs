@@ -4297,8 +4297,7 @@ impl<T: InvokeUiSession> Remote<T> {
             lc.is_privacy_mode_on = on;
             lc.privacy_mode_ended_by_host = false;
         }
-        let mut config = self.handler.load_config();
-        config.privacy_mode.v = on;
+        let mut saved_impl_key = None;
         if on {
             // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
             let impl_key = if impl_key.is_empty() {
@@ -4312,12 +4311,20 @@ impl<T: InvokeUiSession> Remote<T> {
             // privacy-mode-impl-key to our PeerConfig (the bound above is belt-and-suspenders). The set
             // is the same on every viewer: without the name, the switch would show "off".
             if crate::privacy_mode::is_impl_of_any_host(&impl_key) {
-                config
-                    .options
-                    .insert("privacy-mode-impl-key".to_string(), impl_key);
+                saved_impl_key = Some(impl_key);
             }
         }
-        self.handler.save_config(config);
+        let saved = self.handler.lc.write().unwrap().update_config(|config| {
+            config.privacy_mode.v = on;
+            if let Some(impl_key) = &saved_impl_key {
+                config
+                    .options
+                    .insert("privacy-mode-impl-key".to_string(), impl_key.clone());
+            }
+        });
+        if let Err(err) = saved {
+            log::error!("The privacy mode setting of this host was not saved: {err}");
+        }
 
         self.handler.update_privacy_mode();
     }

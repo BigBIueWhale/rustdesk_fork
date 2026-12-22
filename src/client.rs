@@ -51,7 +51,7 @@ use hbb_common::{
     fs::JobType,
     get_version_number, log,
     message_proto::{option_message::BoolOption, *},
-    protobuf::{Message as _, MessageField},
+    protobuf::{EnumOrUnknown, Message as _, MessageField},
     rand,
     rendezvous_proto::*,
     sha2::{Digest, Sha256},
@@ -161,6 +161,7 @@ pub struct Client;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ViewerKeyingError {
     MissingCredential,
+    UndecryptableCredential,
     CredentialDerivation,
     UnsupportedTransport,
     Handshake(hbb_common::cpace::HandshakeError),
@@ -171,6 +172,7 @@ impl ViewerKeyingError {
         matches!(
             self,
             Self::MissingCredential
+                | Self::UndecryptableCredential
                 | Self::Handshake(hbb_common::cpace::HandshakeError::Confirmation)
                 | Self::Handshake(
                     hbb_common::cpace::HandshakeError::PeerConfirmationUnavailable
@@ -183,6 +185,7 @@ impl std::fmt::Display for ViewerKeyingError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::MissingCredential => "No remembered password for this peer — cannot run the CPace handshake (R-S9, fail-closed). Enter the box's password and reconnect.",
+            Self::UndecryptableCredential => "The saved password for this host cannot be decrypted on this computer, so it was not used. This happens when the saved files come from another computer or this computer's machine ID has changed. Enter the password again to replace it.",
             Self::CredentialDerivation => "The password could not be converted into a CPace credential. The connection was refused before the handshake.",
             Self::UnsupportedTransport => {
                 "CPace handshake requires a direct TCP stream; the connection was refused fail-closed."
@@ -203,6 +206,7 @@ impl std::error::Error for ViewerKeyingError {}
 enum ConnectionErrorPresentation {
     CredentialPrompt,
     DirectUnreachable,
+    SavedSettings,
     Error,
 }
 
@@ -213,6 +217,9 @@ fn classify_connection_error(error: &hbb_common::anyhow::Error) -> ConnectionErr
         } else {
             ConnectionErrorPresentation::Error
         };
+    }
+    if error.is::<config::HostSettingsError>() {
+        return ConnectionErrorPresentation::SavedSettings;
     }
 
     let text = error.to_string();
@@ -461,6 +468,8 @@ impl Client {
             bail!("Direct-IP only: '{peer}' is not a direct address (use IPv4 or domain:port)");
         }
         let target = check_port(peer, DIRECT_PORT);
+        // View-only and the clipboard switches of this host must be known before it is dialed.
+        interface.get_lch().write().unwrap().require_saved_config()?;
 
         // R-S13 / R-P14 (initiator): completely prepare the single CPace credential BEFORE TCP
         // connect. Fresh plaintext requires the fixed 64-MiB Argon2id derivation, which may take
@@ -496,6 +505,8 @@ impl Client {
                 (from_session_prs, true, false)
             } else if !from_stored_prs.is_empty() {
                 (from_stored_prs, true, false) // persisted derived PRS: used verbatim
+            } else if g.config.has_undecryptable_credential() {
+                return Err(ViewerKeyingError::UndecryptableCredential.into());
             } else {
                 (String::new(), false, false)
             }
@@ -1430,6 +1441,8 @@ pub struct LoginConfigHandler {
     pub connect_password: String,
     pub remember: bool,
     config: PeerConfig,
+    /// The saved settings could not be read, so `config` is not what the user chose for this host.
+    is_config_unread: bool,
     /// The host confirmed privacy mode on this connection and has not ended it since. This is what the
     /// session shows; the saved choice only says what to ask for.
     is_privacy_mode_on: bool,
@@ -1520,9 +1533,9 @@ impl LoginConfigHandler {
         self.clipboard_permission_revision.advance();
         self.id = id;
         self.conn_type = conn_type;
-        let config = self.load_config();
-        self.remember = !config.password_prs.is_empty();
-        self.config = config;
+        if let Err(err) = self.load_saved_config() {
+            log::error!("{err}");
+        }
 
         let conn_token = conn_token.and_then(|value| match serde_json::from_str::<ConnToken>(&value) {
             Ok(token) => Some(token),
@@ -1556,24 +1569,50 @@ impl LoginConfigHandler {
     // (deleted now) to auto-type into the remote OS on connect — a stored second OS credential. The
     // manual input_os_password path (operator types a fresh password) is unaffected.
 
-    /// Load [`PeerConfig`].
-    pub fn load_config(&self) -> PeerConfig {
+    fn load_saved_config(&mut self) -> Result<(), config::HostSettingsError> {
         debug_assert!(self.id.len() > 0);
-        PeerConfig::load(&self.id)
+        let loaded = PeerConfig::load(&self.id);
+        self.is_config_unread = loaded.is_err();
+        let (config, result) = match loaded {
+            Ok(config) => (config, Ok(())),
+            Err(err) => (PeerConfig::default(), Err(err)),
+        };
+        // A credential that cannot be decrypted shows that the user wanted it remembered.
+        self.remember = !config.password_prs.is_empty() || config.has_undecryptable_credential();
+        self.config = config;
+        result
     }
 
-    /// Save a [`PeerConfig`] into the handler.
-    ///
-    /// # Arguments
-    ///
-    /// * `config` - [`PeerConfig`] to save.
-    pub fn save_config(&mut self, config: PeerConfig) {
+    /// Refuses a connection whose saved settings are unknown. The user may have repaired the file
+    /// since the last attempt.
+    fn require_saved_config(&mut self) -> Result<(), config::HostSettingsError> {
+        if self.is_config_unread {
+            self.load_saved_config()
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Changes the settings of this host in this session and then in its file. An error means that
+    /// the file has the old settings. The session keeps the change, because it may be the one that
+    /// protects the user.
+    pub(crate) fn update_config(&mut self, change: impl Fn(&mut PeerConfig)) -> ResultType<()> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        if self.config.disable_clipboard.v != config.disable_clipboard.v {
+        let was_clipboard_disabled = self.config.disable_clipboard.v;
+        change(&mut self.config);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.config.disable_clipboard.v != was_clipboard_disabled {
             self.clipboard_permission_revision.advance();
         }
-        allow_err!(config.store(&self.id));
-        self.config = config;
+        let mut saved = PeerConfig::load_for_write(&self.id)?;
+        change(&mut saved);
+        saved.store(&self.id)
+    }
+
+    fn update_config_or_log(&mut self, change: impl Fn(&mut PeerConfig)) {
+        if let Err(err) = self.update_config(change) {
+            log::error!("A setting of this host was not saved: {err}");
+        }
     }
 
     pub fn save_transfer(&mut self, transfer: hbb_common::config::TransferSerde) -> ResultType<()> {
@@ -1602,12 +1641,12 @@ impl LoginConfigHandler {
     /// * `k` - key of option
     /// * `v` - value of option
     pub fn set_option(&mut self, k: String, v: String) {
-        let mut config = self.load_config();
         if v == self.get_option(&k) {
             return;
         }
-        config.options.insert(k, v);
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.options.insert(k.clone(), v.clone());
+        });
     }
 
     //to-do: too many dup code below.
@@ -1669,9 +1708,9 @@ impl LoginConfigHandler {
     ///
     /// * `value` - The "displays_as_individual_windows" value ("", "Y").
     pub fn save_displays_as_individual_windows(&mut self, value: String) {
-        let mut config = self.load_config();
-        config.displays_as_individual_windows = value;
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.displays_as_individual_windows.clone_from(&value);
+        });
     }
 
     /// Save "use_all_my_displays_for_the_remote_session" ("", "Y") to the current config.
@@ -1680,9 +1719,9 @@ impl LoginConfigHandler {
     ///
     /// * `value` - The "use_all_my_displays_for_the_remote_session" value ("", "Y").
     pub fn save_use_all_my_displays_for_the_remote_session(&mut self, value: String) {
-        let mut config = self.load_config();
-        config.use_all_my_displays_for_the_remote_session = value;
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.use_all_my_displays_for_the_remote_session.clone_from(&value);
+        });
     }
 
     pub fn scroll_style(&self) -> ResultType<String> {
@@ -1810,98 +1849,73 @@ impl LoginConfigHandler {
     // It's Ok to check the option empty in this function.
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
-    pub fn toggle_option(&mut self, name: String) -> Option<Message> {
+    pub fn toggle_option(&mut self, name: String) -> (Option<Message>, ResultType<()>) {
         if matches!(name.as_str(), "view-only" | "show-my-cursor") {
             log::error!("View mode requires a checked operation");
-            return None;
+            return (None, Ok(()));
         }
         let mut option = OptionMessage::default();
-        let mut config = self.load_config();
-        if name == "show-remote-cursor" {
-            config.show_remote_cursor.v = !config.show_remote_cursor.v;
-            option.show_remote_cursor = (if config.show_remote_cursor.v {
-                BoolOption::Yes
+        let mut saved = Ok(());
+        let mut toggle = |field: fn(&mut PeerConfig) -> &mut bool| -> EnumOrUnknown<BoolOption> {
+            let enabled = !*field(&mut self.config);
+            saved = self.update_config(|config| *field(config) = enabled);
+            if enabled {
+                BoolOption::Yes.into()
             } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "follow-remote-cursor" {
-            config.follow_remote_cursor.v = !config.follow_remote_cursor.v;
-            option.follow_remote_cursor = (if config.follow_remote_cursor.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "follow-remote-window" {
-            config.follow_remote_window.v = !config.follow_remote_window.v;
-            option.follow_remote_window = (if config.follow_remote_window.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "disable-clipboard" {
-            config.disable_clipboard.v = !config.disable_clipboard.v;
-            option.disable_clipboard = (if config.disable_clipboard.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "lock-after-session-end" {
-            config.lock_after_session_end.v = !config.lock_after_session_end.v;
-            option.lock_after_session_end = (if config.lock_after_session_end.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == keys::OPTION_TERMINAL_PERSISTENT {
-            config.terminal_persistent.v = !config.terminal_persistent.v;
-            option.terminal_persistent = (if config.terminal_persistent.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "privacy-mode" {
-            // try toggle privacy mode
-            option.privacy_mode = (if self.is_privacy_mode_on {
-                BoolOption::No
-            } else {
-                BoolOption::Yes
-            })
-            .into();
-        } else if name == "enable-file-copy-paste" {
-            config.enable_file_copy_paste.v = !config.enable_file_copy_paste.v;
-            option.enable_file_transfer = (if config.enable_file_copy_paste.v {
-                BoolOption::Yes
-            } else {
-                BoolOption::No
-            })
-            .into();
-        } else if name == "block-input" {
-            option.block_input = BoolOption::Yes.into();
-        } else if name == "unblock-input" {
-            option.block_input = BoolOption::No.into();
-        } else if name == "show-quality-monitor" {
-            config.show_quality_monitor.v = !config.show_quality_monitor.v;
-        } else if name == "allow_swap_key" {
-            config.allow_swap_key.v = !config.allow_swap_key.v;
-        } else {
-            let is_set = self
-                .options
-                .get(&name)
-                .map(|o| !o.is_empty())
-                .unwrap_or(false);
-            if is_set {
-                self.config.options.remove(&name);
-            } else {
-                self.config.options.insert(name, "Y".to_owned());
+                BoolOption::No.into()
             }
-            allow_err!(self.config.store(&self.id));
-            return None;
+        };
+        match name.as_str() {
+            "show-remote-cursor" => {
+                option.show_remote_cursor = toggle(|config| &mut config.show_remote_cursor.v);
+            }
+            "follow-remote-cursor" => {
+                option.follow_remote_cursor = toggle(|config| &mut config.follow_remote_cursor.v);
+            }
+            "follow-remote-window" => {
+                option.follow_remote_window = toggle(|config| &mut config.follow_remote_window.v);
+            }
+            "disable-clipboard" => {
+                option.disable_clipboard = toggle(|config| &mut config.disable_clipboard.v);
+            }
+            "lock-after-session-end" => {
+                option.lock_after_session_end =
+                    toggle(|config| &mut config.lock_after_session_end.v);
+            }
+            keys::OPTION_TERMINAL_PERSISTENT => {
+                option.terminal_persistent = toggle(|config| &mut config.terminal_persistent.v);
+            }
+            "enable-file-copy-paste" => {
+                option.enable_file_transfer = toggle(|config| &mut config.enable_file_copy_paste.v);
+            }
+            "show-quality-monitor" => {
+                toggle(|config| &mut config.show_quality_monitor.v);
+            }
+            "allow_swap_key" => {
+                toggle(|config| &mut config.allow_swap_key.v);
+            }
+            "privacy-mode" => {
+                // try toggle privacy mode
+                option.privacy_mode = (if self.is_privacy_mode_on {
+                    BoolOption::No
+                } else {
+                    BoolOption::Yes
+                })
+                .into();
+            }
+            "block-input" => option.block_input = BoolOption::Yes.into(),
+            "unblock-input" => option.block_input = BoolOption::No.into(),
+            _ => {
+                let is_set = !self.get_option(&name).is_empty();
+                let saved = self.update_config(|config| {
+                    if is_set {
+                        config.options.remove(&name);
+                    } else {
+                        config.options.insert(name.clone(), "Y".to_owned());
+                    }
+                });
+                return (None, saved);
+            }
         }
 
         #[cfg(feature = "unix-file-copy-paste")]
@@ -1909,14 +1923,11 @@ impl LoginConfigHandler {
             crate::clipboard::try_empty_clipboard_files(crate::clipboard::ClipboardSide::Client, 0);
         }
 
-        if !name.contains("block-input") {
-            self.save_config(config);
-        }
         let mut misc = Misc::new();
         misc.set_option(option);
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
-        Some(msg_out)
+        (Some(msg_out), saved)
     }
 
     pub(crate) fn save_view_mode(
@@ -2026,12 +2037,7 @@ impl LoginConfigHandler {
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
         } else if q == "custom" {
-            let config = self.load_config();
-            let quality = if config.custom_image_quality.is_empty() {
-                50
-            } else {
-                config.custom_image_quality[0]
-            };
+            let quality = self.custom_image_quality.first().copied().unwrap_or(50);
             msg.custom_image_quality = quality << 8;
             if let Some(custom_fps) = self.options.get("custom-fps") {
                 let custom_fps = custom_fps.parse().unwrap_or(30);
@@ -2283,18 +2289,16 @@ impl LoginConfigHandler {
     #[inline]
     pub fn set_custom_resolution(&mut self, display: i32, wh: Option<(i32, i32)>) {
         let display = display.to_string();
-        let mut config = self.load_config();
-        match wh {
+        self.update_config_or_log(|config| match wh {
             Some((w, h)) => {
                 config
                     .custom_resolutions
-                    .insert(display, Resolution { w, h });
+                    .insert(display.clone(), Resolution { w, h });
             }
             None => {
                 config.custom_resolutions.remove(&display);
             }
-        }
-        self.save_config(config);
+        });
     }
 
     /// Get user name.
@@ -2329,17 +2333,17 @@ impl LoginConfigHandler {
             hostname: hbb_common::config::bound_peer_config_string(&pi.hostname),
             platform: hbb_common::config::bound_peer_config_string(&pi.platform),
         };
-        let mut config = self.load_config();
-        config.info = serde;
-        if self.remember {
-            if !self.password_prs.is_empty() {
-                config.password_prs = self.password_prs.clone();
-            }
-        } else {
-            config.password_prs.clear();
-        }
+        let remember = self.remember;
+        let password_prs = self.password_prs.clone();
         // no matter if change, for update file time
-        self.save_config(config);
+        self.update_config_or_log(|config| {
+            config.info = serde.clone();
+            if !remember {
+                config.forget_credential();
+            } else if !password_prs.is_empty() {
+                config.password_prs.clone_from(&password_prs);
+            }
+        });
         self.supported_encoding = pi.encoding.clone().unwrap_or_default();
         log::info!(
             "peer info supported_encoding: {}",
@@ -3849,10 +3853,13 @@ pub trait Interface: Send + Clone + 'static + Sized {
         // R-G6: a direct connect that fails is TERMINAL (no relay fallback). If the host was simply
         // unreachable, replace the raw "Failed to connect …" with the actionable guidance the spec
         // mandates — check the address and that the port is open/forwarded — instead of a bare error.
-        if presentation == ConnectionErrorPresentation::DirectUnreachable {
-            self.msgbox("error", title, "direct_unreachable_tip", "");
-        } else {
-            self.msgbox("error", title, &text, "");
+        match presentation {
+            ConnectionErrorPresentation::DirectUnreachable => {
+                self.msgbox("error", title, "direct_unreachable_tip", "");
+            }
+            // Under this title it is not retried: only the user can repair the file.
+            ConnectionErrorPresentation::SavedSettings => self.on_error(&text),
+            _ => self.msgbox("error", title, &text, ""),
         }
     }
 
@@ -4809,11 +4816,11 @@ mod tests {
         config.store(id).unwrap();
 
         let mut h = LoginConfigHandler::default();
-        assert_eq!(PeerConfig::load(id).password_prs, config.password_prs);
+        assert_eq!(PeerConfig::load(id).unwrap().password_prs, config.password_prs);
         h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
         assert!(h.remember, "a remembered CPace credential must retain the preference");
         h.handle_peer_info(&PeerInfo::new());
-        assert_eq!(PeerConfig::load(id).password_prs, b"stored-prs");
+        assert_eq!(PeerConfig::load(id).unwrap().password_prs, b"stored-prs");
     }
 
     #[test]
@@ -4827,10 +4834,10 @@ mod tests {
 
         let mut h = handler(id);
         h.remember = false;
-        let stored = PeerConfig::load(id);
+        let stored = PeerConfig::load(id).unwrap();
         assert_eq!(stored.password_prs, config.password_prs);
         h.handle_peer_info(&PeerInfo::new());
-        let saved = PeerConfig::load(id);
+        let saved = PeerConfig::load(id).unwrap();
         assert!(saved.password_prs.is_empty(), "forget must retire the actual CPace credential");
     }
 
@@ -4842,7 +4849,7 @@ mod tests {
         let mut h = handler(id);
         h.password_prs = b"new-derived-prs".to_vec();
         h.handle_peer_info(&PeerInfo::new());
-        let saved = PeerConfig::load(id);
+        let saved = PeerConfig::load(id).unwrap();
         assert_eq!(saved.password_prs, b"new-derived-prs");
     }
 
@@ -4907,7 +4914,7 @@ mod tests {
         h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
         assert!(!h.remember);
         h.handle_peer_info(&PeerInfo::new());
-        let saved = PeerConfig::load(id);
+        let saved = PeerConfig::load(id).unwrap();
         assert!(saved.password_prs.is_empty());
     }
 
@@ -4932,6 +4939,10 @@ mod tests {
         for (error, expected) in [
             (
                 ViewerKeyingError::MissingCredential,
+                ConnectionErrorPresentation::CredentialPrompt,
+            ),
+            (
+                ViewerKeyingError::UndecryptableCredential,
                 ConnectionErrorPresentation::CredentialPrompt,
             ),
             (
@@ -5490,11 +5501,9 @@ mod tests {
     fn privacy_mode_switch_shows_the_host_and_not_the_saved_choice() {
         isolate();
         let mut h = handler("r-s15-privacy-mode-switch");
-        let mut config = PeerConfig::default();
-        config.privacy_mode.v = true;
-        h.save_config(config);
+        h.update_config(|config| config.privacy_mode.v = true).unwrap();
         let toggles_to = |h: &mut LoginConfigHandler| {
-            let msg = h.toggle_option("privacy-mode".to_owned()).unwrap();
+            let msg = h.toggle_option("privacy-mode".to_owned()).0.unwrap();
             msg.misc().option().privacy_mode.enum_value().unwrap()
         };
 
@@ -5514,6 +5523,65 @@ mod tests {
         assert!(h.config.privacy_mode.v, "the saved choice must stay");
     }
 
+    fn saved_file(id: &str) -> std::path::PathBuf {
+        Config::path("peers").join(format!("{id}.toml"))
+    }
+
+    #[test]
+    fn unreadable_settings_refuse_the_connection_until_they_are_repaired() {
+        isolate();
+        let id = "unreadable-settings";
+        let mut config = PeerConfig::load(id).unwrap();
+        config.view_only.v = true;
+        config.store(id).unwrap();
+        let healthy = std::fs::read(saved_file(id)).unwrap();
+        std::fs::write(saved_file(id), "view_only = ").unwrap();
+
+        let mut h = LoginConfigHandler::default();
+        h.initialize(id.to_owned(), ConnType::DEFAULT_CONN, None);
+        let refusal = h.require_saved_config().unwrap_err();
+        assert!(refusal.to_string().contains(saved_file(id).to_str().unwrap()));
+        assert_eq!(
+            classify_connection_error(&refusal.into()),
+            ConnectionErrorPresentation::SavedSettings
+        );
+        h.handle_peer_info(&PeerInfo::new());
+        assert_eq!(std::fs::read(saved_file(id)).unwrap(), b"view_only = ");
+
+        std::fs::write(saved_file(id), &healthy).unwrap();
+        h.require_saved_config().unwrap();
+        assert!(h.config.view_only.v);
+    }
+
+    #[test]
+    fn a_change_reaches_the_session_even_if_it_cannot_be_saved() {
+        isolate();
+        let id = "unsaved-change";
+        let mut h = handler(id);
+        h.config.view_only.v = true;
+        h.config.store(id).unwrap();
+
+        // Another window of the same host left view-only. A toggle here must not import that.
+        PeerConfig::load_for_write(id)
+            .and_then(|mut config| {
+                config.view_only.v = false;
+                config.store(id)
+            })
+            .unwrap();
+        let (message, saved) = h.toggle_option("disable-clipboard".to_owned());
+        saved.unwrap();
+        let option = message.unwrap().misc().option().clone();
+        assert_eq!(option.disable_clipboard.enum_value(), Ok(BoolOption::Yes));
+        let file = PeerConfig::load(id).unwrap();
+        assert!(h.config.view_only.v && !file.view_only.v && file.disable_clipboard.v);
+
+        std::fs::write(saved_file(id), "damaged").unwrap();
+        let (message, saved) = h.toggle_option("lock-after-session-end".to_owned());
+        assert!(saved.is_err() && message.is_some());
+        assert!(h.config.lock_after_session_end.v);
+        assert_eq!(std::fs::read(saved_file(id)).unwrap(), b"damaged");
+    }
+
     #[test]
     fn peer_info_does_not_choose_saved_keyboard_mode() {
         isolate();
@@ -5524,7 +5592,7 @@ mod tests {
         pi.platform = hbb_common::whoami::Platform::Windows.to_string();
         h.handle_peer_info(&pi);
         assert!(
-            PeerConfig::load(id).keyboard_mode.is_empty(),
+            PeerConfig::load(id).unwrap().keyboard_mode.is_empty(),
             "peer metadata may influence runtime compatibility, not persisted keyboard_mode"
         );
     }
@@ -5542,7 +5610,7 @@ mod tests {
         pi.platform = hbb_common::whoami::Platform::Android.to_string();
         h.handle_peer_info(&pi);
         assert_eq!(
-            PeerConfig::load(id).keyboard_mode,
+            PeerConfig::load(id).unwrap().keyboard_mode,
             KeyboardMode::Translate.to_string(),
             "peer metadata must not rewrite the operator-owned keyboard_mode preference"
         );

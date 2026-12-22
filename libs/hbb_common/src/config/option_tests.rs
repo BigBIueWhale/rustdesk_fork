@@ -2078,7 +2078,7 @@ fn peer_option_projection_preserves_source_and_normalizes_codecs() {
             let write_raw = raw.options.get(key).map(String::as_str);
             let before = peer_test_record_snapshot(&path);
             let expected = match input { Some("vp8") => "vp8", Some("vp9") => "vp9", _ => "auto" };
-            let full = PeerConfig::load(id);
+            let full = PeerConfig::load(id).unwrap();
             let full_value = full.options.get(key).map(String::as_str).unwrap_or_default();
             let view = PeerConfig::read_option(id, key).unwrap();
             let mut expected_full = raw.clone();
@@ -2105,7 +2105,7 @@ fn peer_option_projection_preserves_source_and_normalizes_codecs() {
         let missing_id = "192.0.2.92:21118";
         let missing_path = PeerConfig::path(missing_id);
         assert!(!missing_path.exists());
-        let missing_full = PeerConfig::load(missing_id).options[key].clone();
+        let missing_full = PeerConfig::load(missing_id).unwrap().options[key].clone();
         let missing_view = PeerConfig::read_option(missing_id, key).unwrap();
         let missing_preserved = !missing_path.exists()
             && peer_test_record_snapshot(&default_file) == default_before;
@@ -4796,7 +4796,7 @@ fn numeric_readback_matches_effective_peer_and_default_preferences() {
             let raw = PeerConfig::load_for_write(id).unwrap();
             let write_raw = raw.options.get(key).map(String::as_str);
             let before = peer_test_record_snapshot(&path);
-            let full = PeerConfig::load(id);
+            let full = PeerConfig::load(id).unwrap();
             let full_value = full.options.get(key).map(String::as_str);
             let view = PeerConfig::read_option(id, key).unwrap();
             let mut expected_full = raw.clone();
@@ -4825,7 +4825,7 @@ fn numeric_readback_matches_effective_peer_and_default_preferences() {
         let missing_id = "192.0.2.96:21118";
         let missing_path = PeerConfig::path(missing_id);
         assert!(!missing_path.exists());
-        let full = PeerConfig::load(missing_id).options[key].clone();
+        let full = PeerConfig::load(missing_id).unwrap().options[key].clone();
         let view = PeerConfig::read_option(missing_id, key).unwrap();
         let missing_preserved = !missing_path.exists()
             && peer_test_record_snapshot(&defaults) == defaults_before;
@@ -4907,7 +4907,7 @@ fn default_purge_is_retryable_and_returns_effective_normalized_values() {
                 let reloaded = loaded.get(key);
                 let inherited = PeerConfig::default().options[key].clone();
                 let missing_id = "192.0.2.90:21118";
-                let missing_peer = PeerConfig::load(missing_id).options[key].clone();
+                let missing_peer = PeerConfig::load(missing_id).unwrap().options[key].clone();
                 let raw_expected = match source {
                     "stored" if !input.is_empty() => Some(input),
                     "overwrite" => Some("vp8"),

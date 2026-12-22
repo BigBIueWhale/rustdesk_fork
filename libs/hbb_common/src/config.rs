@@ -2083,6 +2083,10 @@ pub struct PeerConfig {
     // Feed it to CPace without re-derivation; empty means no remembered credential.
     #[serde(default)]
     pub password_prs: Vec<u8>,
+    // What the file holds instead of `password_prs` if this computer cannot decrypt it. It stays in
+    // the file until the user saves another credential or forgets this one.
+    #[serde(skip)]
+    undecryptable_password_prs: Vec<u8>,
     #[serde(default)]
     pub size: Size,
     #[serde(default)]
@@ -2234,6 +2238,7 @@ impl Default for PeerConfig {
     fn default() -> Self {
         Self {
             password_prs: Default::default(), // R-S16 viewer twin
+            undecryptable_password_prs: Default::default(),
             size: Default::default(),
             size_ft: Default::default(),
             size_pf: Default::default(),
@@ -2322,6 +2327,8 @@ fn patch(path: PathBuf) -> PathBuf {
     path
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod host_settings_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod option_tests;
 
@@ -3546,10 +3553,45 @@ fn open_existing_config_parent(path: &Path) -> crate::ResultType<Option<fs::File
     Ok(Some(parent))
 }
 
+#[derive(Debug)]
 enum ConfigReadFailure {
     Corrupt,
     Unreadable,
 }
+
+/// The saved settings of a host, or the user's defaults that they build on, could not be read.
+/// Continuing without them would silently drop a choice that protects the user, such as view-only.
+#[derive(Debug)]
+pub struct HostSettingsError {
+    path: PathBuf,
+    failure: ConfigReadFailure,
+}
+
+impl std::fmt::Display for HostSettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The saved settings for this host could not be read, and the default settings may allow \
+             more than you chose. The file was left as it is: {}. ",
+            self.path.display()
+        )?;
+        f.write_str(match self.failure {
+            ConfigReadFailure::Corrupt => "Its contents are damaged. ",
+            ConfigReadFailure::Unreadable if cfg!(unix) => {
+                "It must be a regular file that belongs to you and that nobody else can write to. "
+            }
+            ConfigReadFailure::Unreadable => "Its permissions do not allow RustDesk to trust it. ",
+        })?;
+        f.write_str(if cfg!(any(target_os = "android", target_os = "ios")) {
+            "To start again with the default settings, clear the data of this app."
+        } else {
+            "Repair the file or restore it from a backup. If you delete it, its settings start again \
+             with the defaults."
+        })
+    }
+}
+
+impl std::error::Error for HostSettingsError {}
 
 struct ConfigFileRead<'a> {
     path: &'a Path,
@@ -5419,32 +5461,43 @@ fn normalize_custom_fps(value: &str) -> String {
 }
 
 impl PeerConfig {
-    pub fn load(id: &str) -> PeerConfig {
-        let mut config = Self::load_with_status(id).into_value();
+    /// The settings of a host in the form that a session uses. A new host has the user's defaults.
+    pub fn load(id: &str) -> Result<PeerConfig, HostSettingsError> {
+        let mut config = Self::load_for_write_with_status(id)?.into_value();
         let key = keys::OPTION_CODEC_PREFERENCE;
         let value = config.options.remove(key).unwrap_or_default();
         config.options.insert(key.to_owned(), normalize_codec_preference(value));
         if let Some(value) = config.options.get_mut(keys::OPTION_CUSTOM_FPS) {
             *value = normalize_custom_fps(value);
         }
-        config
+        Ok(config)
     }
 
     pub fn load_for_write(id: &str) -> crate::ResultType<PeerConfig> {
         Ok(Self::load_for_write_with_status(id)?.into_value())
     }
 
-    fn load_for_write_with_status(id: &str) -> crate::ResultType<PeerConfigLoad> {
-        let loaded = Self::load_with_status(id);
-        if matches!(loaded.status, ConfigLoadStatus::Loaded | ConfigLoadStatus::NotFound) {
-            Ok(loaded)
-        } else {
-            Err(anyhow!("Failed to read peer settings"))
-        }
+    fn load_for_write_with_status(id: &str) -> Result<PeerConfigLoad, HostSettingsError> {
+        // Every field of a new host, and every field that an older file lacks, comes from these.
+        UserDefaultConfig::refresh()?;
+        let path = Self::path(id);
+        let loaded = Self::load_path_with_status(path.clone());
+        let failure = match loaded.status {
+            ConfigLoadStatus::Loaded | ConfigLoadStatus::NotFound => return Ok(loaded),
+            ConfigLoadStatus::Corrupt => ConfigReadFailure::Corrupt,
+            ConfigLoadStatus::TransientError => ConfigReadFailure::Unreadable,
+        };
+        Err(HostSettingsError { path, failure })
     }
 
-    fn load_with_status(id: &str) -> PeerConfigLoad {
-        Self::load_path_with_status(Self::path(id))
+    /// There is a saved credential, but not one that this computer can decrypt.
+    pub fn has_undecryptable_credential(&self) -> bool {
+        self.password_prs.is_empty() && !self.undecryptable_password_prs.is_empty()
+    }
+
+    pub fn forget_credential(&mut self) {
+        self.password_prs.clear();
+        self.undecryptable_password_prs.clear();
     }
 
     fn load_path_with_status(path: PathBuf) -> PeerConfigLoad {
@@ -5472,9 +5525,15 @@ impl PeerConfig {
             };
         }
         let _lock = CONFIG.read().unwrap();
-        let (password_prs, _, mut store) =
+        let (password_prs, is_decrypted, mut store) =
             decrypt_vec_or_original(&config.password_prs, PASSWORD_ENC_VERSION);
-        config.password_prs = password_prs;
+        // `store` without decryption means that the value was not encrypted at all.
+        if is_decrypted || store {
+            config.password_prs = password_prs;
+        } else {
+            config.password_prs.clear();
+            config.undecryptable_password_prs = password_prs;
+        }
         store = remove_retired_rdp_credential_options(&mut config.options) || store;
         if store {
             match Self::store_path(&path, &config, Some(&record_id)) {
@@ -5509,12 +5568,15 @@ impl PeerConfig {
         } else {
             None
         };
-        let has_prs = !config.password_prs.is_empty();
         let mut config = config.clone();
-        config.password_prs =
-            encrypt_vec_or_original(&config.password_prs, ENCRYPT_MAX_LEN);
-        if has_prs && config.password_prs.is_empty() {
-            return Err(anyhow!("Failed to encrypt peer credentials"));
+        if config.password_prs.is_empty() {
+            config.password_prs = std::mem::take(&mut config.undecryptable_password_prs);
+        } else {
+            config.password_prs =
+                encrypt_vec_or_original(&config.password_prs, ENCRYPT_MAX_LEN);
+            if config.password_prs.is_empty() {
+                return Err(anyhow!("Failed to encrypt peer credentials"));
+            }
         }
         remove_retired_rdp_credential_options(&mut config.options);
         if let Some(id) = record_id {
@@ -5563,10 +5625,13 @@ impl PeerConfig {
     pub fn forget_password(id: &str) -> crate::ResultType<()> {
         let loaded = Self::load_for_write_with_status(id)?;
         let mut config = loaded.value;
-        if config.password_prs.is_empty() && !loaded.retired_password_present {
+        if config.password_prs.is_empty()
+            && config.undecryptable_password_prs.is_empty()
+            && !loaded.retired_password_present
+        {
             return Ok(());
         }
-        config.password_prs.clear();
+        config.forget_credential();
         config.store(id)
     }
 
@@ -6321,6 +6386,18 @@ impl UserDefaultConfig {
 
     pub fn get_option(key: &str) -> String {
         Self::read(key)
+    }
+
+    /// Reads the file now. `read` keeps the last known values if that fails, but before the first
+    /// success those are the defaults of the product and not the choices of the user.
+    fn refresh() -> Result<(), HostSettingsError> {
+        let path = Config::file_("_default");
+        let mut cfg = USER_DEFAULT_CONFIG.write().unwrap();
+        cfg.0 = read_config_file::<Self>(&path)
+            .map_err(|failure| HostSettingsError { path, failure })?
+            .unwrap_or_default();
+        cfg.1 = Instant::now();
+        Ok(())
     }
 
     pub fn load() -> UserDefaultConfig {
@@ -8540,7 +8617,7 @@ unrelated = "preserved"
         let peerconfig_id = "123456789";
         let cfg: PeerConfig = Default::default();
         cfg.store(&peerconfig_id).unwrap();
-        assert_eq!(PeerConfig::load(&peerconfig_id), cfg);
+        assert_eq!(PeerConfig::load(&peerconfig_id).unwrap(), cfg);
 
         #[cfg(not(windows))]
         {

@@ -424,6 +424,16 @@ message FileListPiece {
   repeated string empty_dirs = 4;
   // The sender gives the names that the receiver can store.
   ChangedNames changed_names = 5;
+  // For a receiver that is no Windows, but has a drive that refuses the same names.
+  WindowsNames windows_names = 6;
+}
+
+message WindowsNames {
+  // Files and empty directories of this piece whose names Windows cannot store, and what it stores instead.
+  // Both lists have the same length.
+  repeated string names = 1;
+  repeated string stored = 2;
+  ChangedNames changed_names = 3;
 }
 
 message ChangedNames {
@@ -522,6 +532,8 @@ message FileTransferError {
   bool transfer_continues = 4;
   // This folder could not be listed, as ReadDir named it. There is no transfer.
   optional string folder = 5;
+  // The receiver has stored files under other names, because its drive refuses their own. Nothing failed.
+  ChangedNames changed_names = 6;
 }
 
 message FileTransferSendRequest {

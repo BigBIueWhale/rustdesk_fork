@@ -40,7 +40,7 @@ use hbb_common::{
     path_style::ChangedNames,
     get_time, log,
     message_proto::{option_message::BoolOption, permission_info::Permission, *},
-    protobuf::Message as _,
+    protobuf::{self, Message as _},
     rendezvous_proto::ConnType,
     timeout,
     tokio::{
@@ -4045,6 +4045,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                     Err(err) => set_files_err = Some(fs::explain(&err, fs::Task::Write)),
                                     Ok(()) => {
                                         changed_names = changed_names.or_else(|| job.take_changed_names());
+                                        let here = job.take_names_changed_here();
+                                        changed_names = match changed_names {
+                                            Some(names) => Some(names.and(here)),
+                                            None => here,
+                                        };
                                         Self::show_totals(&self.handler, job);
                                     }
                                 }
@@ -4220,6 +4225,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             error,
                             ..
                         })) => self.handler.folder_error(&folder, &error),
+                        Some(file_response::Union::Error(FileTransferError { id, changed_names: protobuf::MessageField(Some(names)), .. })) => {
+                            self.note_changed_names(id, ChangedNames::from_message(&names));
+                        }
                         Some(file_response::Union::Error(e)) if e.transfer_continues => {
                             if self.write_confirmations.contains(e.id) {
                                 self.write_confirmations.cancel(e.id);

@@ -100,14 +100,14 @@ async fn modern_and_raw_releases_reuse_the_encoded_press() {
     let address = listener.local_addr().unwrap();
     let (connected, accepted) = tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
     let mut viewer = Stream::from(connected.unwrap(), address);
-    let mut peer = Stream::from(accepted.unwrap().0, address);
+    let (mut peer, _) = accepted.unwrap();
     drop(listener);
     let (initiator, responder) = tokio::join!(
         hbb_common::cpace::run_initiator(viewer.as_framed_tcp_mut().unwrap(), "keyboard-wire-fixture"),
-        hbb_common::cpace::run_responder(peer.as_framed_tcp_mut().unwrap(), "keyboard-wire-fixture")
+        hbb_common::cpace::run_responder(&mut peer, "keyboard-wire-fixture")
     );
     viewer.set_session_keys(initiator.unwrap());
-    peer.set_session_keys(responder.unwrap());
+    let mut peer = Stream::keyed(peer, address, responder.unwrap());
     api::session_handle_flutter_key_event(fixture.id, fixture.client, 1, fixture.round.clone(), 1, Some(0),
         String::new(), 0xe1, 0, true).unwrap();
     let down = fixture.wire_batch(&mut viewer, &mut peer).await.remove(0);

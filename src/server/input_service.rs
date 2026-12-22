@@ -1227,12 +1227,15 @@ fn set_last_legacy_mode(en: &mut Enigo, v: bool) {
 }
 
 pub(super) fn try_start_record_cursor_pos() -> ResultType<()> {
-    let mut recorder = CURSOR_RECORDER.lock().unwrap();
+    // Held for long only while a recorder that hangs is being stopped.
+    let Ok(mut recorder) = CURSOR_RECORDER.try_lock() else {
+        bail!("another session starts or stops the cursor recorder");
+    };
     if let Some(recorder) = recorder.as_ref() {
-        if recorder.worker.is_finished() {
-            bail!("cursor recorder stopped before its Remote owners retired");
+        if !recorder.worker.is_finished() {
+            return Ok(());
         }
-        return Ok(());
+        log::error!("The cursor recorder ended by itself; starting it again");
     }
 
     let (stop, receiver) = std::sync::mpsc::sync_channel::<()>(0);

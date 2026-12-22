@@ -410,7 +410,7 @@ lazy_static::lazy_static! {
 /// R-T12 security-event categories whose hot-path observability is rate-limited (R-T0 rule 1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecurityEvent {
-    /// R-T1(b): an inbound connection refused by `PREKEY_HANDSHAKE_SLOTS`.
+    /// R-T1(b): a connection that had to give way before it proved the password.
     Shed,
     /// R-S10: a source shed because it exceeded the online-guess rate.
     RateLimited,
@@ -771,15 +771,13 @@ fn new_with_audio(
     Arc::new(RwLock::new(server))
 }
 
+/// Keys a connection that was just accepted and runs its session. Until the password is proved, this
+/// costs a socket and a small task.
 pub async fn create_tcp_connection(
     server: ServerPtr,
-    stream: Stream,
+    stream: tokio::net::TcpStream,
     addr: SocketAddr,
-    control_permissions: Option<ControlPermissions>,
-    // R-T1(b): the pre-key handshake slot, claimed in the accept loop before this task was
-    // spawned. It covers only the handshake below, so it bounds unauthenticated peers and not
-    // authenticated sessions.
-    prekey_permit: crate::direct_service::PrekeyPermit,
+    stranger: crate::direct_service::Stranger,
     // Android binds every controlled callback to the exact foreground-service/listener
     // generation that accepted it. Other targets always pass None.
     android_generation: Option<u64>,
@@ -788,30 +786,14 @@ pub async fn create_tcp_connection(
     // generation token. A connection never reloads ambient shutdown state after admission.
     cancellation: hbb_common::tokio_util::sync::CancellationToken,
 ) -> ResultType<()> {
-    let mut stream = stream;
     // R-P5 / R-P14 / §8: keying is the single mandatory CPace handshake, run
-    // UNCONDITIONALLY. The inherited secure-gated SignedId <-> PublicKey
-    // device-identity bootstrap — its box_/sign keypair, the IdPk signature, the
-    // symmetric-key unwrap (tcp::Encrypt::decode) — is removed: there are no
-    // identity keys (R-P5), no alternate keying path to select, and no downgrade
-    // (R-P11). With the rendezvous/relay paths neutralized (6920db9) the box only
-    // serves direct connections, which always key via CPace below.
-    let authenticated = tokio::select! {
+    // UNCONDITIONALLY: there are no identity keys (R-P5), no alternate keying path to select, and
+    // no downgrade (R-P11). R-A1: an unkeyed stream never exists beyond this point.
+    let (stream, credential_generation) = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Ok(()),
-        result = authenticate_tcp_stream(&mut stream, addr) => result,
+        authenticated = authenticate_tcp_stream(stream, addr, stranger) => authenticated?,
     };
-    let credential_generation = match authenticated {
-        Ok(generation) => generation,
-        Err(err) => {
-            // Close the connection first; only the slot stays behind for its minimum hold.
-            drop(stream);
-            prekey_permit.retire(&cancellation).await;
-            return Err(err);
-        }
-    };
-    // Keying succeeded: the session that follows has its own cap.
-    drop(prekey_permit);
     // Allocate a session id only after CPace succeeds. Failed pre-key attempts are attacker input
     // and must not mutate authenticated-session accounting or drive an unbounded id counter.
     if cancellation.is_cancelled() {
@@ -823,38 +805,51 @@ pub async fn create_tcp_connection(
 
     #[cfg(target_os = "macos")]
     crate::platform::declare_remote_user_activity();
-    // R-A1: no application message is processed on an unkeyed stream, on every build
-    // (R-R2b — unconditional, not behind a flag). By here the single mandatory CPace
-    // handshake above has run UNCONDITIONALLY (keyed, or bailed fail-closed) — CPace is
-    // the only keying — so any residual unkeyed path (the inherited pk-update /
-    // invalid-message fall-throughs) MUST terminate rather than reach the message loop.
-    // Makes the unkeyed-direct-path bug unreachable by construction.
-    if !stream.is_secured() {
-        bail!("R-A1: refusing to start a connection on an unkeyed stream");
-    }
-    Connection::start(
+    // The session is large. In a box it takes no memory for connections that never get here.
+    Box::pin(Connection::start(
         addr,
         stream,
         id,
         Arc::downgrade(&server),
-        control_permissions,
+        None, // Direct connections don't have control_permissions
         credential_generation,
         android_generation,
-        cancellation,
-    )
+        // No session can cancel its listener or another session.
+        cancellation.child_token(),
+    ))
     .await;
     Ok(())
 }
 
-async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> ResultType<u64> {
-    {
-        // R-P14 / R-S1: the single mandatory CPace handshake at the choke point.
-        // The direct path gains mandatory keying here — every transport is mutually
-        // password-authenticated and keyed before any application message. The PRS is
-        // this process's current credential, read from memory for each connection
-        // (R-P1/R-S16): the stored one, or the runtime replica of a service-owned
-        // one. An empty PRS fails closed (R-S9). Note: the matching viewer must run the
-        // CPace initiator (client.rs) — fork peers only, no downgrade (R-P11).
+/// Runs the single mandatory CPace handshake (R-P14 / R-S1) and returns the keyed stream and the
+/// generation of the credential that keyed it.
+pub(crate) async fn authenticate_tcp_stream(
+    mut stream: tokio::net::TcpStream,
+    addr: SocketAddr,
+    mut stranger: crate::direct_service::Stranger,
+) -> ResultType<(Stream, u64)> {
+    use hbb_common::cpace;
+
+    let proved = hbb_common::timeout(cpace::RESPONDER_HANDSHAKE_TIMEOUT_MS, async {
+        let greeting = cpace::receive_greeting(&mut stream);
+        let Some(greeting) = stranger.unless_displaced(greeting).await else {
+            bail!(DISPLACED);
+        };
+        let greeting = greeting.map_err(refused_handshake)?;
+        // A viewer is silent until it has the answer. If anything can be read before, the peer has
+        // left, or it sends what nobody reads and the kernel would have to keep.
+        let mut surplus = [0];
+        let granted = tokio::select! {
+            biased;
+            _ = stream.peek(&mut surplus) => bail!("The peer did not wait for the answer"),
+            granted = stranger.turn() => granted,
+        };
+        if !granted {
+            bail!(DISPLACED);
+        }
+        // The PRS is this process's current credential, read from memory for each connection
+        // (R-P1/R-S16): the stored one, or the runtime replica of a service-owned one. An empty PRS
+        // fails closed (R-S9).
         #[cfg(target_os = "windows")]
         if windows_credential_authentication_is_quiesced() {
             bail!("Permanent password transition is in progress");
@@ -870,51 +865,68 @@ async fn authenticate_tcp_stream(stream: &mut Stream, addr: SocketAddr) -> Resul
                 bail!("Refusing connection: permanent password storage is undecryptable (R-S9)")
             }
         };
-        let handshake = {
-            let Some(fs) = stream.as_framed_tcp_mut() else {
-                bail!("CPace handshake requires a TCP stream at the choke point");
-            };
-            hbb_common::cpace::run_responder(fs, &prs).await
+        stranger.answered();
+        let challenge = cpace::answer_greeting(&mut stream, &prs, greeting)
+            .await
+            .map_err(refused_handshake)?;
+        let proof = challenge.receive_proof(&mut stream);
+        let Some(proof) = stranger.unless_displaced(proof).await else {
+            bail!(DISPLACED);
         };
-        let keys = match handshake {
-            Ok(keys) => keys,
+        let proof = proof.map_err(refused_handshake)?;
+        stranger.stay();
+        let keys = match challenge.check(&mut stream, proof).await {
+            Ok((keys, _)) => keys,
             Err(e) => {
                 // R-P14c: the typed accounting choke records ONLY a key-confirmation
-                // mismatch. Decode / order / AD / identity / timeout aborts cannot
-                // mutate the limiter and become an attacker's lockout weapon.
-                if hbb_common::cpace::record_handshake_failure(addr.ip(), e) {
+                // mismatch, which only this step can report.
+                if cpace::record_handshake_failure(addr.ip(), e) {
                     note_security_event(SecurityEvent::KeyConfirmFail, addr.ip());
                 }
-                bail!("CPace handshake failed: fail-closed");
+                return Err(refused_handshake(e));
             }
         };
+        Ok::<_, hbb_common::anyhow::Error>((keys, credential_generation))
+    })
+    .await;
+    let (keys, credential_generation) =
+        proved.unwrap_or_else(|_| Err(hbb_common::anyhow::anyhow!("CPace handshake took too long")))?;
+
+    crate::direct_service::set_up_session_socket(&stream, addr.ip());
+    #[cfg(target_os = "windows")]
+    if windows_credential_authentication_is_quiesced() {
+        bail!("Permanent password transition interrupted the handshake");
+    }
+    // A credential replaced during the handshake is refused before anything else is done for
+    // the peer. The comparison that decides is repeated below, under the generation lock and
+    // together with the key installation.
+    let confirmed_generation = effective_permanent_password_credential_snapshot()
+        .await
+        .generation();
+    if confirmed_generation != credential_generation {
+        bail!("CPace credential changed during handshake");
+    }
+    let local_addr = stream
+        .local_addr()
+        .unwrap_or(Config::get_any_listen_addr(true));
+    let keyed = Config::with_current_permanent_password_generation(credential_generation, || {
         #[cfg(target_os = "windows")]
         if windows_credential_authentication_is_quiesced() {
-            bail!("Permanent password transition interrupted the handshake");
+            return None;
         }
-        // A credential replaced during the handshake is refused before anything else is done for
-        // the peer. The comparison that decides is repeated below, under the generation lock and
-        // together with the key installation.
-        let confirmed_generation = effective_permanent_password_credential_snapshot()
-            .await
-            .generation();
-        if confirmed_generation != credential_generation {
-            bail!("CPace credential changed during handshake");
-        }
-        let keys_installed =
-            Config::with_current_permanent_password_generation(credential_generation, || {
-                #[cfg(target_os = "windows")]
-                if windows_credential_authentication_is_quiesced() {
-                    return false;
-                }
-                stream.set_session_keys(keys);
-                true
-            });
-        if keys_installed != Some(true) {
-            bail!("CPace credential changed before key installation");
-        }
-        Ok(credential_generation)
+        Some(Stream::keyed(stream, local_addr, keys))
+    });
+    match keyed.flatten() {
+        Some(stream) => Ok((stream, credential_generation)),
+        None => bail!("CPace credential changed before key installation"),
     }
+}
+
+/// Why a connection ended that had to give way (`direct_service::Strangers`).
+const DISPLACED: &str = "Gave way to a newer connection before the password";
+
+fn refused_handshake(error: hbb_common::cpace::HandshakeError) -> hbb_common::anyhow::Error {
+    hbb_common::anyhow::anyhow!("CPace handshake failed: {error:?}")
 }
 
 impl Server {
@@ -1372,14 +1384,18 @@ mod credential_generation_tests {
         tokio::net::{TcpListener, TcpStream},
     };
 
-    async fn loopback_pair() -> (FramedStream, FramedStream, SocketAddr) {
+    async fn loopback_sockets() -> (TcpStream, TcpStream, SocketAddr) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
-        let client = client.unwrap();
         let (server, peer) = accepted.unwrap();
+        (client.unwrap(), server, peer)
+    }
+
+    async fn loopback_pair() -> (FramedStream, FramedStream, SocketAddr) {
+        let (client, server, peer) = loopback_sockets().await;
         (
-            FramedStream::from(client, addr),
+            FramedStream::from(client, peer),
             FramedStream::from(server, peer),
             peer,
         )
@@ -1509,11 +1525,19 @@ mod credential_generation_tests {
         let old_generation = Config::read_permanent_password_credential_snapshot().generation();
 
         let (mut initiator, mut proxy_from_initiator, _) = loopback_pair().await;
-        let (mut proxy_to_responder, responder, responder_addr) = loopback_pair().await;
-        let mut responder = Stream::Tcp(responder);
+        let (proxy_to_responder, responder, responder_addr) = loopback_sockets().await;
+        let mut proxy_to_responder = FramedStream::from(proxy_to_responder, responder_addr);
+        let strangers = crate::direct_service::Strangers::new(
+            crate::direct_service::Room::within(1024),
+        );
+        let turns = tokio::spawn({
+            let strangers = Arc::clone(&strangers);
+            async move { strangers.grant_turns().await }
+        });
+        let stranger = strangers.admit(responder_addr.ip());
 
         let initiator_future = run_initiator(&mut initiator, &old_prs);
-        let responder_future = authenticate_tcp_stream(&mut responder, responder_addr);
+        let responder_future = authenticate_tcp_stream(responder, responder_addr, stranger);
         let proxy_future = async {
             let step1 = proxy_from_initiator.next().await.unwrap().unwrap();
             proxy_to_responder.send_raw(step1.to_vec()).await.unwrap();
@@ -1543,10 +1567,7 @@ mod credential_generation_tests {
             responder_result.is_err(),
             "the responder must reject the stale generation"
         );
-        assert!(
-            !responder.is_secured(),
-            "stale CPace keys must never be installed"
-        );
+        turns.abort();
         assert!(
             Config::with_current_permanent_password_generation(old_generation, || ()).is_none(),
             "the stale generation cannot pass the final authorization linearization"
@@ -1558,11 +1579,16 @@ mod credential_generation_tests {
 }
 
 #[cfg(test)]
-mod prekey_slot_tests {
+mod stranger_tests {
     use super::*;
-    use crate::direct_service::PrekeySlots;
-    use hbb_common::{tcp::FramedStream, tokio_util::sync::CancellationToken};
-    use std::time::Instant;
+    use crate::direct_service::{Room, Strangers};
+    use hbb_common::{
+        tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::{TcpListener, TcpStream},
+        },
+        tokio_util::sync::CancellationToken,
+    };
 
     fn server() -> ServerPtr {
         Arc::new(RwLock::new(Server {
@@ -1579,38 +1605,33 @@ mod prekey_slot_tests {
         }))
     }
 
-    /// The outcome does not depend on the process-wide credential other tests change: without one
-    /// the connection is refused, and with one this frame is not step ①.
+    /// What anybody can open thousands of has to be small, and a refusal frees it at once.
     #[tokio::test]
-    async fn a_failed_handshake_closes_at_once_and_returns_its_slot_after_the_hold() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    async fn a_connection_without_the_password_is_small_and_ends_at_the_first_wrong_byte() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let (client, accepted) =
-            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
-        let mut client = FramedStream::from(client.unwrap(), addr);
+        let (client, accepted) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        let mut client = client.unwrap();
         let (stream, peer) = accepted.unwrap();
-
-        let slots = PrekeySlots::leaked();
-        let started = Instant::now();
-        let permit = slots.try_acquire_owned(peer.ip()).unwrap();
-        let connection = tokio::spawn(create_tcp_connection(
+        let strangers = Strangers::new(Room::within(1024));
+        let connection = create_tcp_connection(
             server(),
-            Stream::Tcp(FramedStream::from(stream, addr)),
+            stream,
             peer,
-            None,
-            permit,
+            strangers.admit(peer.ip()),
             None,
             CancellationToken::new(),
-        ));
-        client.send_raw(vec![0xff; 8]).await.ok();
-        let answer = tokio::time::timeout(Duration::from_millis(500), client.next())
-            .await
-            .expect("the refused connection must close before its slot returns");
-        assert!(!matches!(answer, Some(Ok(_))));
-        assert_eq!(slots.held(), 1);
+        );
+        let size = std::mem::size_of_val(&connection);
+        assert!(size < 4096, "{size} bytes");
+        let connection = tokio::spawn(connection);
+        assert_eq!(strangers.count(), 1);
 
+        client.write_all(&[0xff; 8]).await.unwrap();
+        let mut buffer = [0u8; 8];
+        let ended = tokio::time::timeout(Duration::from_millis(500), client.read(&mut buffer));
+        assert!(!matches!(ended.await.unwrap(), Ok(1..)));
         assert!(connection.await.unwrap().is_err());
-        assert!(started.elapsed() >= Duration::from_secs(1));
-        assert_eq!(slots.held(), 0);
+        assert_eq!(strangers.count(), 0);
     }
 }

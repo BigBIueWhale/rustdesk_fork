@@ -132,8 +132,9 @@ directions.
   answer for five minutes, after three crashes spread over ten minutes, or if a power cut has left half of the new files. It never
   tries the update again. A password or port that was set meanwhile stays. The desktop's programs cannot cause that, except
   by taking all memory or processor time. Without systemd there is no way back. A version that serves, but fails with the first
-  desktop or the first picture, is not noticed. (used on Debian 12 with a server
-  process that always ended; the other cases are not tried yet)
+  desktop or the first picture, is not noticed. (used on Debian 12 with
+  a server process that always ended, a version that aborted at once and a power cut in the middle of the new files; a power
+  cut during the way back only by killing the script)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on

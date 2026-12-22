@@ -42,7 +42,6 @@ const XSESSIONS_DIR: &str = "/usr/share/xsessions";
 #[derive(Debug)]
 struct DesktopManager {
     seat0_username: String,
-    seat0_display_server: String,
 }
 
 pub fn start_xdesktop() {
@@ -147,23 +146,15 @@ pub fn get_username() -> String {
 impl DesktopManager {
     pub fn new() -> Self {
         let mut seat0_username = "".to_owned();
-        let mut seat0_display_server = "".to_owned();
         let seat0_values = get_values_of_seat0(&[0, 2]);
         if !seat0_values[0].is_empty() {
             seat0_username = seat0_values[1].clone();
-            seat0_display_server = get_display_server_of_session(&seat0_values[0]);
         }
-        Self {
-            seat0_username,
-            seat0_display_server,
-        }
+        Self { seat0_username }
     }
 
     fn get_supported_display_seat0_username(&self) -> Option<String> {
-        if is_gdm_user(&self.seat0_username) && self.seat0_display_server == DISPLAY_SERVER_WAYLAND
-        {
-            None
-        } else if self.seat0_username.is_empty() {
+        if self.seat0_username.is_empty() {
             None
         } else {
             Some(self.seat0_username.clone())

@@ -976,17 +976,30 @@ impl DerefMut for CapturerInfo {
     }
 }
 
+/// The viewer shows an old picture or none. Its user has to know why, and what to report.
+#[cfg(target_os = "linux")]
+fn tell_unreadable(sp: &GenericService, err: &std::io::Error) {
+    const AGAIN: Duration = Duration::from_secs(60);
+    static TOLD: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+    let mut told = TOLD.lock().unwrap();
+    if matches!(&*told, Some((name, time)) if *name == sp.name() && time.elapsed() < AGAIN) {
+        return;
+    }
+    *told = Some((sp.name(), Instant::now()));
+    let mut msg_out = Message::new();
+    msg_out.set_message_box(MessageBox {
+        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+        title: "No picture".to_owned(),
+        text: format!("Keyboard, mouse, files and terminal work, but RustDesk {err}"),
+        ..Default::default()
+    });
+    sp.send(msg_out);
+}
+
 fn get_capturer_monitor(
     current: usize,
     #[cfg(target_os = "android")] android_generation: u64,
 ) -> ResultType<CapturerInfo> {
-    #[cfg(target_os = "linux")]
-    {
-        if !is_x11() {
-            return super::wayland::get_capturer_for_display(current);
-        }
-    }
-
     #[cfg(target_os = "android")]
     let mut displays = Display::all_for_generation(android_generation)?;
     #[cfg(not(target_os = "android"))]
@@ -1158,29 +1171,6 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
     // Reconfiguration completes this capture generation normally. Only failures
     // enter ServiceTmpl's error backoff; all exits retire the generation's owners.
     let mut _raii = Raii::new(vs.sp.name());
-    // Wayland only support one video capturer for now. It is ok to call ensure_inited() here.
-    //
-    // ensure_inited() is needed because clear() may be called.
-    // to-do: wayland ensure_inited should pass current display index.
-    // But for now, we do not support multi-screen capture on wayland.
-    #[cfg(target_os = "linux")]
-    super::wayland::ensure_inited()?;
-    #[cfg(target_os = "linux")]
-    let _wayland_call_on_ret = {
-        // Increment active display count when starting
-        let _display_count = super::wayland::increment_active_display_count();
-
-        SimpleCallOnReturn {
-            b: true,
-            f: Box::new(|| {
-                // Decrement active display count and only clear if this was the last display
-                let remaining_count = super::wayland::decrement_active_display_count();
-                if remaining_count == 0 {
-                    super::wayland::clear();
-                }
-            }),
-        }
-    };
 
     let display_idx = vs.idx;
     let source = vs.source; // R-S19: screenshot requests are keyed by (source, display_idx)
@@ -1522,22 +1512,6 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                     }
                     try_gdi += 1;
                 }
-                #[cfg(target_os = "linux")]
-                {
-                    would_block_count += 1;
-                    if !is_x11() {
-                        if would_block_count >= 100 {
-                            // to-do: Unknown reason for WouldBlock 100 times (seconds = 100 * 1 / fps)
-                            // https://github.com/rustdesk/rustdesk/blob/63e6b2f8ab51743e77a151e2b7ff18816f5fa2fb/libs/scrap/src/common/wayland.rs#L81
-                            //
-                            // Do not reset the capturer for now, as it will cause the prompt to show every few minutes.
-                            // https://github.com/rustdesk/rustdesk/issues/4276
-                            //
-                            // super::wayland::clear();
-                            // bail!("Wayland capturer none 100 times, try restart capture");
-                        }
-                    }
-                }
                 if !yuv.is_empty()
                     && (frame_pending
                         || (!encoder.latency_free() && repeat_encode_counter < repeat_encode_max))
@@ -1590,6 +1564,10 @@ fn run(vs: VideoService, recordings: &mut RecordingWorkers) -> ResultType<()> {
                     let is_gdi = c.is_gdi();
                     retry_through_gdi(is_gdi, || c.set_gdi(), err)?;
                     continue;
+                }
+                #[cfg(target_os = "linux")]
+                if err.kind() == std::io::ErrorKind::Unsupported {
+                    tell_unreadable(&sp, &err);
                 }
                 #[cfg(not(windows))]
                 return Err(err.into());

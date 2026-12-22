@@ -22,7 +22,7 @@ yet, and nobody has tried a current one on macOS or iOS.
 | System | Being controlled | As viewer | What exists |
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
-| Linux, Wayland | does not work | read | No capture and no input of a Wayland desktop. |
+| Linux, Wayland | used with GNOME 48 in a virtual machine | read | In the same package. Never tried with a real graphics card. See "Linux". |
 | Windows, x86_64 | compiled (type check of the Rust code) | the same | No linked program, no installer. A Windows for tests is installed. |
 | Android, arm64 | used in an emulator (x86_64) | the same | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
@@ -53,6 +53,9 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 - copies of 4,000 small files and a large one in both directions at once: with 50 seconds without a network, a closed window, a killed
   viewer and a killed server process in the middle; a file that is edited and a copy that is cancelled meanwhile; a stick that fills up
 - a video while every processor of the remote computer is busy: 0.2 seconds behind, 0.7 at worst
+- typing with US, German, Hebrew and Russian layouts on either side, with AltGr, dead keys, the lock keys, held modifiers and
+  shortcuts, in all three keyboard modes, and Ctrl+C in the terminal with each layout
+- the viewer's own pointer on the remote screen
 - five wrong passwords, the pause after them, and a viewer that knows the password during that pause
 - a second and a third monitor, plugged in and out
 
@@ -194,11 +197,15 @@ while input still worked is corrected: it needed a slow viewer without texture r
 focus. What is typed into another window stays there. Touch screens and viewers inside of a virtual machine work. View-only
 sessions take no keys.
 
+- Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
+  "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
+
 **Open.**
 
 - On Windows and macOS the same rule is written but only type-checked or read. If the new window reports first, keys that are
   held down are released on the wrong session.
 - A modifier that is held while the pointer changes between two sessions has to be pressed again.
+- In "legacy", dead keys and AltGr of a layout that the remote computer does not have give wrong characters, as in the original.
 - Once, a test that created several input contexts at the same moment with Debian's `libxdo` ended with a double free. It was not
   explained and did not come back in later runs.
 - On the MATE desktop the grab itself may cause a loop of leave and enter events, as reported upstream. A brake limits it to
@@ -360,12 +367,28 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   be inspected by programs of the desktop's account. (tested; logins also while another account floods an installed service)
 - An update does not interrupt itself, also when it is started in the RustDesk terminal and the connection breaks. A service
   that was running runs again afterwards. (tested with the real `dpkg`, `apt` and systemd; used)
+- Wayland: picture, pointer, keys and text at the login screen, on the desktop and at the lock screen, and text through the clipboard.
+  A dark monitor lights up when somebody connects. Without any monitor, one connector of the graphics card pretends to have one while a
+  viewer is there. Two small processes read the picture from the kernel and type through it, each with one right of root and a short
+  list of system calls, and only while their session is on display. A key brings the desktop back from an empty text console. (used with
+  GNOME 48 on Debian 13 in a virtual machine)
+- The package can be removed and installed again, and the service runs as before. (used)
 - An administrator's own unit, a mask or another service manager (SysV, OpenRC, runit) stays untouched. The templates for
   these managers are in the package. (OpenRC ran in an earlier build, the others not)
 
 **Open.**
 
 - A settings *file* that is itself a link is still refused; a linked folder on the way to it is followed.
+- **First, Wayland:** real graphics cards. Their buffers have layouts of their own, which the card itself has to turn into a picture
+  (`libs/screen/src/gpu.rs`), in a process of its own. That has only been tried with a driver that computes on the processor. If it fails,
+  the viewer and the log say which card, driver and format it was.
+- Wayland, not tried yet: several monitors, a turned or scaled one, changing the resolution, pulling a monitor out during a session, files
+  through the clipboard, GNOME 46 and 50, KDE.
+- Wayland: letters that the keyboard layout of the desktop lacks are left out.
+- Wayland: a monitor that is switched on while a viewer is connected, at the socket that pretends to have one, shows 1920x1080 until half a
+  minute after the viewer has left.
+- At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
+  has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
 - A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
   as it runs, that process cannot start again. (read in the code, not tried)
@@ -597,7 +620,6 @@ if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
-| Controlling a Linux computer with Wayland | Back, through the portal of the desktop. Large. |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |

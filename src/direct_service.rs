@@ -439,14 +439,6 @@ pub(crate) fn assert_startup_invariants() -> Result<(), String> {
     // a password was set. Routing the empty-password case through the park keeps it
     // fail-closed on every platform, and a desktop --service that starts before
     // `rustdesk --password` provisioning now PARKS rather than crash-loops under systemd.
-    // R-X12: the capture+input backend is compile-pinned to X11 (is_x11() == true). Assert it at
-    // startup so any future un-pin that lets is_x11() go false (a Wayland/misdetected session) refuses
-    // to listen rather than silently failing X11 capture — the runtime half of the X11 pin.
-    #[cfg(target_os = "linux")]
-    if !crate::platform::linux::is_x11() {
-        log::error!("R-X12: is_x11() is not true — the X11 capture/input pin is violated");
-        ok = false;
-    }
     // R-A4 / R-S16(d)(iv)(v): the second/third config funnels MUST carry no managed
     // override — BUILTIN_SETTINGS (get_builtin_option) and HARD_SETTINGS (including
     // conn-type) MUST be empty, or a signed-custom value could shadow the pinned policy

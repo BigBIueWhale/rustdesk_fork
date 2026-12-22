@@ -548,6 +548,19 @@ impl PreparedPortForwardListener {
     }
 }
 
+/// So many failures of accept() without a connection in between, within some seconds, come from the listener itself.
+/// The owner has to hear of it, because the tunnel looks open while no program can connect.
+const MAX_LISTENER_FAILURES: u32 = 100_000;
+
+fn listener_has_failed(err: &std::io::Error, failures: &mut u32) -> bool {
+    // A lack of descriptors or memory passes, however long it takes.
+    if crate::server::accept_error_is_exhaustion(err) {
+        return false;
+    }
+    *failures = failures.saturating_add(1);
+    *failures >= MAX_LISTENER_FAILURES
+}
+
 pub(crate) async fn listen_admitted(
     id: String,
     interface: impl Interface,
@@ -566,6 +579,8 @@ pub(crate) async fn listen_admitted(
     let mut tasks = JoinSet::<ConnectionTaskResult>::new();
     let mut control = control;
     let mut told = None;
+    let mut accept_failures = 0u32;
+    let mut listener_failures = 0u32;
     let listener_result = loop {
         if control.close.is_cancelled() {
             break Ok(());
@@ -603,8 +618,27 @@ pub(crate) async fn listen_admitted(
             accepted = listener.accept() => {
                 let (forward, peer_addr) = match accepted {
                     Ok(accepted) => accepted,
-                    Err(err) => break Err(anyhow!("port-forward listener accept failed: {err}")),
+                    // A program that resets its connection early causes one on Windows. The others go on.
+                    Err(err) => {
+                        if listener_has_failed(&err, &mut listener_failures) {
+                            break Err(anyhow!("port-forward listener accept failed: {err}"));
+                        }
+                        let pause = crate::direct_service::pause_after_accept_error(&err, &mut accept_failures);
+                        if accept_failures.is_power_of_two() {
+                            log::warn!("a connection to the tunnel at {addr} was not accepted ({accept_failures} in a row): {err}");
+                        }
+                        if let Some(pause) = pause {
+                            tokio::select! {
+                                biased;
+                                _ = control.close.cancelled() => break Ok(()),
+                                _ = tokio::time::sleep(pause) => {}
+                            }
+                        }
+                        continue;
+                    }
                 };
+                accept_failures = 0;
+                listener_failures = 0;
                 let Some(permits) = admission.try_admit() else {
                     log::warn!(
                         "rejecting local port-forward connection from {:?}: active connection limit reached",
@@ -951,6 +985,79 @@ mod tests {
         let shown = session.ui_handler.message_box().expect("another message");
         assert!(!shown.contains("Enter the password"), "{shown}");
         assert!(session.close_and_join());
+    }
+
+    #[cfg(all(feature = "flutter", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_failed_accept_does_not_end_the_tunnel() {
+        use crate::{ui_session_interface::Session, viewer_pipeline_smoke_tests::ViewerPipelineUi};
+        use hbb_common::{libc, tokio::io::AsyncReadExt};
+
+        let session = Session::<ViewerPipelineUi>::default();
+        session.lc.write().unwrap().initialize("127.0.0.1:1".to_owned(), ConnType::PORT_FORWARD, None);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let target = PortForwardTarget::new("localhost".to_owned(), 80).unwrap();
+        let listener = PreparedPortForwardListener { listener, target, addr, is_rdp: false };
+        let mut program = TcpStream::connect(addr).await.unwrap();
+        let (control, receiver) = port_forward_control();
+        let permit = PortForwardMappingPermit::try_acquire().unwrap();
+
+        // As long as this process gets no descriptor, each accept() fails.
+        let mut limits = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) }, 0);
+        let none = libc::rlimit { rlim_cur: 0, ..limits };
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &none) }, 0);
+        let tunnel = tokio::spawn(async move {
+            listen_admitted("127.0.0.1:1".to_owned(), session, receiver, listener, &permit).await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limits) }, 0);
+        assert!(!tunnel.is_finished(), "{:?}", tunnel.await);
+
+        // The tunnel takes the connection now, and closes it because it has no password.
+        let end = tokio::time::timeout(Duration::from_secs(20), program.read(&mut [0; 1])).await;
+        assert!(matches!(end, Ok(Ok(0) | Err(_))), "{end:?}");
+        control.close();
+        tokio::time::timeout(Duration::from_secs(5), tunnel).await.unwrap().unwrap().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_lack_of_resources_never_ends_a_tunnel() {
+        use hbb_common::libc;
+
+        let mut failures = 0;
+        let mut ends = |code| listener_has_failed(&std::io::Error::from_raw_os_error(code), &mut failures);
+        for _ in 1..MAX_LISTENER_FAILURES {
+            assert!(!ends(libc::ECONNABORTED));
+        }
+        for code in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::ENOMEM] {
+            assert!(!ends(code));
+        }
+        assert!(ends(libc::ECONNABORTED));
+    }
+
+    #[cfg(all(feature = "flutter", target_os = "linux"))]
+    #[tokio::test]
+    async fn a_listener_that_fails_for_good_ends_the_tunnel_with_the_error() {
+        use crate::{ui_session_interface::Session, viewer_pipeline_smoke_tests::ViewerPipelineUi};
+        use std::os::fd::{FromRawFd, IntoRawFd};
+
+        // Nobody has called listen() for this socket, so each accept() fails.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let socket = unsafe { std::net::TcpListener::from_raw_fd(socket.into_raw_fd()) };
+        let addr = socket.local_addr().unwrap();
+        let listener = tokio::net::TcpListener::from_std(socket).unwrap();
+        let target = PortForwardTarget::new("localhost".to_owned(), 80).unwrap();
+        let listener = PreparedPortForwardListener { listener, target, addr, is_rdp: false };
+        let (_control, receiver) = port_forward_control();
+        let permit = PortForwardMappingPermit::try_acquire().unwrap();
+        let session = Session::<ViewerPipelineUi>::default();
+        let tunnel = listen_admitted(String::new(), session, receiver, listener, &permit);
+        let error = tokio::time::timeout(Duration::from_secs(60), tunnel).await.unwrap().unwrap_err();
+        assert!(error.to_string().contains("accept failed"), "{error}");
     }
 
     #[tokio::test]

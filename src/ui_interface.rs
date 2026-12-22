@@ -749,15 +749,62 @@ async fn sync_main_status(receiver: tokio::sync::mpsc::Receiver<recording_settin
     tokio::join!(sync_main_status_loop(), recording_setting::desktop::run(receiver));
 }
 
+/// Tells a connection manager when its server is lost. Every session ends with the manager, so it has to
+/// stay as long as the server only answers late, for example while the computer swaps or its disk is slow.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Default)]
+struct CmServer {
+    has_answered: bool,
+    /// Since the last answer.
+    failures: u32,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl CmServer {
+    const MAX_FAILURES: u32 = 10;
+
+    fn answered(&mut self) {
+        *self = Self { has_answered: true, failures: 0 };
+    }
+
+    /// Returns whether the server is lost.
+    fn failed(&mut self) -> bool {
+        self.failures = self.failures.saturating_add(1);
+        self.has_answered && self.failures >= Self::MAX_FAILURES
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[test]
+fn a_connection_manager_stays_while_its_server_only_answers_late() {
+    let mut server = CmServer::default();
+    for _ in 0..100 {
+        assert!(!server.failed(), "it may still be starting");
+    }
+    for _ in 0..3 {
+        server.answered();
+        for _ in 0..9 {
+            assert!(!server.failed());
+        }
+    }
+    assert!(server.failed(), "it is stuck");
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn sync_main_status_loop() {
     let is_cm = crate::common::is_cm();
-    let mut was_connected = false;
+    let mut server = CmServer::default();
 
     loop {
+        // The next server would answer as well, but it has a manager of its own.
+        if is_cm && ipc::cm_launch_parent_has_ended() {
+            log::info!("The server of this connection manager has ended");
+            crate::ui_cm_interface::quit_cm();
+            return;
+        }
         match ipc::get_main_status_snapshot(1000).await {
             Ok(snapshot) => {
-                was_connected = true;
+                server.answered();
                 let options = match snapshot.options.into_map() {
                     Ok(options) => options,
                     Err(err) => {
@@ -782,7 +829,8 @@ async fn sync_main_status_loop() {
             Err(err) => {
                 log::trace!("Main IPC status transaction failed: {err}");
                 *INCOMING_RECORDING_STATUS.lock().unwrap() = None;
-                if was_connected && is_cm {
+                if is_cm && server.failed() {
+                    log::warn!("The server has not answered {} times: {err}", server.failures);
                     crate::ui_cm_interface::quit_cm();
                     return;
                 }

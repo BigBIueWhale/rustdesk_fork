@@ -230,10 +230,19 @@ control only. (tested on Linux; read elsewhere)
   seconds. (compiled; the rule is tested)
 - While nobody is logged in there is no connection manager, and a session goes on without one. It learns the rest when somebody
   has logged in. (used on Windows: a login after two minutes at the login screen, then a paste of what was copied before connecting)
-- If the connection manager does not start, control, camera, terminal and tunnels go on without it. The viewer is told once, and every
-  half minute the server tries again. Meanwhile there are no chat, no calls and, on Windows, no clipboard from there, and
-  somebody at the computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager,
-  which reads and writes with the rights of the user, and ends. (tested)
+- If the connection manager does not start or is lost, control, camera, terminal and tunnels go on without it, and a running call ends.
+  The viewer is told once, and the server tries again after half a minute, or after a second if the manager had worked for longer.
+  Meanwhile there are no chat, no calls and, on Windows, no clipboard from there and no pasting of files into it, and somebody at the
+  computer sees the number of connections only at the tray icon and can end none. A file transfer needs the manager, which reads and
+  writes with the rights of the user, and ends. (tested)
+- A manager that cannot be reached for 45 seconds is ended before the next one starts, also under other sessions. (tested) One that hangs
+  after its start still seems to be reached, because the system takes the connection for it: on Linux each time, on Windows for the first
+  session, and the next one replaces it. Until then a file transfer waits without an answer, and only the viewer can end a running call.
+- After another manager has taken the place of a lost one, files that the viewer had copied can still be pasted into Windows, unless
+  something else was copied since. (tested) What somebody copies in Windows itself just while there is none, they replace.
+- The connection manager stays with a server that answers late, as on a computer that swaps, and ends only after ten missing answers in a
+  row or when the server has ended. A running call and file transfers would end with it. (tested; the end of the server on Windows only
+  compiled)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - When the main monitor is unplugged or switched off, the next session begins with the one that is left. With a host up to `hardened.6`,
   which goes on naming the former one, the viewer asks for the first. (tested on Linux with displays that do not exist; not with real
@@ -268,6 +277,8 @@ control only. (tested on Linux; read elsewhere)
   connection has broken.
 - What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
+- A host that lists no display at all, as Windows can for a moment, ends the login of a viewer with "Failed to establish the initial
+  display owner" instead of "No displays" (`bind_initial_display_owner` in `src/flutter.rs`). (read)
 
 ## Picture
 
@@ -440,6 +451,8 @@ sessions take no keys.
 - A terminal as the user of the desktop, or as root at a login screen without a user, with the `PATH` and the language of the
   system and all rights of that user. It survives a lost connection and the end of the viewer.
 - Tunnels to any address that the host reaches, encrypted, several mappings per computer. Remote Desktop through a tunnel.
+- A connection that the system cannot hand over, as on Windows when a program resets it early, or without free descriptors, does not end
+  the tunnel and its other connections. A tunnel that can accept nothing for good ends after some seconds and says so. (tested on Linux)
 - Camera, recording on both sides, chat, voice calls, screenshots, whiteboard, blocking of local input, changing the
   resolution on X11. All of them ran in component tests or older builds on Linux; none has been used in the current program.
 - Whatever a program prints, the window of the terminal stays usable, and everyday programs look right. The program on the host
@@ -489,6 +502,9 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 
 - Ordinary desktops of Debian and Ubuntu with GDM, LightDM or SDDM and Xorg. A session for which the system names no display is
   found through its X server. (tested; used with LightDM)
+- What the server process needs to know of a desktop is read from other programs of it, such as `xdg-desktop-portal`. When one of these
+  starts again or names nothing for a moment, the former values stay, and sessions go on. Another value, another login or the end of the
+  desktop still replace the server process. (tested without a desktop)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
 - The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
@@ -579,6 +595,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Before Linux 6.16, such a program can also stop changes of the password, and the end of the service, for as long as it runs: it
   sends the service a file of a file system that it serves itself, and does not answer when the service closes it. Newer kernels
   refuse such a message. (read)
+- Wayland: when the user of the desktop has a second one, over xrdp for example, the programs of that one can name its display to the
+  service. The server process is replaced then and gets the wrong values. (read: `observe_desktop_processes` in `src/platform/linux.rs`)
 - While nobody uses the screen of a computer with xrdp or VNC sessions, the desktop of whoever logs in there first is served, whichever
   account that is. The owner then sees that desktop. (read)
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
@@ -631,6 +649,11 @@ about the network that were corrected and have not run again. The rest of this l
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
 5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+6. For `hardened.8`: a Ctrl+P that the remote user types, for example to print, ends privacy mode. The screen of the computer is then
+   visible to everybody there, and the program does not get the keys.
+7. For `hardened.8`: if the server process is killed while the wallpaper is hidden, the desktop stays black.
+8. For `hardened.8`: a connection manager counts as reached only when it has answered the login. The 45 seconds double after each
+   replacement, so that a slow computer does not lose its manager every time.
 
 Known limits:
 
@@ -642,8 +665,8 @@ Known limits:
 - A package that is given to `msiexec` by hand in the RustDesk terminal depends on the terminal, which ends with the service.
 - A user who creates the folder in `ProgramData` before the first installation and keeps it open can make that installation
   fail. He gains nothing else.
-- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, a program of
-  the logged-in user can record the session, and a Ctrl+P that the remote user types ends it too.
+- In privacy mode a new screen is bare for up to 0.1 seconds, the mouse pointer stays visible, screen readers still speak, and a program of
+  the logged-in user can record the session.
 
 ## macOS and iOS
 

@@ -128,6 +128,12 @@ elif [ "$REQUEST" = --flutter-inputs ]; then
     readonly OVERLAY_SIZE=16G
     readonly VM_MEMORY=8192
     ONLINE_GROWTH_GIB=6
+elif [ "$REQUEST" = --rust-test-inputs ]; then
+    # Cargo's downloads and the toolchain are on the guest's disk, about 4 GiB.
+    readonly VM_TIMEOUT_SECONDS=7200
+    readonly OVERLAY_SIZE=16G
+    readonly VM_MEMORY=4096
+    ONLINE_GROWTH_GIB=3
 elif [ "$REQUEST" = --windows-golden-inputs ] \
      || [ "$REQUEST" = --windows-evaluation-media ]; then
     # 2.3 GB of Build Tools or 8.2 GB of Windows stream to online/ and are hashed there; nothing is unpacked.

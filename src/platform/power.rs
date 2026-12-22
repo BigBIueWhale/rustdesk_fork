@@ -37,6 +37,8 @@ mod linux {
     use std::{path::Path, process::Command, time::Duration};
 
     const PATIENCE: Duration = Duration::from_secs(3);
+    /// For an answer that somebody has to give on the screen, which the peer sees.
+    const PATIENCE_FOR_A_DIALOG: Duration = Duration::from_secs(120);
     const LOGIND: Service = Service(
         "org.freedesktop.login1",
         "/org/freedesktop/login1",
@@ -135,7 +137,7 @@ mod linux {
         // logind ends the programs and unmounts the drives. `true` lets it ask for a password on the screen, which
         // the peer sees and can answer, when the rules of the system demand one.
         let logind = Connection::new_system()
-            .and_then(|bus| LOGIND.call::<()>(&bus, Duration::from_secs(120), "Reboot", (true,)));
+            .and_then(|bus| LOGIND.call::<()>(&bus, PATIENCE_FOR_A_DIALOG, "Reboot", (true,)));
         let Err(error) = logind else {
             return Ok(());
         };
@@ -152,7 +154,8 @@ mod linux {
                 "/org/xfce/SessionManager",
                 "org.xfce.Session.Manager",
             );
-            if gnome.call::<()>(&bus, PATIENCE, "Reboot", ()).is_ok()
+            // GNOME answers when its question is closed.
+            if gnome.call::<()>(&bus, PATIENCE_FOR_A_DIALOG, "Reboot", ()).is_ok()
                 // No question, restart, now.
                 || kde.call::<()>(&bus, PATIENCE, "logout", (0, 1, 2)).is_ok()
                 || xfce.call::<()>(&bus, PATIENCE, "Restart", (true,)).is_ok()

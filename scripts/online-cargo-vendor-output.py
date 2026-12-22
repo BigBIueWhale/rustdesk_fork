@@ -1054,12 +1054,8 @@ def prepare(
         if os.listdir(staging_fd):
             fail("Cargo vendor staging is not freshly empty")
         candidate_name = candidate_vendor_path(staging).name
-        if (
-            optional_lstat(online_fd, VENDOR_NAME) is not None
-            or optional_lstat(online_fd, CONFIG_NAME) is not None
-            or optional_lstat(online_fd, candidate_name) is not None
-        ):
-            fail("Cargo vendor final state appeared before preparation")
+        if optional_lstat(online_fd, candidate_name) is not None:
+            fail("Cargo vendor candidate appeared before preparation")
         os.mkdir(candidate_name, mode=0o700, dir_fd=online_fd)
         vendor_fd = open_child_directory(online_fd, candidate_name)
         try:
@@ -1340,6 +1336,18 @@ def append_phase(
     return record
 
 
+def set_aside(online_fd: int, name: str, validate, *arguments) -> None:
+    """Keep what has other pins beside the new output. Other worktrees compile from it until this moment, so call it
+    directly before the new output takes the name."""
+    if optional_lstat(online_fd, name) is None:
+        return
+    try:
+        validate(*arguments)
+    except VendorOutputError:
+        renameat2(online_fd, name, online_fd, f"previous-{name}")
+        os.fsync(online_fd)
+
+
 def publish(
     online: Path,
     staging: Path,
@@ -1380,7 +1388,6 @@ def publish(
         vendor_expected = decode_identity(latest["vendor_identity"], "vendor candidate")
         candidate = candidate_vendor_path(staging)
         staged_vendor = optional_lstat(online_fd, candidate.name)
-        final_vendor = optional_lstat(online_fd, VENDOR_NAME)
         vendor_disposition = str(latest["vendor_disposition"])
         if staged_vendor is not None and identity(staged_vendor) == vendor_expected:
             inspect_tree(
@@ -1391,7 +1398,8 @@ def publish(
                 candidate=True,
                 expected_identity=vendor_expected,
             )
-            if final_vendor is None:
+            set_aside(online_fd, VENDOR_NAME, validate_final_vendor, online, uid, gid, contract)
+            if optional_lstat(online_fd, VENDOR_NAME) is None:
                 try:
                     renameat2(online_fd, candidate.name, online_fd, VENDOR_NAME)
                     os.fsync(online_fd)
@@ -1427,7 +1435,6 @@ def publish(
         validate_final_vendor(online, uid, gid, contract)
         config_expected = decode_identity(latest["config_identity"], "config candidate")
         staged_config = optional_lstat(staging_fd, CONFIG_NAME)
-        final_config = optional_lstat(online_fd, CONFIG_NAME)
         config_disposition = str(latest["config_disposition"])
         if staged_config is not None and identity(staged_config) == config_expected:
             content, _ = validate_candidate_file(
@@ -1445,7 +1452,8 @@ def publish(
                 or hashlib.sha256(content).hexdigest() != contract.config_sha256
             ):
                 fail("Cargo vendor config changed during publication")
-            if final_config is None:
+            set_aside(online_fd, CONFIG_NAME, validate_final_config, online_fd, online, uid, gid, contract)
+            if optional_lstat(online_fd, CONFIG_NAME) is None:
                 try:
                     renameat2(staging_fd, CONFIG_NAME, online_fd, CONFIG_NAME)
                     os.fsync(staging_fd)

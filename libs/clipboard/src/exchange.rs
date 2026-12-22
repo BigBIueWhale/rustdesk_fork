@@ -409,7 +409,7 @@ mod tests {
         let mut exchange = FileClipboardExchange::default();
         exchange.record_local(&REQUEST);
         assert!(exchange.retire(), "the first paste was waiting");
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err(), "it answers the first paste");
         assert!(exchange.admit(&LIST).is_ok());
 
@@ -422,17 +422,17 @@ mod tests {
         // Until then it takes the answer to the second paste, but not the one to the third.
         exchange.record_local(&REQUEST);
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err(), "it may be a late answer");
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_ok());
         assert!(exchange.admit(&LIST).is_err());
 
         // A peer that is only slow answers both, and neither answer is the third paste's.
         exchange.record_local(&REQUEST);
         run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
         run_out(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
@@ -442,10 +442,10 @@ mod tests {
         // A second paste that was cut short is no sign that the first will stay unanswered.
         exchange.record_local(&REQUEST);
         exchange.retire();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(exchange.admit(&LIST).is_err());
         exchange.retire();
-        exchange.record_local(&REQUEST);
+        request_newer(&mut exchange);
         assert!(
             exchange.admit(&LIST).is_err(),
             "it answers the second paste"
@@ -456,8 +456,23 @@ mod tests {
         exchange.record_local(&REQUEST);
         assert!(exchange.retire());
         exchange.forget_unsent_list_request();
+        request_newer(&mut exchange);
+        assert!(exchange.admit(&LIST).is_ok());
+
+        // The same files pasted again: the late answer to the first request serves the second paste.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
         exchange.record_local(&REQUEST);
         assert!(exchange.admit(&LIST).is_ok());
+        assert!(exchange.admit(&LIST).is_err(), "nothing waits for it");
+
+        // If the first request is never answered, that costs none of the later pastes.
+        exchange.record_local(&REQUEST);
+        run_out(&mut exchange);
+        for _ in 0..3 {
+            exchange.record_local(&REQUEST);
+            assert!(exchange.admit(&LIST).is_ok());
+        }
     }
 
     /// Every outstanding list request reaches its deadline.
@@ -475,24 +490,6 @@ mod tests {
         };
         exchange.admit(&list).unwrap();
         exchange.record_local(&REQUEST);
-    }
-
-    #[test]
-    fn a_repeated_paste_takes_the_late_answer_to_the_first() {
-        let mut exchange = FileClipboardExchange::default();
-        exchange.record_local(&REQUEST);
-        run_out(&mut exchange);
-        exchange.record_local(&REQUEST);
-        assert!(exchange.admit(&LIST).is_ok());
-        assert!(exchange.admit(&LIST).is_err(), "nothing waits for it");
-
-        // The first request is never answered. That costs none of the later pastes.
-        exchange.record_local(&REQUEST);
-        run_out(&mut exchange);
-        for _ in 0..3 {
-            exchange.record_local(&REQUEST);
-            assert!(exchange.admit(&LIST).is_ok());
-        }
     }
 
     #[cfg(feature = "unix-file-copy-paste")]

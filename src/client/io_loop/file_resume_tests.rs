@@ -244,6 +244,7 @@ async fn download_refuses_large_partial_without_adopting_or_removing_it() {
     remote.audio_thread.close_and_join().await;
 }
 
+#[cfg_attr(not(feature = "flutter"), ignore = "reads 4 GiB; the viewer-resume profile runs it")]
 #[tokio::test]
 async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
     // The test UI observes completion for this exact smoke job.
@@ -374,10 +375,6 @@ async fn valid_resume_offsets_reach_the_wire_and_exact_file_tail() {
 struct DirectoryOpenWatch(std::fs::File);
 
 impl DirectoryOpenWatch {
-    fn new(path: &std::path::Path) -> Self {
-        Self::with_mask(path, libc::IN_OPEN)
-    }
-
     fn with_mask(path: &std::path::Path, mask: u32) -> Self {
         use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
         let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();

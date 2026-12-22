@@ -101,7 +101,27 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_windows_cannot_store_does_not_stop_the_paste() {
+    fn names_that_leave_the_paste_folder_are_refused() {
+        for name in [
+            "",
+            "..\\evil.exe",
+            "a\\..\\..\\evil.exe",
+            "a/../../evil.exe",
+            "a/..\\..\\evil.exe",
+            "..\\",
+            "\\Windows\\evil.dll",
+            "/evil.exe",
+            "\\\\server\\share\\evil.exe",
+            "a\\\\b",
+            "folder\\",
+        ] {
+            assert!(pasted(&["good", name]).is_err(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn every_listed_name_is_checked_and_malformed_lists_are_refused() {
+        // A name that Windows cannot store does not stop the paste.
         assert_eq!(
             pasted(&[
                 "logs",
@@ -138,29 +158,7 @@ mod tests {
         let mut half_pair = list(&[&[0xd800, u16::from(b':')]]);
         adapt_descriptor_names(&mut half_pair).unwrap();
         assert_eq!(Ok(half_pair), expected(&["\u{fffd}_"]));
-    }
 
-    #[test]
-    fn names_that_leave_the_paste_folder_are_refused() {
-        for name in [
-            "",
-            "..\\evil.exe",
-            "a\\..\\..\\evil.exe",
-            "a/../../evil.exe",
-            "a/..\\..\\evil.exe",
-            "..\\",
-            "\\Windows\\evil.dll",
-            "/evil.exe",
-            "\\\\server\\share\\evil.exe",
-            "a\\\\b",
-            "folder\\",
-        ] {
-            assert!(pasted(&["good", name]).is_err(), "{name:?}");
-        }
-    }
-
-    #[test]
-    fn malformed_lists_are_refused() {
         let unterminated = vec![u16::from(b'a'); 260];
         assert!(adapt_descriptor_names(&mut list(&[&unterminated])).is_err());
 

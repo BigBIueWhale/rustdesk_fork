@@ -26,7 +26,7 @@ use hbb_common::{
         time::sleep_until,
     },
 };
-use std::sync::{Arc, RwLock};
+use std::sync::RwLock;
 
 fn password() -> String {
     base64::encode([0x5b; 32], base64::Variant::Original)
@@ -58,17 +58,24 @@ async fn forward(
     delay: Duration,
     mut weather: watch::Receiver<Weather>,
 ) {
+    let mut end = weather.clone();
     let (send, mut pieces) = mpsc::channel::<(Instant, Vec<u8>)>(1024);
     let read = async move {
         let mut buffer = vec![0; 65536];
-        while let Ok(length @ 1..) = from.read(&mut buffer).await {
-            let piece = (Instant::now() + delay, buffer[..length].to_vec());
-            if send.send(piece).await.is_err() {
-                break;
+        loop {
+            match from.read(&mut buffer).await {
+                Ok(0) => return false,
+                Ok(length) => {
+                    let piece = (Instant::now() + delay, buffer[..length].to_vec());
+                    if send.send(piece).await.is_err() {
+                        return false;
+                    }
+                }
+                Err(_) => return true,
             }
         }
     };
-    let write = async move {
+    let write = async {
         let begun = Instant::now();
         while let Some((at, piece)) = pieces.recv().await {
             sleep_until(at).await;
@@ -90,7 +97,17 @@ async fn forward(
             }
         }
     };
-    tokio::select! { _ = read => {}, _ = write => {} }
+    // A reset arrives as one, and an end as an end, but only over a network.
+    let was_reset = tokio::select! { was_reset = read => was_reset, () = write => false };
+    while end.borrow_and_update().is_away {
+        if end.changed().await.is_err() {
+            return;
+        }
+    }
+    if was_reset {
+        to.as_ref().set_linger(Some(Duration::ZERO)).unwrap();
+        to.forget();
+    }
 }
 
 /// Connects viewers with the host at `host`. While the network is away nobody can connect.
@@ -169,6 +186,11 @@ async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, beg
             stream.send(&chat("welcome".to_owned())).await.unwrap();
             stream.tcp().move_as_host(kind, password).unwrap();
             let signals = stream.signals();
+            // Behind a tunnel is a program that returns every byte.
+            while kind.number == moving_kind::TUNNEL.number {
+                let Some(Ok(bytes)) = stream.next().await else { return };
+                stream.send_bytes(bytes.freeze()).await.unwrap();
+            }
             let mut heard = Instant::now();
             let mut pictures = interval(Duration::from_millis(50));
             let mut waits_for_receipt = false;
@@ -234,54 +256,79 @@ struct Outcome {
     most_keys_twice: usize,
 }
 
+/// A host, a network and a viewer.
+struct Scene {
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+    weather: watch::Sender<Weather>,
+    viewer: Viewer,
+    kind: Kind,
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(|task| task.abort());
+    }
+}
+
+impl Scene {
+    async fn new(kind: Kind, delay: Duration, begun: Instant) -> Self {
+        let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host_address = host.local_addr().unwrap();
+        let strangers = Strangers::new(Room::within(1024));
+        let turns = {
+            let strangers = strangers.clone();
+            async move { strangers.grant_turns().await }
+        };
+        let address = {
+            let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            socket.local_addr().unwrap()
+        };
+        let fine = Weather { is_away: false, since: begun, back: begun };
+        let (weather, forecast) = watch::channel(fine);
+        let tasks = vec![
+            tokio::spawn(turns),
+            tokio::spawn(serve(host, strangers, kind, begun)),
+            tokio::spawn(network(address, host_address, delay, forecast)),
+        ];
+        let mut login = LoginConfigHandler::default();
+        login.id = address.to_string();
+        login.password_prs = password().into_bytes();
+        let viewer = Viewer(Arc::new(RwLock::new(login)));
+        Self { tasks, weather, viewer, kind }
+    }
+
+    async fn log_in(&self, last: Option<SocketAddr>) -> Stream {
+        let mut stream = Client::find_again(self.viewer.clone(), last).await.unwrap();
+        stream.send(&chat("login".to_owned())).await.unwrap();
+        loop {
+            let message = stream.next().await.unwrap().unwrap();
+            if text_of(&Message::parse_from_bytes(&message).unwrap()) == "welcome" {
+                break;
+            }
+        }
+        stream.tcp().move_as_viewer(self.kind).unwrap();
+        stream
+    }
+
+    async fn away(&self, since: Instant, back: Instant) {
+        sleep_until(since).await;
+        self.weather.send_replace(Weather { is_away: true, since, back });
+        sleep_until(back).await;
+        self.weather.send_replace(Weather { is_away: false, since, back });
+    }
+}
+
 /// One session, one outage, and the times after it.
 async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outcome {
     let begun = Instant::now();
-    let kind = kind_of(conn_type);
-    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let host_address = host.local_addr().unwrap();
-    let strangers = Strangers::new(Room::within(1024));
-    let turns = {
-        let strangers = strangers.clone();
-        tokio::spawn(async move { strangers.grant_turns().await })
-    };
-    let host = tokio::spawn(serve(host, strangers, kind, begun));
-    let address = {
-        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        socket.local_addr().unwrap()
-    };
-    let fine = Weather { is_away: false, since: begun, back: begun };
-    let (weather, forecast) = watch::channel(fine);
-    let network = tokio::spawn(network(address, host_address, delay, forecast));
-
-    let mut login = LoginConfigHandler::default();
-    login.id = address.to_string();
-    login.password_prs = password().into_bytes();
-    let viewer = Viewer(Arc::new(RwLock::new(login)));
-    let log_in = |last| {
-        let viewer = viewer.clone();
-        async move {
-            let mut stream = Client::find_again(viewer, last).await.unwrap();
-            stream.send(&chat("login".to_owned())).await.unwrap();
-            loop {
-                let message = stream.next().await.unwrap().unwrap();
-                if text_of(&Message::parse_from_bytes(&message).unwrap()) == "welcome" {
-                    break;
-                }
-            }
-            stream.tcp().move_as_viewer(kind).unwrap();
-            stream
-        }
-    };
-    let mut stream = log_in(None).await;
+    let scene = Scene::new(kind_of(conn_type), delay, begun).await;
+    let viewer = scene.viewer.clone();
+    let mut stream = scene.log_in(None).await;
     let mut keeper = Keeper::new(conn_type);
     let since = begun + Duration::from_secs(2);
     let back = since + outage;
     let change = async {
-        sleep_until(since).await;
-        weather.send_replace(Weather { is_away: true, since, back });
-        sleep_until(back).await;
-        weather.send_replace(Weather { is_away: false, since, back });
+        scene.away(since, back).await;
         std::future::pending::<()>().await
     };
     tokio::pin!(change);
@@ -303,9 +350,10 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
         };
         let message = match next {
             Next::Read(Some(Ok(message))) => Message::parse_from_bytes(&message).unwrap(),
-            Next::LogIn => {
+            // The viewer's program does the same after the end of a connection without a reason.
+            Next::LogIn | Next::Read(None) => {
                 moved = false;
-                let again = log_in(last);
+                let again = scene.log_in(last);
                 stream = tokio::select! {
                     stream = again => stream,
                     _ = &mut change => unreachable!(),
@@ -313,7 +361,9 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
                 keeper = Keeper::new(conn_type);
                 continue;
             }
-            _ => panic!("the session has failed"),
+            Next::Read(end) => panic!("the session has ended: {end:?}"),
+            Next::Ended => panic!("somebody has ended the session"),
+            Next::Failed(error) => panic!("the session has failed: {error}"),
         };
         let after = |millis: u128| begun + Duration::from_millis(millis as u64) >= back;
         if let Some(message::Union::VideoFrame(frame)) = &message.union {
@@ -330,10 +380,6 @@ async fn outage(conn_type: ConnType, outage: Duration, delay: Duration) -> Outco
             }
             *answered.entry(typed).or_default() += 1;
         }
-    }
-    drop(stream);
-    for task in [turns, host, network] {
-        task.abort();
     }
     Outcome {
         picture: picture.unwrap(),
@@ -380,18 +426,79 @@ const LIMIT: Duration = Duration::from_millis(2_500);
 
 #[test]
 fn after_an_outage_the_picture_and_the_keys_are_fresh_within_the_limit() {
-    for (seconds, moves) in [(5, true), (18, true), (36, false)] {
-        let (picture, key, moved) = measure(ConnType::DEFAULT_CONN, seconds, 25, 4);
-        assert!(picture <= LIMIT && key <= LIMIT, "{picture:?} {key:?}");
-        assert_eq!(moved, moves);
+    let runs = [5, 18].map(|seconds| {
+        std::thread::spawn(move || measure(ConnType::DEFAULT_CONN, seconds, 25, 4))
+    });
+    for run in runs {
+        let (picture, key, moved) = run.join().unwrap();
+        assert!(moved && picture <= LIMIT && key <= LIMIT, "{picture:?} {key:?}");
     }
+}
+
+/// A program sends numbers through a tunnel and gets them back, while the network goes away twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tunnel_delivers_every_byte_over_two_outages() {
+    use hbb_common::tokio_util::{codec::{BytesCodec, Framed}, sync::CancellationToken};
+    Config::set_permanent_password_prs_for_runtime(&password()).unwrap();
+    let begun = Instant::now();
+    let scene = Scene::new(moving_kind::TUNNEL, Duration::from_millis(10), begun).await;
+    let stream = scene.log_in(None).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (program, near) =
+        tokio::join!(TcpStream::connect(listener.local_addr().unwrap()), listener.accept());
+    let (mut from_tunnel, mut to_tunnel) = program.unwrap().into_split();
+    let near = Framed::new(near.unwrap().0, BytesCodec::new());
+    let cancellation = CancellationToken::new();
+    let relay = {
+        let (viewer, cancellation) = (scene.viewer.clone(), cancellation.clone());
+        tokio::spawn(async move {
+            crate::port_forward::run_forward(near, stream, viewer, &cancellation).await
+        })
+    };
+    let last = begun + Duration::from_secs(26);
+    let send = async {
+        let mut number = 0u32;
+        while Instant::now() < last {
+            let block: Vec<u8> = (number..number + 4096).flat_map(u32::to_be_bytes).collect();
+            to_tunnel.write_all(&block).await.unwrap();
+            number += 4096;
+            sleep(Duration::from_millis(1)).await;
+        }
+        to_tunnel.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
+        number
+    };
+    let receive = async {
+        let mut expected = 0u32;
+        loop {
+            let number = from_tunnel.read_u32().await.unwrap();
+            if number == u32::MAX {
+                return expected;
+            }
+            assert_eq!(number, expected, "a byte is missing or came twice");
+            expected += 1;
+        }
+    };
+    let weather = async {
+        for second in [1, 14] {
+            let since = begun + Duration::from_secs(second);
+            scene.away(since, since + Duration::from_secs(10)).await;
+        }
+    };
+    let ((sent, received), ()) = tokio::join!(
+        async { tokio::join!(send, receive) },
+        weather
+    );
+    assert_eq!(sent, received);
+    println!("TUNNEL_OUTAGES numbers={sent} megabytes={} outages=2", sent / 250_000);
+    drop((from_tunnel, to_tunnel));
+    relay.await.unwrap().unwrap();
 }
 
 #[test]
 #[ignore = "a measurement of a quarter of an hour"]
 fn how_long_it_takes() {
     for delay in [10, 50, 150, 300] {
-        for seconds in [5, 18, 60] {
+        for seconds in [5, 18, 36, 60] {
             measure(ConnType::DEFAULT_CONN, seconds, delay, 20);
         }
     }

@@ -720,7 +720,7 @@ async fn connect_and_login(
 // port-forward client) and the KEYED session `stream`. `send_bytes` SEALS on the keyed stream, so the
 // wire bytes are ciphertext (R-A9); `stream.next()` yields already-DECRYPTED frames. No `set_raw` —
 // the secretbox rides the whole tunnel end-to-end.
-async fn run_forward(
+pub(crate) async fn run_forward(
     forward: Framed<TcpStream, BytesCodec>,
     stream: Stream,
     interface: impl Interface,
@@ -738,7 +738,8 @@ async fn run_forward(
     let relay = async {
         loop {
             // Read EOF retires the relay only after its admitted local write completes.
-            if local_read_closed && local_writer.is_some() {
+            // What it had still sent waits for the next connection if there is none.
+            if local_read_closed && local_writer.is_some() && !stream.is_lost() {
                 return stream.flush_writer().await;
             }
             let takes_message = local_writer.is_some();
@@ -754,6 +755,7 @@ async fn run_forward(
                     local_writer = Some(result?);
                     pending_write.set(None);
                 }
+                _ = signals.moved() => {}
                 // The program waits while the session keeps enough of it for the next connection.
                 res = async {
                     signals.room().await;

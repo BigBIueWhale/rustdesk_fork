@@ -6612,7 +6612,10 @@ impl Connection {
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
-                message = conn.clips_out.next(), if !conn.clips_out.is_empty() => {
+                message = async {
+                    signals.room().await;
+                    conn.clips_out.next().await
+                }, if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
@@ -8797,7 +8800,8 @@ impl Connection {
             let relay = async {
                 loop {
                     // Read EOF must not discard a write already admitted to the local target.
-                    if local_read_closed && local_writer.is_some() {
+                    // What it had still sent waits for the next connection if there is none.
+                    if local_read_closed && local_writer.is_some() && !stream.is_lost() {
                         stream.flush_writer().await?;
                         bail!("Forward reset by the peer");
                     }

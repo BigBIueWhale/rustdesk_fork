@@ -64,8 +64,6 @@ An earlier build of this year ran longer in test computers, with Linux on both s
   picture was never older than 0.35 seconds while the network was healthy.
 - The visible answer to a key took at most 0.2 seconds, and at most 1 second right after random loss, bursts of loss, jitter or
   32 kbit/s. No input was lost or came in another order.
-- **After 18 seconds without any network the picture needed 9 to 10 seconds to be fresh again.** The limit is 2.5
-  seconds. See "Picture".
 
 ## Getting in
 
@@ -113,7 +111,6 @@ directions.
   listener. Without a password nothing may listen, so the service has to open and close the port with the
   password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
   again.
-- A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The viewer looks up a host name without a time limit and without a way to cancel it
   (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
 
@@ -124,10 +121,29 @@ session of one type cannot use the functions of another. Clipboard, input, priva
 control only. (tested on Linux; read elsewhere)
 
 - Sixteen sessions at a time, four of them kept for remote control. Tunnels count separately, 256 connections.
-- A viewer that lost its network gets its place back at once: its silent former session ends when it logs in again.
+- A session outlives its connection. After an outage the viewer opens a new one, and everything goes on where it was: files,
+  the clipboard, a terminal, a tunnel, a call, privacy mode. The host waits 30 seconds for remote control and cameras, and 5
+  minutes for the others. After that the viewer logs in again by itself. (tested: the state of both sides in every order of
+  loss, delay, repetition and takeover; the transport over real sockets; 57 MB through a tunnel over two outages. Not yet
+  tried between two computers.)
+- Until the first picture and the first answered key after an outage, in 20 runs each with real code on both sides but a
+  modelled network and without a screen:
+
+  | Round trip | Median, picture / key | Longest, picture / key |
+  | --- | --- | --- |
+  | 20 ms | 0.4 / 0.5 s | 0.6 / 0.6 s |
+  | 100 ms | 0.7 / 0.9 s | 0.9 / 1.0 s |
+  | 300 ms | 1.5 / 1.8 s | 1.7 / 2.0 s |
+  | 600 ms | 2.7 / 3.3 s | 2.9 / 3.5 s |
+
+  This is for outages of 5 to 60 seconds. After 300 seconds at 100 ms it was up to 1.8 seconds.
+- What a healthy tunnel pays for this at 100 MB per second: one byte per frame, a report of some 80 bytes for each 64 KB, and
+  about 5 percent more processor time than the encryption already needs. All sessions of a program together keep up to about
+  250 MB for the case that the network goes, on a phone 20 MB. At that bound files and tunnels wait.
 - When nothing has come from the host for 3 seconds, the window says since when, and that keys and clicks are not sent. The
   host lets go of a silent viewer's keys after 3 to 4 seconds and carries out nothing that was typed before or during the
-  silence. (tested on Linux with the parts, not in the finished program)
+  silence. A key that repeats is let go after 1 to 2 seconds already, and the viewer's next repetition presses it again.
+  (tested on Linux with the parts, not in the finished program)
 - When the sound server hangs, a session has no sound but begins, ends and reconnects as usual. (tested)
 - A request for a display that has just been unplugged waits for it and does not end the session.
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
@@ -138,7 +154,13 @@ control only. (tested on Linux; read elsewhere)
 
 **Open.**
 
-- A viewer that was restarted does not take over its dead sessions. They stay until 30 seconds have passed.
+- A viewer that was restarted does not take over its dead sessions. They stay for 30 seconds, or 5 minutes for files and
+  terminals. The one that has been silent for the longest time ends sooner if a new session needs its place.
+- With a round trip of 600 ms the limit of 2.5 seconds after an outage is not kept: connecting, the password and the question
+  take four round trips. The question could travel with the last message of the exchange.
+- A tunnel whose viewer is gone for good keeps its place for up to 20 minutes, and gives way to another one only after its
+  connection has broken.
+- What waits for a new connection stays readable in the memory of the program for up to 5 minutes.
 - For ten minutes after a change of the password, 100 terminals of the former one can keep a new terminal out.
 
 ## Picture
@@ -162,9 +184,6 @@ while input still worked is corrected: it needed a slow viewer without texture r
 
 **Open.**
 
-- **First: recovery after a long loss of the network.** TCP waits longer after each failed attempt, so after 18 seconds
-  without a network it notices the return only after 9 to 10 seconds. The viewer or the host has to notice that the network
-  is back and use a new connection, or make the old one try again.
 - **First: a phone that stays with an old picture.** An owner's report, and one failed run of an old build, are not
   explained. The corrected path fits the report but is not proved to be its cause. A run on a phone with a second viewer
   that joins during changing content would decide it. The same is open for a Windows viewer that was said to fall ten

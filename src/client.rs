@@ -3953,7 +3953,7 @@ pub async fn handle_login_from_ui(
 
 /// Interface for client to send data and commands.
 #[async_trait]
-pub trait Interface: Send + Clone + 'static + Sized {
+pub trait Interface: Send + Sync + Clone + 'static + Sized {
     /// Send message data to remote peer.
     fn send(&self, data: Data);
     /// Admit one command to the exact current viewer round and expose rejection to callers whose

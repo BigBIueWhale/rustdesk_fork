@@ -1572,9 +1572,6 @@ impl<T: InvokeUiSession> Remote<T> {
                     // A computer that ends every session at once gets the usual pauses.
                     let is_lost = connected_at.map_or(false, |at| at.elapsed() > SHORT_SESSION)
                         && goes_on_by_itself(conn_type);
-                    let handler = &self.handler;
-                    let last = peer.remote_addr();
-                    let find = || Client::find_again(handler.clone(), last).boxed();
                     #[cfg(all(
                         not(any(target_os = "android", target_os = "ios")),
                         any(target_os = "windows", feature = "unix-file-copy-paste")
@@ -1590,9 +1587,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         log::error!("Failed to refuse a list of files to the peer: {err}");
                         break;
                     }
+                    let handler = &self.handler;
+                    let last = peer.remote_addr();
+                    let find = || Client::find_again(handler.clone(), last).boxed();
 
                     tokio::select! {
-                        message = self.clips_out.next(), if !self.clips_out.is_empty() => {
+                        message = async {
+                            signals.room().await;
+                            self.clips_out.next().await
+                        }, if !self.clips_out.is_empty() => {
                             if let Some(message) = message {
                                 if let Err(err) = self.clips_out.send(&message, &mut peer).await {
                                     log::error!("Failed to send a clip to the peer: {err}");
@@ -1614,7 +1617,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             let res = match next {
                                 Next::Read(res) => res,
                                 Next::LogIn => {
-                                    lost = Some(last);
+                                    if goes_on_by_itself(conn_type) {
+                                        lost = Some(last);
+                                    } else {
+                                        self.handler.connection_error("Timeout", true);
+                                    }
                                     break;
                                 }
                                 Next::Ended => {

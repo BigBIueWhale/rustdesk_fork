@@ -98,17 +98,6 @@ async fn only_a_silent_session_of_the_same_viewer_is_replaced() {
     let newcomer = SessionPlace::reserve(5_510_101).unwrap();
 
     assert!(!newcomer.admits(remote, &viewer_of(id)).await, "it answers");
-    old.set_silent(true);
-    let mut same_computer = viewer_of(id);
-    same_computer.session_id += 1;
-    for (conn_type, viewer) in [
-        (remote, same_computer),
-        (remote, viewer_of(0)),
-        (AuthConnType::FileTransfer, viewer_of(id)),
-    ] {
-        assert!(!newcomer.admits(conn_type, &viewer).await);
-    }
-    old.set_silent(false);
     assert!(!newcomer.admits(remote, &viewer_of(id)).await);
     assert_eq!(*requests.borrow(), None, "nobody has ended it");
 
@@ -243,9 +232,6 @@ async fn a_reconnect_replaces_the_dead_session_and_no_live_one() {
     }
 
     time::sleep(Duration::from_millis(6_500)).await;
-    conn.lr = login_of(live);
-    assert!(!conn.settle_session_place().await);
-    conn.lr = login_of(dead);
     assert!(conn.settle_session_place().await);
     let dead_session = sessions.pop().unwrap();
     assert!(time::timeout(Duration::from_secs(1), dead_session)

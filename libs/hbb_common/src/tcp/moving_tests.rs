@@ -275,6 +275,7 @@ async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
         }
         // The last report is on its way within this time.
         let _ = tokio::time::timeout(REPORT_DELAY * 3, viewer.next()).await;
+        viewer
     });
     tokio::select! {
         room = tokio::time::timeout(Duration::from_secs(5), signals.room()) => room.unwrap(),
@@ -284,8 +285,7 @@ async fn a_source_waits_for_room_and_goes_on_when_the_peer_has_taken_enough() {
         end = reader => end,
         _ = host.next() => unreachable!("the viewer sends nothing"),
     };
-    end.unwrap();
-    drop(host);
+    drop((end.unwrap(), host));
     assert_eq!((holds(&OUTGOING), holds(&INCOMING)), (0, 0));
 }
 

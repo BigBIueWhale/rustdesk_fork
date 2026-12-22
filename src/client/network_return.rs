@@ -27,9 +27,13 @@ use hbb_common::{
     ResultType, Stream,
 };
 use std::{
+    collections::BTreeMap,
     io,
     net::SocketAddr,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+    },
 };
 
 /// Between two attempts to connect. After the first minute it is twice as long.
@@ -42,21 +46,34 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(4);
 /// Between two attempts to look up a name. The system asks for several seconds itself.
 const BETWEEN_LOOKUPS: Duration = Duration::from_secs(2);
 
-/// A tunnel with many connections looks for the computer with all of them. Together they do not make
-/// more attempts than a few sessions, and as soon as one succeeds the others try at once.
-static SEARCHING: AtomicUsize = AtomicUsize::new(0);
-static REACHED: Notify = Notify::const_new();
+/// Those that look for the same computer. A tunnel can have a hundred connections. Together they do not
+/// make many more attempts than one session, and as soon as one succeeds the others try at once.
+#[derive(Default)]
+struct Searchers {
+    count: AtomicUsize,
+    reached: Notify,
+}
 
-struct Searching;
+static SEARCHERS: Mutex<BTreeMap<String, Weak<Searchers>>> = Mutex::new(BTreeMap::new());
+
+struct Searching(Arc<Searchers>);
 
 impl Searching {
-    fn begin() -> Self {
-        SEARCHING.fetch_add(1, Ordering::Relaxed);
-        Self
+    fn begin(target: &str) -> Self {
+        let mut all = SEARCHERS.lock().unwrap();
+        all.retain(|_, searchers| searchers.strong_count() > 0);
+        let known = all.get(target).and_then(Weak::upgrade);
+        let searchers = known.unwrap_or_else(|| {
+            let new = Arc::<Searchers>::default();
+            all.insert(target.to_owned(), Arc::downgrade(&new));
+            new
+        });
+        searchers.count.fetch_add(1, Ordering::Relaxed);
+        Self(searchers)
     }
 
-    fn pause(started: Instant) -> Duration {
-        let others = SEARCHING.load(Ordering::Relaxed).saturating_sub(4) as u32;
+    fn pause(&self, started: Instant) -> Duration {
+        let others = self.0.count.load(Ordering::Relaxed).saturating_sub(4) as u32;
         let pause = BETWEEN_ATTEMPTS + BETWEEN_ATTEMPTS / 4 * others;
         if started.elapsed() < Duration::from_secs(60) {
             pause
@@ -68,7 +85,7 @@ impl Searching {
 
 impl Drop for Searching {
     fn drop(&mut self) {
-        SEARCHING.fetch_sub(1, Ordering::Relaxed);
+        self.0.count.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -81,7 +98,8 @@ where
     K: Fn(Stream) -> F,
     F: std::future::Future<Output = (Stream, Keyed)>,
 {
-    let _searching = Searching::begin();
+    let searching = Searching::begin(target);
+    let reached = &searching.0.reached;
     let started = Instant::now();
     let mut addresses: Vec<SocketAddr> = last.into_iter().collect();
     let look_up = |pause| async move {
@@ -90,17 +108,17 @@ where
     };
     let lookup = look_up(Duration::ZERO);
     tokio::pin!(lookup);
-    let mut attempts = FuturesUnordered::new();
-    let mut turn = 0;
     // An old version closes the connection without a word if the password is wrong, and so does a
     // network that goes away again.
     let without_a_word = AtomicUsize::new(0);
+    let mut attempts = FuturesUnordered::new();
+    let mut turn = 0;
     let attempt = |address| {
         let (key, without_a_word) = (&key, &without_a_word);
         async move {
             let limit = CONNECT_LIMIT.as_millis() as u64;
             let stream = FramedStream::new(address, None, limit).await.ok()?;
-            REACHED.notify_waiters();
+            reached.notify_waiters();
             let (stream, keyed) = key(Stream::Tcp(stream)).await;
             match keyed {
                 Err(ViewerKeyingError::Handshake(HandshakeError::Io)) => None,
@@ -128,14 +146,14 @@ where
                 false
             }
             _ = &mut next => true,
-            _ = REACHED.notified() => true,
+            _ = reached.notified() => true,
         };
         if begins {
             if attempts.len() < MOST_ATTEMPTS && !addresses.is_empty() {
                 attempts.push(attempt(addresses[turn % addresses.len()]));
                 turn += 1;
             }
-            next.as_mut().reset(Instant::now() + Searching::pause(started));
+            next.as_mut().reset(Instant::now() + searching.pause(started));
         }
     }
 }

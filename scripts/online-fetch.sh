@@ -3037,7 +3037,7 @@ maintenance_stage_flutter_plugin_cache() {
                     --cache "$cache" --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID")"
             fi
             [ "$cache_receipt" = "sha256=$SHA256_FLUTTER_PRESENTATION_CANDIDATE_PUB_CACHE" ] \
-                || die 'reproduced plugin cache differs from its reviewed pin'
+                || die "reproduced plugin cache differs from its reviewed pin: $cache_receipt"
             /usr/bin/install -d -m 0700 "$work/replay-cache" \
                 "$work/replay-cache/hosted" "$work/replay-cache/hosted-hashes" "$work/replay-cache/git"
             phase_mounts=(
@@ -3085,7 +3085,7 @@ old_names={path.name for path in (seed/'hosted/pub.dev').iterdir()}
 new_names={path.name for path in (cache/'hosted/pub.dev').iterdir()}
 expected={name+'-'+version for name,version,digest in packages}
 if new_names-old_names!=expected or old_names-new_names:
-    raise ValueError('derived hosted package inventory differs from the fourteen authenticated inputs')
+    raise ValueError('derived hosted package inventory differs from the authenticated inputs')
 for name,version,digest in packages:
     if (cache/'hosted-hashes/pub.dev'/(name+'-'+version+'.sha256')).read_text()!=digest:
         raise ValueError('derived package hash differs from first-pin provenance: '+name)

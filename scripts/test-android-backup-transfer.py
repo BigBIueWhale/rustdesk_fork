@@ -187,7 +187,7 @@ def main():
             if "restoreFinished: 0" not in restored:
                 raise RuntimeError("local D2D restore did not finish successfully")
             verify_data(package, uid, package == CONTROL)
-        resumed = text("am", "start", "-W", "-n", APP + "/.MainActivity", timeout=60)
+        resumed = text("am", "start", "-W", "-n", APP + "/.LaunchActivity", timeout=60)
         if "Status: ok" not in resumed:
             raise RuntimeError("application did not resume before the cloud-backup refusal check")
         text("settings", "put", "secure", "backup_local_transport_parameters", "is_device_transfer=false,is_encrypted=true")

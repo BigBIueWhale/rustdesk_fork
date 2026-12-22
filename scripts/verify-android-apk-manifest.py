@@ -8,14 +8,18 @@ import sys
 
 
 PACKAGE = "com.carriez.flutter_hbb"
+LAUNCH_ACTIVITY = f"{PACKAGE}.LaunchActivity"
 MAIN_ACTIVITY = f"{PACKAGE}.MainActivity"
+LAUNCH_PROCESS = ":launch"
+LAUNCH_MODE_SINGLE_TASK = 2
 MIN_SDK_VERSION = 24
 TARGET_SDK_VERSION = 33
 
 EXPECTED_COMPONENTS = {
     (f"{PACKAGE}.BootReceiver", "receiver"): False,
     (f"{PACKAGE}.InputService", "service"): False,
-    (MAIN_ACTIVITY, "activity"): True,
+    (LAUNCH_ACTIVITY, "activity"): True,
+    (MAIN_ACTIVITY, "activity"): False,
     (f"{PACKAGE}.PermissionRequestTransparentActivity", "activity"): False,
     (f"{PACKAGE}.MainService", "service"): False,
 }
@@ -52,6 +56,17 @@ BOOT_ACTIONS = {
     "android.intent.action.BOOT_COMPLETED",
     "android.intent.action.QUICKBOOT_POWERON",
 }
+
+
+COMPONENT_TAGS = {"activity", "activity-alias", "service", "receiver", "provider"}
+
+# The only ways into the app from outside: (actions, categories, data attributes) per filter.
+LAUNCH_FILTERS = [
+    ({"android.intent.action.MAIN"}, {"android.intent.category.LAUNCHER"}, []),
+    ({"android.intent.action.VIEW"},
+     {"android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"},
+     [{"scheme": "rustdesk"}]),
+]
 
 
 @dataclasses.dataclass
@@ -164,24 +179,12 @@ def action_names(component):
     return names
 
 
-def category_names(component):
-    names = set()
-    for intent in children(component, "intent-filter"):
-        for category in children(intent, "category"):
-            name = category.attrs.get("name")
-            if isinstance(name, str):
-                names.add(name)
-    return names
-
-
-def data_schemes(component):
-    schemes = set()
-    for intent in children(component, "intent-filter"):
-        for data in children(intent, "data"):
-            scheme = data.attrs.get("scheme")
-            if isinstance(scheme, str):
-                schemes.add(scheme)
-    return schemes
+def filter_shape(intent):
+    return (
+        {node.attrs.get("name") for node in children(intent, "action")},
+        {node.attrs.get("name") for node in children(intent, "category")},
+        [node.attrs for node in children(intent, "data")],
+    )
 
 
 def validate_permissions(errors, manifest):
@@ -209,7 +212,7 @@ def validate_permissions(errors, manifest):
 
 def validate_components(errors, app):
     seen = set()
-    app_children = [child for child in app.children if child.tag in {"activity", "service", "receiver", "provider"}]
+    app_children = [child for child in app.children if child.tag in COMPONENT_TAGS]
     for component in app_children:
         raw_name = component.attrs.get("name")
         name = normalize_component_name(raw_name)
@@ -226,8 +229,14 @@ def validate_components(errors, app):
             errors.append(f"{where}: forbidden component present in final APK")
 
         exported = attr_bool(errors, where, component.attrs, "exported")
-        if exported is True and name != MAIN_ACTIVITY:
-            errors.append(f"{where}: only {MAIN_ACTIVITY} may be exported")
+        if exported is True and name != LAUNCH_ACTIVITY:
+            errors.append(f"{where}: only {LAUNCH_ACTIVITY} may be exported")
+        affinity = PACKAGE if name == MAIN_ACTIVITY else None
+        if component.attrs.get("taskAffinity") != affinity:
+            errors.append(f"{where}: taskAffinity must be {affinity or 'inherited from the application'}")
+        process = LAUNCH_PROCESS if name == LAUNCH_ACTIVITY else None
+        if component.attrs.get("process") != process:
+            errors.append(f"{where}: process must be {process or 'inherited from the application'}")
         if component.tag in {"service", "receiver", "provider"} and exported is True:
             errors.append(f"{where}: services, receivers, and providers must not be exported")
 
@@ -260,17 +269,18 @@ def check_component_shape(errors, components):
         if input_service.attrs.get("permission") != "android.permission.BIND_ACCESSIBILITY_SERVICE":
             errors.append("service:InputService: must require BIND_ACCESSIBILITY_SERVICE")
 
+    launch_activity = by_name.get((LAUNCH_ACTIVITY, "activity"))
+    if launch_activity:
+        filters = [filter_shape(intent) for intent in children(launch_activity, "intent-filter")]
+        if len(filters) != len(LAUNCH_FILTERS) or any(shape not in filters for shape in LAUNCH_FILTERS):
+            errors.append("activity:LaunchActivity: must have exactly the launcher and rustdesk link filters")
+
     main_activity = by_name.get((MAIN_ACTIVITY, "activity"))
     if main_activity:
-        actions = action_names(main_activity)
-        categories = category_names(main_activity)
-        schemes = data_schemes(main_activity)
-        if "android.intent.action.MAIN" not in actions:
-            errors.append("activity:MainActivity: missing MAIN action")
-        if "android.intent.category.LAUNCHER" not in categories:
-            errors.append("activity:MainActivity: missing LAUNCHER category")
-        if "android.intent.action.VIEW" not in actions or "rustdesk" not in schemes:
-            errors.append("activity:MainActivity: missing rustdesk VIEW deep-link")
+        if children(main_activity, "intent-filter"):
+            errors.append("activity:MainActivity: must not have intent filters")
+        if main_activity.attrs.get("launchMode") != LAUNCH_MODE_SINGLE_TASK:
+            errors.append("activity:MainActivity: launchMode must be singleTask")
 
     permission_activity = by_name.get((f"{PACKAGE}.PermissionRequestTransparentActivity", "activity"))
     if permission_activity and children(permission_activity, "intent-filter"):
@@ -313,6 +323,10 @@ def validate_manifest(tree):
         errors.append("application: fullBackupContent must be false")
     if type(app.attrs.get("dataExtractionRules")) is not int:
         errors.append("application: dataExtractionRules must reference the backup exclusion resource")
+    if app.attrs.get("taskAffinity") != "":
+        errors.append("application: taskAffinity must be empty")
+    if "process" in app.attrs:
+        errors.append("application: must use the default process")
     if "backupAgent" in app.attrs:
         errors.append("application: custom backup agents are not permitted")
 

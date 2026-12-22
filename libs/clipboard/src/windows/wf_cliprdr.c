@@ -2389,38 +2389,6 @@ static BOOL wf_cliprdr_add_file(void *context, const WCHAR *file, const WCHAR *n
 	return TRUE;
 }
 
-/* Lists what DROPFILES names. */
-static BOOL wf_cliprdr_list_dropped_files(wfClipboard *clipboard, wfFileList *list, DROPFILES *dropFiles)
-{
-	char *paths = (char *)dropFiles + dropFiles->pFiles;
-	char *end = paths;
-	WCHAR *wide;
-	int length;
-	BOOL listed;
-
-	if (dropFiles->fWide)
-		return clipboard->context->ListCopiedFiles(list->connID, (const WCHAR *)paths, list,
-												   wf_cliprdr_add_file);
-
-	/* All paths with their zeros, and the one after the last of them. */
-	while (*end)
-		end += strlen(end) + 1;
-	end++;
-
-	length = MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, paths, (int)(end - paths), NULL, 0);
-	if (length <= 0)
-		return FALSE;
-
-	wide = (WCHAR *)calloc((size_t)length + 1, sizeof(WCHAR));
-	if (!wide)
-		return FALSE;
-
-	MultiByteToWideChar(CP_ACP, MB_PRECOMPOSED, paths, (int)(end - paths), wide, length);
-	listed = clipboard->context->ListCopiedFiles(list->connID, wide, list, wf_cliprdr_add_file);
-	free(wide);
-	return listed;
-}
-
 static UINT wf_cliprdr_send_client_capabilities(wfClipboard *clipboard)
 {
 	CLIPRDR_CAPABILITIES capabilities;
@@ -2724,7 +2692,7 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 		LPDATAOBJECT dataObj = NULL;
 		FORMATETC format_etc;
 		STGMEDIUM stg_medium;
-		DROPFILES *dropFiles;
+		void *dropFiles;
 		FILEGROUPDESCRIPTORW *groupDsc;
 		result = OleGetClipboard(&dataObj);
 
@@ -2750,7 +2718,7 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 			goto exit;
 		}
 
-		dropFiles = (DROPFILES *)GlobalLock(stg_medium.hGlobal);
+		dropFiles = stg_medium.tymed == TYMED_HGLOBAL ? GlobalLock(stg_medium.hGlobal) : NULL;
 
 		if (!dropFiles)
 		{
@@ -2771,7 +2739,8 @@ wf_cliprdr_server_format_data_request(CliprdrClientContext *context,
 		}
 		list->connID = formatDataRequest->connID;
 
-		listed = wf_cliprdr_list_dropped_files(clipboard, list, dropFiles);
+		listed = clipboard->context->ListCopiedFiles(list->connID, dropFiles, GlobalSize(stg_medium.hGlobal), list,
+													 wf_cliprdr_add_file);
 
 		GlobalUnlock(stg_medium.hGlobal);
 		ReleaseStgMedium(&stg_medium);

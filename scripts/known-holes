@@ -1,0 +1,143 @@
+#!/usr/bin/python3 -I
+"""Compare every library that we use with the holes that are publicly known today.
+
+    scripts/known-holes
+
+It downloads the databases of osv.dev, which hold RustSec's and GitHub's advisories, compares the lock files with them, and
+says what is new: neither fixed here nor accepted with a reason in deny.toml. The databases know neither our own copies nor
+packages from Git, so for those it says how far their origin has moved on. Read what changed there.
+
+It needs the network and runs nothing that it downloads. It sends no name, version or address of ours to osv.dev: it takes
+the whole database. For the C libraries see docs/NATIVE-CODEC-WATCH.md.
+"""
+
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tomllib
+import urllib.request
+import zipfile
+
+TREE = Path(__file__).resolve().parent.parent
+LOCKS = ["Cargo.lock", "libs/privacy_cover/Cargo.lock"]
+# Our own copies: the directory, where the original is published, and the version that the copy began with.
+COPIES = [
+    ("libs/arboard", "crates.io", "arboard", "3.4.0"),
+    ("libs/enigo", "crates.io", "enigo", "0.0.14"),
+    ("libs/libsodium-sys", "crates.io", "libsodium-sys", "0.2.7"),
+    ("libs/nokhwa-bindings-linux", "crates.io", "nokhwa-bindings-linux", "0.1.1"),
+    ("libs/portable_pty", "crates.io", "portable-pty", "0.8.1"),
+    ("libs/protobuf", "crates.io", "protobuf", "3.7.2"),
+    ("flutter/third_party/xterm", "Pub", "xterm", "4.0.0"),
+]
+
+
+def download(address):
+    with urllib.request.urlopen(address, timeout=60) as answer:
+        return answer.read()
+
+
+def order(version):
+    """A version as something that can be compared. One with a suffix after - comes before the same one without."""
+    version = version.split("+")[0]
+    numbers, _, suffix = version.partition("-")
+    parts = [int(part) for part in re.findall(r"\d+", numbers)][:3]
+    return (*parts, *[0] * (3 - len(parts)), not suffix, suffix)
+
+
+def is_hit(affected, version):
+    ranges = [entry for entry in affected.get("ranges", []) if entry["type"] != "GIT"]
+    for entry in ranges:
+        inside = False
+        for event in sorted(entry["events"], key=lambda event: order(next(iter(event.values())))):
+            [(kind, at)] = event.items()
+            if kind == "introduced" and order(version) >= order(at):
+                inside = True
+            elif kind == "fixed" and order(version) >= order(at) or kind == "last_affected" and order(version) > order(at):
+                inside = False
+        if inside:
+            return True
+    return version in affected.get("versions", [])
+
+
+def holes(ecosystem, packages):
+    """The advisories for these pairs of a name and a version."""
+    archive = zipfile.ZipFile(io.BytesIO(download(f"https://osv-vulnerabilities.storage.googleapis.com/{ecosystem}/all.zip")))
+    found = {}
+    for name in archive.namelist():
+        advisory = json.loads(archive.read(name))
+        if advisory.get("withdrawn"):
+            continue
+        for affected in advisory.get("affected", []):
+            package = affected["package"]
+            for version in packages.get(package["name"], ()) if package["ecosystem"] == ecosystem else ():
+                if is_hit(affected, version):
+                    names = {advisory["id"], *advisory.get("aliases", [])}
+                    found[advisory["id"]] = (names, f"{package['name']} {version}", advisory.get("summary", ""))
+    return found
+
+
+def latest(ecosystem, name):
+    if ecosystem == "Pub":
+        return json.loads(download(f"https://pub.dev/api/packages/{name}"))["latest"]["version"]
+    lines = download(f"https://index.crates.io/{name[:2]}/{name[2:4]}/{name}").decode().splitlines()
+    versions = [entry["vers"] for entry in map(json.loads, lines) if not entry["yanked"]]
+    return max((version for version in versions if "-" not in version), key=order, default=versions[-1])
+
+
+def main():
+    if len(sys.argv) > 1:
+        sys.exit(__doc__)
+    rust, dart, repositories = {}, {}, {}
+    for lock in LOCKS:
+        for package in tomllib.loads((TREE / lock).read_text())["package"]:
+            source = package.get("source", "")
+            if source.startswith("registry+"):
+                rust.setdefault(package["name"], set()).add(package["version"])
+            elif source.startswith("git+"):
+                address, commit = source.removeprefix("git+").split("#")
+                repositories.setdefault((address, commit), []).append(package["name"])
+    text = (TREE / "flutter/pubspec.lock").read_text()
+    for package in re.split(r"\n  (?=\w+:\n)", text)[1:]:
+        name, version = package.split(":")[0], re.search(r'\n    version: "([^"]+)"', package)[1]
+        if "\n    source: hosted" in package:
+            dart.setdefault(name, set()).add(version)
+        elif "\n    source: git" in package:
+            commit = re.search(r"resolved-ref: \"?(\w+)", package)[1]
+            address = re.search(r'\n      url: "?([^"\n]+)', package)[1]
+            repositories.setdefault((address, commit), []).append(name)
+    for directory, ecosystem, name, version in COPIES:
+        (dart if ecosystem == "Pub" else rust).setdefault(name, set()).add(version)
+
+    accepted = set(re.findall(r'(?m)^  (?:\{ id = "|# )(RUSTSEC-[\d-]+|GHSA-[\w-]+)(?:", reason = "|: )\w',
+                              (TREE / "deny.toml").read_text()))
+    found = holes("crates.io", rust) | holes("Pub", dart)
+    new = {name: entry for name, entry in found.items() if not entry[0] & accepted}
+    print(f"{sum(map(len, rust.values()))} Rust and {sum(map(len, dart.values()))} Dart packages, {len(found)} advisories, "
+          f"{len(new)} of them new")
+    for name, (_, package, summary) in sorted(new.items()):
+        print(f"  NEW {name}: {package}: {summary}")
+    for name in sorted(accepted - set().union(*(names for names, *_ in found.values()))):
+        print(f"  no longer needed in deny.toml: {name}")
+
+    print("Our own copies:")
+    for directory, ecosystem, name, version in COPIES:
+        print(f"  {directory}: began with {version}, the latest is {latest(ecosystem, name)}")
+    print("Packages from Git that have moved on:")
+    for (address, commit), names in sorted(repositories.items()):
+        address, _, wanted = address.partition("?")
+        kind, _, value = wanted.replace("%2F", "/").partition("=")
+        if kind in ("rev", "tag"):
+            continue
+        reference = f"refs/heads/{value}" if kind == "branch" else "HEAD"
+        answer = subprocess.run(["git", "ls-remote", address, reference], check=True, stdout=subprocess.PIPE, text=True).stdout
+        if not answer.startswith(commit):
+            print(f"  {', '.join(sorted(names))}: {address.removesuffix('.git')}/compare/{commit[:12]}...{answer[:12]}")
+    sys.exit(1 if new else 0)
+
+
+if __name__ == "__main__":
+    main()

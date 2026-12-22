@@ -2312,6 +2312,9 @@ pub struct PeerConfig {
     pub info: PeerInfoSerde,
     #[serde(default)]
     pub transfer: TransferSerde,
+    /// How the computer can be woken (`wake`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_cards: Vec<crate::wake::SavedCard>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2381,6 +2384,7 @@ impl Default for PeerConfig {
             ui_flutter: Default::default(),
             info: Default::default(),
             transfer: Default::default(),
+            network_cards: Default::default(),
         }
     }
 }

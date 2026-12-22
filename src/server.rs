@@ -1694,6 +1694,47 @@ mod stranger_tests {
         turns.abort();
     }
 
+    /// The whole way: the password is proved, the packet is asked for, and the connection ends.
+    #[tokio::test]
+    async fn a_helper_answers_only_to_its_password() {
+        use crate::{client::wake::ask, wake_outcome::WakeOutcome};
+        use hbb_common::{sodiumoxide::base64, wake::HardwareAddress};
+
+        let password = |byte| base64::encode([byte; 32], base64::Variant::Original);
+        let _turn = crate::direct_service::guesses::tests::password_turn();
+        Config::set_permanent_password_prs_for_runtime(&password(1)).unwrap();
+        let strangers = Strangers::new(Room::within(1024));
+        let turns = tokio::spawn({
+            let strangers = Arc::clone(&strangers);
+            async move { strangers.grant_turns().await }
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let helper = listener.local_addr().unwrap().to_string();
+        let cards = [HardwareAddress::from_bytes(&[2, 0, 0, 0, 0, 1]).unwrap()];
+        for (byte, is_right) in [(1, true), (2, false)] {
+            let host = async {
+                let (stream, peer) = listener.accept().await.unwrap();
+                let stranger = strangers.admit(peer.ip());
+                let end = CancellationToken::new();
+                create_tcp_connection(server(), stream, peer, stranger, None, end).await
+            };
+            let prs = password(byte);
+            let (served, asked) = tokio::join!(host, ask(&helper, &prs, &cards));
+            assert_eq!(served.is_ok(), is_right);
+            match asked {
+                Ok(outcome) if is_right => {
+                    // The test computer may have no network.
+                    assert!(matches!(outcome, WakeOutcome::Sent | WakeOutcome::NoNetwork));
+                }
+                Err(_) if !is_right => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        hbb_common::config::LocalConfig::set_ticket(&helper, None).unwrap();
+        Config::set_permanent_password_prs_for_runtime("").unwrap();
+        turns.abort();
+    }
+
     /// What anybody can open thousands of has to be small, and a refusal frees it at once.
     #[tokio::test]
     async fn a_connection_without_the_password_is_small_and_ends_at_the_first_wrong_byte() {

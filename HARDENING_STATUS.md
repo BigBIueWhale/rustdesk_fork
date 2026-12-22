@@ -138,6 +138,11 @@ directions.
   21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
   new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
   a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
+- A sleeping computer can be woken: another computer of the owner in the same network sends the packet for him, after it has
+  checked its password, or the viewer does it itself at home. Computers name their network cards after each login, in the background, and
+  the viewer remembers eight at most. The helper opens no session and no window. All that the viewer chooses is which cards the packet
+  names. Nothing new listens. (tested with real connections; not used yet, and on Windows and macOS it is a type check or
+  less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -163,6 +168,8 @@ directions.
   Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
   faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - The system's resolver may use UDP to look up a host name.
+- Nobody can tell whether a computer has heard the packet that wakes it, and the settings of its BIOS cannot be read. A viewer
+  finds a woken computer only at its saved address or name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
   on the new one, a session of the old address does not come back after its next outage.
 - Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
@@ -784,7 +791,6 @@ if it does not make the program much larger or easier to attack.
 | --- | --- |
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
-| Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
 | A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
 | Sending a stored system password by a click | Later. Only by a click, never by itself. |

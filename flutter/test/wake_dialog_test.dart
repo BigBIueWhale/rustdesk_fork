@@ -1,0 +1,139 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _Scene {
+  _Scene(this.outcomes, {this.answersAfter});
+
+  final List<WakeOutcome> outcomes;
+
+  /// So many calls get no answer. Null if nobody ever answers.
+  final int? answersAfter;
+  final log = <String>[];
+  var calls = 0;
+
+  Future<void> show(WidgetTester tester,
+          {String? chosen,
+          String? suggested,
+          bool connects = true,
+          bool? isReady}) =>
+      tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: WakeDialog(
+                  computer: '192.0.2.7',
+                  name: 'office',
+                  readiness: WakeReadiness(2, isReady),
+                  helpers: const [
+                    (id: '192.0.2.8', name: 'server'),
+                    (id: '198.51.100.1', name: 'far')
+                  ],
+                  suggested: suggested,
+                  chosen: chosen,
+                  connects: connects,
+                  wake: (helper, password, remember) async {
+                    log.add('wake $helper "$password" $remember');
+                    return outcomes.removeAt(0);
+                  },
+                  answers: () async =>
+                      answersAfter != null && ++calls > answersAfter!,
+                  save: (helper, connects) async =>
+                      log.add('save $helper $connects'),
+                  connect: () => log.add('connect'),
+                  close: () => log.add('close'),
+                  // Like the real one: what stands between the braces is put in.
+                  translate: (text) => text.replaceFirstMapped(
+                      RegExp(r'\{(.*?)\}'), (match) => match[1]!)))));
+
+  Future<void> press(WidgetTester tester, String text) async {
+    await tester.tap(find.text(text));
+    await tester.pump();
+    await tester.pump();
+  }
+}
+
+void main() {
+  test('what is known comes as JSON', () {
+    final known = WakeReadiness.decode('{"cards":2,"isReady":false}');
+    expect((known.cards, known.isReady), (2, false));
+    expect(WakeReadiness.decode('{"cards":0,"isReady":null}').isReady, isNull);
+  });
+
+  testWidgets('the first time it asks, and then connects', (tester) async {
+    final scene = _Scene([WakeOutcome.Sent], answersAfter: 2);
+    await scene.show(tester, suggested: '192.0.2.8');
+    expect(scene.log, isEmpty, reason: 'nothing is sent before the click');
+    expect(find.text('server'), findsOneWidget, reason: 'the neighbour');
+    await scene.press(tester, 'Wake up');
+    expect(scene.log, ['wake 192.0.2.8 "" true', 'save 192.0.2.8 true']);
+    expect(find.text('Waiting for office…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(scene.log, hasLength(2));
+    await tester.pump(const Duration(seconds: 2));
+    expect(scene.log.sublist(2), ['close', 'connect']);
+  });
+
+  testWidgets('the next time one click is enough', (tester) async {
+    final scene = _Scene([WakeOutcome.Sent], answersAfter: 1);
+    await scene.show(tester, chosen: '', connects: false);
+    await tester.pump();
+    expect(scene.log, ['wake  "" true', 'save  false']);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(find.text('office is awake.'), findsOneWidget);
+    expect(scene.log, hasLength(2), reason: 'no session was wanted');
+  });
+
+  testWidgets('a computer that is awake needs no packet', (tester) async {
+    final scene = _Scene([], answersAfter: 0);
+    await scene.show(tester, chosen: '192.0.2.8');
+    await tester.pump();
+    expect(scene.log, ['close', 'connect']);
+  });
+
+  testWidgets('a helper that wants its password gets it', (tester) async {
+    final scene =
+        _Scene([WakeOutcome.PasswordNeeded, WakeOutcome.HelperTooOld]);
+    await scene.show(tester, chosen: '192.0.2.8');
+    await tester.pump();
+    expect(find.text('Enter the password of server.'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'secret');
+    await scene.press(tester, 'Wake up');
+    expect(scene.log.last, 'wake 192.0.2.8 "secret" true');
+    expect(find.text('server needs a newer RustDesk for this.'), findsOneWidget);
+    expect(scene.log.any((line) => line.startsWith('save')), isFalse);
+  });
+
+  testWidgets('after two minutes it says what was tried', (tester) async {
+    final scene = _Scene([WakeOutcome.Sent, WakeOutcome.Sent]);
+    await scene.show(tester, chosen: '192.0.2.8', isReady: false);
+    await tester.pump();
+    for (var second = 0; second < 118; second += 2) {
+      await tester.pump(const Duration(seconds: 2));
+      expect(find.text('Waiting for office…'), findsOneWidget);
+    }
+    await tester.pump(const Duration(seconds: 2));
+    expect(
+        find.text('office did not answer for two minutes.'), findsOneWidget);
+    expect(find.text('The packet was sent by: server'), findsOneWidget);
+    expect(find.text('Network cards named in it: 2'), findsOneWidget);
+    expect(find.text('Address that was called: 192.0.2.7'), findsOneWidget);
+    expect(find.textContaining('has another address now'), findsOneWidget);
+    expect(find.textContaining('was not allowed to wake it'), findsOneWidget);
+    await scene.press(tester, 'Change');
+    expect(find.byType(DropdownButton<String>), findsOneWidget);
+    await scene.press(tester, 'Wake up');
+    expect(find.text('Waiting for office…'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+  });
+
+  testWidgets('closing ends the waiting', (tester) async {
+    final scene = _Scene([WakeOutcome.Sent], answersAfter: 2);
+    await scene.show(tester, chosen: '192.0.2.8');
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 10));
+    expect(scene.log.contains('connect'), isFalse);
+  });
+}

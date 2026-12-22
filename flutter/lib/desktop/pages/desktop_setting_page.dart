@@ -12,6 +12,7 @@ import 'package:flutter_hbb/common/widgets/setting_checkbox.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_status.dart';
 import 'package:flutter_hbb/common/widgets/incoming_recording_setting.dart';
+import 'package:flutter_hbb/common/widgets/wake_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/public_port.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -834,6 +835,8 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
 
   Widget publicPort() => _Card(title: 'Port', children: [
         const PublicPortOfThisComputer().marginOnly(left: _kContentHMargin),
+        const WakeReadinessText()
+            .marginOnly(left: _kContentHMargin, top: _kContentHMargin),
       ]);
 
   Widget more(BuildContext context) {

@@ -7,8 +7,12 @@
 //! The packet proves nothing and opens nothing. Whoever is in the network can send it anyway, and
 //! nobody answers it. This only sends and never listens.
 
-use crate::ResultType;
+use crate::{
+    protos::message::{option_message::BoolOption, NetworkCard, NetworkCards},
+    ResultType,
+};
 use anyhow::bail;
+use serde_derive::{Deserialize, Serialize};
 use std::{
     convert::TryInto,
     fmt,
@@ -74,6 +78,64 @@ pub struct Card {
     pub address: HardwareAddress,
     /// Whether it may wake the computer, if the system tells that to everybody.
     pub is_ready: Option<bool>,
+}
+
+/// The same for the viewer's file of a computer.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SavedCard {
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_ready: Option<bool>,
+}
+
+/// What the host says about itself.
+pub fn to_message(cards: &[Card]) -> NetworkCards {
+    let named = |card: &Card| NetworkCard {
+        address: card.address.bytes().to_vec().into(),
+        is_ready: match card.is_ready {
+            Some(true) => BoolOption::Yes,
+            Some(false) => BoolOption::No,
+            None => BoolOption::NotSet,
+        }
+        .into(),
+        ..Default::default()
+    };
+    NetworkCards {
+        cards: cards.iter().map(named).collect(),
+        ..Default::default()
+    }
+}
+
+/// What the viewer keeps when a host has named its cards. Those that it named before stay behind them:
+/// at another place, a laptop has another dock. The host can name what it likes, so only real addresses
+/// count, and only a few.
+pub fn remember(known: &[SavedCard], named: &NetworkCards) -> Vec<SavedCard> {
+    let named = named.cards.iter().filter_map(|card| {
+        Some(SavedCard {
+            address: HardwareAddress::from_bytes(&card.address)?.to_string(),
+            is_ready: match card.is_ready.enum_value_or_default() {
+                BoolOption::Yes => Some(true),
+                BoolOption::No => Some(false),
+                BoolOption::NotSet => None,
+            },
+        })
+    });
+    let mut cards: Vec<SavedCard> = Vec::new();
+    for card in named.chain(known.iter().cloned()) {
+        let is_new = cards.iter().all(|other| other.address != card.address);
+        if is_new && cards.len() < MOST_ADDRESSES {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
+/// The addresses to wake. Somebody may have edited the file.
+pub fn addresses(saved: &[SavedCard]) -> Vec<HardwareAddress> {
+    saved
+        .iter()
+        .filter_map(|card| card.address.parse().ok())
+        .collect()
 }
 
 /// The cards by which this computer could be woken, those with a cable first.
@@ -283,6 +345,7 @@ fn linux_cards(folder: &std::path::Path) -> Vec<Card> {
 #[cfg(windows)]
 mod system {
     use super::*;
+    use std::collections::HashSet;
     use winapi::{
         shared::{
             ifdef::IfOperStatusUp,
@@ -352,16 +415,64 @@ mod system {
         })
     }
 
+    #[link(name = "powrprof")]
+    extern "system" {
+        fn DevicePowerEnumDevices(
+            index: u32,
+            interpretation: u32,
+            capabilities: u32,
+            name: *mut u16,
+            bytes: *mut u32,
+        ) -> u8;
+    }
+
+    const PRESENT: u32 = 0x2000_0000;
+    const MAY_WAKE: u32 = 0x0800_0000;
+
+    /// The names of the devices, as in the device manager.
+    fn devices(filter: u32) -> HashSet<Vec<u16>> {
+        let mut found = HashSet::new();
+        // The list is short. This number only stops one that does not end.
+        for index in 0..4096 {
+            let mut name = [0u16; 512];
+            let mut bytes = std::mem::size_of_val(&name) as u32;
+            let filter = PRESENT | filter;
+            if unsafe {
+                DevicePowerEnumDevices(index, filter, 0, name.as_mut_ptr(), &mut bytes)
+            } == 0
+            {
+                break;
+            }
+            found.insert(name.iter().copied().take_while(|unit| *unit != 0).collect());
+        }
+        found
+    }
+
+    unsafe fn text(start: *const u16) -> Vec<u16> {
+        let mut text = Vec::new();
+        while !start.is_null() && text.len() < 512 {
+            match *start.add(text.len()) {
+                0 => break,
+                unit => text.push(unit),
+            }
+        }
+        text
+    }
+
     /// Virtual cards cannot always be told from others here. They do no harm.
     pub fn cards() -> Vec<Card> {
+        let known = devices(0);
+        let may_wake = devices(MAY_WAKE);
         let mut cards = each_adapter(|adapter| {
             let is_card = [IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211].contains(&adapter.IfType);
             let length = adapter.PhysicalAddressLength as usize;
             let bytes = adapter.PhysicalAddress.get(..length).unwrap_or_default();
             let address = HardwareAddress::from_bytes(bytes).filter(|_| is_card);
+            let name = unsafe { text(adapter.Description) };
             let card = address.map(|address| Card {
                 address,
-                is_ready: None,
+                // A card that the list does not know by this name may be there under another one.
+                is_ready: known.contains(&name).then(|| may_wake.contains(&name)),
             });
             card.map(|card| (adapter.IfType, adapter.OperStatus != IfOperStatusUp, card))
                 .into_iter()
@@ -394,6 +505,44 @@ mod tests {
         ] {
             assert!(wrong.parse::<HardwareAddress>().is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_host_names_its_cards_and_the_viewer_keeps_a_few() {
+        let card = |last, is_ready| Card {
+            address: HardwareAddress([2, 0, 0, 0, 0, last]),
+            is_ready,
+        };
+        let saved = |last: u8, is_ready| SavedCard {
+            address: format!("02:00:00:00:00:{last:02x}"),
+            is_ready,
+        };
+        let named = to_message(&[card(1, Some(true)), card(2, None)]);
+        let known = remember(&[], &named);
+        assert_eq!(known, [saved(1, Some(true)), saved(2, None)]);
+        // At another dock, and Wi-Fi has been set up meanwhile.
+        let known = remember(&known, &to_message(&[card(3, None), card(2, Some(false))]));
+        assert_eq!(
+            known,
+            [saved(3, None), saved(2, Some(false)), saved(1, Some(true))]
+        );
+        // Nobody can make it forget the cards by naming none, nor fill the file.
+        let mut hostile = NetworkCards::default();
+        assert_eq!(remember(&known, &hostile), known);
+        for bytes in [&[][..], &[0xff; 6], &[0; 6], &[2; 5], &[2; 4096]] {
+            hostile.cards.push(NetworkCard {
+                address: bytes.to_vec().into(),
+                ..Default::default()
+            });
+        }
+        assert_eq!(remember(&known, &hostile), known);
+        let many: Vec<_> = (0..200).map(|last| card(last, None)).collect();
+        assert_eq!(remember(&known, &to_message(&many)).len(), MOST_ADDRESSES);
+        assert_eq!(
+            addresses(&known),
+            [3, 2, 1].map(|last| card(last, None).address)
+        );
+        assert!(addresses(&[SavedCard::default()]).is_empty());
     }
 
     #[test]

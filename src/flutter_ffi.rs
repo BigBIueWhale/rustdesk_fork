@@ -31,6 +31,7 @@ use std::{
 pub use dart_sys::Dart_Handle;
 pub use crate::password_mutation::PasswordMutationOutcome;
 pub use crate::public_port_change::PublicPortChange;
+pub use crate::wake_outcome::WakeOutcome;
 pub use crate::incoming_recording_status::{RecordingSettingChange, RecordingSettingOutcome};
 
 pub type SessionID = uuid::Uuid;
@@ -1842,6 +1843,47 @@ pub fn main_set_public_port(port: i32) -> PublicPortChange {
     }
     let _ = port;
     PublicPortChange::Denied
+}
+
+/// Sends the packet that wakes the computer `id`: from here, or through the computer `helper` if that is
+/// not empty. `password` is what was typed for the helper, or empty for the saved one.
+pub fn main_wake_computer(
+    id: String,
+    helper: String,
+    password: String,
+    remember: bool,
+) -> WakeOutcome {
+    crate::client::wake::wake_computer(id, helper, password, remember)
+}
+
+/// Whether a computer takes connections now.
+pub fn main_computer_answers(id: String) -> bool {
+    crate::client::wake::answers(id)
+}
+
+/// Those of `others` that are probably in the same network as the computer `id`.
+pub fn main_neighbours_of(id: String, others: Vec<String>) -> SyncReturn<Vec<String>> {
+    SyncReturn(crate::client::wake::neighbours(&id, others))
+}
+
+/// What is known about waking a computer, as JSON: how many `cards` it has named, and whether one of
+/// them `isReady`, which is null if nobody can say. An empty `id` stands for this computer.
+pub fn main_wake_readiness(id: String) -> String {
+    let ready: Vec<Option<bool>> = if id.is_empty() {
+        let cards = hbb_common::wake::cards();
+        cards.iter().map(|card| card.is_ready).collect()
+    } else {
+        let computer = PeerConfig::load(&id).unwrap_or_default();
+        computer.network_cards.iter().map(|card| card.is_ready).collect()
+    };
+    let is_ready = if ready.contains(&Some(true)) {
+        Some(true)
+    } else if ready.is_empty() || ready.contains(&None) {
+        None
+    } else {
+        Some(false)
+    };
+    serde_json::json!({ "cards": ready.len(), "isReady": is_ready }).to_string()
 }
 
 /// The id of the computer at an address that somebody has typed or that comes from a link.

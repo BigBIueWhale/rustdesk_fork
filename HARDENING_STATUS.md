@@ -17024,6 +17024,9 @@ sandbox implementation and checker-repair history remain in Git.
     large closes the stream for good. Large ones now go in parts of 256 KiB between the other messages
     (`src/clipboard/wire.rs`), outside the queues whose overflow ends the session. A peer of an earlier version gets
     what fits into one message. What cannot be sent is left out or refused, and the user is told.
+  - **The newest copy wins**, whatever it is: at the listener, on the way, in the peer's inbox and in the thread that
+    sets the clipboard. Before, a large picture could replace files or a text that had been copied after it, and of
+    three quick copies the last one was lost. What is switched off stops, also a clip that is on its way.
   - **Pictures.** The pixels are left out if there is a PNG. Windows and macOS make them again from it, because many
     programs there take nothing else.
   - **Reading** (`libs/arboard`). One read keeps 256 MiB over all formats, so a hostile program can make RustDesk hold

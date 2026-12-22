@@ -1,5 +1,7 @@
 //! Clips and lists of copied files on their way between two computers. They can be far larger than a
 //! message may be, and must never cost the session, the input or the picture anything.
+//!
+//! The newest copy wins, whatever it is and however long an older one takes.
 
 use super::limits::MAX_NATIVE_CLIPBOARD_TOTAL_BYTES;
 use hbb_common::{
@@ -14,7 +16,10 @@ use hbb_common::{
     tcp::WriterReceipt,
     ResultType, Stream,
 };
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
 
 /// What this program announces in `clipboard_parts_version`.
 pub(crate) const CLIPBOARD_PARTS_VERSION: u32 = 1;
@@ -34,6 +39,10 @@ const INCOMPLETE: &str = "What was copied is too large, so a part of it is missi
 /// Tells the user why files cannot be pasted.
 const TOO_MANY_FILES: &str =
     "Too many files were copied at once. Copy fewer, or use the file transfer.";
+
+/// Some programs copy files together with a text or a picture. What arrives this soon after the files
+/// belongs to the same copy.
+const ONE_COPY: Duration = Duration::from_secs(1);
 
 const RESPONSE_OK: i32 = 1;
 const RESPONSE_FAIL: i32 = 2;
@@ -137,6 +146,22 @@ fn file_list_message(msg_flags: i32, format_data: Bytes) -> Message {
     message
 }
 
+/// Whether a message says that files were copied. Nothing else is announced this way.
+fn is_file_announcement(message: &Message) -> bool {
+    matches!(
+        &message.union,
+        Some(message::Union::Cliprdr(Cliprdr {
+            union: Some(cliprdr::Union::FormatList(_)),
+            ..
+        }))
+    )
+}
+
+/// Ends the wait of a program that pastes.
+fn file_list_refusal() -> Message {
+    file_list_message(RESPONSE_FAIL, Bytes::new())
+}
+
 /// The list of copied files that a message carries, if it carries one.
 fn file_list_of(message: &Message) -> Option<&Bytes> {
     match &message.union {
@@ -187,9 +212,10 @@ impl Parts {
 }
 
 /// What has to happen for a message at once.
+#[derive(Default)]
 pub(crate) struct Queued {
-    /// Keeps its place before the messages that follow.
-    pub(crate) now: Option<Message>,
+    /// Keep their place before the messages that follow.
+    pub(crate) now: Vec<Message>,
     /// What the viewer's user has to know.
     pub(crate) notice: Option<&'static str>,
 }
@@ -208,18 +234,28 @@ impl Outbox {
     /// list of files another list. If the peer takes parts, a clip of up to `whole` bytes still stays
     /// in one message, which keeps its place among the others.
     pub(crate) fn queue(&mut self, message: Message, takes_parts: bool, whole: usize) -> Queued {
+        if is_file_announcement(&message) {
+            // The files are the newer copy.
+            self.clip = None;
+        }
         if let Some(clips) = clip_of(&message) {
             let Outgoing { clip, incomplete } = for_peer(clips, takes_parts, whole);
             self.clip = None;
             let now = clip.and_then(|clip| self.now_or_later(clip, false));
-            return Queued { now, notice: incomplete.then_some(INCOMPLETE) };
+            return Queued {
+                now: now.into_iter().collect(),
+                notice: incomplete.then_some(INCOMPLETE),
+            };
         }
         let files = file_list_of(&message).filter(|files| files.len() > PART_BYTES).cloned();
         let Some(files) = files else {
-            let fits = fits(&message);
-            return Queued { now: fits.then_some(message), notice: (!fits).then_some(INCOMPLETE) };
+            if !fits(&message) {
+                return Queued { notice: Some(INCOMPLETE), ..Default::default() };
+            }
+            return Queued { now: vec![message], notice: None };
         };
-        self.file_list = None;
+        // Every request gets an answer, also the one whose list is given up now.
+        let mut now: Vec<_> = self.file_list.take().map(|_| file_list_refusal()).into_iter().collect();
         let list = if takes_parts {
             // Most of a list are zeros.
             let packed = (files.len() <= MAX_CLIP_BYTES).then(|| compress(&files));
@@ -228,11 +264,22 @@ impl Outbox {
             fits(&message).then(|| Wire::Whole(message))
         };
         let Some(list) = list else {
-            // The program that pastes waits for an answer.
-            let refusal = file_list_message(RESPONSE_FAIL, Bytes::new());
-            return Queued { now: Some(refusal), notice: Some(TOO_MANY_FILES) };
+            now.push(file_list_refusal());
+            return Queued { now, notice: Some(TOO_MANY_FILES) };
         };
-        Queued { now: self.now_or_later(list, true), notice: None }
+        now.extend(self.now_or_later(list, true));
+        Queued { now, notice: None }
+    }
+
+    /// Gives up what the peer may not have any more. Returns an answer for a list that it waits for.
+    pub(crate) fn keep(&mut self, clips: bool, files: bool) -> Option<Message> {
+        if !clips {
+            self.clip = None;
+        }
+        if files {
+            return None;
+        }
+        self.file_list.take().map(|_| file_list_refusal())
     }
 
     fn now_or_later(&mut self, wire: Wire, file_list: bool) -> Option<Message> {
@@ -298,35 +345,54 @@ impl Outbox {
 pub(crate) struct Inbox {
     clip: Incoming,
     file_list: Incoming,
+    /// When the peer announced files, unless it has copied something else since.
+    files_copied: Option<Instant>,
 }
 
 impl Inbox {
     /// Returns every other message as it is, and the parts of a clip or a list as one message when
     /// the last one is there.
-    pub(crate) fn receive(&mut self, mut message: Message) -> Option<Message> {
-        match message.union.take() {
-            Some(message::Union::ClipboardPart(part)) => {
-                if part.file_list {
-                    let files = self.file_list.add(part)?;
-                    let files = try_decompress_with_limit(&files, MAX_CLIP_BYTES)
-                        .map_err(|error| log::warn!("ignoring a malformed list of files: {error}"))
-                        .ok()?;
-                    return Some(file_list_message(RESPONSE_OK, files.into()));
+    pub(crate) fn receive(&mut self, message: Message) -> Option<Message> {
+        self.receive_at(message, Instant::now())
+    }
+
+    fn receive_at(&mut self, mut message: Message, now: Instant) -> Option<Message> {
+        if is_file_announcement(&message) {
+            // The peer has given up a clip that is not complete.
+            self.clip.give_up();
+            self.files_copied = Some(now);
+        } else if is_clip(&message) {
+            self.clip.give_up();
+            self.clip_begins(now);
+        } else if let Some(message::Union::ClipboardPart(part)) = &mut message.union {
+            let part = std::mem::take(part);
+            if part.file_list {
+                let files = self.file_list.add(part)?;
+                let files = try_decompress_with_limit(&files, MAX_CLIP_BYTES)
+                    .map_err(|error| log::warn!("ignoring a malformed list of files: {error}"));
+                message = files
+                    .map(|files| file_list_message(RESPONSE_OK, files.into()))
+                    .unwrap_or_else(|()| file_list_refusal());
+            } else {
+                if self.clip.clip != Some(part.clip) {
+                    self.clip_begins(now);
                 }
                 let clips = MultiClipboards::parse_from_tokio_bytes(&self.clip.add(part)?)
                     .map_err(|error| log::warn!("ignoring a malformed clip: {error}"))
                     .ok()?;
                 message.set_multi_clipboards(clips);
             }
-            union => {
-                message.union = union;
-                if is_clip(&message) {
-                    // It replaces the one whose parts were arriving.
-                    self.clip = Default::default();
-                }
-            }
+        }
+        // Linux asks for the list at once and puts the files on the clipboard when it comes. Elsewhere a
+        // program that pastes has asked.
+        if cfg!(target_os = "linux") && self.files_copied.is_none() && file_list_of(&message).is_some() {
+            return Some(file_list_refusal());
         }
         Some(message)
+    }
+
+    fn clip_begins(&mut self, now: Instant) {
+        self.files_copied = self.files_copied.filter(|copied| now < *copied + ONE_COPY);
     }
 }
 
@@ -360,12 +426,17 @@ impl Incoming {
         }
         if part.data.len() > self.missing || !self.append(&part.data) {
             log::warn!("ignoring the rest of a clip: too long or no memory");
-            self.missing = 0;
-            self.data = Vec::new();
+            self.give_up();
             return None;
         }
         self.missing -= part.data.len();
         (self.missing == 0).then(|| std::mem::take(&mut self.data).into())
+    }
+
+    /// Ignores the rest.
+    fn give_up(&mut self) {
+        self.missing = 0;
+        self.data = Vec::new();
     }
 
     /// Memory grows with what arrives, not with what is announced.
@@ -421,8 +492,28 @@ mod tests {
 
     fn in_parts(outbox: &mut Outbox, message: Message) {
         let queued = outbox.queue(message, true, MIB);
-        assert!(queued.now.is_none() && queued.notice.is_none());
+        assert!(queued.now.is_empty() && queued.notice.is_none());
         assert!(!outbox.is_empty());
+    }
+
+    fn announcement() -> Message {
+        let mut message = Message::new();
+        message.set_cliprdr(Cliprdr {
+            union: Some(cliprdr::Union::FormatList(Default::default())),
+            ..Default::default()
+        });
+        message
+    }
+
+    /// A list that stays long when it is compressed.
+    fn many_files(bytes: usize) -> Bytes {
+        let mut state = 1u32;
+        std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .take(bytes)
+        .collect()
     }
 
     #[tokio::test]
@@ -430,16 +521,11 @@ mod tests {
         use ClipboardFormat::*;
         let clips = clip(&[(Text, 10), (Html, 3 * MIB + 7)]);
         // More files than one message can hold, even when they are compressed.
-        let mut state = 1u32;
-        let files: Bytes = std::iter::repeat_with(|| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (state >> 24) as u8
-        })
-        .take(33 * MIB)
-        .collect();
+        let files = many_files(33 * MIB);
         let mut outbox = Outbox::default();
         let mut inbox = Inbox::default();
         let mut received = Vec::new();
+        assert!(inbox.receive(announcement()).is_some());
         in_parts(&mut outbox, message_of(clips.clone()));
         let mut count = 0;
         while !outbox.is_empty() {
@@ -448,7 +534,7 @@ mod tests {
             received.extend(inbox.receive(part));
             count += 1;
             if count == 5 {
-                // In the middle of the clip somebody pastes files. Neither spoils the other.
+                // The answer to a request for files comes in between. Neither spoils the other.
                 in_parts(&mut outbox, file_list_message(RESPONSE_OK, files.clone()));
             }
         }
@@ -471,9 +557,11 @@ mod tests {
             for takes_parts in [false, true] {
                 let mut outbox = Outbox::default();
                 let queued = outbox.queue(message.clone(), takes_parts, MIB);
-                assert!(queued.now.as_ref() == Some(&message) && queued.notice.is_none());
+                assert!(queued.now == [message.clone()] && queued.notice.is_none());
                 assert!(outbox.is_empty());
-                assert_eq!(Inbox::default().receive(message.clone()).as_ref(), Some(&message));
+                let mut inbox = Inbox::default();
+                inbox.receive(announcement());
+                assert_eq!(inbox.receive(message.clone()).as_ref(), Some(&message));
             }
         }
     }
@@ -484,7 +572,7 @@ mod tests {
             let mut outbox = Outbox::default();
             let list = file_list_message(RESPONSE_OK, vec![0; len].into());
             let queued = outbox.queue(list, takes_parts, MIB);
-            assert_eq!(queued.now.unwrap(), file_list_message(RESPONSE_FAIL, Bytes::new()));
+            assert_eq!(queued.now, [file_list_refusal()]);
             assert_eq!(queued.notice, Some(TOO_MANY_FILES));
             assert!(outbox.is_empty());
         }
@@ -492,18 +580,95 @@ mod tests {
         let mut text = Message::new();
         text.set_clipboard(item(ClipboardFormat::Text, 33 * MIB));
         let queued = Outbox::default().queue(text, false, MIB);
-        assert!(queued.now.is_none() && queued.notice == Some(INCOMPLETE));
+        assert!(queued.now.is_empty() && queued.notice == Some(INCOMPLETE));
         // An older peer still gets what fits into one message.
         let list = file_list_message(RESPONSE_OK, vec![0; MAX_MESSAGE_BYTES - 100].into());
         let queued = Outbox::default().queue(list.clone(), false, MIB);
-        assert!(queued.now == Some(list) && queued.notice.is_none());
+        assert!(queued.now == [list] && queued.notice.is_none());
+    }
+
+    /// Everything that a peer receives until nothing is left.
+    async fn deliver(outbox: &mut Outbox, inbox: &mut Inbox, now: Vec<Message>) -> Vec<Message> {
+        let mut received: Vec<_> = now.into_iter().filter_map(|it| inbox.receive(it)).collect();
+        while !outbox.is_empty() {
+            received.extend(inbox.receive(outbox.next().await.unwrap()));
+        }
+        received
+    }
+
+    #[tokio::test]
+    async fn the_newest_copy_wins() {
+        use ClipboardFormat::*;
+        let picture = || message_of(clip(&[(ImagePng, 3 * MIB)]));
+        let text = || message_of(clip(&[(Text, 10)]));
+        let list = |files: &Bytes| file_list_message(RESPONSE_OK, files.clone());
+        for newer in [announcement(), text(), message_of(clip(&[(ImagePng, 2 * MIB)]))] {
+            let (mut outbox, mut inbox) = (Outbox::default(), Inbox::default());
+            in_parts(&mut outbox, picture());
+            // One part of the picture has arrived.
+            assert!(inbox.receive(outbox.next().await.unwrap()).is_none());
+            let now = outbox.queue(newer.clone(), true, MIB).now;
+            assert_eq!(deliver(&mut outbox, &mut inbox, now).await, [newer]);
+            assert_eq!(inbox.clip.data.capacity(), 0);
+        }
+
+        // Files, then a text or a picture, while the list of the files is on its way.
+        let files = many_files(MIB);
+        for newer in [text(), picture()] {
+            for one_copy in [false, true] {
+                let (mut outbox, mut inbox) = (Outbox::default(), Inbox::default());
+                let copied = Instant::now() - if one_copy { Duration::ZERO } else { ONE_COPY };
+                assert!(inbox.receive_at(announcement(), copied).is_some());
+                in_parts(&mut outbox, list(&files));
+                assert!(inbox.receive(outbox.next().await.unwrap()).is_none());
+                let now = outbox.queue(newer.clone(), true, MIB).now;
+                let whole = !now.is_empty();
+                let received = deliver(&mut outbox, &mut inbox, now).await;
+                let old = cfg!(target_os = "linux") && !one_copy && whole;
+                let answer = if old { file_list_refusal() } else { list(&files) };
+                // What is set last stays.
+                let expected = if whole { [newer.clone(), answer] } else { [answer, newer.clone()] };
+                assert!(received == expected, "whole {whole}, one copy {one_copy}");
+            }
+        }
+
+        // Files after files: both requests are answered, the first one with a refusal.
+        let (mut outbox, mut inbox) = (Outbox::default(), Inbox::default());
+        inbox.receive(announcement());
+        in_parts(&mut outbox, list(&files));
+        assert!(inbox.receive(outbox.next().await.unwrap()).is_none());
+        let newer = many_files(MIB + 1);
+        let now = outbox.queue(list(&newer), true, MIB).now;
+        let received = deliver(&mut outbox, &mut inbox, now).await;
+        assert!(received == [file_list_refusal(), list(&newer)]);
+    }
+
+    #[test]
+    fn what_was_switched_off_is_not_sent_any_more() {
+        let both = || {
+            let mut outbox = Outbox::default();
+            in_parts(&mut outbox, message_of(clip(&[(ClipboardFormat::Text, 2 * MIB)])));
+            in_parts(&mut outbox, file_list_message(RESPONSE_OK, many_files(MIB)));
+            outbox
+        };
+        let mut outbox = both();
+        assert!(outbox.keep(true, true).is_none());
+        assert!(outbox.clip.is_some() && outbox.file_list.is_some());
+        assert!(outbox.keep(false, true).is_none());
+        assert!(outbox.clip.is_none() && outbox.file_list.is_some());
+        // Somebody waits for the files.
+        assert_eq!(outbox.keep(false, false), Some(file_list_refusal()));
+        assert!(outbox.is_empty());
+        assert!(outbox.keep(false, false).is_none());
     }
 
     #[tokio::test]
     async fn only_one_large_message_waits_in_the_writer() {
         use ClipboardFormat::*;
         let old = |outbox: &mut Outbox, format, len| {
-            outbox.queue(message_of(clip(&[(format, len)])), false, MIB).now
+            let mut now = outbox.queue(message_of(clip(&[(format, len)])), false, MIB).now;
+            assert!(now.len() <= 1);
+            now.pop()
         };
         let mut outbox = Outbox::default();
         // Into a free writer a clip goes at once, before the input that follows it.

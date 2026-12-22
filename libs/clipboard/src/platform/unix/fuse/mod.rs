@@ -704,10 +704,10 @@ fn prepare_fuse_mount_point(mount_point: &Path) -> Result<(), CliprdrError> {
 
     let base = open_base_dir_no_follow(grandparent)?;
     let app_dir = ensure_trusted_child_dir(base.0, &app_c, parent)?;
-    let mount_dir = ensure_trusted_child_dir(app_dir.0, &mount_c, mount_point)?;
-    drop(mount_dir);
-
+    // After a crash the mount is still there, and its directory cannot even be opened. Nobody else can
+    // have put anything into the parent.
     unmount_stale_fuse_mount(mount_point);
+    drop(ensure_trusted_child_dir(app_dir.0, &mount_c, mount_point)?);
     Ok(())
 }
 

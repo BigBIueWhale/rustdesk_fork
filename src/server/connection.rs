@@ -6554,6 +6554,11 @@ impl Connection {
             )))]
             let file_clipboard_egress = std::future::pending::<Option<()>>();
             let restart_due = conn.video_peer().and_then(VideoPeer::restart_due);
+            // Whatever was switched off was handled in an earlier round.
+            if let Err(err) = conn.recheck_clips().await {
+                conn.on_close(&err.to_string(), false).await;
+                break;
+            }
 
             tokio::select! {
                 _ = conn.host_end.wait() => {}
@@ -8209,8 +8214,25 @@ impl Connection {
             });
             self.stream.send(&message).await?;
         }
-        if let Some(message) = queued.now {
+        for message in queued.now {
             self.clips_out.send(&message, &mut self.stream).await?;
+        }
+        Ok(())
+    }
+
+    /// Gives up the rest of what is on its way if it may not be sent any more.
+    async fn recheck_clips(&mut self) -> ResultType<()> {
+        if self.clips_out.is_empty() {
+            return Ok(());
+        }
+        #[cfg(feature = "unix-file-copy-paste")]
+        let files = self.can_sub_file_clipboard_service();
+        #[cfg(target_os = "windows")]
+        let files = self.clipboard_enabled() && self.file_transfer_enabled();
+        #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
+        let files = false;
+        if let Some(refusal) = self.clips_out.keep(self.can_sub_clipboard_service(), files) {
+            self.stream.send(&refusal).await?;
         }
         Ok(())
     }
@@ -9417,6 +9439,13 @@ impl Connection {
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
                     if let Some(clip) = msg_2_clip(clip) {
+                        if matches!(clip, clipboard::ClipboardFile::FormatList { .. })
+                            && self.is_authed_remote_conn()
+                            && self.clipboard_enabled()
+                            && self.file_transfer_enabled()
+                        {
+                            crate::clipboard::files_were_copied();
+                        }
                         // R-S19: only a Remote session exchanges files with the Windows clipboard; the
                         // CM's replies go to no other type either. Do NOT add file_transfer_enabled here
                         // (that toggle can lag the first handshake message); the CM applies it to

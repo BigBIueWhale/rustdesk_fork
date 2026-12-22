@@ -4986,7 +4986,7 @@ run_focused_rust_tests() {
                 clipboard::write_permission_native_tests::reenabling_viewer_clipboard_does_not_resurrect_an_old_queued_write
                 clipboard::write_screenshot_native_tests::screenshot_copy_waits_for_native_publication
                 clipboard::write_screenshot_native_tests::screenshot_copy_reports_native_backend_error
-                clipboard::write_screenshot_native_tests::screenshot_copy_refuses_a_full_dispatcher
+                clipboard::write_screenshot_native_tests::screenshot_copy_wins_over_an_older_clip
                 clipboard::write_screenshot_native_tests::screenshot_copy_returns_payload_refusal_without_changing_clipboard
                 client::screenshot::tests::malformed_actions_are_rejected
                 client::screenshot::tests::malformed_save_selectors_preserve_the_destination

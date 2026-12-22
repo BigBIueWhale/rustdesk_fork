@@ -1470,6 +1470,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         any(target_os = "windows", feature = "unix-file-copy-paste")
                     )))]
                     let file_clipboard_egress = std::future::pending::<Option<()>>();
+                    // Whatever was switched off was handled in an earlier round.
+                    if let Err(err) = self.recheck_clips(&mut peer).await {
+                        log::error!("Failed to refuse a list of files to the peer: {err}");
+                        break;
+                    }
 
                     tokio::select! {
                         message = self.clips_out.next(), if !self.clips_out.is_empty() => {
@@ -2076,8 +2081,27 @@ impl<T: InvokeUiSession> Remote<T> {
             self.handler
                 .msgbox("nook-nocancel-hasclose", "Clipboard", notice, "");
         }
-        if let Some(message) = queued.now {
+        for message in queued.now {
             self.clips_out.send(&message, peer).await?;
+        }
+        Ok(())
+    }
+
+    /// Gives up the rest of what is on its way if it may not be sent any more.
+    async fn recheck_clips(&mut self, peer: &mut Stream) -> ResultType<()> {
+        if self.clips_out.is_empty() {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "ios"))]
+        let clips = self.handler.is_text_clipboard_required();
+        #[cfg(target_os = "ios")]
+        let clips = true;
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        let files = self.file_clipboard_open();
+        #[cfg(not(any(target_os = "windows", feature = "unix-file-copy-paste")))]
+        let files = false;
+        if let Some(refusal) = self.clips_out.keep(clips, files) {
+            peer.send(&refusal).await?;
         }
         Ok(())
     }
@@ -2093,6 +2117,8 @@ impl<T: InvokeUiSession> Remote<T> {
         let conn_id = self.client_conn_id;
         let read = move || {
             #[cfg(feature = "unix-file-copy-paste")]
+            let found = crate::clipboard::copies_found();
+            #[cfg(feature = "unix-file-copy-paste")]
             if config.is_file_clipboard_required() {
                 use crate::clipboard_file::unix_file_clip;
                 let files =
@@ -2102,6 +2128,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     files.filter(|urls| !crate::clipboard::is_file_url_set_by_rustdesk(urls));
                 if let Some(files) = files {
                     match clipboard::platform::unix::serv_files::list_local_files(&files) {
+                        // The listener has announced something newer.
+                        Ok(_) if crate::clipboard::copies_found() != found => {}
                         Ok(files) => clipboard::announce_files(
                             conn_id,
                             files,
@@ -4637,6 +4665,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 != Some(self.client_conn_id)
         {
             return;
+        }
+
+        if matches!(clip, clipboard::ClipboardFile::FormatList { .. }) {
+            crate::clipboard::files_were_copied();
         }
 
         #[cfg(any(

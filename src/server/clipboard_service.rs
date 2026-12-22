@@ -92,6 +92,7 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
 impl Handler {
     #[cfg(feature = "unix-file-copy-paste")]
     fn check_clipboard_file(&mut self) {
+        let changes = clipboard_listener::changes();
         if let Some(urls) = check_clipboard_files(&mut self.ctx, ClipboardSide::Host, false) {
             if !urls.is_empty() {
                 #[cfg(target_os = "macos")]
@@ -99,6 +100,8 @@ impl Handler {
                     return;
                 }
                 match clipboard::platform::unix::serv_files::sync_files(&urls) {
+                    // It took a while to list a large folder. Something else was copied since.
+                    Ok(()) if clipboard_listener::changes() != changes => {}
                     Ok(()) => {
                         // Use `send_data()` here to reuse `handle_file_clip()` in `connection.rs`.
                         hbb_common::allow_err!(clipboard::send_data(
@@ -124,10 +127,13 @@ impl Handler {
                 log::warn!("No subscribed CM clipboard authority available");
                 return None;
             };
+            let changes = clipboard_listener::changes();
             match self.read_clipboard_from_cm_ipc(authority) {
                 Err(e) => {
                     log::error!("Failed to read clipboard from cm: {}", e);
                 }
+                // Something else was copied since, and the listener comes again.
+                Ok(_) if clipboard_listener::changes() != changes => {}
                 Ok(data) => {
                     if !data.is_empty() {
                         let mut msg = Message::new();

@@ -895,6 +895,7 @@ impl ClientClipboardHandler {
                     return;
                 }
                 if self.is_file_required() {
+                    crate::clipboard::found_copy();
                     match clipboard::platform::unix::serv_files::list_local_files(&urls) {
                         Ok(files) => clipboard::announce_files_to_viewers(
                             files,

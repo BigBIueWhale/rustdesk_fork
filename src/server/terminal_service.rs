@@ -1522,6 +1522,7 @@ fn send_terminal_response_if_authoritative(
     service: &GenericService,
     worker_state: &TerminalWorkerState,
     response: TerminalResponse,
+    cost: u64,
     condition: Option<&TerminalOutputCondition>,
 ) -> Result<bool> {
     worker_state.ensure_authoritative()?;
@@ -1539,6 +1540,8 @@ fn send_terminal_response_if_authoritative(
     };
     let mut msg_out = Message::new();
     msg_out.set_terminal_response(response);
+    // Only now is it certain that the viewer gets this, and will report it.
+    worker_state.output_window.mark_sent(cost);
     service.send_to(msg_out, subscriber_id);
     let removed = match condition {
         Some(TerminalOutputCondition::SessionRemove {
@@ -1587,6 +1590,8 @@ fn send_terminal_action_response_if_authoritative(
         .ok_or_else(|| authority_error("Terminal subscriber detached before response"))?;
     let mut msg_out = Message::new();
     msg_out.set_terminal_response(action_response.response);
+    // The viewer counts these as well.
+    worker_state.output_window.mark_sent(output_cost(0));
     service.send_to(msg_out, subscriber_id);
     if let Some(publication) = action_response.publication {
         publication.output_visible.store(true, Ordering::Release);
@@ -1618,12 +1623,12 @@ fn run(sp: TerminalService) -> ResultType<()> {
             }
         };
         for response in responses {
-            sp.worker_state.output_window.mark_sent(response.cost);
             match send_terminal_response_if_authoritative(
                 &proxy,
                 &sp.sp,
                 &sp.worker_state,
                 response.response,
+                response.cost,
                 Some(&response.condition),
             ) {
                 Ok(true) => {}
@@ -3452,9 +3457,11 @@ impl TerminalServiceProxy {
         expected: &SharedTerminalSession,
         data: Vec<u8>,
     ) -> TerminalOutputResponse {
+        let text_bytes = data.len();
+        let response = Self::create_terminal_output_response(terminal_id, data);
         TerminalOutputResponse {
-            cost: output_cost(data.len()),
-            response: Self::create_terminal_output_response(terminal_id, data),
+            cost: output_cost(if response.has_data() { text_bytes } else { 0 }),
+            response,
             condition: TerminalOutputCondition::SessionCurrent {
                 terminal_id,
                 expected: expected.clone(),
@@ -4633,6 +4640,41 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn output_of_a_closed_terminal_does_not_wait_for_a_report() {
+        let service_id = generate_service_id();
+        let authority = test_launch_authority(TerminalPrincipal::ProcessOwner);
+        let reservation = reserve_service_attachment(service_id.clone(), authority).unwrap();
+        let proxy = TerminalServiceProxy {
+            service: reservation.service.clone(),
+            attachment_generation: reservation.attachment_generation,
+            authority_epoch: reservation.authority_epoch,
+        };
+        let service = GenericService::new(service_id.clone(), false);
+        let worker_state = TerminalWorkerState::new();
+        worker_state.subscriber_id.store(5, std::sync::atomic::Ordering::Release);
+        worker_state.output_window.expect_reports();
+        let closed = TerminalSessionEntry::new(TerminalSession::new(24, 80));
+        let send = |expected| {
+            let condition = TerminalOutputCondition::SessionCurrent { terminal_id: 1, expected };
+            super::send_terminal_response_if_authoritative(
+                &proxy,
+                &service,
+                &worker_state,
+                Default::default(),
+                super::output_cost(1024 * 1024),
+                Some(&condition),
+            )
+            .unwrap();
+            worker_state.output_window.is_full()
+        };
+        assert!(!send(closed));
+        let open = TerminalSessionEntry::new(TerminalSession::new(24, 80));
+        reservation.service.lock().unwrap().sessions.insert(1, open.clone());
+        assert!(send(open));
+        TERMINAL_SERVICES.lock().unwrap().remove(&service_id);
     }
 
     #[test]

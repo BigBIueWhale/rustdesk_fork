@@ -48,10 +48,11 @@ Two Debian 12 computers with Xfce, with the installed package, over a network th
 
 What was found there and is still wrong:
 
-- **First.** Every tab after the first in a session window stays black or grey.
 - **First.** A network loss during a file transfer ends the transfer with an error instead of continuing it. Started
   again, it asks for each file that is there already.
-- When a known address was typed in full, the list of suggestions covers the Connect button and takes the first click.
+
+Corrected since, and not used again yet: every tab after the first in a session window stayed black, and the list of suggestions
+covered the Connect button.
 
 An earlier build of this year ran longer in test computers, with Linux on both sides:
 
@@ -433,6 +434,8 @@ measured.
   closed textures for ten seconds.
 - The older downloads have no record of where their pin comes from.
 - The Android app has an old target SDK (33).
+- The first Android release needs a new signing key, so phones have to uninstall the old app once. The key must then be kept in two
+  places.
 - Many test modes of the VM launcher cut functions out of the source and compile them against stand-ins. Each of them should become
   an ordinary test in its crate. The launcher and its guest script are far larger than what they do.
 - [`docs/RELEASE-VERIFICATION.md`](docs/RELEASE-VERIFICATION.md) describes a complete set of packages with one manifest, which no
@@ -440,7 +443,8 @@ measured.
 
 ## Functions that are missing
 
-The original has them and this program does not. "Back" means that it is decided to bring it back.
+The original has them and this program does not. All of them are wanted; none is started. "Later, if small" means that it comes only
+if it does not make the program much larger or easier to attack.
 
 | Function | Decision |
 | --- | --- |
@@ -448,16 +452,18 @@ The original has them and this program does not. "Back" means that it is decided
 | A Windows computer without a monitor shows nothing | Back: ship the signed driver and use it only when there is no display. |
 | IPv6, for host and viewer | Back |
 | A port of one's own, set by an administrator | Back. Today a program that takes 21118 first locks the owner out. |
-| Video coding by the graphics hardware | Back for encoding. Decoding with the decoders of the system is proposed. AV1 stays out. |
+| Video coding by the graphics hardware | Back: encoding first, decoding with the system's own decoders later. AV1 stays out. |
 | Wake on LAN | Back: the host tells its hardware address inside of the encrypted session. |
 | Using it on Windows without installation | Back as a portable viewer. |
-| A terminal with administrator rights on Windows | Undecided. Proposed: with the user's own elevated token. |
-| Sending a stored system password by a click | Undecided. Proposed: only by a click, never by itself. |
+| A terminal with administrator rights on Windows | Back, with the user's own elevated token. |
+| Sending a stored system password by a click | Later. Only by a click, never by itself. |
 | Files and pictures from the host to an iOS viewer | Back, with a limit of size. |
-| Permissions per connection; "Stop service" in the window | Undecided |
-| Remote printing, switching sides, SOCKS proxy, other Linux packages | Undecided |
-| Finding computers in the local network | Stays out. |
-| Servers, relays and accounts of others, address books, automatic updates, host-key fingerprints, one-time passwords | Removed by the owner on purpose |
+| Permissions per connection | Later, if small |
+| Remote printing, switching sides, SOCKS proxy | Later, if small |
+| "Stop service" in the window; packages for other Linux systems | Undecided |
+
+Not missing but left out on purpose: finding computers in the local network, servers, relays and accounts of others, address books,
+automatic updates, host-key fingerprints and one-time passwords.
 
 ## Accepted risks
 

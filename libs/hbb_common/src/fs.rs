@@ -8112,6 +8112,34 @@ mod tests {
         assert_eq!((wire.end, furthest, most_there), (Some(None), 700, 700));
     }
 
+    /// The drive has not said yet that it has them, and its power may go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn files_that_the_drive_still_works_on_are_not_saved() {
+        let tmp = TestTempDir::new("rustdesk_still_saving");
+        std::fs::create_dir_all(tmp.join("from")).unwrap();
+        for index in 0..70 { std::fs::write(tmp.join("from").join(format!("{index:03}")), "content").unwrap(); }
+        let mut wire = wire_that_asks_ahead(&tmp).await;
+        let mut asked = Vec::new();
+        while asked.len() < 3 { asked.push(wire.sender.next_announcement().await.unwrap().unwrap()); }
+        let mut receiver = wire.receiver;
+        for ahead in &asked[..2] { assert_eq!(receiver.look_ahead(ahead, None, false).await.unwrap().saved, 0); }
+        let bundle = |files: std::ops::Range<i32>| FileTransferBundle { id: 9, sizes: vec![7; files.len()],
+            data: b"content".repeat(files.len()).into(), files: files.collect(), ..Default::default() };
+        receiver.write_bundle(bundle(0..32)).await.unwrap();
+        assert!(receiver.is_busy() && !receiver.has_room(1));
+        assert_eq!((receiver.file_num(), receiver.gen_meta().file_num), (32, 0));
+        assert_eq!(receiver.look_ahead(&asked[2], None, false).await.unwrap().saved, 0);
+        receiver.saved().await.unwrap();
+        assert_eq!((receiver.is_busy(), receiver.has_room(32), receiver.gen_meta().file_num), (false, true, 32));
+        // Fewer files than are saved at once, but more would be too many.
+        receiver.write_bundle(bundle(32..40)).await.unwrap();
+        assert_eq!((receiver.is_busy(), receiver.gen_meta().file_num), (false, 32));
+        assert!(receiver.has_room(24) && !receiver.has_room(25) && receiver.is_busy());
+        receiver.saved().await.unwrap();
+        assert_eq!(receiver.gen_meta().file_num, 40);
+    }
+
     /// The user has decided to keep his file. A hostile host sends its own nevertheless.
     #[cfg(unix)]
     #[tokio::test]

@@ -637,7 +637,7 @@ impl Group {
         let begun: Vec<_> = files.iter()
             .map(|(_, _, incoming)| write_range(&incoming.file, 0, 0, crate::libc::SYNC_FILE_RANGE_WRITE)).collect();
         #[cfg(not(target_os = "linux"))]
-        let begun = files.iter().map(|_| Ok(()));
+        let begun: Vec<io::Result<()>> = files.iter().map(|_| Ok(())).collect();
         let synced = at_once(&files, |(_, _, incoming)| super::sync_file(&incoming.file));
         let mut published = Vec::new();
         for (((file_num, listed, mut incoming), begun), synced) in files.into_iter().zip(begun).zip(synced) {
@@ -958,6 +958,11 @@ mod tests {
         let [_reader, writer] = ends.map(|end| unsafe { <File as std::os::unix::io::FromRawFd>::from_raw_fd(end) });
         incoming.file = writer;
         incoming.write_on(2 * PIECE).unwrap()().unwrap();
+        // Every other error counts. Here it is a file that is open for its name only.
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::write(dir.0.join("other"), b"").unwrap();
+        incoming.file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH).open(dir.0.join("other")).unwrap();
+        assert_eq!(incoming.write_on(2 * PIECE).unwrap()().unwrap_err().raw_os_error(), Some(libc::EBADF));
         incoming.finished = true;
     }
 

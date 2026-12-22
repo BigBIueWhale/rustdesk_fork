@@ -44,6 +44,7 @@ MODE=authority-smoke
 BASE_READONLY_TEST=0
 FLUTTER_TEST_PROFILE=models
 RUST_TEST_PROFILE=integration
+NAMED_TEST_ARGUMENTS=()
 HBB_LOGIND_NATIVE=0
 HBB_CONFIG_NATIVE=0
 HBB_FUSE_READ_TESTS=0
@@ -352,6 +353,30 @@ case "$#:${1:-}" in
             || { echo 'viewer video test input/run overrides are forbidden' >&2; exit 2; }
         MODE=android-rust-lifecycle-tests
         RUST_TEST_PROFILE=viewer-video
+        ;;
+    [5-9]:--named-tests|[12][0-9]:--named-tests)
+        [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
+            || { echo 'named-test input/run overrides are forbidden' >&2; exit 2; }
+        # The guest command line carries these words unquoted, so their alphabet is closed.
+        [[ "$2" =~ ^[A-Za-z0-9_-]{1,64}$ ]] \
+            && [[ "$3" =~ ^(lib|(test|bin):[A-Za-z0-9_-]+)(,(lib|(test|bin):[A-Za-z0-9_-]+))*$ ]] \
+            && [[ "$4" =~ ^(-|[A-Za-z0-9_-]+(,[A-Za-z0-9_-]+)*)$ ]] \
+            || { echo 'usage: --named-tests PACKAGE lib|test:NAME|bin:NAME[,...] FEATURE[,...]|- FILTER...|--all' >&2; exit 2; }
+        case ",$4," in
+            *,flutter,*)
+                echo '--named-tests cannot build the flutter feature: it has no generated Rust bridge' >&2
+                exit 2
+                ;;
+        esac
+        if [ "$#" -ne 5 ] || [ "$5" != --all ]; then
+            for named_test_filter in "${@:5}"; do
+                [[ "$named_test_filter" =~ ^[A-Za-z0-9_:]{1,200}$ ]] \
+                    || { echo "invalid test filter: $named_test_filter" >&2; exit 2; }
+            done
+        fi
+        MODE=android-rust-lifecycle-tests
+        RUST_TEST_PROFILE=named-tests
+        NAMED_TEST_ARGUMENTS=("${@:2}")
         ;;
     1:--option-ack-tests)
         [ -z "${VERIFIER_VM_INPUT_ROOT+x}" ] && [ -z "${VERIFIER_VM_RUN_ROOT+x}" ] \
@@ -1074,7 +1099,7 @@ readonly FLUTTER_INPUT_LATENCY
 readonly FLUTTER_INPUT_SOAK
 readonly FLUTTER_CREDENTIAL_RESTART
 readonly FLUTTER_TEST_PROFILE
-readonly RUST_TEST_PROFILE
+readonly RUST_TEST_PROFILE NAMED_TEST_ARGUMENTS
 readonly FLUTTER_APP_ENGINE_COMMIT FLUTTER_APP_ENGINE_ARCHIVE_SHA256 FLUTTER_APP_ENGINE_MANIFEST_SHA256
 FLUTTER_SETTINGS_TEST_COUNT=94
 if [ "$FLUTTER_TEST_PROFILE" = desktop-theme ]; then
@@ -1291,6 +1316,7 @@ readonly MEDIA_GUEST_SOURCE="$SCRIPT_DIR/verifier-media-guest.py"
 readonly MEDIA_KERNEL_PACKAGE="$INPUT_CHECKOUT/online/candidates/verifier-media-kernel/linux-image-6.1.0-50-amd64_6.1.176-1_amd64.deb"
 readonly VM_HOST_NETWORK_SOURCE="$SCRIPT_DIR/vm-host-network.py"
 readonly VM_HOST_NETWORK_TEST="$SCRIPT_DIR/test-vm-host-network.py"
+readonly VM_RUN_SOCKETS_SOURCE="$SCRIPT_DIR/vm-run-sockets.py"
 readonly LEDGER_TOKENIZER_ARCHIVE="$INPUT_CHECKOUT/online/candidates/ledger-tokenizer/ledger-tokenizer-inputs.tar.gz"
 readonly BOOT_DERIVER="$SCRIPT_DIR/derive-verifier-vm-boot-assets.sh"
 readonly CAPTURE_HELPER="$SCRIPT_DIR/bounded-unix-stream-capture.py"
@@ -1326,7 +1352,7 @@ elif [ "$MODE" = debian-systemd-lifecycle ]; then
     readonly OVERLAY_SIZE=8G
     readonly VM_MEMORY=2048
 elif [ "$MODE" = android-rust-lifecycle-tests ]; then
-    if [[ "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = viewer-resume ]]; then
+    if [[ "$RUST_TEST_PROFILE" = named-tests || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller || "$RUST_TEST_PROFILE" = viewer-resume ]]; then
         readonly VM_TIMEOUT_SECONDS=900
     elif [[ "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration || "$RUST_TEST_PROFILE" = idle-timeout ]]; then
         readonly VM_TIMEOUT_SECONDS=600
@@ -1338,7 +1364,7 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
         readonly VM_TIMEOUT_SECONDS=2400
     fi
     readonly OVERLAY_SIZE=40G
-    if [[ "$RUST_TEST_PROFILE" = clipboard-filetime || "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = video-qos-controller || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller \
+    if [[ "$RUST_TEST_PROFILE" = named-tests || "$RUST_TEST_PROFILE" = clipboard-filetime || "$RUST_TEST_PROFILE" = recording-output || "$RUST_TEST_PROFILE" = viewer-video || "$RUST_TEST_PROFILE" = video-qos || "$RUST_TEST_PROFILE" = video-qos-controller || "$RUST_TEST_PROFILE" = video-vpx || "$RUST_TEST_PROFILE" = option-ack || "$RUST_TEST_PROFILE" = resolution-parent || "$RUST_TEST_PROFILE" = file-receive-caller \
         || "$RUST_TEST_PROFILE" = remote-restart || "$RUST_TEST_PROFILE" = viewer-credentials || "$RUST_TEST_PROFILE" = viewer-resume || "$RUST_TEST_PROFILE" = local-file-listing || "$RUST_TEST_PROFILE" = android-client-drain || "$RUST_TEST_PROFILE" = cm-read-tick || "$RUST_TEST_PROFILE" = cm-file-log || "$RUST_TEST_PROFILE" = cm-duration \
         || "$RUST_TEST_PROFILE" = idle-timeout || "$RUST_TEST_PROFILE" = input-revocation \
         || "$RUST_TEST_PROFILE" = clipboard ]]; then
@@ -3273,11 +3299,11 @@ if [ "$MODE" = media-kernel-tests ] || [ "$FLUTTER_CAMERA_NATIVE" -eq 1 ]; then
     fi
     media_inputs_before="$(/usr/bin/sha256sum "${media_sources[@]}")"
 fi
-for source in "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST"; do
+for source in "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE"; do
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'host network source is absent or ambiguous'
     verify_committed_test_source "$source"
 done
-host_network_sources_before="$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST")"
+host_network_sources_before="$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE")"
 if [ "$MODE" = dependency-inventory ]; then
     inventory_sources=(
         scripts/dependency-inventory.py Cargo.lock flutter/pubspec.yaml flutter/pubspec.lock
@@ -5145,6 +5171,7 @@ elif [ "$MODE" = host-network-tests ]; then
     payload_identity=(-uid 4000 -gid 4000)
     lifecycle_payload_grafts=(
         "repo/scripts/test-vm-host-network.py=$VM_HOST_NETWORK_TEST"
+        "repo/scripts/vm-run-sockets.py=$VM_RUN_SOCKETS_SOURCE"
     )
 elif [ "$MODE" = linux-service-receiver-tests ]; then
     payload_identity=(-uid 1000 -gid 1000)
@@ -5771,7 +5798,9 @@ elif [ "$MODE" = linux-systemd-notification-tests ]; then
     guest_invocation+=" --linux-systemd-notification-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
 elif [ "$MODE" = android-rust-lifecycle-tests ]; then
     guest_invocation+=" --android-rust-lifecycle-tests /mnt/rustdesk-verifier-inputs/source.tar $RUST_TEST_SOURCE_COMMIT $RUST_TEST_SOURCE_TREE $RUST_TEST_SOURCE_ARCHIVE_SHA256"
-    if [ "$RUST_TEST_PROFILE" != integration ]; then
+    if [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
+        guest_invocation+=" --named-tests ${NAMED_TEST_ARGUMENTS[*]}"
+    elif [ "$RUST_TEST_PROFILE" != integration ]; then
         guest_invocation+=" --$RUST_TEST_PROFILE"
     fi
 elif [ "$MODE" = android-rust-target-check ]; then
@@ -8605,6 +8634,22 @@ elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = view
         "VIEWER_VIDEO_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE tests=27 target=linux-x86_64 scope=complete-parent-library-native-decoder-and-recording-outcomes rust=1.75.0 features=linux-pkg-config vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly target_dir=private-ephemeral root=readonly caps=none nnp=on apparmor=docker-default cleanup=joined" \
         'viewer video compilation and native result'
     require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'viewer video cloud-init completion'
+elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
+    named_test_receipt="NAMED_TESTS_VM=pass commit=$RUST_TEST_SOURCE_COMMIT tree=$RUST_TEST_SOURCE_TREE package=${NAMED_TEST_ARGUMENTS[0]} targets=${NAMED_TEST_ARGUMENTS[1]} features=${NAMED_TEST_ARGUMENTS[2]}"
+    named_test_scope="target=linux-x86_64 rust=1.75.0 vendor=$SHA256_CARGO_VENDOR_CLOSURE_V1 devcheck_index=$DEV_CHECK_IMAGE_ID devcheck_runtime=$DEV_CHECK_IMAGE_CONFIG_ID uid=1000 gid=1000 vm_network=none container_network=none source=readonly cleanup=joined"
+    mapfile -t named_test_receipts < <(
+        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE "$named_test_receipt passed=[1-9][0-9]* ignored=[0-9]+ $named_test_scope\$"
+    )
+    mapfile -t named_test_results < <(
+        /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE '(NAMED_TEST=(ok|ignored) target=[A-Za-z0-9_:-]+ name=[A-Za-z0-9_:]+|NAMED_TESTS_FILTER target=.*)$'
+    )
+    [ "${#named_test_receipts[@]}" -eq 1 ] \
+        && [ "$(/usr/bin/grep -Fc 'NAMED_TESTS_VM=' "$SERIAL_LOG")" -eq 1 ] \
+        && [ "$(/usr/bin/grep -Fc 'NAMED_TEST=FAILED ' "$SERIAL_LOG")" -eq 0 ] \
+        && [ "${named_test_receipts[0]}" = "$named_test_receipt passed=$(printf '%s\n' "${named_test_results[@]}" | /usr/bin/grep -Fc 'NAMED_TEST=ok ') ignored=$(printf '%s\n' "${named_test_results[@]}" | /usr/bin/grep -Fc 'NAMED_TEST=ignored ') $named_test_scope" ] \
+        || { /usr/bin/tail -n 240 "$SERIAL_LOG" >&2; fail 'named-test results differ from their receipt'; }
+    require_exact_fixed_receipt 'VERIFIER_VM_CLOUD_INIT=pass' 'named-test cloud-init completion'
+    printf '%s\n' "${named_test_results[@]}" "${named_test_receipts[0]}"
 elif [ "$MODE" = android-rust-lifecycle-tests ] && [ "$RUST_TEST_PROFILE" = option-ack ]; then
     mapfile -t option_ack_artifacts < <(
         /usr/bin/tr -d '\r' <"$SERIAL_LOG" | /usr/bin/grep -oE \
@@ -10548,7 +10593,7 @@ if [ "$MODE" = android-frame-tests ] || [ "$MODE" = x11-display-tests ]; then
 fi
 [ "$(/usr/bin/sha256sum "$LINUX_FLUTTER_ARTIFACT_SOURCE" "$LINUX_FLUTTER_ARTIFACT_TEST")" = "$linux_flutter_sources_before" ] \
     || fail 'Linux app-capsule source changed during execution'
-[ "$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST")" = "$host_network_sources_before" ] \
+[ "$(/usr/bin/sha256sum "$VM_HOST_NETWORK_SOURCE" "$VM_HOST_NETWORK_TEST" "$VM_RUN_SOCKETS_SOURCE")" = "$host_network_sources_before" ] \
     || fail 'host network policy or fixture source changed'
 if [ "$MODE" = dependency-inventory ]; then
     [ "$(
@@ -11041,6 +11086,9 @@ elif [ "$MODE" = android-rust-lifecycle-tests ]; then
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = viewer-video ]; then
         printf 'VIEWER_VIDEO_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=27 scope=complete-parent-library-native-decoder-and-recording-outcomes network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
+            "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
+    elif [ "${#NAMED_TEST_ARGUMENTS[@]}" -ne 0 ]; then
+        printf 'NAMED_TESTS_VM_OUTER=pass host_uid=%s commit=%s tree=%s network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \
             "$HOST_UID" "$RUST_TEST_SOURCE_COMMIT" "$RUST_TEST_SOURCE_TREE" "$vm_elapsed_seconds"
     elif [ "$RUST_TEST_PROFILE" = option-ack ]; then
         printf 'OPTION_ACK_VM_OUTER=pass host_uid=%s commit=%s tree=%s tests=14 scope=complete-parent-library-option-and-keyboard-outcomes network=none listeners=no-harness-addition inputs=readonly-landlocked docker=guest-only cleanup=joined elapsed_seconds=%s\n' \

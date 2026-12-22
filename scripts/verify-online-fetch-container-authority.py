@@ -229,9 +229,9 @@ def validate(repo: pathlib.Path) -> None:
         ("vhost-user-fs-pci,chardev=systemd-cache,tag=rustdesk-systemd-cache,queue-size=1024", "systemd-cache virtiofs device"),
         ("vhost-user-fs-pci,chardev=result,tag=rustdesk-result,queue-size=1024", "bounded-result virtiofs device"),
         ('capture_listeners >"$LISTENERS_BEFORE"', "pre-run listener baseline"),
-        ('capture_listeners >"$LISTENERS_DURING"', "live listener observation"),
+        ('--launcher "$$" --lock "$INPUT_ROOT"', "refusal of listeners that the run owns"),
         ('capture_listeners >"$LISTENERS_AFTER"', "post-run listener observation"),
-        ("listeners=none-added", "added-listener refusal receipt"),
+        ("listeners=none-owned", "own-listener refusal receipt"),
         ("udp=denied", "TCP-only acquisition receipt"),
         ("readonly SERIAL_LIMIT=16777216", "serial-output bound"),
         ('--archive-output "$SERIAL_ARCHIVE"', "retained bounded serial capture"),
@@ -240,11 +240,8 @@ def validate(repo: pathlib.Path) -> None:
         ("online-fetch Buildx authority receipt is absent", "required Buildx result receipt"),
     ):
         require(outer, token, label)
-    if outer.count('if [ -s "$NEW_DURING" ]; then') != 2 \
-       or outer.count('if [ -s "$NEW_AFTER" ]; then') != 1:
-        raise AuthorityError("added-listener refusal inventory differs")
-    if outer.count('/usr/bin/comm -13 "$LISTENERS_BEFORE"') != 3:
-        raise AuthorityError("new-listener comparison inventory differs")
+    if len(re.findall(r"(?m)^ *refuse_own_listeners$", outer)) != 3:
+        raise AuthorityError("own-listener checks before, during and after the VM differ")
     if outer.count("vhost-user-fs-pci") != 3:
         raise AuthorityError("writable virtiofs device inventory differs")
     if outer.count("start_virtiofsd ") != 3:
@@ -264,13 +261,13 @@ def validate(repo: pathlib.Path) -> None:
     )
     cleanup = extract(outer, "cleanup() {", "\n}\ntrap cleanup EXIT", "outer cleanup")
     for token, label in (
-        ("format=rustdesk-online-fetch-success-v5", "receipt format"),
+        ("format=rustdesk-online-fetch-success-v6", "receipt format"),
         ("source_commit=$SOURCE_COMMIT", "receipt source commit"),
         ("source_tree=$SOURCE_TREE", "receipt source tree"),
         ("source_bundle_sha256=$SOURCE_BUNDLE_SHA256", "receipt source bundle"),
         ("listener_inventory_sha256=$listener_sha", "receipt listener digest"),
         ("listener_inventory_format=protocol-endpoint-v1", "receipt endpoint inventory format"),
-        ("listener_additions=none", "receipt added-listener refusal"),
+        ("run_owned_listeners=none", "receipt own-listener refusal"),
         ("serial_archive=$SERIAL_ARCHIVE", "receipt retained serial path"),
         ("serial_sha256=$serial_sha", "receipt serial digest"),
         ("transaction_stdout_sha256=$stdout_sha", "receipt stdout digest"),

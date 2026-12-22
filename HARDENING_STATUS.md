@@ -135,8 +135,9 @@ directions.
   the new one from another computer, also over a restart: a firewall that blocks the new port locks nobody out. The window and `--port` say so, and
   the same number once more closes the former one. There is no time limit, because an owner who comes back after a week would
   stand before a closed door. The number lies beside the password in both files of the settings, so damage does not bring
-  21118 back. (tested with the real sockets and files; no installed service has done it, and on Windows and macOS it is a
-  type check or less)
+  21118 back. (used between two Debian computers with the finished package: over IPv4 and IPv6, with a packet filter that dropped the
+  new port, over a restart of the service and of the computer, with damaged settings, a taken port, open sessions, updates with
+  a chosen port, and an older release and back; on Windows and macOS it is a type check or less)
 - The viewer takes an IPv4 or IPv6 address or a host name, each with or without a port. A name with addresses of both
   families is tried in turns, ten of them at most, so a network without IPv6 costs a quarter of a second. Looking up a
   name counts against the 18 seconds of a connection and ends with the session. A saved computer is found again however its
@@ -164,6 +165,9 @@ directions.
 - The system's resolver may use UDP to look up a host name.
 - An open session finds its host again by the address that it was opened with. If the port has changed and somebody has logged in
   on the new one, a session of the old address does not come back after its next outage.
+- Until somebody has logged in on the new port, the former one is closed for a moment when the service starts again. systemd
+  keeps only the chosen one open meanwhile, so another program could take the former one.
+- On Linux, a window that was open during an update cannot change the port any more and does not name it. It says so.
 - On macOS only `sudo rustdesk --port` changes the port, and it cannot say whether the port is open. On Android the port is fixed.
 - If the system has no IPv6 yet when the port is opened, the port serves IPv4 only, and is opened again for both within a
   minute after IPv6 has come. Not so with an installed service on Windows, where the server process would have to end.

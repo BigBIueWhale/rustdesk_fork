@@ -53,7 +53,8 @@ bash scripts/online-fetch.sh --build-devcheck-image          # checks and tests;
 ```
 
 Each lands in `online/candidates/images/` and prints its values. Move the archive to `online/inputs/build-images/`, or to `verifier-images/` for
-the last two, and put the values into `pins.env`. `devcheck` takes its packages from a dated archive of Debian, so its "config" should be
+the last two, and put the values into `pins.env`, for `win-helper` also the version and SHA-256 of its kernel. `apple-check` needs the values of
+`devcheck` there first. Each takes a VM of 4 GiB and up to 17 GiB of disk. `devcheck` takes its packages from a dated archive of Debian, so its "config" should be
 `DEV_CHECK_IMAGE_CONFIG_ID`. The first three get the packages that Ubuntu has on that day. Whether such an image gives the same package has not been
 tried.
 

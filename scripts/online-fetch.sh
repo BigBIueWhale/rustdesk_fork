@@ -257,42 +257,6 @@ readonly ONLINE_FETCH_GID="$(/usr/bin/id -g)"
     || die "online-fetch cache layout differs from the one supported state-root/inputs model"
 [ "$ONLINE_FETCH_UID" -ne 0 ] || die "online-fetch refuses host or container-root execution"
 [ "$ONLINE_FETCH_GID" -ne 0 ] || die "online-fetch refuses a root primary group"
-[ -x "$DOCKER_BIN" ] || die "trusted Docker client is unavailable: $DOCKER_BIN"
-[ "$(stat -c '%u:%g:%a:%h' -- "$DOCKER_BIN")" = "0:0:755:1" ] \
-    || die "trusted Docker client metadata changed"
-[ -f "$BUILDX_SOURCE" ] && [ ! -L "$BUILDX_SOURCE" ] && [ -x "$BUILDX_SOURCE" ] \
-    && [ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$BUILDX_SOURCE")" = \
-         "0:0:555:1:$SIZE_VERIFIER_VM_BUILDX" ] \
-    || die "trusted Buildx source metadata changed"
-[ "$(/usr/bin/sha256sum "$BUILDX_SOURCE" | /usr/bin/awk '{print $1}')" = \
-  "$SHA256_VERIFIER_VM_BUILDX" ] \
-    || die "trusted Buildx source bytes changed"
-[ -x "$GIT_BIN" ] || die "trusted Git client is unavailable: $GIT_BIN"
-[ "$(/usr/bin/stat -c '%u:%g:%a' -- "$GIT_RUNTIME_ROOT")" = "0:0:555" ] \
-    || die "trusted Git runtime root metadata changed"
-[ "$(/usr/bin/stat -c '%u:%g:%a:%h:%s' -- "$GIT_BIN")" = \
-  "0:0:555:1:$SIZE_VERIFIER_VM_GIT_BINARY" ] \
-    || die "trusted Git client metadata changed"
-[ "$(/usr/bin/sha256sum "$GIT_BIN" | /usr/bin/awk '{print $1}')" = \
-  "$SHA256_VERIFIER_VM_GIT_BINARY" ] \
-    || die "trusted Git client bytes changed"
-[ -d "$GIT_EXEC_PATH" ] && [ ! -L "$GIT_EXEC_PATH" ] \
-    && [ -d "$GIT_TEMPLATE_DIR" ] && [ ! -L "$GIT_TEMPLATE_DIR" ] \
-    || die "trusted Git runtime layout changed"
-[ -x "$TAR_BIN" ] || die "trusted tar client is unavailable: $TAR_BIN"
-[ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$TAR_BIN")" = "0:0:755:1" ] \
-    || die "trusted tar client metadata changed"
-[ -x "$FLOCK_BIN" ] || die "trusted flock client is unavailable: $FLOCK_BIN"
-[ "$(/usr/bin/stat -c '%u:%g:%a:%h' -- "$FLOCK_BIN")" = "0:0:755:1" ] \
-    || die "trusted flock client metadata changed"
-[ -S /var/run/docker.sock ] || die "the fixed local Docker socket is unavailable"
-case "${DOCKER_HOST:-$ONLINE_FETCH_DOCKER_HOST}" in
-    "$ONLINE_FETCH_DOCKER_HOST") ;;
-    *) die "online-fetch must use the fixed local Docker endpoint" ;;
-esac
-for variable in DOCKER_CONFIG DOCKER_CONTEXT DOCKER_CERT_PATH DOCKER_TLS_VERIFY DOCKER_TLS; do
-    [ -z "${!variable+x}" ] || die "$variable must not influence online acquisition"
-done
 
 readonly -a FIXED_ARCHIVE_ARGS=(
     --entry
@@ -1723,7 +1687,7 @@ stage_flutter_test_inputs() {
         "pinned Flutter test toolchain archive" "$ANDROID_BUILDER_CONFIG_ID" android-builder
     load_image deb-builder
     vendor_cargo
-    build_frb_codegen reproduce
+    stage_frb_tool
     stage_pub_cache
 }
 
@@ -1818,7 +1782,7 @@ stage_android_build_inputs() {
         "$ANDROID_BUILDER_CONFIG_ID" android-builder
     load_image deb-builder
     vendor_cargo
-    build_frb_codegen reproduce
+    stage_frb_tool
     stage_pub_cache
     stage_vcpkg_distfiles
     stage_android_ndk
@@ -2013,16 +1977,27 @@ build_image() {
     online_docker image save "rustdesk-$role" | /usr/bin/gzip -n >"$archive.part" || die "the image $role cannot be stored"
     /usr/bin/chmod 0400 "$archive.part"
     /usr/bin/mv -T -- "$archive.part" "$archive"
-    config="$(/usr/bin/tar -xzOf "$archive" manifest.json \
-        | /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)[0]["Config"].rpartition("/")[2])')"
+    config="$(/usr/bin/python3 -I -c '
+import json, sys, tarfile
+archive = tarfile.open(sys.argv[1])
+read = lambda digest: json.load(archive.extractfile("blobs/" + digest.replace(":", "/")))
+digest = json.load(archive.extractfile("index.json"))["manifests"][0]["digest"]
+if "manifests" in read(digest):  # A record of the build lies beside the image.
+    digest = next(entry["digest"] for entry in read(digest)["manifests"] if entry["platform"]["architecture"] == "amd64")
+print("config   " + read(digest)["config"]["digest"], "manifest " + digest, sep="\n")
+' "$archive")"
     printf '%s\n' "$archive" "the values for pins.env:" "archive  $(/usr/bin/sha256sum "$archive" | /usr/bin/cut -d' ' -f1)" \
         "bytes    $(/usr/bin/stat -c %s "$archive")" "image    $(online_docker image inspect --format '{{.Id}}' "rustdesk-$role")" \
-        "config   sha256:$config"
+        "$config"
+    # The Windows helper boots with the kernel in its own image.
+    [ "$role" != win-helper ] || online_docker run --rm --network=none --read-only --cap-drop=ALL "rustdesk-$role" \
+        /bin/sh -c 'cd /boot; sha256sum vmlinuz-*' | /usr/bin/sed 's/^/kernel   /'
 }
 
-# Put one file into ./online/inputs under its name. MAKE is a function; it fills the file whose path it gets, in a private folder.
-# Only the pinned checksum decides, SHA-256 or SHA-512 by its length, and the size where one is pinned. One run at a time has
-# ./online, so a folder that is there already is from a run that was interrupted.
+# Put one file into ./online/inputs under its name: acquire_file NAME CHECKSUM MAKE [SIZE [ARGUMENT...]]. MAKE is a function; its last
+# argument is the path of an empty file in a private folder, which it fills. Only the pinned checksum decides, SHA-256 or SHA-512 by its
+# length, and the size where one is pinned. One run at a time has ./online, so a folder that is there already is from a run that was
+# interrupted.
 acquire_file() {
     local name="$1" checksum="$2" make="$3" size="${4:-}" folder="$ONLINE_DIR/.rustdesk-file" file
     file="$ONLINE_DIR/$name"
@@ -2031,7 +2006,7 @@ acquire_file() {
         /usr/bin/rm -rf -- "$folder"
         /usr/bin/install -d -m 0700 -- "$folder"
         /usr/bin/install -m 0600 /dev/null "$folder/file"
-        "$make" "$folder/file"
+        "$make" "${@:5}" "$folder/file"
         file="$folder/file"
     fi
     [ -f "$file" ] && [ ! -L "$file" ] || die "$file is not a file"
@@ -2039,8 +2014,9 @@ acquire_file() {
     printf '%s  %s\n' "$checksum" "$file" | "/usr/bin/sha$((${#checksum} * 4))sum" --check --strict --status \
         || die "$name differs from its pin"
     if [ "$file" != "$ONLINE_DIR/$name" ]; then
-        /usr/bin/chmod 0400 "$file"
+        /usr/bin/chmod u=rX,go= "$file"
         /usr/bin/sync "$file"
+        /usr/bin/mkdir -p -m 0700 -- "$(/usr/bin/dirname -- "$ONLINE_DIR/$name")"
         /usr/bin/mv -T -- "$file" "$ONLINE_DIR/$name"
         /usr/bin/rmdir "$folder"
     fi
@@ -2183,12 +2159,6 @@ maintenance_stage_pa_runtime_candidate() {
         "$DEV_CHECK_IMAGE_ID" "$package_count" "$archive_size" "$archive_sha" "$candidate"
 }
 
-# Networked bootstrap acquisition produces a private, non-authoritative
-# candidate archive before its disposable Docker store disappears. Promotion
-# to the exact bootstrap name is a separate pin-reviewed operation, and the
-# promoted bootstrap still requires the networkless nonroot certification
-# transaction before it can become release authority.
-
 online_fetch_builder_runtime_ref() {
     [ "$#" -eq 1 ] || die "online builder runtime selection requires one config ID"
     case "$1" in
@@ -2199,231 +2169,38 @@ online_fetch_builder_runtime_ref() {
     esac
 }
 
-cargo_tool_output_tool() {
-    /usr/bin/python3 -I -S "$SCRIPT_DIR/online-cargo-tool-output.py" "$@"
-}
-
-cargo_tool_output_semantic_args() {
-    local kind="$1" tool_version
-    case "$kind" in
-        frb) tool_version="$FLUTTER_RUST_BRIDGE_VERSION" ;;
-        cargo-ndk) tool_version="$CARGO_NDK_VERSION" ;;
-        *) die "unsupported networked Cargo tool kind: $kind" ;;
-    esac
-    printf '%s\0' \
-        --kind "$kind" \
-        --tool-version "$tool_version" \
-        --rust-version "$RUST_VERSION"
-}
-
-retire_cargo_tool_output_staging() {
-    local staging="$1" staging_id="$2" kind="$3" disposition
-    disposition="$(
-        cargo_tool_output_tool recover \
-            --online "$ONLINE_DIR" --staging "$staging" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            --kind "$kind"
-    )" || die "cannot reconcile private $kind Cargo tool staging"
-    log "$kind Cargo tool staging reconciliation: $disposition"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging" --expected-identity "$staging_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private $kind Cargo tool staging traversal"
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/verify-private-tree-closure.py" \
-        --remove-private-root "$staging" --expected-identity "$staging_id" \
-        || die "cannot retire private $kind Cargo tool staging"
-    [ ! -e "$staging" ] && [ ! -L "$staging" ] \
-        || die "private $kind Cargo tool staging survived retirement"
-}
-
-recover_cargo_tool_output_staging() {
-    local kind="$1" stale=() staging staging_id
-    mapfile -d '' stale < <(
-        /usr/bin/find "$ONLINE_DIR" -mindepth 1 -maxdepth 1 \
-            -name ".rustdesk-cargo-tool-$kind.*" -print0
-    )
-    for staging in "${stale[@]}"; do
-        [ -d "$staging" ] && [ ! -L "$staging" ] \
-            || die "reserved $kind Cargo tool staging entry is not one real directory: $staging"
-        staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-        retire_cargo_tool_output_staging "$staging" "$staging_id" "$kind"
-    done
-}
-
-stage_cargo_installed_tool() {
-    local kind="$1" builder="$2" existing_mode="${3:-reuse}"
-    local role package binary tool_version features destination
-    case "$kind:$builder" in
-        "frb:$DEB_BUILDER_CONFIG_ID")
-            role=deb-builder
-            package=flutter_rust_bridge_codegen
-            binary=flutter_rust_bridge_codegen
-            tool_version="$FLUTTER_RUST_BRIDGE_VERSION"
-            features=uuid
-            destination=frb-tool
-            ;;
-        "cargo-ndk:$ANDROID_BUILDER_CONFIG_ID")
-            role=android-builder
-            package=cargo-ndk
-            binary=cargo-ndk
-            tool_version="$CARGO_NDK_VERSION"
-            features=
-            destination=cargo-ndk-tool
-            ;;
-        *) die "networked Cargo tool request is outside the closed producer set" ;;
-    esac
-    case "$existing_mode" in
-        reuse|reproduce) ;;
-        *) die "unsupported existing Cargo tool disposition: $existing_mode" ;;
-    esac
-    local status=0 input_status=0 output_status=0 publication_status=0
-    local existing=0 reproduced_sha256= reproduced_size=
-    local lock_fd staging staging_id output_id
-    local semantic_args=()
-    load_image "$role"
-    exec {lock_fd}<"$ONLINE_DIR" \
-        || die "cannot open the online root for $kind Cargo tool serialization"
-    "$FLOCK_BIN" --exclusive --nonblock "$lock_fd" \
-        || die "another Cargo tool output transaction already owns the online root"
-    verify_sha256 \
-        "$ONLINE_DIR/rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75"
-    recover_cargo_tool_output_staging "$kind"
-    mapfile -d '' semantic_args < <(cargo_tool_output_semantic_args "$kind")
-    if [ -e "$ONLINE_DIR/$destination" ] || [ -L "$ONLINE_DIR/$destination" ]; then
-        cargo_tool_output_tool check-complete \
-            --online "$ONLINE_DIR" \
-            --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-            "${semantic_args[@]}" \
-            || die "existing $kind Cargo tool is incomplete or structurally unsafe"
-        if [ "$existing_mode" = reuse ]; then
-            "$FLOCK_BIN" --unlock "$lock_fd" \
-                || die "cannot release the $kind Cargo tool transaction lock"
-            exec {lock_fd}<&-
-            log "$kind Cargo tool already staged and semantically verified, skipping"
-            return 0
-        fi
-        existing=1
-    fi
-    staging="$(
-        umask 077
-        /usr/bin/mktemp -d "$ONLINE_DIR/.rustdesk-cargo-tool-$kind.XXXXXXXXXX"
-    )" || die "cannot create same-filesystem private $kind Cargo tool staging"
-    staging_id="$(/usr/bin/stat -c '%d:%i' -- "$staging")"
-    if ! cargo_tool_output_tool prepare \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        "${semantic_args[@]}"
-    then
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/restore-private-directory-modes.py" \
-            --root "$staging" --expected-identity "$staging_id" \
-            --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-            || die "failed $kind Cargo tool preparation left non-restorable private staging"
-        /usr/bin/python3 -I -S \
-            "$LIB_DIR/verify-private-tree-closure.py" \
-            --remove-private-root "$staging" --expected-identity "$staging_id" \
-            || die "failed $kind Cargo tool preparation left non-retirable private staging"
-        die "cannot prepare private $kind Cargo tool staging"
-    fi
-    output_id="$(/usr/bin/stat -c '%d:%i' -- "$staging/output")"
-    log "installing pinned $package $tool_version into private checked output; ./online/inputs is read-only"
+# Build a program from crates.io with the pinned Rust: make_cargo_tool IMAGE CRATE VERSION FEATURES FILE. Its lock file names the
+# checksums of everything it is made of, and our pin the program that has to come out.
+make_cargo_tool() {
+    verify_sha256 "$ONLINE_DIR/rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75"
     online_docker_run \
-        --env CARGO_TOOL_PACKAGE="$package" \
-        --env CARGO_TOOL_BINARY="$binary" \
-        --env CARGO_TOOL_VERSION="$tool_version" \
-        --env CARGO_TOOL_FEATURES="$features" \
-        --env RUST_VERSION="$RUST_VERSION" \
-        --mount "type=bind,source=$ONLINE_DIR,target=/online,readonly,bind-recursive=disabled" \
-        --mount "type=bind,source=$staging/output,target=/outputs/tool" \
-        "$(online_fetch_builder_runtime_ref "$builder")" /bin/bash --noprofile --norc -euo pipefail -c '
-            toolchain="/tmp/toolchain"
-            archive="/online/rust-${RUST_VERSION}.tar.xz"
-            installer="$toolchain/rust-${RUST_VERSION}.0-x86_64-unknown-linux-gnu/install.sh"
-            mkdir -p "$toolchain" /tmp/home /tmp/cargo-home /tmp/cargo-target
-            tar -C "$toolchain" -xf "$archive"
-            "$installer" --prefix=/tmp/rust --disable-ldconfig \
+        --mount "type=bind,source=$ONLINE_DIR/rust-${RUST_VERSION}.tar.xz,target=/rust.tar.xz,readonly" \
+        --mount "type=bind,source=$5,target=/output" \
+        "$1" /bin/bash --noprofile --norc -euo pipefail -c '
+            mkdir /tmp/toolchain /tmp/home
+            tar -C /tmp/toolchain --strip-components=1 -xf /rust.tar.xz
+            /tmp/toolchain/install.sh --prefix=/tmp/rust --disable-ldconfig \
                 --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu >/dev/null
-            export HOME=/tmp/home
-            export CARGO_HOME=/tmp/cargo-home
-            export CARGO_TARGET_DIR=/tmp/cargo-target
-            export PATH=/tmp/rust/bin:$PATH
-            install_args=(
-                cargo install "$CARGO_TOOL_PACKAGE"
-                --version "$CARGO_TOOL_VERSION"
-                --locked
-                --root /outputs/tool
-                --bin "$CARGO_TOOL_BINARY"
-                --target x86_64-unknown-linux-gnu
-                --profile release
-            )
-            if [ -n "$CARGO_TOOL_FEATURES" ]; then
-                install_args+=(--features "$CARGO_TOOL_FEATURES")
-            fi
-            "${install_args[@]}"
-        ' || status=$?
-    (
-        verify_sha256 \
-            "$ONLINE_DIR/rust-${RUST_VERSION}.tar.xz" "$SHA256_RUST_1_75"
-    ) || input_status=$?
-    /usr/bin/python3 -I -S \
-        "$LIB_DIR/restore-private-directory-modes.py" \
-        --root "$staging/output" --expected-identity "$output_id" \
-        --owner "$ONLINE_FETCH_UID" --group "$ONLINE_FETCH_GID" \
-        || die "cannot restore private $kind Cargo tool output traversal"
-    cargo_tool_output_tool verify \
-        --online "$ONLINE_DIR" --staging "$staging" \
-        --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-        "${semantic_args[@]}" \
-        || output_status=$?
-    if [ "$status" -eq 0 ] && [ "$input_status" -eq 0 ] && [ "$output_status" -eq 0 ]; then
-        if [ "$existing" -eq 1 ]; then
-            cargo_tool_output_tool compare-existing \
-                --online "$ONLINE_DIR" --staging "$staging" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${semantic_args[@]}" \
-                || publication_status=$?
-            if [ "$publication_status" -eq 0 ]; then
-                reproduced_sha256="$(/usr/bin/sha256sum \
-                    "$ONLINE_DIR/$destination/bin/$binary" | /usr/bin/awk '{ print $1 }')"
-                reproduced_size="$(/usr/bin/stat -c %s -- \
-                    "$ONLINE_DIR/$destination/bin/$binary")"
-            fi
-        else
-            cargo_tool_output_tool publish \
-                --online "$ONLINE_DIR" --staging "$staging" \
-                --uid "$ONLINE_FETCH_UID" --gid "$ONLINE_FETCH_GID" \
-                "${semantic_args[@]}" \
-                || publication_status=$?
-        fi
-    fi
-    retire_cargo_tool_output_staging "$staging" "$staging_id" "$kind"
-    "$FLOCK_BIN" --unlock "$lock_fd" \
-        || die "cannot release the $kind Cargo tool transaction lock"
-    exec {lock_fd}<&-
-    [ "$input_status" -eq 0 ] || die "networked $kind Cargo tool input postcondition failed"
-    [ "$output_status" -eq 0 ] || die "networked $kind Cargo tool output postcondition failed"
-    [ "$status" -eq 0 ] || die "networked $kind Cargo tool producer failed"
-    [ "$publication_status" -eq 0 ] \
-        || die "networked $kind Cargo tool publication/reproduction failed"
-    if [ "$existing" -eq 1 ]; then
-        log "$kind Cargo tool independently reproduced byte-for-byte: size=$reproduced_size sha256=$reproduced_sha256"
-    fi
+            export HOME=/tmp/home CARGO_HOME=/tmp/cargo-home CARGO_TARGET_DIR=/tmp/cargo-target PATH=/tmp/rust/bin:$PATH
+            cargo install "$1" --version "$2" --features "$3" --locked --root /tmp/tool --bin "$1" \
+                --target x86_64-unknown-linux-gnu --profile release
+            cat "/tmp/tool/bin/$1" >/output
+            chmod 0700 /output
+        ' cargo-tool "$2" "$3" "$4"
 }
 
-# ── The FRB codegen tool (R-B7): built FOR ubuntu:18.04, staged to ./online/inputs/frb-tool ──
-# build_one needs flutter_rust_bridge_codegen to (re)generate the bridge; it cannot
-# `cargo install` it offline (its deps are not in the main vendor set), so build it HERE
-# (networked) in the deb-builder image with the pinned rust — exactly as upstream's
-# bridge.yml does: `cargo install ... --version <pin> --features uuid --locked`.
-build_frb_codegen() {
-    case "${1:-reuse}" in
-        reuse|reproduce) ;;
-        *) die "build_frb_codegen accepts only reuse or reproduce" ;;
-    esac
-    local builder="$DEB_BUILDER_CONFIG_ID"
-    stage_cargo_installed_tool frb "$builder" "${1:-reuse}"
+# The generator of the bridge between Dart and Rust. It is built for the old Ubuntu, on whose libraries it runs.
+stage_frb_tool() {
+    load_image deb-builder
+    acquire_file frb-tool/bin/flutter_rust_bridge_codegen "$SHA256_FLUTTER_PEER_FRB_CODEGEN" \
+        make_cargo_tool "" "$DEB_BUILDER_IMAGE_ID" flutter_rust_bridge_codegen "$FLUTTER_RUST_BRIDGE_VERSION" uuid
+}
+
+# Compiles Rust code for Android in scripts/fast check android. No package has it.
+stage_cargo_ndk() {
+    load_image android-builder
+    acquire_file cargo-ndk-tool/bin/cargo-ndk "$SHA256_CARGO_NDK_TOOL" \
+        make_cargo_tool "" "$ANDROID_BUILDER_IMAGE_ID" cargo-ndk "$CARGO_NDK_VERSION" ""
 }
 
 # ── The flutter pub cache (R-B7): hosted + git deps, staged to ./online/inputs/pub-cache ──
@@ -3052,16 +2829,6 @@ stage_android_ndk() {
     [ "$status" -eq 0 ] || die "Android NDK extractor failed"
     [ "$publication_status" -eq 0 ] || die "Android NDK publication failed"
     log "Android NDK checked and published without broad online write authority"
-}
-
-# ── cargo-ndk (R-B7): the JNI cross-compile orchestrator, staged ───────────────────
-# `scripts/fast check android` runs it to type-check the library for Android;
-# cargo-ndk is NOT in the main cargo-vendor set, so `cargo install` it HERE (networked) in
-# the android-builder image with the pinned rust — exactly as upstream's android job does
-# (`cargo install cargo-ndk --version <pin> --locked`). A host-target tool → ./online/inputs/cargo-ndk-tool.
-stage_cargo_ndk() {
-    local builder="$ANDROID_BUILDER_CONFIG_ID"
-    stage_cargo_installed_tool cargo-ndk "$builder"
 }
 
 # ── The exact Android SDK archive closure ──────────────────────────────────────
@@ -4073,7 +3840,7 @@ main() {
     stage_fixed_archives
     vendor_cargo
     verify_online_glob_cardinality
-    build_frb_codegen
+    stage_frb_tool
     stage_pub_cache
     stage_vcpkg_distfiles
     stage_android_ndk

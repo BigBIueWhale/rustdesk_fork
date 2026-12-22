@@ -337,9 +337,6 @@ run_linux_flutter_engine_prepare() {
             || fail "engine preparation principal refusal differs: $principal status=$status $refusal"
     done
     printf 'ENGINE_PREPARE_PRINCIPALS=pass root=refused foreign=refused work=absent\n'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$archive")" = "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$archive" | awk '{print $1}')" = "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'engine preparation image archive differs'
     setpriv --reuid=1000 --regid=1000 --clear-groups /bin/bash "$ENTRY_PREFLIGHT"
     load_image 1000 "$archive" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     prepare_engine_xvfb
@@ -898,10 +895,6 @@ run_cm_file_replay() {
     for option in ro nodev nosuid; do
         case ",$options," in *,$option,*) ;; *) fail "CM file input lacks $option" ;; esac
     done
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$image")" = \
-      "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$image" | awk '{ print $1 }')" = "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'CM file replay devcheck image differs'
     load_image 1000 "$image" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     if [ "$CM_DIRECTORY_DOWNLOAD" -eq 0 ]; then
     [ -f "$pa_candidate" ] && [ ! -L "$pa_candidate" ] \
@@ -1266,9 +1259,6 @@ run_android_peer_build() {
     [ "$(stat -c '%u:%g:%a' -- "$artifact_output")" = 1000:1000:700 ] \
         && [ -z "$(find "$artifact_output" -mindepth 1 -maxdepth 1 -print -quit)" ] \
         || fail 'Android peer output was not private and empty at handoff'
-    [ "$(stat -c '%u:%g:%a:%h:%s' -- "$image")" = "1000:1000:400:1:$SIZE_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        && [ "$(sha256sum "$image" | awk '{ print $1 }')" = "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" ] \
-        || fail 'Android peer builder archive differs'
     load_image 1000 "$image" "$SHA256_DEV_CHECK_IMAGE_ARCHIVE" "$DEV_CHECK_IMAGE_CONFIG_ID"
     install -d -o 1000 -g 1000 -m 0700 "$target" "$flat"
     printf 'ANDROID_PEER_BUILD_STAGE=begin commit=%s tree=%s builder=%s\n' \

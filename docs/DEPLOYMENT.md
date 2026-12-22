@@ -42,12 +42,23 @@ The program listens on **TCP port 21118**, IPv4 and IPv6, and on nothing else.
   be told to let connections to it in. Some let them in already, so a host that IPv4 hides behind the router can be reachable by
   IPv6. No UDP is needed.
 
-*Another port:* `sudo rustdesk --port 4443` on Linux and macOS, `rustdesk --port 4443` as an administrator on Windows, or "Security" in the
-settings. It takes effect at once and says so. If another program has that port, nothing changes. Let the new port in at your firewall or
-router; on Windows the service does that itself in the rule of the installer. The former port stays open too until somebody has logged in on
-the new one from another computer. Viewers then need the port in the address. `rustdesk --port` alone shows it.
-
 It is made to stand in the open internet. A firewall that lets in only addresses you know makes it still safer.
+
+### Another port
+
+1. Let the new port in at the router and at the firewall of the host, as above. On Windows the service does the second part itself.
+2. Choose it, here 4443. On Windows, open the terminal as an administrator and leave out `sudo`. The settings can do it as well, on the
+   page "Security".
+
+   ```sh
+   sudo rustdesk --port 4443
+   ```
+
+   It takes effect at once, and open sessions go on. If another program has the port, nothing changes.
+3. Connect from another computer, now with the port in the address, as in `203.0.113.7:4443`.
+
+Until somebody has logged in that way, the former port stays open too. So you can change the port from afar, and a firewall that you forgot
+does not lock you out. After that login, the former port closes. `rustdesk --port` alone shows how it stands.
 
 ## Connect
 
@@ -62,7 +73,8 @@ other kinds of session.
 
 ```sh
 systemctl status rustdesk
-ss -lnt 'sport = :21118'
+rustdesk --port
+sudo ss -lntp | grep rustdesk
 ```
 
 The service can run while nothing listens: then no password is set. The start page of the program says so. A wrong password, a pause

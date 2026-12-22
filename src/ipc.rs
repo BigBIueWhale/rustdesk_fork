@@ -4035,7 +4035,10 @@ async fn handle_main_ipc_request(request: MainIpcRequest, stream: &Connection) -
                 MainConfigKey::DirectListenerBound {} => {
                     Some(crate::direct_service::desktop_listener_state().to_owned())
                 }
-                MainConfigKey::PublicPort {} => Some(public_port::state_of_this_server()),
+                // The server of a service does not know the port.
+                MainConfigKey::PublicPort {} => (MainIpcAuthority::for_current_process()
+                    == MainIpcAuthority::UserOwned)
+                    .then(public_port::state_of_this_server),
             };
             if value
                 .as_ref()

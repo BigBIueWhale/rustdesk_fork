@@ -2575,12 +2575,13 @@ fn reject_write_job(
 async fn fail_write_job(
     write_jobs: &mut Vec<CmTransferJob>,
     id: i32,
+    conn_id: i32,
     file_num: i32,
     generation: u64,
     mut error: String,
     responder: CmFileResponder<'_>,
 ) -> Result<(), CmEgressAdmissionError> {
-    if let Some(job) = remove_transfer_job_for_connection(write_jobs, id, responder.conn_id, generation) {
+    if let Some(job) = remove_transfer_job_for_connection(write_jobs, id, conn_id, generation) {
         let (_retired, cleanup) = retire_cm_receive_job(job).await;
         append_cm_receive_cleanup_failure(&mut error, cleanup);
     }
@@ -2868,7 +2869,7 @@ async fn handle_fs(
                 None => Err(format!("unknown write job id {id} generation {generation}")),
             };
             if let Err(error) = skipped {
-                fail_write_job(write_jobs, id, file_num, generation, error, responder).await?;
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::WriteBlock {
@@ -2899,7 +2900,7 @@ async fn handle_fs(
                 ))
             };
             if let Err(error) = write_result {
-                fail_write_job(write_jobs, id, file_num, generation, error, responder).await?;
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::CheckDigest {
@@ -2990,7 +2991,7 @@ async fn handle_fs(
                 ))
             };
             if let Err(error) = result {
-                fail_write_job(write_jobs, id, file_num, generation, error, responder).await?;
+                fail_write_job(write_jobs, id, conn_id, file_num, generation, error, responder).await?;
             }
         }
         ipc::FS::Rename {

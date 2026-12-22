@@ -1135,6 +1135,40 @@ fn unix_optional_fstatat_no_follow(
 }
 
 #[cfg(unix)]
+fn unix_rename(parent: &std::fs::File, from: &std::ffi::CStr, to: &std::ffi::CStr) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    if unsafe {
+        crate::libc::renameat(parent.as_raw_fd(), from.as_ptr(), parent.as_raw_fd(), to.as_ptr())
+    } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Renames in two steps, because the new name still finds the file, and the kernel would do nothing.
+#[cfg(unix)]
+fn unix_change_case(parent: &std::fs::File, from: &std::ffi::CStr, to: &std::ffi::CStr) -> std::io::Result<()> {
+    let between = c_name(&format!(".{}.rustdesk.rename", crate::uuid::Uuid::new_v4().simple()))?;
+    unix_rename(parent, from, &between)?;
+    let renamed = unix_rename(parent, &between, to);
+    if renamed.is_err() { unix_rename(parent, &between, from)?; }
+    renamed
+}
+
+/// Whether both names find one file, because this filesystem ignores the case of letters.
+#[cfg(unix)]
+fn unix_differ_in_case_only(parent: &std::fs::File, left: &std::ffi::CStr, right: &std::ffi::CStr)
+    -> std::io::Result<bool> {
+    use std::os::unix::io::AsRawFd;
+    if left == right || left.to_string_lossy().to_lowercase() != right.to_string_lossy().to_lowercase() {
+        return Ok(false);
+    }
+    let left = unix_optional_fstatat_no_follow(parent.as_raw_fd(), left)?;
+    let right = unix_optional_fstatat_no_follow(parent.as_raw_fd(), right)?;
+    Ok(matches!((left, right), (Some(left), Some(right)) if unix_same_object(&left, &right)))
+}
+
+#[cfg(unix)]
 fn unix_rename_no_replace(
     parent: &std::fs::File,
     source_name: &std::ffi::CStr,
@@ -1154,17 +1188,15 @@ fn unix_rename_no_replace(
         };
         if result == 0 { return Ok(()); }
         let error = std::io::Error::last_os_error();
+        if unix_differ_in_case_only(parent, source_name, target_name)? {
+            return unix_change_case(parent, source_name, target_name);
+        }
         // NFS and many FUSE filesystems cannot do this in one step.
         if !is_unsupported(&error) { return Err(error); }
         if unix_optional_fstatat_no_follow(parent.as_raw_fd(), target_name)?.is_some() {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }
-        if unsafe {
-            crate::libc::renameat(parent.as_raw_fd(), source_name.as_ptr(), parent.as_raw_fd(), target_name.as_ptr())
-        } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+        unix_rename(parent, source_name, target_name)
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
@@ -1175,7 +1207,12 @@ fn unix_rename_no_replace(
                 crate::libc::RENAME_EXCL,
             )
         };
-        if result != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+        if result == 0 { return Ok(()); }
+        let error = std::io::Error::last_os_error();
+        if unix_differ_in_case_only(parent, source_name, target_name)? {
+            return unix_change_case(parent, source_name, target_name);
+        }
+        Err(error)
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
     {
@@ -1230,6 +1267,7 @@ fn unix_rename_admitted_entry_with(
     })?;
     match unix_optional_fstatat_no_follow(parent.as_raw_fd(), source_name) {
         Ok(None) => {}
+        Ok(Some(_)) if unix_differ_in_case_only(parent, source_name, target_name)? => {}
         Ok(Some(_)) => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,

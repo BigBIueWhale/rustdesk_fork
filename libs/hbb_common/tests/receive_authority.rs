@@ -5,7 +5,7 @@
 mod linux {
     use hbb_common::{
         anyhow::{anyhow, ensure},
-        fs::{JobType, TransferJob},
+        fs::{rename_file, JobType, TransferJob},
         libc,
         message_proto::{FileEntry, FileTransferBlock, FileTransferDigest},
         ResultType,
@@ -230,6 +230,10 @@ mod linux {
         continued.write(b"def").await?;
         continued.finish().await?;
         ensure!(names(volume)? == ["file"] && fs::read(volume.join("file"))? == CONTENT);
+        // The file manager can change the case of a name here.
+        rename_file(&volume.join("file").to_string_lossy(), "FILE")?;
+        ensure!(names(volume)? == ["FILE"]);
+        rename_file(&volume.join("FILE").to_string_lossy(), "file")?;
         // What cannot be saved here is refused before the first byte.
         for (name, size, reason) in [("a:b", 6, "does not allow"), ("large", 5 << 30, "cannot hold")] {
             let error = Receive::start(volume, name, size, 0).await.err()

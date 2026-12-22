@@ -105,12 +105,8 @@ fn make_tray() -> hbb_common::ResultType<()> {
     //     ControlFlow::Exit → process::exit closes ONLY the tray; the installed service (SCM/systemd)
     //     keeps serving :21118, and the tray re-appears on the next service/session (re)launch.
     //   * macOS — the tray runs IN the `--server` process (core_main.rs: start_server() on a
-    //     thread + start_tray() on the main thread), and tao's macOS run() exits via
-    //     process::exit(0). That code-0 exit is read as "successful" by the `--server` LaunchAgent
-    //     (KeepAlive{SuccessfulExit=false}; the fork's exit(-1) is what triggers a restart,
-    //     ipc.rs:766), so an "Exit" would drop the listener with NO launchd recovery — the R-X9 macOS
-    //     twin of the wedge. So macOS offers NO destructive Exit; the app/server is managed at the OS
-    //     level (Cmd-Q / launchd), untouched here.
+    //     thread + start_tray() on the main thread), so an "Exit" would end the server and every
+    //     session. launchd would start both again (KeepAlive), so macOS does not offer it.
     #[cfg(not(target_os = "macos"))]
     let quit_i = MenuItem::new(translate("Exit".to_owned()), true, None);
     #[cfg(not(target_os = "macos"))]

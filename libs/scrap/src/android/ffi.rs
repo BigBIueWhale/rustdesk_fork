@@ -14,7 +14,7 @@ use serde::Deserialize;
 use std::convert::TryFrom;
 use std::io;
 use std::os::raw::c_void;
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use super::frame_raw_generation::{
     read_video_frame, GenerationOwnedScreenSize, GenerationOwnedVideoFrame,
@@ -29,7 +29,7 @@ lazy_static! {
     static ref VIDEO_RAW: Mutex<GenerationOwnedVideoFrame> = Default::default();
     static ref SCREEN_SIZE: Mutex<GenerationOwnedScreenSize> =
         Mutex::new(GenerationOwnedScreenSize::default());
-    static ref AUDIO_COORDINATOR: RwLock<Option<GlobalRef>> = RwLock::new(None); // Opens the audio recorders
+    static ref AUDIO_COORDINATOR: Mutex<Option<Arc<AudioCoordinator>>> = Mutex::new(None);
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
     static ref MEDIA_CODEC_INFOS: RwLock<Option<MediaCodecInfos>> = RwLock::new(None);
     static ref CLIPBOARD_MANAGER: RwLock<Option<GlobalRef>> = RwLock::new(None);
@@ -103,11 +103,17 @@ impl AudioSource {
     }
 }
 
+/// The Kotlin object that opens the audio recorders. Java may hold its monitor while it calls Rust, so
+/// no lock of this file is held during a call to it or to a recorder.
+struct AudioCoordinator {
+    jvm: JavaVM,
+    object: GlobalRef,
+}
+
 /// An audio recorder of Android, which records from its creation until it is dropped. Only its owner
 /// reads it, so its sound reaches no other recording.
 pub struct AudioRecording {
-    // Its own handle: a read waits for sound, and must not hold the lock of `JVM` for that long.
-    jvm: JavaVM,
+    coordinator: Arc<AudioCoordinator>,
     recorder: GlobalRef,
 }
 
@@ -115,20 +121,17 @@ impl AudioRecording {
     /// Returns `None` while the Android side does not allow this recording: it does not share the
     /// screen, does not know the call or may not use the microphone.
     pub fn open(source: AudioSource) -> JniResult<Option<Self>> {
-        let jvm = match JVM.read().unwrap().as_ref() {
-            Some(jvm) => unsafe { JavaVM::from_raw(jvm.get_java_vm_pointer()) }?,
-            None => return Ok(None),
-        };
-        let Some(coordinator) = AUDIO_COORDINATOR.read().unwrap().clone() else {
+        let coordinator = AUDIO_COORDINATOR.lock().unwrap().clone();
+        let Some(coordinator) = coordinator else {
             return Ok(None);
         };
         let recorder = call_java(
-            &mut jvm.attach_current_thread_as_daemon()?,
+            &mut coordinator.jvm.attach_current_thread_as_daemon()?,
             source.opener(),
             |env| -> JniResult<Option<GlobalRef>> {
                 let recorder = env
                     .call_method(
-                        &coordinator,
+                        &coordinator.object,
                         source.opener(),
                         "()Lcom/carriez/flutter_hbb/AudioRecordHandle;",
                         &[],
@@ -140,14 +143,17 @@ impl AudioRecording {
                 env.new_global_ref(recorder).map(Some)
             },
         )?;
-        Ok(recorder.map(|recorder| Self { jvm, recorder }))
+        Ok(recorder.map(|recorder| Self {
+            coordinator,
+            recorder,
+        }))
     }
 
     /// Waits until `buffer` is full. Returns false when the Android side has stopped the recorder.
     pub fn read(&mut self, buffer: &mut [u8]) -> JniResult<bool> {
         let (data, len) = (buffer.as_mut_ptr(), buffer.len());
         let read = call_java(
-            &mut self.jvm.attach_current_thread_as_daemon()?,
+            &mut self.coordinator.jvm.attach_current_thread_as_daemon()?,
             "rustRead",
             |env| -> JniResult<jint> {
                 // Java writes to this memory during the call only, and `buffer` is borrowed that long.
@@ -168,6 +174,7 @@ impl AudioRecording {
 impl Drop for AudioRecording {
     fn drop(&mut self) {
         let closed = self
+            .coordinator
             .jvm
             .attach_current_thread_as_daemon()
             .and_then(|mut env| {
@@ -347,13 +354,13 @@ pub extern "system" fn Java_ffi_FFI_setAudioCoordinator(
     _class: JClass,
     coordinator: JObject,
 ) -> jboolean {
-    let retained = env
-        .get_java_vm()
-        .and_then(|jvm| Ok((jvm, env.new_global_ref(coordinator)?)));
+    let retained = env.get_java_vm().and_then(|jvm| {
+        let object = env.new_global_ref(coordinator)?;
+        Ok(AudioCoordinator { jvm, object })
+    });
     match retained {
-        Ok((jvm, coordinator)) => {
-            JVM.write().unwrap().get_or_insert(jvm);
-            *AUDIO_COORDINATOR.write().unwrap() = Some(coordinator);
+        Ok(coordinator) => {
+            *AUDIO_COORDINATOR.lock().unwrap() = Some(Arc::new(coordinator));
             jboolean::from(true)
         }
         Err(error) => {

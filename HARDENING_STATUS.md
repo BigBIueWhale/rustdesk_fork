@@ -104,8 +104,6 @@ directions.
 
 **Open.**
 
-- On Linux, a server process that does not confirm a changed password can accept the former one for up to ten minutes, and
-  the change is reported as not finished meanwhile. The limit has to be a few seconds.
 - On macOS, any local account can occupy two sockets of the service (`run_service_ipc` in `src/ipc.rs`) and so delay a
   change of the password. The account has to be checked before a place is taken, as on Linux.
 - If the disk is full when the second copy of a new password is written, there is none until the next start.
@@ -113,13 +111,9 @@ directions.
 - No installed service has met a flood of thousands of strangers. The test (`src/direct_service/flood_tests.rs`) floods the
   listener inside of one test process and does not show the limits of a service: its descriptors (`LimitNOFILE`,
   `resource_limits.rs`) and `net.core.somaxconn`, which cuts the queue of 4,096.
-- On Linux every server process opens port 21118 itself (`direct_server` in `src/direct_service.rs`). While one follows
-  another, as at the change from the login screen to the desktop, viewers are refused and any local account can take the
-  port. The service should hold the socket and hand it over. The server process closes every descriptor except its program
-  and the socket to the service, its standard input (`src/platform/linux/service_child.rs`); that socket can carry the
-  listener. Without a password nothing may listen, so the service has to open and close the port with the
-  password. The counts of wrong passwords (`GUESSES`) also end with the process, and each address gets its five free ones
-  again.
+- The counts of wrong passwords (`GUESSES`) end with the server process, and each address gets its five free ones again. On
+  Linux a program of the desktop's user can end that process as often as it likes, and so guess from the same computer much
+  faster than the limit allows. The service has to keep the counts, for example in memory that it shares with each process.
 - A dead tunnel keeps its place for a minute or longer. `TCP_USER_TIMEOUT` on the accepted socket would bound that.
 - The viewer looks up a host name without a time limit and without a way to cancel it
   (`libs/hbb_common/src/socket_client.rs`). The system's resolver may use UDP for it.
@@ -353,6 +347,19 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   found through its X server. (tested; used with LightDM)
 - A changed password is in use within 4 seconds, also when an intruder with the old one stops the server process or removes its
   sockets: a server process that does not confirm the change is replaced. (tested with an installed service)
+- The service holds the public port open while a password is set. It accepts the connections, reads nothing from them and
+  passes each one to the server process. Whoever connects while that one is being replaced, as at the login or after a crash,
+  waits for the next. Systemd keeps the port while the service itself starts again, and at boot the service starts before the
+  programs of other accounts. So nobody else gets the port or a connection, not even an intruder who had taken over a
+  server process before, and he cannot make the service wait either. (used on Debian 12 with LightDM: login, logout, killed
+  processes, `pkill`, a restart of the service and of the computer, with another account that tried to take the port all the
+  time; the flood and the waiting are tested without an installed service)
+- A server process that has taken no connection for a minute is replaced. One that is stuck in the kernel, for example by a
+  network folder, stays behind, and the next one starts beside it. (used) If another program had the port before, the
+  service tries again every five seconds (used), and the main window says so. (read)
+- Without a desktop and a login screen, for example when an update of a driver leaves only a text prompt, root serves after
+  30 seconds. The terminal is one of root then (used), and files can be reached too. (type check only)
+- A server that the user has started by hand does not keep the one of the service from starting. (used)
 - When the login manager answers late, everything stays as it was. Without somebody at the screen, the desktop that is
   controlled stays when another account logs in through xrdp or VNC, and only its user can change the password and the
   recording in the program. (tested) It also stays when somebody uses or logs in on the text console. (only the rule is
@@ -365,6 +372,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A user without a home folder can be controlled; his settings are not kept. (type check only)
 - The kernel ends the server process when the service ends, however that happens. After a crash, the next one starts and
   lets its owner in. (tested with an installed service)
+- systemd starts the service again whatever ended it, also after `pkill rustdesk` by root (used), and when its loop has not
+  turned for five minutes. (read) Only `systemctl stop` ends it for longer.
 - The settings are found and saved when the home folder or `~/.config` is a link to another disk. A folder that cannot be
   synchronized gives an entry in the log; the settings count as saved. (tested)
 - Neither the unit nor the service takes rights from the owner's programs: `sudo`, mounts, network tools and services work in
@@ -396,11 +405,11 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - At a login screen, on X11 and on Wayland, a terminal has only the rights of the account of the login screen, and files wait until somebody
   has logged in. As root, the server would read data of the programs of that account with large libraries.
 - Hiding the wallpaper works by tests only, on GNOME and Xfce. After a crash it stays hidden until the next session.
-- A program of the desktop's own account that acts as the server holds a socket which the real server process needs. As long
-  as it runs, that process cannot start again. (read in the code, not tried)
 - A program of the desktop's own account can occupy the places of the settings sockets. That does not affect a login.
 - When a desktop ends, another account can take the number of its X display. Until the service notices, within a second or
   two, the server process could connect there and show that account's desktop.
+- With OpenRC and SysV nobody starts the service again after a crash, because their templates have no supervisor for it. OpenRC
+  brings one (`supervise-daemon`); for SysV the init script would have to start a loop.
 - SysV, runit and the manual supervisor have no test that a command can start.
 - Without a graphics driver, Mesa before 23.2 can crash a viewer with two windows. That is a fault of Mesa and is not worked
   around.
@@ -461,6 +470,14 @@ Everything here is read only. A legitimate Apple computer is needed.
 - The service, its helper and the server process check each other by signature and process before a password or an action
   crosses. The password belongs to the root service. The server process has a copy that it loses after five seconds without
   renewal.
+- launchd starts the service and the server process again whatever ended them. A server process that does not finish within 30
+  seconds after it was told to end stops by itself.
+- Open: each server process opens the public port itself. While the login screen and the desktop change places, viewers are
+  refused, and a local program can take the port. The service would have to hold the socket and pass it, as on Linux, but the
+  server process is started by launchd and not by the service.
+- Open: when the check of one local program takes too long, the service ends itself (`MacosSecurityProofWorker` in
+  `src/ipc.rs`), and the server process loses the password five seconds later. A local account that can make its own check
+  slow keeps the owner out like that. The check has to be given up instead. (read)
 - The source of all commits is kept compatible. The type check of the Apple code on Linux stops at the first missing Apple
   header; the capture code has not even been checked so far.
 - The projects ask for macOS 12 and iOS 15. Their Pod lock files are outdated and can only be renewed on a Mac.

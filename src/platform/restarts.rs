@@ -1,17 +1,20 @@
-//! When the Windows service starts another server child, and when it gives up on one that runs.
+//! When a service starts another server child, and when it gives up on one that runs.
 //!
 //! Nobody sits in front of the computer, so the service tries without an end. The pauses only keep
 //! a child that fails at once from using up the computer.
 
 use std::time::{Duration, Instant};
 
+#[cfg(any(windows, test))]
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// A child that ran for this long did not fail at its start.
+#[cfg(any(windows, test))]
 const SETTLED: Duration = Duration::from_secs(60);
 /// A child counts as hung after so many signs in a row that did not come, and after some time.
 /// Both are needed: the clock goes on while the computer sleeps.
 const MISSED_SIGNS: u32 = 6;
 
+#[cfg(any(windows, test))]
 #[derive(Default)]
 pub(crate) struct Restarts {
     failures: u32,
@@ -33,12 +36,19 @@ pub(crate) struct Silence {
 
 impl Silence {
     pub(crate) const NETWORK: Duration = Duration::from_secs(60);
+    #[cfg(any(windows, test))]
     pub(crate) const IPC: Duration = Duration::from_secs(10 * 60);
     /// In the wrong session, a child is of little use, and only its IPC lets it be replaced.
+    #[cfg(windows)]
     pub(crate) const IPC_IN_ANOTHER_SESSION: Duration = Duration::from_secs(60);
 
     pub(crate) fn heard(&mut self) {
         *self = Self::default();
+    }
+
+    /// The next signs come from another child.
+    pub(crate) fn begin_anew(&mut self) {
+        self.since = None;
     }
 
     /// Notes a sign that did not come. Returns whether the child counts as hung.
@@ -58,6 +68,7 @@ impl Silence {
     }
 }
 
+#[cfg(any(windows, test))]
 impl Restarts {
     pub(crate) fn may_start(&self, now: Instant) -> bool {
         self.not_before.map_or(true, |not_before| now >= not_before)
@@ -65,8 +76,8 @@ impl Restarts {
 
     pub(crate) fn started(&mut self, now: Instant) {
         self.started = Some(now);
-        self.network.since = None;
-        self.ipc.since = None;
+        self.network.begin_anew();
+        self.ipc.begin_anew();
     }
 
     /// Notes that a child ended or could not be started. Returns the pause before the next one.

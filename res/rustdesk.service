@@ -1,10 +1,14 @@
 [Unit]
 Description=RustDesk (hardened fork — headless controlled-only direct-IP service, §17)
 Requires=network.target
-After=systemd-user-sessions.service network.target
+After=network.target
+# The service takes its port before any program of another account can take it.
+Before=systemd-user-sessions.service cron.service crond.service atd.service
 # Keep failure recovery available after repeated supervisor exits.
 # StartLimitIntervalSec=0 disables start-rate lockout. RestartSec spaces
-# successive retries; an explicit stop does not request automatic recovery.
+# successive retries. Only `systemctl stop` ends the service for longer: with
+# Restart=always it also comes back after a signal, for example `pkill rustdesk`
+# by an owner who wants another window.
 StartLimitIntervalSec=0
 
 [Service]
@@ -34,8 +38,14 @@ LimitNOFILE=16384:524288
 TasksMax=infinity
 # A program of the terminal that runs out of memory must not end the service.
 OOMPolicy=continue
-Restart=on-failure
+Restart=always
 RestartSec=2
+# systemd keeps the port open while the service starts again, so whoever connects
+# then waits, and no other program can take the port.
+FileDescriptorStoreMax=1
+# The loop that looks after the server process has hung.
+WatchdogSec=5min
+WatchdogSignal=SIGKILL
 Environment="PULSE_LATENCY_MSEC=60" "PIPEWIRE_LATENCY=1024/48000"
 
 # R-D3a: nothing here may limit what the owner's terminal and file clipboard can do;

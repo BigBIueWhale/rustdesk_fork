@@ -304,6 +304,8 @@ def validate_manifest(tree):
     package = manifest.attrs.get("package")
     if package != PACKAGE:
         errors.append(f"manifest package must be {PACKAGE}, got {package!r}")
+    if "sharedUserId" in manifest.attrs:
+        errors.append("manifest: a shared user ID would share the data and permissions of this app")
 
     uses_sdk = first_child(manifest, "uses-sdk")
     if uses_sdk is None:

@@ -651,12 +651,6 @@ void androidChannelInit() {
             gFFI.serverModel.changeStatue(name, value);
             break;
           }
-        case "on_covered_touch":
-          {
-            showToast(translate(
-                'Another app covers RustDesk, so this touch was ignored. Close that app first.'));
-            break;
-          }
         case "on_android_permission_result":
           {
             var type = arguments["type"] as String;

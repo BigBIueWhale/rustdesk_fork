@@ -2515,6 +2515,8 @@ pub mod server_side {
             log::error!("startServer refused an uninitialized Android app directory: {error}");
             return 0;
         }
+        // Before the callback owner is locked below: the last report of the old worker needs it.
+        crate::direct_service::android_wait_for_ended_worker();
         // R-D7a/R-S11hq: reserve and bind a fresh exact Service generation, but do not spawn the
         // direct listener yet. Kotlin must first complete its screen/status/voice transaction and
         // open controlled-callback admission; activateServer then proves this same object and

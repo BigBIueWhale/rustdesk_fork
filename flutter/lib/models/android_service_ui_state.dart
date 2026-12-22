@@ -80,7 +80,7 @@ class AndroidServiceUiState {
   /// The error of the system if Android refused to open the port.
   String get portError {
     const prefix = 'bind-failed:';
-    return _listener.startsWith(prefix)
+    return _observedRunning && _listener.startsWith(prefix)
         ? _listener.substring(prefix.length)
         : '';
   }
@@ -94,8 +94,15 @@ class AndroidServiceUiState {
       if (portOpen) {
         return 'Stop did not finish: the port on :21118 is still open for connections. Stop the service again. $_forceStop';
       }
-      if (!ended) {
+      if (_listener == 'closing') {
         return 'Stop did not finish: the port on :21118 is closed, but connections of the service are still ending. $_forceStop';
+      }
+      if (_listener == 'unreleased') {
+        return 'Stop did not finish: the port on :21118 is closed and no connection is left, but the service cannot start again yet. Stop it again. $_forceStop';
+      }
+      if (!ended) {
+        // The listener runs on without a port, for example because another app holds it.
+        return 'Stop did not finish: the port on :21118 is closed now, but the stopped service can still open it. Stop the service again. $_forceStop';
       }
       if (_failed) {
         return 'The service ended because it could not accept connections. Start it again. $_forceStop';

@@ -25,6 +25,7 @@ readonly -a PRODUCTION_SOURCES=(
     "$KOTLIN_SOURCE_ROOT/ExternalLink.kt"
     "$KOTLIN_SOURCE_ROOT/InjectedInputGuard.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceGenerationOwner.kt"
+    "$KOTLIN_SOURCE_ROOT/MainServiceStarts.kt"
     "$KOTLIN_SOURCE_ROOT/MainServiceStatusOwner.kt"
     "$KOTLIN_SOURCE_ROOT/VoiceCallOwnerState.kt"
 )
@@ -123,11 +124,11 @@ owner_result="$(
             com.carriez.flutter_hbb.AndroidOwnerStateTestKt
 )"
 [ "$owner_result" = \
-  'ANDROID_OWNER_STATE_TEST=pass scenarios=9 assertions=249 kotlin=2.0.21' ] \
+  'ANDROID_OWNER_STATE_TEST=pass scenarios=10 assertions=263 kotlin=2.0.21' ] \
     || { echo "Android owner-state result differs: $owner_result" >&2; exit 1; }
 printf '%s\n' "$voice_result" "$owner_result"
 /usr/bin/timeout --signal=TERM --kill-after=2s 10s \
     /usr/bin/java -ea -Xms16m -Xmx64m -Djava.io.tmpdir="$WORK_ROOT" \
         -cp "$WORK_ROOT/classes:$TEST_CLASSPATH" \
         com.carriez.flutter_hbb.ExternalLinkTestKt
-printf 'ANDROID_OWNER_STATE_SUITE=pass classes=9 scenarios=16 assertions=348 kotlin=2.0.21\n'
+printf 'ANDROID_OWNER_STATE_SUITE=pass classes=10 scenarios=17 assertions=362 kotlin=2.0.21\n'

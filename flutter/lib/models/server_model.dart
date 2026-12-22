@@ -786,9 +786,10 @@ class ServerModel with ChangeNotifier {
         close();
       }
 
-      submit() {
-        onSubmit?.call();
-        close();
+      submit() async {
+        if (await mayGrantAfterTouch() && close()) {
+          onSubmit?.call();
+        }
       }
 
       return CustomAlertDialog(

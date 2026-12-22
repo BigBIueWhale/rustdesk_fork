@@ -146,6 +146,11 @@ impl AndroidListenerLifecycle {
             .then_some(self.rebuild_epoch)
     }
 
+    /// Whether a new generation may begin. A worker of the last one has then passed its terminal guard.
+    pub(crate) fn is_inactive(&self) -> bool {
+        self.phase == AndroidListenerPhase::Inactive
+    }
+
     /// What the UI says about the port. `closed_because` is the last reason of the accept loop.
     pub(crate) fn ui_state(&self, bound: bool, closed_because: &str) -> String {
         if bound {
@@ -155,7 +160,8 @@ impl AndroidListenerLifecycle {
             AndroidListenerPhase::Reserved
             | AndroidListenerPhase::Starting
             | AndroidListenerPhase::Active => closed_because,
-            AndroidListenerPhase::StopRequested | AndroidListenerPhase::Exited => "closing",
+            AndroidListenerPhase::StopRequested => "closing",
+            AndroidListenerPhase::Exited => "unreleased",
             AndroidListenerPhase::Inactive => "stopped",
         };
         state.to_owned()
@@ -239,11 +245,13 @@ mod tests {
 
         assert!(lifecycle.note_worker_exit(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::Exited);
-        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "closing");
+        assert_eq!(lifecycle.ui_state(false, "port-in-use"), "unreleased");
+        assert!(!lifecycle.is_inactive());
         assert_eq!(lifecycle.begin_generation(), None);
         assert!(lifecycle.confirm_worker_converged(generation));
         assert_eq!(lifecycle.phase, AndroidListenerPhase::Inactive);
         assert_eq!(lifecycle.ui_state(false, "port-in-use"), "stopped");
+        assert!(lifecycle.is_inactive());
         assert!(lifecycle.begin_generation().is_some());
     }
 

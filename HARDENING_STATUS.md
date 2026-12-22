@@ -12437,9 +12437,11 @@ sandbox implementation and checker-repair history remain in Git.
     one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
   - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again. A link that
     arrives while a dialog is open is refused with a message, instead of replacing that dialog.
-  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. It drops a touch that passed
-    through a foreign window, on Android 11 also while such a window covers another part of it, and says so. A
-    picture-in-picture window anywhere on the screen therefore blocks the app on Android 11.
+  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. Accepting a voice call and
+    connecting by a link refuse a tap that passed through a foreign window, on Android 11 also one while such a
+    window covers another part of the app, and say so. Every other control works as before, above all Stop and
+    Disconnect. *Gap:* on Android 11 an overlay can still guide a person through the dialog that sets the permanent
+    password; that dialog needs the same question.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
@@ -12454,8 +12456,10 @@ sandbox implementation and checker-repair history remain in Git.
   session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
-  icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over a button gets no
-  tap through on Android 11 and disappears on 12; a second instance, forced on Android 11 or 12, closes and leaves
+  icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over "Accept" of a
+  voice call or "OK" of a link gets no tap through on Android 11 and disappears on 12; on Android 11 the volume
+  panel, a toast, the preview of a screenshot and a chat head leave a viewer session, Stop and Disconnect usable;
+  a second instance, forced on Android 11 or 12, closes and leaves
   the sessions
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
@@ -12510,7 +12514,10 @@ sandbox implementation and checker-repair history remain in Git.
   had died, stayed in the foreground without a Stop button.
   - The page shows the state of the socket and the cause while it is closed: no service, no or an unreadable
     password, another app on the port, the error of the system, or earlier connections that are still ending.
-  - A start that finds an older listener waits for exactly its end and then runs. Stop cancels it.
+  - A start that finds an older listener which has accepted its stop request waits for exactly its end and then runs.
+    Stop cancels it. Any other obstacle ends the start at once with a notice, because nothing would continue it. The
+    JVM test `startsWaitOnlyForAnEndingListener` covers the wait. A process that ends during it leaves a notice.
+  - An outgoing voice call without microphone access no longer keeps the service from starting or ending.
   - A service that cannot listen ends itself and says so, on the page and in a notification. That covers the health
     check, whose failure only closed the capture prompt.
   - After Stop the page waits up to ten seconds for the listener. It then names what is left, the open port or the
@@ -12521,8 +12528,10 @@ sandbox implementation and checker-repair history remain in Git.
   reason. It cannot end a connection that hangs in the system, for example on a dead storage device. R-S11hq forbids
   the app to end its own process, so the page then names Android's force stop, which also turns off input control.
   Open in an emulator: each cause of a closed port, with another app on port 21118 and with the network permission
-  withdrawn where the system allows it; Stop and an immediate Start with a running file transfer; Stop during that
-  wait; a listener that ends by itself; and an injected failure of `deactivateServer` followed by a second Stop.
+  withdrawn where the system allows it; port 21118 held by another app at boot and released with the screen off; Stop
+  and an immediate Start during a long file transfer; Stop during that wait; the process killed during that wait; Start
+  and Stop during an outgoing call without microphone access; a listener that ends by itself; and an injected failure
+  of `deactivateServer` followed by a second Stop.
 
 - **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
   A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting

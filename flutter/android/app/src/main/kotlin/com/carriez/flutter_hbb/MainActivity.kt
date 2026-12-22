@@ -19,6 +19,7 @@ import android.content.ClipboardManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.MotionEvent
@@ -94,6 +95,7 @@ class MainActivity : FlutterActivity() {
     private var clientSessionOwner: ClientSessionOwner? = null
     private var isActivityStopped = false
     private var permissionRequest: PermissionRequest? = null
+    private var coveredTouchTime: Long? = null
 
     // FlutterActivity.onCreate starts Dart in an engine that it creates itself, but not in this one.
     override fun provideFlutterEngine(context: Context): FlutterEngine? =
@@ -286,28 +288,20 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Another app must not guide the finger of a person through this app, whose pages set the
-     * password and grant access. From Android 12 its overlays disappear while this Activity shows.
-     * What still covers a touch makes it invalid, on Android 11 also what covers another part of the
-     * window, because it can hide what a button means.
+     * Only remembers a touch that a window of another app covered. Volume panels, toasts and screen
+     * filters do that too, so nothing but a grant may depend on it: see `mayGrantAfterTouch` in Dart.
+     * Android 11 cannot hide overlays as [onCreate] does from Android 12 on, so there a window over
+     * another part of this one counts too: it can hide what a button means.
      */
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         var covered = MotionEvent.FLAG_WINDOW_IS_OBSCURED
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             covered = covered or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED
         }
-        if ((event.flags and covered) == 0) {
-            return super.dispatchTouchEvent(event)
+        if ((event.flags and covered) != 0) {
+            coveredTouchTime = SystemClock.elapsedRealtime()
         }
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            activityFlutterMethodChannel?.invokeMethod("on_covered_touch", null)
-        }
-        // Flutter must not keep waiting for the end of a touch that began before.
-        val cancel = MotionEvent.obtain(event)
-        cancel.action = MotionEvent.ACTION_CANCEL
-        super.dispatchTouchEvent(cancel)
-        cancel.recycle()
-        return true
+        return super.dispatchTouchEvent(event)
     }
 
     override fun onDestroy() {
@@ -505,6 +499,11 @@ class MainActivity : FlutterActivity() {
                         )
                     )
                     result.success(true)
+                }
+                "touch_was_covered" -> {
+                    // A few seconds, so that a window which disappears right after the tap counts.
+                    val time = coveredTouchTime
+                    result.success(time != null && SystemClock.elapsedRealtime() - time < 3000)
                 }
                 "stop_input" -> {
                     InputService.ctx?.disableSelf()

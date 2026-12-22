@@ -367,7 +367,9 @@ class MainService : Service() {
     @Keep
     fun rustListenerWorkerStopped(generation: Long) {
         Handler(Looper.getMainLooper()).post {
+            listenerWorker.ended(generation)
             reconcileStoppedListenerWorker(generation)
+            current?.starts?.proceed()
         }
     }
 
@@ -416,6 +418,8 @@ class MainService : Service() {
 
         /** A destroyed service whose listener has not ended yet. It still owns the native side. */
         private var ending: MainService? = null
+
+        private val listenerWorker = ListenerWorker()
 
         internal val isRunning: Boolean
             get() = current != null
@@ -471,9 +475,11 @@ class MainService : Service() {
     @Volatile
     private var destroying = false
     private var lastStartId = 0
-
-    /** Starts that wait until the listener of an older generation has ended. */
-    private val waitingStarts = mutableListOf<Pair<Intent?, Int>>()
+    private val starts = MainServiceStarts<Pair<Intent?, Int>>(
+        listenerWorker,
+        attempt = { (intent, startId) -> start(intent, startId) },
+        giveUp = { (_, startId) -> endWithoutStop(startId) },
+    )
     // JNI callbacks synchronize on this Service while native code holds a read lease on its
     // callback owner. Startup/retirement therefore use a distinct lock before taking native write
     // ownership; sharing the Service monitor would invert those locks during teardown.
@@ -555,9 +561,17 @@ class MainService : Service() {
 
     private fun quiesceControlledConnectionAdmission(generation: Long, reason: String) {
         acceptingControlledConnections = false
-        if (generation > 0L && !FFI.deactivateServer(this, generation)) {
+        if (generation > 0L && !requestListenerStop(generation)) {
             Log.e(logTag, "Could not quiesce controlled connection admission ($reason)")
         }
+    }
+
+    private fun requestListenerStop(generation: Long): Boolean {
+        val accepted = FFI.deactivateServer(this, generation)
+        if (accepted) {
+            listenerWorker.stopRequested(generation)
+        }
+        return accepted
     }
 
     private fun initializeControlledServiceGenerationLocked(): Boolean {
@@ -671,6 +685,7 @@ class MainService : Service() {
             retireControlledServiceGeneration(generation, "listener activation failure")
             return false
         }
+        listenerWorker.started(generation)
         return true
     }
 
@@ -695,7 +710,7 @@ class MainService : Service() {
             return retireUnownedNativeGenerationLocked(generation, reason)
         }
 
-        if (!FFI.deactivateServer(this, retirement.generation)) {
+        if (!requestListenerStop(retirement.generation)) {
             Log.e(logTag, "Failed to deactivate the exact MainService listener ($reason)")
             return false
         }
@@ -719,6 +734,8 @@ class MainService : Service() {
             Log.e(logTag, "Failed to finalize the exact native MainService generation ($reason)")
             return false
         }
+        // The native side finalizes a generation only after its worker has ended.
+        listenerWorker.ended(retirement.generation)
         if (!serviceGenerationOwner.completeRetirement(retirement.generation)) {
             Log.e(logTag, "Failed to complete exact MainService generation retirement ($reason)")
             return false
@@ -750,10 +767,8 @@ class MainService : Service() {
                 Log.e(logTag, "Could not reconcile terminal listener worker generation $generation")
             }
         }
-        if (waitingStarts.isEmpty()) {
+        if (!starts.isWaiting) {
             endWithoutStop(lastStartId)
-        } else {
-            runWaitingStarts()
         }
     }
 
@@ -774,7 +789,6 @@ class MainService : Service() {
         }
         nativeCallbackContextReady = false
         ending = null
-        current?.runWaitingStarts()
     }
 
     private fun retireUnownedNativeGenerationLocked(
@@ -1021,25 +1035,20 @@ class MainService : Service() {
         lastStartId = startId
         publishRunning()
         finishEnding()
-        start(intent, startId, mayWait = true)
+        starts.add(Pair(intent, startId))
+        if (starts.isWaiting) {
+            Log.i(logTag, "Start $startId waits until the older listener has ended")
+            ServiceEndNotice.serviceRuns(this)
+        }
         // Android must not restart the service: capture cannot come back without a person, and a
         // hostile input that ended the process would be offered again. See ServiceEndNotice.
         return START_NOT_STICKY
     }
 
-    /**
-     * Makes one start. After a quick Stop and Start the listener of the older generation can still be
-     * closing its connections. The start then waits for exactly the end of that listener.
-     */
-    private fun start(intent: Intent?, startId: Int, mayWait: Boolean) {
+    /** One attempt of a start, see [MainServiceStarts]. */
+    private fun start(intent: Intent?, startId: Int): Boolean {
         if (!initializeControlledServiceGeneration()) {
-            if (mayWait && (ending != null || nativeServerGeneration > 0L)) {
-                Log.i(logTag, "Start $startId waits until an older listener has ended")
-                waitingStarts.add(Pair(intent, startId))
-            } else {
-                endWithoutStop(startId)
-            }
-            return
+            return false
         }
         ServiceEndNotice.serviceRuns(this)
         acquireNetworkKeepaliveWakeLock()
@@ -1083,14 +1092,7 @@ class MainService : Service() {
                 }
             }
         }
-    }
-
-    private fun runWaitingStarts() {
-        val starts = waitingStarts.toList()
-        waitingStarts.clear()
-        for ((intent, startId) in starts) {
-            start(intent, startId, mayWait = false)
-        }
+        return true
     }
 
     /** Ends a service that cannot accept connections. Nobody asked for that, so a person is told. */

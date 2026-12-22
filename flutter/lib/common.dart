@@ -2586,9 +2586,29 @@ void confirmDeepLinkConnect(String id, VoidCallback onConfirm) {
     'Confirm connecting to "$id" requested by an external link.',
     '',
     gFFI.dialogManager,
-    onSubmit: onConfirm,
+    onSubmit: () async {
+      if (await mayGrantAfterTouch()) {
+        onConfirm();
+      } else {
+        confirmDeepLinkConnect(id, onConfirm);
+      }
+    },
     hasCancel: true,
   );
+}
+
+/// Whether the last touch may grant something, and otherwise says why not.
+///
+/// On Android 11 a window of another app can hide what a button means and let the touch through.
+/// Volume panels, toasts and screen filters look the same, so only a grant asks this. Nothing that
+/// takes access away and nothing in a viewer session may depend on it.
+Future<bool> mayGrantAfterTouch() async {
+  if (!isAndroid || await gFFI.invokeMethod('touch_was_covered') == false) {
+    return true;
+  }
+  showToast(translate(
+      'Another window covers a part of the screen. Close it or wait a moment, then tap again.'));
+  return false;
 }
 
 String? urlLinkToForwardUrl(Uri uri) {

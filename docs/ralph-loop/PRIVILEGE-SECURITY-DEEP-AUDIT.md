@@ -155130,8 +155130,8 @@ from Rust, from the socket and the lifecycle of the listener, and therefore also
 
 | Event | `ending` is empty | `ending` is set |
 |---|---|---|
-| start | one attempt; a failure ends the service and tells a person | repeat the cleanup of `ending`; if its worker still runs, the start waits |
-| report of the worker of `ending` | does not occur | the native side is released, then the waiting starts run once, without waiting again |
+| start | one attempt; a failure ends the service and tells a person | repeat the cleanup of `ending`; the start waits if the worker accepted its stop and has not reported, otherwise it fails |
+| report of the worker of `ending` | does not occur | the native side is released, then the waiting starts run once; one that fails now ends the service |
 | report of the worker of `current` | waiting starts run once; without any, the service ends and tells a person | does not occur, `current` has no listener yet |
 | Stop with a service | `onDestroy`; it becomes `ending` until its worker reports | its waiting starts end with it; `ending` stays |
 | Stop without a service | nothing is left; the page is told so | the cleanup of `ending` is repeated |
@@ -155141,6 +155141,19 @@ from Rust, from the socket and the lifecycle of the listener, and therefore also
 that comes after a start or a Stop already finished the cleanup carries an old generation and is ignored. A lost
 report no longer blocks the next start, because every start and every Stop repeats the cleanup, and that succeeds as
 soon as the worker has ended.
+
+**When a start may wait.** The first version waited whenever `ending` was set or a generation remained. Retirement can
+also fail for reasons that no event resolves: an outgoing voice call without microphone access made the recorder fail,
+the coordinator reported that as a failed retirement, and the service stayed in the foreground with a closed port. Now
+`ListenerWorker` follows what Rust reports: the worker started, its stop request was accepted, it ended. A start waits
+only between the last two. A stop request that failed produces no report, so nothing waits for it. The coordinator no
+longer lets the recorder of another call decide about the controlled side. A report that is lost during the wait leaves
+the start waiting; the next start or a further Stop finds the ended worker, and Stop is offered all the time.
+
+**The last moment of the worker.** Its drop guard reports the end, but its thread returns a little later, and
+`android_begin_generation` refuses to replace a running thread. The one attempt after the wait could fall into that gap
+and lose the consent. `startServer` now waits up to one second for that thread, before it takes the lock of the callback
+owner: the report needs that lock, so waiting inside it could block both.
 
 **No timer in the service.** R-S11hq forbids delayed retries. The start waits for one exact event, not for a time, then
 makes one last attempt, and Stop is offered meanwhile. Only the page has a limit: after ten seconds it stops
@@ -155155,13 +155168,17 @@ the app to do that itself, so the page names Android's force stop.
 `EADDRINUSE`, or the text of any other error. Android offers no reservation of a port, so another app can hold it;
 the loop keeps trying, and the page now names it.
 
-**Covered touches.** The input dispatcher marks a touch that passed through a visible window of another process, and,
+**Covered touches.** The first version turned every covered touch into a cancel. On Android 11 that also hit the volume
+panel, toasts, the screenshot preview, chat heads and screen filters, and one tiny overlay could block Stop. Now
+`dispatchTouchEvent` only remembers when a covered touch came. Accepting a voice call and connecting by a link ask for
+it and refuse within three seconds; nothing else does. "Start screen sharing" and the permission buttons lead to
+screens of the system, which protects them itself. The dialog for the permanent password should ask as well.
+The input dispatcher marks a touch that passed through a visible window of another process, and,
 since Android 10, one while such a window covers another part of ours. The keyboard, system bars, the divider of split
 screen and accessibility overlays do not count (`InputDispatcher.cpp:2081-2101`, `InputWindow.cpp:46-57`, Android 11).
-Such a touch becomes a cancel, which Flutter ignores if it knows no touch. The message is drawn by Flutter: Android's own
-toasts are windows of another process, and one would block the next touch. From Android 12 `setHideOverlayWindows`
-removes overlays and toasts of other apps, but not picture-in-picture, which would mark every touch. There only the
-first mark counts. Nothing else in the app has a page of its own; the system protects its own dialogs.
+The message is drawn by Flutter: Android's own toasts are windows of another process and would cover the next tap. From
+Android 12 `setHideOverlayWindows` removes overlays and toasts of other apps, but not picture-in-picture, which would
+mark every touch. There only the first mark counts. Nothing else in the app has a page of its own; the system protects its own dialogs.
 
 **Two corrections to the notice and the input rule.** Android ends the app at the start of an update and stamps
 `lastUpdateTime` in the same step (`PackageManagerService.java:16855-16893`, `17611`, Android 11). A person's force stop is

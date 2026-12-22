@@ -200,6 +200,28 @@ pub fn android_begin_generation() -> u64 {
     }
 }
 
+/// A worker reports its end shortly before its thread is gone, and `android_begin_generation` refuses
+/// to replace a running thread. This waits for that thread, which only has to return. The caller must
+/// not hold the lock of the callback owner, because the report itself still needs it.
+#[cfg(target_os = "android")]
+pub fn android_wait_for_ended_worker() {
+    fn thread_is_returning() -> bool {
+        let owner = ANDROID_LISTENER_OWNER.lock().unwrap();
+        let running = match owner.worker.as_ref() {
+            Some(worker) => !worker.join.is_finished(),
+            None => false,
+        };
+        running && owner.lifecycle.is_inactive()
+    }
+    for _ in 0..1000 {
+        if !thread_is_returning() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    log::error!("R-S11hq: the thread of an ended Android listener worker does not return");
+}
+
 /// R-S11hq: claim startup for one exact reserved Android listener generation after the Java-side
 /// transaction has committed. The worker does not become ACTIVE until its OS-thread handle is
 /// retained. A duplicate, stale, already-active, or never-reserved request fails closed.

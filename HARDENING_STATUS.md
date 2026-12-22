@@ -12336,7 +12336,11 @@ sandbox implementation and checker-repair history remain in Git.
     task, whatever its launch mode is. Its own task affinity keeps Recents at one card.
   - Should Android start a second instance nevertheless, it closes without running Dart and brings the running
     one to the front. Nothing binds to `MainService` any more, so no instance can keep it alive after Stop.
-  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again.
+  - A recreated `MainActivity`, or one opened from Recents, no longer offers its first link again. A link that
+    arrives while a dialog is open is refused with a message, instead of replacing that dialog.
+  - From Android 12 `MainActivity` hides the overlays of other apps while it shows. It drops a touch that passed
+    through a foreign window, on Android 11 also while such a window covers another part of it, and says so. A
+    picture-in-picture window anywhere on the screen therefore blocks the app on Android 11.
   - Refusing or dismissing the capture prompt changes nothing. It used to stop the service, and was the only
     way to stop one without capture. The Share page now has a Stop button whenever the service runs.
   - `MainService.onTaskRemoved` ends viewer sessions only when the task of the running instance is gone. The
@@ -12345,15 +12349,15 @@ sandbox implementation and checker-repair history remain in Git.
   Supported by reasoning over the code, the Flutter embedding 3.24.5 and 3.47.9 and AOSP 11 to 16; see the
   2026-12-22 entry of the deep audit. Known limits: two quick crashes of `:launch` put the app into Android's
   restricted standby bucket, unless it has the battery exemption; after the update, an old Recents card that a
-  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid; and
-  a service that keeps running with a closed port, only because its cleanup failed, is not reported as running, so
-  it has no Stop button.
+  third-party launcher or a link had made may refuse to open, because it starts `MainActivity` with their uid.
   Still open: independent review, the Android compile, and these checks in an emulator: the launcher icon, a link
   and the notification each reach the one `MainActivity`, with the app closed, open, and holding a viewer
   session; the former crash extras, malformed extras and an `android.bluetooth.` Intent inside the clip data,
   all sent to `LaunchActivity`, leave the main process and the service unchanged; `am start -n` on
   `MainActivity` is refused; a link is offered once across recreation and Recents; open by link, Back, open by
-  icon leaves one Recents card; a second instance, forced on Android 11 or 12, closes and leaves the sessions
+  icon leaves one Recents card; a link leaves an open dialog alone; an overlay with a hole over a button gets no
+  tap through on Android 11 and disappears on 12; a second instance, forced on Android 11 or 12, closes and leaves
+  the sessions
   and Stop intact; leaving or refusing the capture prompt keeps service, listener and viewer
   sessions; Stop works without capture; and a cold start through the second process is fast enough.
 
@@ -12390,7 +12394,9 @@ sandbox implementation and checker-repair history remain in Git.
   without a person and that a hostile input would be offered again.
   `ServiceEndNotice` keeps a durable mark while the service runs and removes it on Stop. If the mark is still
   there when the process starts, it notifies. It stays silent if Android's record for that process says that a
-  person ended it, and after a reboot if the boot start brings the service back. Other apps can push that record
+  person ended it, and after a reboot if the boot start brings the service back. Before Android 14 the record of an
+  update looks like a person's stop; only an end more than a minute before the update counts as one. A service that
+  has to end itself, because it cannot listen, notifies at once. Other apps can push that record
   out of the short list by crashing `:launch`; the notice then appears.
   Limits: with input control enabled Android restarts the process at once, otherwise the notice waits until
   something starts it, also after an update. It needs the notification permission, reaches only a person at the
@@ -12398,6 +12404,32 @@ sandbox implementation and checker-repair history remain in Git.
   Open in an emulator: a crash with and without input control, Force Stop, Stop in Android's list of active
   apps, a reboot with and without the battery exemption, an update, and twenty crashes of `:launch` before the
   main process ends.
+
+- **Android service status, Stop and restart (R-D7a, R-S11hq) — OPEN; corrected in source; not compiled, no device
+  evidence.** The page said "the service is not running" whenever the port was closed. A quick Stop and Start failed
+  silently, because the old listener still owned the native side. A service whose cleanup failed, or whose listener
+  had died, stayed in the foreground without a Stop button.
+  - The page shows the state of the socket and the cause while it is closed: no service, no or an unreadable
+    password, another app on the port, the error of the system, or earlier connections that are still ending.
+  - A start that finds an older listener waits for exactly its end and then runs. Stop cancels it.
+  - A service that cannot listen ends itself and says so, on the page and in a notification. That covers the health
+    check, whose failure only closed the capture prompt.
+  - After Stop the page waits up to ten seconds for the listener. It then names what is left, the open port or the
+    connections, and offers Stop again, which repeats the exact cleanup on the same generation.
+  - A destroyed service no longer counts as running, so the page cannot start it again by asking for its health.
+
+  Known limits: a further Stop finishes a cleanup that lost the report of its listener or failed for a passing
+  reason. It cannot end a connection that hangs in the system, for example on a dead storage device. R-S11hq forbids
+  the app to end its own process, so the page then names Android's force stop, which also turns off input control.
+  Open in an emulator: each cause of a closed port, with another app on port 21118 and with the network permission
+  withdrawn where the system allows it; Stop and an immediate Start with a running file transfer; Stop during that
+  wait; a listener that ends by itself; and an injected failure of `deactivateServer` followed by a second Stop.
+
+- **Android storage access refused (R-X6) — OPEN; the viewer side is corrected in source, the controlled side is not.**
+  A phone without all-files access that opens a file transfer now explains why it did not start and offers the setting
+  again; it used to return silently. A phone that is controlled still accepts a file transfer without that access.
+  The peer then sees folders with only the files of the app itself, and no reason. The login should refuse it with
+  the reason, and the phone should offer the setting; that needs `connection.rs` and the JNI layer.
 
 - **Linux wallpaper restoration — OPEN; corrected in source; unit tests pass on Linux; no native evidence yet.**
   The pinned wallpaper.rs saved the first Xfce `last-image` and wrote it to every monitor and

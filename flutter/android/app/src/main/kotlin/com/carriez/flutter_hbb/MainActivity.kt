@@ -17,9 +17,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ClipboardManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.MotionEvent
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -274,10 +276,38 @@ class MainActivity : FlutterActivity() {
             Log.e(logTag, "Failed to allocate an Android client session owner generation")
         }
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.setHideOverlayWindows(true)
+        }
         if (_rdClipboardManager == null) {
             _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
             FFI.setClipboardManager(_rdClipboardManager!!)
         }
+    }
+
+    /**
+     * Another app must not guide the finger of a person through this app, whose pages set the
+     * password and grant access. From Android 12 its overlays disappear while this Activity shows.
+     * What still covers a touch makes it invalid, on Android 11 also what covers another part of the
+     * window, because it can hide what a button means.
+     */
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        var covered = MotionEvent.FLAG_WINDOW_IS_OBSCURED
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            covered = covered or MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED
+        }
+        if ((event.flags and covered) == 0) {
+            return super.dispatchTouchEvent(event)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            activityFlutterMethodChannel?.invokeMethod("on_covered_touch", null)
+        }
+        // Flutter must not keep waiting for the end of a touch that began before.
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
+        return true
     }
 
     override fun onDestroy() {
@@ -406,7 +436,8 @@ class MainActivity : FlutterActivity() {
                     // A capture prompt from before Stop must not start the service again.
                     PermissionRequestTransparentActivity.dismissAll()
                     // The service is only ever started, never bound, so this ends it. onDestroy is
-                    // MainService's sole resource-teardown owner.
+                    // MainService's sole resource-teardown owner. Without a service this repeats
+                    // the cleanup of the last one, in case its listener has not ended.
                     try {
                         val stopped = stopService(Intent(this, MainService::class.java))
                         if (!stopped) {

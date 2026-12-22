@@ -155016,3 +155016,62 @@ before the notice is posted, so one end causes one notice. A crash within the fe
 reaches the disk is missed.
 
 **Limits.** Reasoning over the code and AOSP 11 and 14. Nothing was compiled or run on a device.
+
+## 2026-12-22 — Android: service status, Stop and restart (R-D7a, R-S11hq)
+
+**What was wrong.** `deactivateServer` only asks the listener to stop. Its worker first closes the socket, then ends
+every connection, and only then reports back. Until that report the destroyed service owns the native side, and
+`FFI.init` refuses any other service. That is the normal state after every Stop, not a failure.
+
+- A new service called `FFI.init` once, in `onCreate`. Started in that window it could never run, and it ended
+  without a word after the person had approved the capture prompt.
+- If the retirement failed inside a running service, or its listener ended by itself, the service stayed in the
+  foreground. It had no status, so the page offered no Stop.
+- If `deactivateServer` itself failed, the retirement returned before it cleared the status. The page then took the
+  destroyed service for a running one, and its health check would have started a new one after Stop.
+
+**Owner of each fact.** `current` is the service that Android runs. `ending` is the destroyed one that still owns the
+native side. Both change only on the main thread. The status counts only for `current`. The state of the port comes
+from Rust, from the socket and the lifecycle of the listener, and therefore also covers what a service left behind.
+
+| Event | `ending` is empty | `ending` is set |
+|---|---|---|
+| start | one attempt; a failure ends the service and tells a person | repeat the cleanup of `ending`; if its worker still runs, the start waits |
+| report of the worker of `ending` | does not occur | the native side is released, then the waiting starts run once, without waiting again |
+| report of the worker of `current` | waiting starts run once; without any, the service ends and tells a person | does not occur, `current` has no listener yet |
+| Stop with a service | `onDestroy`; it becomes `ending` until its worker reports | its waiting starts end with it; `ending` stays |
+| Stop without a service | nothing is left; the page is told so | the cleanup of `ending` is repeated |
+
+**Orders that matter.** The report is posted to the main thread, so it cannot run inside `onDestroy` or
+`onStartCommand`. A report before `onDestroy` finds a live service and ends it; one after it finds `ending`. A report
+that comes after a start or a Stop already finished the cleanup carries an old generation and is ignored. A lost
+report no longer blocks the next start, because every start and every Stop repeats the cleanup, and that succeeds as
+soon as the worker has ended.
+
+**No timer in the service.** R-S11hq forbids delayed retries. The start waits for one exact event, not for a time, then
+makes one last attempt, and Stop is offered meanwhile. Only the page has a limit: after ten seconds it stops
+saying "stopping" and names what is left.
+
+**What a second Stop can do.** It repeats `deactivateServer` and the retirement for the same generation. This finishes
+a lost report and a failure that has passed. It does not help against a mismatch of the generation, for which no path
+was found, or a connection task that hangs in a system call. Only the end of the process helps there. R-S11hq forbids
+the app to do that itself, so the page names Android's force stop.
+
+**Causes of a closed port.** The accept loop notes why it holds no socket: no password, an unreadable password,
+`EADDRINUSE`, or the text of any other error. Android offers no reservation of a port, so another app can hold it;
+the loop keeps trying, and the page now names it.
+
+**Covered touches.** The input dispatcher marks a touch that passed through a visible window of another process, and,
+since Android 10, one while such a window covers another part of ours. The keyboard, system bars, the divider of split
+screen and accessibility overlays do not count (`InputDispatcher.cpp:2081-2101`, `InputWindow.cpp:46-57`, Android 11).
+Such a touch becomes a cancel, which Flutter ignores if it knows no touch. The message is drawn by Flutter: Android's own
+toasts are windows of another process, and one would block the next touch. From Android 12 `setHideOverlayWindows`
+removes overlays and toasts of other apps, but not picture-in-picture, which would mark every touch. There only the
+first mark counts. Nothing else in the app has a page of its own; the system protects its own dialogs.
+
+**Two corrections to the notice and the input rule.** Android ends the app at the start of an update and stamps
+`lastUpdateTime` in the same step (`PackageManagerService.java:16855-16893`, `17611`, Android 11). A person's force stop is
+therefore recognized if it came more than a minute earlier. The release of a key closes no permission screen; text
+events carry neither press nor release and still do.
+
+**Limits.** Nothing here was compiled or run on a device. `HARDENING_STATUS.md` lists the emulator checks.

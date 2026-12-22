@@ -545,6 +545,38 @@ async fn many_connections_make_three_mistakes_and_wait_only_for_the_first_proof(
     assert_eq!(new.1, 30);
 }
 
+/// How many connections so many searches open in two seconds, if each proof gets this answer at once.
+async fn connections(searches: usize, answer: ViewerKeyingError) -> usize {
+    let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = host.local_addr().unwrap();
+    let (target, opened) = (address.to_string(), AtomicUsize::new(0));
+    let accept = async {
+        loop {
+            drop(host.accept().await.unwrap());
+            opened.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    let key = |stream| async move { (stream, Err(answer)) };
+    let all = (0..searches).map(|_| find(&target, "a", Some(address), key));
+    let all = hbb_common::futures::future::join_all(all);
+    let _ = timeout(Duration::from_secs(2), async { tokio::join!(accept, all) }).await;
+    opened.into_inner()
+}
+
+/// Each connection tells the others that the computer is there. If it ends at once, they must not wake each other
+/// again and again.
+#[tokio::test]
+async fn searches_do_not_flood_a_host_that_takes_no_proof() {
+    use HandshakeError::{Confirmation, Io, Paused};
+    // After a refusal and during a pause nobody proves the password. A router can accept for a computer that is away.
+    for answer in [Confirmation, Paused(3600), Io].map(ViewerKeyingError::Handshake) {
+        let opened = tokio::join!(connections(1, answer), connections(3, answer), connections(30, answer));
+        println!("CONNECTIONS_IN_TWO_SECONDS {answer:?} {opened:?}");
+        // By its own timer each of three makes two attempts in a second.
+        assert!(opened.0 <= 5 && opened.1 <= 30 && opened.2 <= 120, "{answer:?} {opened:?}");
+    }
+}
+
 /// How a search ends if the first `times` proofs are answered with `error`, after how many of them, and after how
 /// long. `None` if it goes on.
 async fn refused(error: HandshakeError, times: usize) -> (Option<Result<(), ViewerKeyingError>>, usize, Duration) {

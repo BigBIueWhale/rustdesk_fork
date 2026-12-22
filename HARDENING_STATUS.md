@@ -291,8 +291,9 @@ while input still worked is corrected: it needed a slow viewer without texture r
 
 - The viewer decodes only the displays that its windows show.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer. A 4K display needs
-  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture
-  and appears by itself as soon as it can; the others go on. (tested with the real decoders, not yet used)
+  about 200 MiB, on a phone 330. A display that finds no room, or whose resolution is too high, says so instead of its picture,
+  and the others go on. It appears by itself when other pictures have given back what it lacks, or when its resolution changes, but
+  not when another program ends. (tested with the real decoders; used with four 4K displays and 2 GB)
 - How many processor cores the video uses depends on the size of the picture and the computer. Being busy at the moment of
   connecting no longer slows down the whole session. (measured on a PC)
 - The picture goes on when the remote screen gets another resolution or a phone is turned. (tested with the real encoder and

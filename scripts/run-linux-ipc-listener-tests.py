@@ -1053,7 +1053,7 @@ def native(expected_sha, barrier_sha):
             passed = True
             for action in ('probe', 'try-start'):
                 result = check('_password', 4001, action)
-                expected = ('Failed to canonicalize peer executable path' if kind == 'deleted'
+                expected = ('ipc listener is active' if kind == 'deleted'
                             else 'Failed to read peer executable link')
                 passed = passed and result.returncode == 3 and expected in result.stderr
                 passed = passed and endpoint.exists() and endpoint.lstat().st_ino == before.st_ino

@@ -4,7 +4,8 @@
 //! On Linux the connections go through the same thread as in the root service.
 //! The strangers have thousands of addresses in 127.0.0.0/8 and the owner another one at every attempt.
 //! Or they all share one with him, as behind the same router. Then his viewer has a ticket.
-//! Or they have seen this ticket on the line and use it, too.
+//! Or they have seen this ticket on the line and use it, too: all of them, or a few in each second that
+//! go ahead of the others with it, while the others have one place each and prove nothing.
 
 use super::{super::guesses, *};
 use hbb_common::{
@@ -124,6 +125,25 @@ async fn attack(attack: Attack, address: Ipv4Addr, listener: SocketAddr, greetin
     }
 }
 
+/// So many come with the ticket in each second. More would lose its precedence.
+const SLOWLY: u64 = 15;
+
+async fn come_slowly(listener: SocketAddr, greeting: Vec<u8>) {
+    let mut ticks = tokio::time::interval(Duration::from_millis(1000 / SLOWLY));
+    for index in 0.. {
+        ticks.tick().await;
+        let address = Ipv4Addr::from(0x7f30_0000 + index % ADDRESSES);
+        let greeting = greeting.clone();
+        tokio::spawn(async move {
+            if let Ok(mut stream) = connect_from(address, listener).await {
+                stream.write_all(&greeting).await.ok();
+                let mut sink = [0u8; 256];
+                while matches!(stream.read(&mut sink).await, Ok(received) if received > 0) {}
+            }
+        });
+    }
+}
+
 /// The owner's viewer tries until it gets in, after 1, 2, 4 ... 30 seconds like `model.dart`.
 /// `delay` is the round trip of its link.
 async fn time_to_get_in(
@@ -219,15 +239,17 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
         Attack::Greeting,
         Attack::Churn,
     ];
-    for (name, attacks, addresses, seen) in [
-        ("silence", &[Attack::Silence][..], ADDRESSES, None),
-        ("greetings", &[Attack::Greeting], ADDRESSES, None),
-        ("ticket", &[Attack::Greeting], ADDRESSES, Some(known)),
-        ("guesses", &[Attack::Guess], ADDRESSES, None),
-        ("mixture", &mixture, ADDRESSES, None),
-        ("neighbour", &[Attack::Greeting], 1, None),
+    for (name, attacks, addresses, seen, is_slow) in [
+        ("silence", &[Attack::Silence][..], ADDRESSES, None, false),
+        ("greetings", &[Attack::Greeting], ADDRESSES, None, false),
+        ("ticket", &[Attack::Greeting], ADDRESSES, Some(known), false),
+        ("ticket_slowly", &[Attack::Greeting], ADDRESSES, Some(known), true),
+        ("guesses", &[Attack::Guess], ADDRESSES, None, false),
+        ("mixture", &mixture, ADDRESSES, None, false),
+        ("neighbour", &[Attack::Greeting], 1, None, false),
     ] {
-        let greeting = Arc::new(greeting(seen));
+        let with_ticket = greeting(seen);
+        let greeting = Arc::new(greeting(seen.filter(|_| !is_slow)));
         let shared = addresses == 1;
         let served = runtime(processors);
         let accepted = Arc::new(AtomicU64::new(0));
@@ -266,6 +288,9 @@ fn the_owner_gets_in_within_seconds_during_a_flood() {
             let attack_of = attacks[index as usize % attacks.len()];
             let from = Ipv4Addr::from(0x7f10_0000 + index % addresses);
             flood.spawn(attack(attack_of, from, address, Arc::clone(&greeting)));
+        }
+        if is_slow {
+            flood.spawn(come_slowly(address, with_ticket));
         }
         std::thread::sleep(Duration::from_secs(4));
         let (before, used) = (accepted.load(Ordering::Relaxed), processor_seconds());

@@ -29,7 +29,11 @@ use std::{
 	borrow::Cow,
 	os::raw::c_void,
 	panic::{RefUnwindSafe, UnwindSafe},
+	sync::atomic::{AtomicIsize, Ordering},
 };
+
+/// The change count of the pasteboard when this process last wrote to it.
+static OWN_CHANGE: AtomicIsize = AtomicIsize::new(-1);
 
 const NS_PASTEBOARD_TYPE_SVG: &str = "public.svg-image";
 
@@ -153,7 +157,14 @@ impl Clipboard {
 	}
 
 	fn clear(&mut self) {
-		unsafe { self.pasteboard.clearContents() };
+		let change = unsafe { self.pasteboard.clearContents() };
+		OWN_CHANGE.store(change as isize, Ordering::Relaxed);
+	}
+
+	/// The count stays as it is while we write, and changes when another program takes the pasteboard.
+	pub(crate) fn is_set_by_us(&self, _mark: &str) -> bool {
+		let change = unsafe { self.pasteboard.changeCount() };
+		change as isize == OWN_CHANGE.load(Ordering::Relaxed)
 	}
 
 	// fn get_binary_contents(&mut self) -> Result<Option<ClipboardContent>, Box<dyn std::error::Error>> {

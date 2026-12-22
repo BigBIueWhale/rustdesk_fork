@@ -1439,7 +1439,7 @@ pub mod input_source {
 
     pub fn init_input_source() {
         #[cfg(target_os = "linux")]
-        if !crate::platform::linux::is_x11() {
+        if crate::platform::linux::has_wayland_windows() {
             // If switching from X11 to Wayland, the grab loop will not be started.
             // Do not change the config here.
             return;
@@ -1475,7 +1475,7 @@ pub mod input_source {
             hbb_common::bail!("Invalid input source");
         }
         #[cfg(target_os = "linux")]
-        if input_source == CONFIG_INPUT_SOURCE_1 && !crate::platform::linux::is_x11() {
+        if input_source == CONFIG_INPUT_SOURCE_1 && crate::platform::linux::has_wayland_windows() {
             hbb_common::bail!("Input source 1 requires X11");
         }
         #[cfg(target_os = "macos")]
@@ -1509,7 +1509,7 @@ pub mod input_source {
     #[inline]
     pub fn get_cur_session_input_source() -> String {
         #[cfg(target_os = "linux")]
-        if !crate::platform::linux::is_x11() {
+        if crate::platform::linux::has_wayland_windows() {
             return CONFIG_INPUT_SOURCE_2.to_string();
         }
         #[cfg(target_os = "macos")]
@@ -1527,7 +1527,7 @@ pub mod input_source {
     #[inline]
     pub fn get_supported_input_source() -> Vec<(String, String)> {
         #[cfg(target_os = "linux")]
-        if !crate::platform::linux::is_x11() {
+        if crate::platform::linux::has_wayland_windows() {
             return vec![(
                 CONFIG_INPUT_SOURCE_2.to_string(),
                 CONFIG_INPUT_SOURCE_2_TIP.to_string(),

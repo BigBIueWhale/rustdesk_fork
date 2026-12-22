@@ -3981,6 +3981,17 @@ pub fn is_x11() -> bool {
     scrap::is_x11()
 }
 
+/// For the viewer: whether its own windows are on Wayland. GTK has chosen, so GTK is asked. `is_x11` only
+/// tells how the server process reads the screen, and is true in every other process.
+pub fn has_wayland_windows() -> bool {
+    use gtk::{gdk::ffi::gdk_display_get_default, glib::gobject_ffi::g_type_name_from_instance};
+    unsafe {
+        let display = gdk_display_get_default();
+        !display.is_null()
+            && std::ffi::CStr::from_ptr(g_type_name_from_instance(display as _)).to_bytes() == b"GdkWaylandDisplay"
+    }
+}
+
 const SELINUX_ENFORCE_PATHS: [&str; 2] = ["/sys/fs/selinux/enforce", "/selinux/enforce"];
 
 #[inline]

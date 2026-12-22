@@ -97,8 +97,15 @@ async fn forward(
             }
         }
     };
-    // A reset arrives as one, and an end as an end, but only over a network.
-    let was_reset = tokio::select! { was_reset = read => was_reset, () = write => false };
+    // A reset arrives as one, and an end as an end behind all that was sent before it, but only over a network.
+    let was_reset = {
+        tokio::pin!(write);
+        let end = tokio::select! { was_reset = read => Some(was_reset), () = &mut write => None };
+        if end == Some(false) {
+            write.await;
+        }
+        end == Some(true)
+    };
     while end.borrow_and_update().is_away {
         if end.changed().await.is_err() {
             return;
@@ -189,7 +196,11 @@ async fn serve(listener: TcpListener, strangers: Arc<Strangers>, kind: Kind, beg
             let signals = stream.signals();
             // Behind a tunnel is a program that returns every byte.
             while kind.number == moving_kind::TUNNEL.number {
-                let Some(Ok(bytes)) = stream.next().await else { return };
+                let Some(Ok(bytes)) = stream.next().await else {
+                    // Like the real host: it answers the end with its own, or the viewer would look for it.
+                    let _ = stream.flush_writer().await;
+                    return;
+                };
                 stream.send_bytes(bytes.freeze()).await.unwrap();
             }
             let mut heard = Instant::now();

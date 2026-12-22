@@ -1,11 +1,13 @@
 package com.carriez.flutter_hbb
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
@@ -23,7 +25,8 @@ import kotlin.math.abs
 private const val PAUSE_MILLIS = 15_000L
 private const val LOOK_AGAIN_MILLIS = 300L
 private const val CLOSING_MILLIS = 400L
-private const val OPENING_MILLIS = 600L
+private const val SWIPE_MILLIS = 200L
+private const val OPENING_MILLIS = 400L
 private const val MAX_OPENING_MILLIS = 2_000L
 private const val MAX_WAITING_KEYS = 32
 
@@ -35,6 +38,10 @@ private const val FIELD = -1
  * way to type there, and the pad is black in every picture. But the arrow keys of the service move over
  * its keys, and the layout is the same on Android 13 to 17. The focus starts in the field when the pad
  * opens. Any touch takes it away, so then the pad is opened again.
+ *
+ * It is opened by a swipe, as by a finger. When Android opens it by request, the notifications stay
+ * between the field and the keys, where nobody sees them, and the focus gets caught there. The request
+ * follows nevertheless, because the answer tells when the pad closes.
  *
  * Nobody sees which key is pressed, so a small window shows how many digits there were. The digits
  * themselves are not shown or logged. All calls but [touched] are on the main thread.
@@ -61,7 +68,8 @@ internal class PinPad(private val service: AccessibilityService) {
     private var window: TextView? = null
     private var lastKeyAt = 0L
     private val lookAgain = Runnable { follow() }
-    private val open = Runnable { PinPadActivity.start(service, opening) }
+    private val swipe = Runnable { swipeUp() }
+    private val ask = Runnable { PinPadActivity.start(service, opening) }
     private val ready = Runnable { opened() }
 
     fun isLocked(): Boolean = service.getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -105,15 +113,29 @@ internal class PinPad(private val service: AccessibilityService) {
                 opening += 1
                 // It may be open already, with the focus anywhere.
                 service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-                handler.postDelayed(open, CLOSING_MILLIS)
-                handler.postDelayed(ready, CLOSING_MILLIS + MAX_OPENING_MILLIS)
+                handler.postDelayed(swipe, CLOSING_MILLIS)
+                val asked = CLOSING_MILLIS + SWIPE_MILLIS + OPENING_MILLIS
+                handler.postDelayed(ask, asked)
+                handler.postDelayed(ready, asked + MAX_OPENING_MILLIS)
             }
             State.OPENING -> {}
             State.OPEN -> enterWaiting()
         }
     }
 
-    /** Android was asked for the pad. It needs a moment to come. */
+    private fun swipeUp() {
+        val screen = service.resources.displayMetrics
+        val path = Path().apply {
+            moveTo(screen.widthPixels / 2f, screen.heightPixels * 0.82f)
+            lineTo(screen.widthPixels / 2f, screen.heightPixels * 0.23f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, SWIPE_MILLIS))
+            .build()
+        service.dispatchGesture(gesture, null, null)
+    }
+
+    /** Android was asked for the pad, in case the swipe did not open it. That needs a moment. */
     fun opens(which: Int) {
         if (state == State.OPENING && which == opening) {
             handler.removeCallbacks(ready)
@@ -179,7 +201,7 @@ internal class PinPad(private val service: AccessibilityService) {
         state = State.CLOSED
         waiting.clear()
         count = 0
-        for (step in listOf(open, ready, lookAgain)) {
+        for (step in listOf(swipe, ask, ready, lookAgain)) {
             handler.removeCallbacks(step)
         }
         val view = window ?: return

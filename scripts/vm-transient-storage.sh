@@ -131,8 +131,6 @@ elif [ "${MODE:-}:${FLUTTER_APP_REPLAY:-0}" = flutter-peer-presentation:1 ]; the
     esac
 elif [ "${MODE:-}:${ANDROID_STORAGE_TESTS:-0}" = android-emulator-boot:1 ]; then
     readonly VM_STORAGE_PROFILE=android-storage-key
-elif [ "${MODE:-}" = android-emulator-app ]; then
-    readonly VM_STORAGE_PROFILE=android-app
 elif [ "${MODE:-}" = android-emulator-runtime ]; then
     readonly VM_STORAGE_PROFILE=android-replay
 elif [ "${MODE:-}" = android-frame-tests ] \

@@ -238,7 +238,7 @@ trackers.
 - `online-fetch.sh --vcpkg-distfiles` captures the release archives of libsodium, libvpx and opus, and the Windows
   build tools. libyuv is captured from its Git commit. The ports check each SHA-512 again.
 - `scripts/build-native-libraries.sh` builds the four libraries for x64 Linux and for Android from these archives and the
-  patches in `res/vcpkg`, without network. `scripts/build` and `android-apk-build.sh` run it on every build, so there is no stored copy that could be out of date.
+  patches in `res/vcpkg`, without network. `scripts/build` runs it on every build, so there is no stored copy that could be out of date.
 - `build-windows.ps1` deletes the libraries in the golden image and builds all four ports on every build. The golden image
   no longer builds any.
 - `scripts/build` and `build-windows.ps1` fail if the finished `librustdesk` lacks one of the two messages of the

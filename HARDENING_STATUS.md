@@ -462,7 +462,6 @@ sessions take no keys.
 - A tunnel ends as soon as the local program has finished sending, although the other side may still answer. Programs that close one
   direction first lose the answer (`run_forward` in `src/port_forward.rs`).
 - On Linux a microphone that is unplugged leaves a call silent until it returns or another one is chosen.
-- Privacy mode on Windows is new and has never run, see "Windows".
 
 ## Windows of the program
 
@@ -613,9 +612,12 @@ about the network that were corrected and have not run again. The rest of this l
 - The service stores the settings of the window, such as the sound input. An administrator switches the recording of incoming
   sessions on with `rustdesk --option allow-auto-record-incoming Y`; the window only names this command. (compiled)
 - With Remote Desktop in use, the viewer chooses which Windows session it sees. If the server fails in the chosen one, or cannot leave
-  the present one within ten seconds, the usual one is shown. (compiled; the rule is tested)
+  the present one within ten seconds, the usual one is shown. (used beside Remote Desktop: the console chosen, and its server killed
+  twice, once with a tunnel open; the ten seconds are only tested)
 - Privacy mode covers all screens with a program of its own, without injecting code. It is offered only after a trial on that
-  computer has worked. Ctrl+P at the computer ends it.
+  computer has worked. Ctrl+P at the computer ends it. (used with two monitors: it lies over the desktop, the question for
+  administrator rights, the lock screen and the sign-in page, and the viewer sees all of them. It goes when the server is killed or the
+  service restarts, and about 30 seconds after the network of the viewer is gone)
 - The installer is a normal MSI, loads its libraries only from the system folder, does not start the program, never restarts
   the computer, and leaves the password, recordings and logs in place when it is removed.
 - The fork refuses to install over the original RustDesk and the other way round.
@@ -628,9 +630,7 @@ about the network that were corrected and have not run again. The rest of this l
 3. Two builds from the same source, to compare them.
 4. A folder in `ProgramData` that somebody has planted before the installation, with links or open handles, and a planted `msi.dll` beside the
    setup.
-5. Privacy mode with one and several screens. Only a real run can tell whether the cover lies above the question for administrator
-   rights and the login screen, whether Windows lets it stay out of the captured picture there, and what the On-Screen Keyboard, the
-   Magnifier and full-screen programs do to it.
+5. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 

@@ -754,15 +754,16 @@ class FfiModel with ChangeNotifier {
       // PAKE-keyed + direct, so only the stream type (badge suffix) is consumed.
       // Native emits this only after the exact connection round completed keying. It is therefore
       // the authority for ending credential recovery; dialog submission alone is not success.
+      // It comes before the first wait: an error that arrives meanwhile plans the next attempt.
       _timer?.cancel();
       _timer = null;
       _reconnectScheduleAuthority.acceptConnected();
-      // The peer can still refuse the login, so the delay before the next attempt stays as it is.
-      setConnectionType(peerId, evt['stream_type'] ?? '');
-      // Last, because it waits: if the connection fails meanwhile, the retry must not be cancelled.
       if (parent.target?.connType == ConnType.defaultConn) {
         await parent.target?.inputModel.resumeKeyboardInput();
+        if (!_isCurrentSession(sessionId)) return;
       }
+      // The peer can still refuse the login, so the delay before the next attempt stays as it is.
+      setConnectionType(peerId, evt['stream_type'] ?? '');
     } else if (name == 'switch_display') {
       // switch display is kept for backward compatibility
       await handleSwitchDisplay(evt, sessionId, peerId);

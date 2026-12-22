@@ -1658,7 +1658,6 @@ impl<T: InvokeUiSession> Remote<T> {
             .is_default()
             .then(Client::acquire_clipboard_session);
 
-        let mut last_recv_time = Instant::now();
         // The network is gone, and the session with it. The viewer logs in again by itself.
         let mut lost = None;
         let again = self.handler.again.lock().unwrap().take();
@@ -1713,8 +1712,6 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.shutdown_workers().await;
                     return;
                 }
-                // The search for the computer can take any time. It is no silence of the computer.
-                last_recv_time = Instant::now();
 
                 #[cfg(all(
                     not(any(target_os = "android", target_os = "ios")),
@@ -1743,6 +1740,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 };
 
                 let mut keeper = Keeper::new(conn_type);
+                // Only now, because the search for the computer can take hours.
+                let mut last_recv_time = Instant::now();
                 let mut signals = peer.signals();
                 let mut connected_at = None;
                 let mut silence_timer = crate::rustdesk_interval(time::interval(silence::PERIOD));
@@ -2174,7 +2173,7 @@ impl<T: InvokeUiSession> Remote<T> {
         // set_disconnected_ok is used to check if new connection round is started.
         let _set_disconnected_ok = self.handler.connection_round_owner.finish(round);
         if let Some(last) = lost {
-            self.handler.go_on_after(round, last, last_recv_time.into_std());
+            self.handler.go_on_after(round, last);
         }
 
         #[cfg(not(target_os = "ios"))]

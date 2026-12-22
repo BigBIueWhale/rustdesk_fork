@@ -1073,6 +1073,27 @@ async fn a_host_that_does_not_answer_gets_the_clip_that_is_here() {
     assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_some());
 }
 
+/// It has copied a drawing, for example, in a form that no session carries. The older clip from here would
+/// destroy it.
+#[tokio::test(flavor = "current_thread")]
+async fn a_newer_clip_that_the_host_cannot_send_stays_there() {
+    use crate::clipboard::age::testing;
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    let answer = wire::nothing_to_give(age(40 * MINUTE, 40 * MINUTE));
+    for copied_meanwhile in [false, true] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
+        assert!(asked);
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        if copied_meanwhile { testing::copied(0); }
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &answer).await.is_empty());
+        assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_none());
+        // Only the files that were copied before that are given up.
+        assert_eq!(remote.unannounced_files.is_some(), copied_meanwhile);
+    }
+}
+
 /// The connection manager of a Windows host makes a Windows viewer announce its files when a session begins.
 #[tokio::test(flavor = "current_thread")]
 async fn older_files_wait_for_the_clip_of_the_host() {

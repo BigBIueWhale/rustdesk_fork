@@ -12,7 +12,7 @@ pub use crate::{
 #[cfg(all(feature = "unix-file-copy-paste", target_os = "linux"))]
 use clipboard::platform::unix::fuse::{init_fuse_context, uninit_fuse_context};
 use clipboard_master::CallbackResult;
-use std::{io, sync::Mutex, time::Duration};
+use std::{io, sync::Mutex, time::{Duration, Instant}};
 #[cfg(windows)]
 use tokio::runtime::Runtime;
 
@@ -24,25 +24,39 @@ enum Wanted {
     All,
 }
 
-/// The viewers that get it.
-static WANTED: Mutex<Vec<(i32, Wanted)>> = Mutex::new(Vec::new());
+/// The viewers that get it, and since when they wait.
+static WANTED: Mutex<Vec<(i32, Wanted, Instant)>> = Mutex::new(Vec::new());
+/// Wakes the thread that answers them.
+static ANSWERER: Mutex<Option<clipboard_listener::Waker>> = Mutex::new(None);
+/// After a start of the system the first connection manager needs a few seconds.
+const MANAGER_STARTS: Duration = Duration::from_secs(20);
 
 /// A viewer asks for the clip that was here when it came, because it has an older one or none. The thread of
 /// the clipboard answers with the clip or with "nothing": a program can take a while to give its clip.
 pub(super) fn answer_with_clip(conn_id: i32, files: bool) {
     let mut wanted = WANTED.lock().unwrap();
     // One answer is enough for somebody who asks again and again.
-    wanted.retain(|(id, _)| *id != conn_id);
-    wanted.push((conn_id, if files { Wanted::All } else { Wanted::AllButFiles }));
+    wanted.retain(|(id, ..)| *id != conn_id);
+    wanted.push((conn_id, if files { Wanted::All } else { Wanted::AllButFiles }, Instant::now()));
+    drop(wanted);
+    wake_answerer();
+}
+
+fn wake_answerer() {
+    if let Some(answerer) = ANSWERER.lock().unwrap().as_ref() {
+        answerer.wake();
+    }
 }
 
 /// A viewer may have files from now on.
 #[cfg(feature = "unix-file-copy-paste")]
 pub(super) fn offer_files(conn_id: i32) {
     let mut wanted = WANTED.lock().unwrap();
-    if !wanted.iter().any(|(id, wanted)| *id == conn_id && *wanted != Wanted::AllButFiles) {
-        wanted.push((conn_id, Wanted::Files));
+    if !wanted.iter().any(|(id, wanted, _)| *id == conn_id && *wanted != Wanted::AllButFiles) {
+        wanted.push((conn_id, Wanted::Files, Instant::now()));
     }
+    drop(wanted);
+    wake_answerer();
 }
 
 /// How old the clip is that a viewer can ask for. What was copied at the login screen belongs to nobody.
@@ -68,7 +82,7 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     let result = follow_clipboard(&sp);
     // Without a clipboard there is no clip, and a viewer that waits for it can send its own.
     if sp.name() == NAME {
-        for (conn_id, _) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+        for (conn_id, ..) in std::mem::take(&mut *WANTED.lock().unwrap()) {
             sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
         }
     }
@@ -100,7 +114,17 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
         rt: None,
     };
 
+    if sp.name() == NAME {
+        *ANSWERER.lock().unwrap() = Some(rx_cb_result.waker());
+    }
     while sp.ok() {
+        if sp.name() == NAME {
+            for (conn_id, wanted, since) in std::mem::take(&mut *WANTED.lock().unwrap()) {
+                if !handler.answer(sp, conn_id, wanted, since.elapsed() >= MANAGER_STARTS) {
+                    WANTED.lock().unwrap().push((conn_id, wanted, since));
+                }
+            }
+        }
         match rx_cb_result.recv_timeout(Duration::from_millis(INTERVAL)) {
             Some(CallbackResult::Next) => {
                 #[cfg(feature = "unix-file-copy-paste")]
@@ -121,11 +145,6 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
             }
             None => {}
         }
-        if sp.name() == NAME {
-            for (conn_id, wanted) in std::mem::take(&mut *WANTED.lock().unwrap()) {
-                handler.answer(sp, conn_id, wanted);
-            }
-        }
     }
 
     Ok(())
@@ -140,21 +159,35 @@ fn follow_clipboard(sp: &EmptyExtraFieldService) -> ResultType<()> {
 // removed — nothing self-injects clipboard text any more, so there is no echo to suppress.
 
 impl Handler {
-    fn answer(&mut self, sp: &GenericService, conn_id: i32, wanted: Wanted) {
+    /// Returns whether the viewer has its answer. On Windows the clip comes from the connection manager, which may
+    /// not be there yet.
+    fn answer(&mut self, sp: &GenericService, conn_id: i32, wanted: Wanted, is_last_time: bool) -> bool {
         #[cfg(feature = "unix-file-copy-paste")]
         if wanted != Wanted::AllButFiles && self.announce_files_to(conn_id) {
-            return;
+            return true;
         }
         if wanted == Wanted::Files {
             sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
-            return;
+            return true;
         }
         #[cfg(not(target_os = "windows"))]
-        // Also what another viewer has brought here.
-        let clip = crate::clipboard::read_for_viewer(&mut self.ctx);
+        let clip = {
+            let _ = is_last_time;
+            // Also what another viewer has brought here.
+            crate::clipboard::read_for_viewer(&mut self.ctx)
+        };
         #[cfg(target_os = "windows")]
-        let clip = self.read_clip_for(sp, |id| id == conn_id);
-        sp.send_to(clip.unwrap_or_else(|| wire::news(clipboard_news::Kind::Nothing)), conn_id);
+        let clip = match self.read_clip_for(sp, |id| id == conn_id) {
+            Ok(clip) => clip,
+            Err(_) if !is_last_time => return false,
+            Err(error) => {
+                log::error!("the clip that a viewer wants cannot be read: {error}");
+                None
+            }
+        };
+        // What cannot be sent is still newer than the clip of the viewer.
+        sp.send_to(clip.unwrap_or_else(|| wire::nothing_to_give(age_of_clip())), conn_id);
+        true
     }
 
     #[cfg(feature = "unix-file-copy-paste")]
@@ -210,7 +243,10 @@ impl Handler {
         let _ = sp;
 
         #[cfg(target_os = "windows")]
-        return self.read_clip_for(sp, |_| true);
+        return self.read_clip_for(sp, |_| true).unwrap_or_else(|error| {
+            log::error!("Failed to read clipboard from cm: {error}");
+            None
+        });
 
         #[cfg(target_os = "linux")]
         {
@@ -231,34 +267,22 @@ impl Handler {
 
     /// Reads the clip with the rights of one of the connections for which `is_reader` holds.
     #[cfg(target_os = "windows")]
-    fn read_clip_for(&mut self, sp: &GenericService, is_reader: impl Fn(i32) -> bool) -> Option<Message> {
+    fn read_clip_for(&mut self, sp: &GenericService, is_reader: impl Fn(i32) -> bool) -> ResultType<Option<Message>> {
         if crate::common::is_server() && crate::platform::is_root() {
             let Some(authority) = sp.cm_clipboard_authorities().into_iter().find(|authority| is_reader(authority.id)) else {
-                log::warn!("No subscribed CM clipboard authority available");
-                return None;
+                bail!("No subscribed CM clipboard authority available");
             };
             let changes = clipboard_listener::changes();
-            match self.read_clipboard_from_cm_ipc(authority) {
-                Err(e) => {
-                    log::error!("Failed to read clipboard from cm: {}", e);
-                }
-                // Something else was copied since, and the listener comes again.
-                Ok(_) if clipboard_listener::changes() != changes => {}
-                Ok(data) => {
-                    if !data.is_empty() {
-                        let mut msg = Message::new();
-                        let multi_clipboards = MultiClipboards {
-                            clipboards: data,
-                            ..Default::default()
-                        };
-                        msg.set_multi_clipboards(multi_clipboards);
-                        return Some(msg);
-                    }
-                }
+            let clipboards = self.read_clipboard_from_cm_ipc(authority)?;
+            // If something else was copied since, the listener comes again.
+            if clipboards.is_empty() || clipboard_listener::changes() != changes {
+                return Ok(None);
             }
-            return None;
+            let mut msg = Message::new();
+            msg.set_multi_clipboards(MultiClipboards { clipboards, ..Default::default() });
+            return Ok(Some(msg));
         }
-        crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false)
+        Ok(crate::clipboard::check_clipboard(&mut self.ctx, ClipboardSide::Host, false))
     }
 
     #[cfg(windows)]
@@ -386,6 +410,13 @@ mod tests {
         let Some(message::Union::MultiClipboards(clips)) = &answer.union else { panic!("{answer:?}") };
         assert!(clips.clipboards.iter().any(|clip| clip.content.as_ref() == b"office"), "{clips:?}");
         assert!(receivers[0].recv().now_or_never().is_none());
+        // The user may paste at once.
+        let begin = Instant::now();
+        for _ in 0..6 {
+            answer_with_clip(42, false);
+            hbb_common::timeout(5_000, receivers[1].recv()).await.unwrap().unwrap();
+        }
+        assert!(begin.elapsed() < Duration::from_millis(600), "{:?}", begin.elapsed());
         for id in [41, 42] { service.on_unsubscribe(id); }
         thread.join().unwrap().unwrap();
     }

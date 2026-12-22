@@ -2706,6 +2706,17 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// The host has something newer that it cannot send. What is here must not replace that.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn leave_newer_clip(&mut self) {
+        let Some((clip, _)) = self.asked_clip.take() else { return };
+        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+        if clip.is_still_wanted() {
+            self.unannounced_files = None;
+        }
+        log::info!("the host cannot send what was copied there, so it keeps that: {:?}", clip.age());
+    }
+
     /// The host has nothing to give, or does not answer. Then it gets what is here.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn give_up_asked_clip(&mut self) {
@@ -4049,6 +4060,9 @@ impl<T: InvokeUiSession> Remote<T> {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if wire::is_nothing(&msg_in) {
             self.told_clip = None;
+            if wire::keeps_clip(&msg_in) {
+                self.leave_newer_clip();
+            }
             self.give_up_asked_clip();
         } else if let (None, Some(Some(age))) = (&self.asked_clip, wire::age_of_copy(&msg_in)) {
             self.told_clip = Some(HostClip::told(&age));

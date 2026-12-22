@@ -407,6 +407,7 @@ message ClipboardNews {
   }
   Kind kind = 1;
   // With Copied: of what comes. Absent if it was copied just now. With Wanted: of the clip of the viewer.
+  // With Nothing: the host has a clip that it cannot send, and that is newer.
   ClipAge age = 2;
 }
 

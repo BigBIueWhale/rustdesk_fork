@@ -2192,6 +2192,7 @@ pub mod clipboard_listener {
 
     struct CallbackState {
         change_pending: bool,
+        is_woken: bool,
         terminal: Option<CallbackTerminal>,
         receiver_alive: bool,
     }
@@ -2238,16 +2239,31 @@ pub mod clipboard_listener {
         identity: Option<Arc<SubscriptionIdentity>>,
     }
 
+    /// Ends the wait of a subscriber who has something else to do.
+    #[derive(Clone)]
+    pub struct Waker(Arc<CallbackMailbox>);
+
+    impl Waker {
+        pub fn wake(&self) {
+            self.0.state.lock().unwrap().is_woken = true;
+            self.0.ready.notify_one();
+        }
+    }
+
     impl CallbackReceiver {
+        pub fn waker(&self) -> Waker { Waker(Arc::clone(&self.mailbox)) }
+
+        /// Returns `None` also when somebody has woken it.
         pub fn recv_timeout(&self, timeout: Duration) -> Option<CallbackResult> {
             let state = self.mailbox.state.lock().unwrap();
             let (mut state, wait_result) = self
                 .mailbox
                 .ready
                 .wait_timeout_while(state, timeout, |state| {
-                    state.receiver_alive && !state.change_pending && state.terminal.is_none()
+                    state.receiver_alive && !state.change_pending && !state.is_woken && state.terminal.is_none()
                 })
                 .unwrap();
+            state.is_woken = false;
             if let Some(terminal) = state.terminal.take() {
                 return Some(match terminal {
                     CallbackTerminal::Stop => CallbackResult::Stop,
@@ -2536,6 +2552,7 @@ pub mod clipboard_listener {
         let mailbox = Arc::new(CallbackMailbox {
             state: Mutex::new(CallbackState {
                 change_pending: false,
+                is_woken: false,
                 terminal: None,
                 receiver_alive: true,
             }),
@@ -2671,6 +2688,29 @@ pub mod clipboard_listener {
                 subscribers.lock().unwrap().terminal.as_deref(),
                 Some("Clipboard listener error: lost native peer")
             );
+        }
+
+        #[test]
+        fn a_subscriber_can_be_woken_before_and_while_it_waits() {
+            let (sender, receiver) = callback_mailbox(None);
+            let begin = std::time::Instant::now();
+            receiver.waker().wake();
+            assert!(receiver.recv_timeout(Duration::from_secs(20)).is_none());
+            let waker = receiver.waker();
+            let waking = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                waker.wake();
+            });
+            assert!(receiver.recv_timeout(Duration::from_secs(20)).is_none());
+            assert!(begin.elapsed() < Duration::from_secs(10));
+            waking.join().unwrap();
+            // It loses no change by that, and waits again afterwards.
+            receiver.waker().wake();
+            assert!(sender.notify_change());
+            assert!(matches!(receiver.recv_timeout(Duration::from_secs(20)), Some(CallbackResult::Next)));
+            let begin = std::time::Instant::now();
+            assert!(receiver.recv_timeout(Duration::from_millis(50)).is_none());
+            assert!(begin.elapsed() >= Duration::from_millis(50));
         }
 
         #[test]

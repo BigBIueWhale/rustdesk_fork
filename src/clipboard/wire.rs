@@ -159,6 +159,20 @@ pub(crate) fn wanted(age: ClipAge) -> Message {
     message
 }
 
+/// The answer to `wanted` without a clip. `age` is that of a clip that is there but cannot be sent.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn nothing_to_give(age: Option<ClipAge>) -> Message {
+    let mut message = news(Kind::Nothing);
+    message.mut_clipboard_news().age = age.into();
+    message
+}
+
+/// Whether the peer has a clip that it cannot send.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn keeps_clip(message: &Message) -> bool {
+    is_nothing(message) && matches!(&message.union, Some(message::Union::ClipboardNews(news)) if news.age.is_some())
+}
+
 /// Whether the peer has nothing to send.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn is_nothing(message: &Message) -> bool {

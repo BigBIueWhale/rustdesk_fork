@@ -12882,7 +12882,7 @@ sandbox implementation and checker-repair history remain in Git.
     now gives it to that session. The visit ends with the next press or touch anywhere that the picture does not report
     within 200 ms.
   - *Viewer in a virtual machine.* GTK takes an absolute pointer with an unknown name for a touch screen, such as QEMU's
-    virtio tablet. A "finger" that hovers is now treated as the mouse that it is (`hovering_pointer.dart`).
+    virtio tablet. `flutter/linux/my_application.cc` corrects that, so it moves and clicks as the mouse that it is.
   - *Two `rustdesk --connect`* are two processes with a grab each. The second asks again after 5 ms, then less often.
 
   A modifier that is held while the pointer changes sessions is released on the old one and has to be pressed again.

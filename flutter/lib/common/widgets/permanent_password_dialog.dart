@@ -322,6 +322,8 @@ class _PermanentPasswordDialogState extends State<PermanentPasswordDialog> {
       PasswordMutationOutcome.Failed => 'Failed',
       PasswordMutationOutcome.Uncertain =>
         'The password change could not be confirmed. It may have been applied.',
+      PasswordMutationOutcome.Former =>
+        'This is the password of the older version. All programs of an account could read it, and it may be in the history of a terminal. Set a different one.',
     };
     if (message == null) {
       widget.close();

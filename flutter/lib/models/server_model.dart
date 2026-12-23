@@ -173,6 +173,7 @@ class ServerModel with ChangeNotifier {
   final List<Client> _clients = [];
   int _clientStateRevision = 0;
   bool _hasSessions = false;
+  bool _hadSessions = false;
 
   late final ServerStatusRefreshLoop _statusRefreshLoop;
 
@@ -218,12 +219,15 @@ class ServerModel with ChangeNotifier {
     _statusRefreshLoop = ServerStatusRefreshLoop(
       interval: const Duration(milliseconds: 500),
       refresh: _refreshStatus,
+      isNeeded: () => _needsStatus,
       onError: (error, stackTrace) => debugPrintStack(
         label: 'Server status refresh failed: $error',
         stackTrace: stackTrace,
       ),
     );
     if (!isTest) {
+      incomingRecordingSetting.onShown = _statusRefreshLoop.wake;
+      if (isMobile) wakeWhenVisible(_statusRefreshLoop);
       _statusRefreshLoop.start(initialReady: () => bind.optionSynced());
     }
 
@@ -234,14 +238,18 @@ class ServerModel with ChangeNotifier {
     // not by this option, so nothing depends on the write.
   }
 
+  /// The settings show the recording, and the connection manager and the phone the sessions. The first one
+  /// starts the connection manager, and its window stays after the last one.
+  bool get _needsStatus {
+    if (isMobile) return canBeSeen;
+    if (desktopType == DesktopType.cm) return !_hadSessions || _hasSessions;
+    return incomingRecordingSetting.isShown;
+  }
+
   Future<void> _refreshStatus() async {
-    _refreshIncomingRecordingStatus();
-    try {
-      incomingRecordingSetting.update(IncomingRecordingSetting.decode(
-          bind.mainGetIncomingRecordingSetting()));
-    } catch (error) {
-      incomingRecordingSetting.update(const IncomingRecordingSetting(null, false));
-      debugPrint('Incoming recording setting unavailable: $error');
+    if (isMobile || incomingRecordingSetting.isShown) {
+      _refreshIncomingRecordingStatus();
+      _refreshIncomingRecordingSetting();
     }
     if (isAndroid &&
         _androidServiceUiState.observeListener(
@@ -254,6 +262,16 @@ class ServerModel with ChangeNotifier {
       final clientStateRevision = _clientStateRevision;
       final snapshot = await bind.cmGetClientsState();
       await updateClientState(snapshot, clientStateRevision);
+    }
+  }
+
+  void _refreshIncomingRecordingSetting() {
+    try {
+      incomingRecordingSetting.update(IncomingRecordingSetting.decode(
+          bind.mainGetIncomingRecordingSetting()));
+    } catch (error) {
+      incomingRecordingSetting.update(const IncomingRecordingSetting(null, false));
+      debugPrint('Incoming recording setting unavailable: $error');
     }
   }
 
@@ -824,6 +842,10 @@ class ServerModel with ChangeNotifier {
     parent.target?.cmFileModel.reconcileClients(_clients);
     final hadSessions = _hasSessions;
     _hasSessions = _clients.any((client) => !client.disconnected);
+    if (_hasSessions && !hadSessions) {
+      _hadSessions = true;
+      _statusRefreshLoop.wake();
+    }
     if (desktopType == DesktopType.cm && _hasSessions && !hadSessions) {
       unawaited(minimizeCmWindow());
     }

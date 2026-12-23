@@ -15,7 +15,7 @@ This is for you if you use one of the two published releases. A build of your ow
    ```
 
    The connection breaks and is back after 5 to 10 seconds.
-3. **Then set a new password at once, before anything restarts that computer:** `sudo rustdesk --password`. That ends your connection. Come in with
+3. **Then set a different password at once, before anything restarts that computer:** `sudo rustdesk --password`. That ends your connection. Come in with
    the new password, and only then go on to the next computer.
 4. **Windows:** only with `rustdesk-1.4.7-hardened.7-setup.exe`, not with the `.msi`. Copy it to the far computer, open it there in the remote window,
    and confirm twice. The connection breaks. After a minute you come in again with the same password.
@@ -30,9 +30,9 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
   updated. `apt` notices that and starts the update once more outside of it; `sudo journalctl -u rustdesk-update` shows what it has said. `dpkg` would
   die halfway, and nobody could connect until a restart. If `apt` says that it delays the package configuration because `apt-utils` is not
   installed, stop it with Ctrl+C and install that first.
-- **Why a new password.** In the former releases each account had one of its own. After the update each goes on opening only the desktop of its
-  account. After a restart nobody gets in at the login screen with it, unless root had one there. The new one opens the whole computer, with the
-  login screen.
+- **Why a different password.** In the former releases, all programs of the account could read it. So the former one goes on opening only the desktop of
+  this account, and after a restart mostly nobody gets in at the login screen with it. The new one opens the whole computer, with the login screen. The
+  same one is refused. [More about it](DEPLOYMENT.md#update).
 - *On Ubuntu, a double click* on the package does not update RustDesk, although the App Center then shows the new number. Use `apt`.
 - *In a container* without systemd, set the password again after the change; the command no longer takes it as an argument.
   [How it runs there](DEPLOYMENT.md#in-a-container).
@@ -116,6 +116,8 @@ These limits come from the former releases, and end when that computer is update
 - **The port can be chosen:** `rustdesk --port`, or *Security* in the settings. The former one stays open until you have come in by the new one.
 - **Copied folders** now bring what their links lead to, wherever that is, so they can be larger than you expect. What cannot be read is named at the end.
 - **Names that a drive refuses,** such as `12:30.log` on a USB stick, are adapted, and the job list says so.
+- **Linux with Wayland, as on Ubuntu:** such a computer can now be controlled. And when you sit at one, what you type in a session now reaches the
+  other computer. In the former releases nothing of it did.
 - **The window for incoming sessions** on a controlled computer waits in the taskbar and no longer opens over your work.
 - **Android: Stop holds.** A phone that you have stopped stays stopped, also after a restart or an update, until somebody starts it there. Otherwise it
   comes back by itself, also before its PIN is entered. You type the PIN on your keyboard, and a call can be answered from its notification.

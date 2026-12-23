@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common/widgets/popup_menu_position.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart' as menu_button;
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
+import 'package:flutter_hbb/models/server_status_refresh_loop.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:window_manager/window_manager.dart';
@@ -41,8 +42,15 @@ class _DirectListenerStatusWidgetState
   // Unknown until the service has answered.
   String? _status;
   bool _isReachable = false;
-  bool _polling = false;
-  Timer? _updateTimer;
+  // A failed IPC round trip can approach the interval. The loop never overlaps status reads.
+  late final _updates = ServerStatusRefreshLoop(
+    interval: const Duration(seconds: 1),
+    isNeeded: () => canBeSeen,
+    refresh: _refreshStatus,
+    onError: (error, stackTrace) =>
+        debugPrint('The state of the service cannot be read: $error'),
+  );
+  late final AppLifecycleListener _visibility;
 
   double get em => 14.0;
   double? get height => bind.isIncomingOnly() ? null : em * 3;
@@ -50,14 +58,14 @@ class _DirectListenerStatusWidgetState
   @override
   void initState() {
     super.initState();
-    _updateTimer = periodic_immediate(Duration(seconds: 1), () async {
-      await _refreshStatus();
-    });
+    _updates.start();
+    _visibility = wakeWhenVisible(_updates);
   }
 
   @override
   void dispose() {
-    _updateTimer?.cancel();
+    _visibility.dispose();
+    unawaited(_updates.close());
     super.dispose();
   }
 
@@ -124,10 +132,8 @@ class _DirectListenerStatusWidgetState
         : '${about('Reachable on port {}', former)}. ${about('Port {} does not open.', port.chosen)}';
   }
 
-  _refreshStatus() async {
-    // A failed IPC round trip can approach the polling interval; never overlap status reads.
-    if (_polling || !mounted) return;
-    _polling = true;
+  Future<void> _refreshStatus() async {
+    if (!mounted) return;
     // Without an answer it is the service that is missing, not the password.
     var status = translate('Not reachable — the service is not running');
     var isReachable = false;
@@ -141,7 +147,7 @@ class _DirectListenerStatusWidgetState
         status = await _statusOfPort(isReachable);
         if (isFormerPassword) {
           status +=
-              '. ${translate('Only this desktop, with the password of the old version. Set a new one for the whole computer.')}';
+              '. ${translate('Only this desktop, with the password of the old version. Set a different one for the whole computer.')}';
         }
       } else {
         // The reason takes another question. Until then, nobody is reachable here.
@@ -158,8 +164,6 @@ class _DirectListenerStatusWidgetState
       }
     } catch (error) {
       debugPrint('The state of the service cannot be read: $error');
-    } finally {
-      _polling = false;
     }
     if (mounted && (status != _status || isReachable != _isReachable)) {
       setState(() {

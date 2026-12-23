@@ -17,8 +17,6 @@ use std::sync::Mutex;
 
 #[cfg(target_os = "android")]
 use crate::android_listener_lifecycle::AndroidListenerLifecycle;
-#[cfg(not(target_os = "android"))]
-use crate::server::check_zombie;
 use crate::server::{new as new_server, ServerPtr};
 
 // R-D4 (Stage 2): the rendezvous-mediator PROTOCOL is removed from the tree. The
@@ -95,6 +93,7 @@ pub(crate) fn confirm_public_port(port: u16, family: public_port::Family) {
     if let Err(err) = Config::confirm_public_port(port, family, &has) {
         log::error!("The former public port stays open: {err}");
     }
+    door::NEWS.notify_one();
 }
 
 #[cfg(target_os = "android")]
@@ -125,7 +124,7 @@ static ANDROID_LISTENER_OWNER: Mutex<AndroidListenerOwner> = Mutex::new(AndroidL
 /// after a boot listener-only start (BR-17) it can be `false` while the listener is UP. It is
 /// published by an RAII `ListenerBoundGuard` (below) stored INSIDE the bound
 /// listener's `Option`, so it is tied to the listener's LIFETIME and cleared on EVERY teardown path
-/// — see that guard's doc. Reflects reachability within the accept-loop poll (~1s).
+/// — see that guard's doc.
 static DIRECT_LISTENER_BOUND: AtomicBool = AtomicBool::new(false);
 
 /// R-D7a / R-G1: read the live direct-listener-bound signal above — the true socket state the UI
@@ -150,6 +149,16 @@ static FORMER_PASSWORD: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "linux")]
 pub(crate) fn note_former_password(is_former: bool) {
     FORMER_PASSWORD.store(is_former, Ordering::Relaxed);
+    door::NEWS.notify_one();
+}
+
+/// The password of an older version, if this process uses one.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn former_password() -> Option<String> {
+    match Config::read_permanent_password_prs() {
+        PermanentPasswordPrsRead::Available(former) if FORMER_PASSWORD.load(Ordering::Relaxed) => Some(former),
+        _ => None,
+    }
 }
 
 /// What the desktop shows about the port: "true" while it is open, "port-in-use" if another program
@@ -763,11 +772,6 @@ async fn own_controlled_server_lifecycle(
             }
         })
     });
-    // It is ok to run xdesktop manager when the headless function is not allowed.
-    #[cfg(target_os = "linux")]
-    if direct_listener.is_some() && crate::is_server() {
-        crate::platform::linux_desktop_manager::start_xdesktop();
-    }
 
     let event = tokio::select! {
         biased;
@@ -857,8 +861,6 @@ pub async fn start_direct_only(
             });
             None
         } else {
-            #[cfg(not(target_os = "android"))]
-            check_zombie();
             Some(new_server())
         };
         let ipc_worker = match crate::ipc::spawn_desktop_ipc_worker() {
@@ -879,12 +881,6 @@ pub async fn start_direct_only(
                 sleep(1.).await;
             }
         }
-        // R-D7a: check_zombie reaps `--cm` child processes, a desktop `--service` concern; the Android
-        // cdylib spawns none (its connection-manager is in-process), so on Android it would be a no-op
-        // reaper thread that outlives each service-owned run — skip it so no idle thread leaks per
-        // MainService start/stop cycle. The direct listener's own teardown is the generation edge above.
-        #[cfg(not(target_os = "android"))]
-        check_zombie();
         #[cfg(target_os = "android")]
         let Some(my_generation) = android_generation.and_then(std::num::NonZeroU64::new) else {
             log::error!(
@@ -909,11 +905,6 @@ pub async fn start_direct_only(
             )
             .await;
         });
-        // It is ok to run xdesktop manager when the headless function is not allowed.
-        #[cfg(target_os = "linux")]
-        if crate::is_server() {
-            crate::platform::linux_desktop_manager::start_xdesktop();
-        }
         #[cfg(target_os = "ios")]
         let _direct_listener = direct_listener;
         #[cfg(target_os = "android")]
@@ -931,54 +922,39 @@ pub async fn start_direct_only(
         // service from being silently rebound.
         #[cfg(target_os = "android")]
         {
-            // R-D7a (N1/F1 fix): compare against the generation CAPTURED at service start and passed
-            // in by value — NOT a late lifecycle-state read, which could adopt the newer generation
-            // from a concurrent `deactivateServer`/`startServer` and so keep this service's
-            // thread alive. On the legitimate Android path this is always `Some`
-            // (the JNI `startServer` supplies it); a `None` here means a misrouted start — fail closed.
-            loop {
-                tokio::select! {
-                    biased;
-                    outcome = &mut direct_listener => {
-                        if !android_generation_is_active(my_generation.get()) {
-                            match outcome {
-                                Ok(()) => log::info!(
-                                    "R-D7a: Android direct-listener task returned after exact generation deactivation"
-                                ),
-                                Err(error) => log::warn!(
-                                    "R-D7a: Android direct-listener task failed after exact generation deactivation: {error}"
-                                ),
-                            }
-                        } else {
-                            match outcome {
-                                Ok(()) => log::error!(
-                                    "R-S11hq: Android direct-listener task returned while its service worker was active"
-                                ),
-                                Err(error) => log::error!(
-                                    "R-S11hq: Android direct-listener task failed while its service worker was active: {error}"
-                                ),
-                            }
-                        }
-                        return;
-                    }
-                    _ = listener_cancellation.cancelled() => {
-                        match (&mut direct_listener).await {
+            // Every way out of the active state cancels the token (`android_request_stop`) or is the end of
+            // this function.
+            tokio::select! {
+                biased;
+                outcome = &mut direct_listener => {
+                    if !android_generation_is_active(my_generation.get()) {
+                        match outcome {
                             Ok(()) => log::info!(
-                                "R-S11hq: Android listener and accepted connections converged after exact generation cancellation"
+                                "R-D7a: Android direct-listener task returned after exact generation deactivation"
+                            ),
+                            Err(error) => log::warn!(
+                                "R-D7a: Android direct-listener task failed after exact generation deactivation: {error}"
+                            ),
+                        }
+                    } else {
+                        match outcome {
+                            Ok(()) => log::error!(
+                                "R-S11hq: Android direct-listener task returned while its service worker was active"
                             ),
                             Err(error) => log::error!(
-                                "R-S11hq: Android listener owner failed while converging exact generation cancellation: {error}"
+                                "R-S11hq: Android direct-listener task failed while its service worker was active: {error}"
                             ),
                         }
-                        return;
                     }
-                    _ = sleep(1.) => {
-                        if !android_generation_is_active(my_generation.get()) {
-                            log::warn!(
-                                "R-S11hq: Android listener lifecycle closed without its cancellation edge; converging the exact generation"
-                            );
-                            listener_cancellation.cancel();
-                        }
+                }
+                _ = listener_cancellation.cancelled() => {
+                    match (&mut direct_listener).await {
+                        Ok(()) => log::info!(
+                            "R-S11hq: Android listener and accepted connections converged after exact generation cancellation"
+                        ),
+                        Err(error) => log::error!(
+                            "R-S11hq: Android listener owner failed while converging exact generation cancellation: {error}"
+                        ),
                     }
                 }
             }
@@ -1140,7 +1116,7 @@ impl PublicPort {
     #[cfg(any(windows, target_os = "linux"))]
     async fn from_service() -> std::io::Result<Option<Self>> {
         #[cfg(target_os = "linux")]
-        let port = Self::Service(crate::platform::linux::Passed::open().await?);
+        let port = Self::Service(crate::platform::linux::Passed::open()?);
         #[cfg(windows)]
         let port = Self::Listeners(crate::platform::windows::take_public_ports().await?);
         Ok(Some(port))
@@ -1197,16 +1173,39 @@ const PASSWORD_SEARCH_INTERVAL: std::time::Duration = std::time::Duration::from_
 /// How often a server without a service looks whether its port is still the right one.
 const PORT_LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// How often the accept loop looks again at what nobody tells it. On Windows the service counts these turns
+/// (`note_network_turn`), and gives other ports and settings without a message. On macOS the password is a lease
+/// that ends by itself, and the service is asked for the ports.
+const LOOK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+const LOOKS_AGAIN: bool = cfg!(any(windows, target_os = "macos"));
+
 /// Closes whatever connects while there is no password. A service that does not know whether the account
 /// has one of an older version holds the port open, and it replaces a child that takes no connections.
 async fn turn_away() {
     #[cfg(target_os = "linux")]
     if FORMER_PASSWORD.load(Ordering::Relaxed) {
         if let Ok(Some(port)) = PublicPort::from_service().await {
-            while port.accept().await.is_ok() {}
+            loop {
+                if port.accept().await.is_err() {
+                    sleep(1.).await;
+                }
+            }
         }
     }
     std::future::pending().await
+}
+
+/// Until the credential or something about the public port changes, or until `next_look`. What changed since
+/// the caller has marked the credential as seen ends this at once.
+async fn news(
+    credential: &mut tokio::sync::watch::Receiver<hbb_common::config::PermanentPasswordState>,
+    next_look: tokio::time::Instant,
+) {
+    tokio::select! {
+        Ok(()) = credential.changed() => {}
+        _ = door::NEWS.notified() => {}
+        _ = tokio::time::sleep_until(next_look) => {}
+    }
 }
 
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
@@ -1245,8 +1244,10 @@ async fn direct_server(
         return;
     }
     // R-T12: the consecutive resource-exhaustion streak, driving the escalating bounded back-off in
-    // the error arm below; reset on any successful accept or the benign 1s poll-timeout.
+    // the error arm below; reset on any successful accept or a second without an error.
     let mut accept_err_streak: u32 = 0;
+    let mut last_accept = tokio::time::Instant::now();
+    let mut credential = Config::watch_permanent_password_state();
     let strangers = Strangers::new(room_for_strangers());
     #[cfg(target_os = "macos")]
     let asks = tokio::spawn(ask_service_for_ports());
@@ -1256,7 +1257,7 @@ async fn direct_server(
     });
     // R-S9 fail-closed park: true while the listener is parked because no permanent password is
     // set, so the loud "PARKED" diagnostic below is logged once per entry into that state rather
-    // than on every 1s poll. Reset the moment a usable password is present.
+    // than on every turn. Reset the moment a usable password is present.
     let mut parked_no_password = false;
     let mut next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
     let mut next_look_at_port = tokio::time::Instant::now() + PORT_LOOK_INTERVAL;
@@ -1301,6 +1302,7 @@ async fn direct_server(
         // R-S9) already refuses every connection in this window, so no listener is ever an
         // access path without a password — the socket simply tracks the credential. This loop runs
         // once per accepted connection, so the status is read from memory (server.rs).
+        drop(credential.borrow_and_update());
         let prs_status = crate::server::effective_permanent_password_prs_status().await;
         if !prs_status.is_available() {
             if listener.is_some() {
@@ -1334,17 +1336,22 @@ async fn direct_server(
             }
             // The child of a service gets its password from there and never uses one of its own,
             // except for one of an older version.
-            if tokio::time::Instant::now() >= next_password_search
-                && (!crate::common::is_service_owned_server_process()
-                    || FORMER_PASSWORD.load(Ordering::Relaxed))
-            {
-                tokio::task::spawn_blocking(Config::find_missing_password).await.ok();
+            if tokio::time::Instant::now() >= next_password_search {
+                if !crate::common::is_service_owned_server_process()
+                    || FORMER_PASSWORD.load(Ordering::Relaxed)
+                {
+                    tokio::task::spawn_blocking(Config::find_missing_password).await.ok();
+                }
                 next_password_search = tokio::time::Instant::now() + PASSWORD_SEARCH_INTERVAL;
             }
-            note_listener_closed(match prs_status {
-                PermanentPasswordPrsRead::UndecryptableStorage => "password-unreadable",
-                _ => "no-password",
-            });
+            let is_unreadable = matches!(prs_status, PermanentPasswordPrsRead::UndecryptableStorage);
+            note_listener_closed(if is_unreadable { "password-unreadable" } else { "no-password" });
+            // Nobody says when a password can be read again, for example with the key store of a phone.
+            let next_look = if is_unreadable || LOOKS_AGAIN {
+                tokio::time::Instant::now() + LOOK_INTERVAL
+            } else {
+                next_password_search
+            };
             tokio::select! {
                 biased;
                 _ = connection_cancellation.cancelled() => break 'admission,
@@ -1353,7 +1360,8 @@ async fn direct_server(
                         report_direct_connection_task(completed);
                     }
                 }
-                _ = hbb_common::timeout(1000, turn_away()) => {}
+                _ = news(&mut credential, next_look) => {}
+                _ = turn_away() => {}
             }
             continue;
         }
@@ -1430,17 +1438,46 @@ async fn direct_server(
                 log::debug!("The direct server has no port: {err}");
             }
         }
-        if let Some((l, _)) = listener.as_mut() {
-            // The loop reaps finished connections at its top, at least once a second.
-            let accepted = tokio::select! {
-                biased;
-                _ = connection_cancellation.cancelled() => break 'admission,
-                accepted = hbb_common::timeout(1000, l.accept()) => accepted,
-            };
-            match accepted {
-                Ok(Ok(accepted)) => {
-                    accept_err_streak = 0; // R-T12: a successful accept resets the error back-off
-                    take_connections(l, accepted, &strangers, |stream, addr, stranger| {
+        // It rests only while somebody can connect, and never for longer than a minute: whatever became of the
+        // news, the next look finds what has changed.
+        let now = tokio::time::Instant::now();
+        let mut next_look = match listener {
+            Some(_) if LOOKS_AGAIN => now + LOOK_INTERVAL,
+            Some(_) if gets_port_from_service() => now + PORT_LOOK_INTERVAL,
+            Some(_) => next_look_at_port,
+            None => now + LOOK_INTERVAL / 5,
+        };
+        if !LOOKS_AGAIN {
+            if let Some(attempt) = door.next_attempt(now.into()) {
+                next_look = attempt.into();
+            }
+        }
+        let accept = async {
+            match listener.as_ref() {
+                Some((listener, _)) => listener.accept().await,
+                None => std::future::pending().await,
+            }
+        };
+        let accepted = tokio::select! {
+            biased;
+            _ = connection_cancellation.cancelled() => break 'admission,
+            accepted = accept => accepted,
+            completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
+                if let Some(completed) = completed {
+                    report_direct_connection_task(completed);
+                }
+                continue;
+            }
+            _ = news(&mut credential, next_look) => continue,
+        };
+        if last_accept.elapsed() >= LOOK_INTERVAL {
+            accept_err_streak = 0; // R-T12: it was idle, not erroring — reset the back-off
+        }
+        match accepted {
+            Ok(accepted) => {
+                accept_err_streak = 0; // R-T12: a successful accept resets the error back-off
+                if let Some((listener, _)) = listener.as_ref() {
+                    take_connections(listener, accepted, &strangers, |stream, addr, stranger| {
                         let connection = crate::server::create_tcp_connection(
                             server.clone(),
                             stream,
@@ -1452,38 +1489,24 @@ async fn direct_server(
                         connection_tasks.spawn(connection);
                     });
                 }
-                Ok(Err(e)) => {
-                    crate::server::note_accept_error(&e);
-                    if let Some(pause) = pause_after_accept_error(&e, &mut accept_err_streak) {
-                        tokio::select! {
-                            biased;
-                            _ = connection_cancellation.cancelled() => break 'admission,
-                            completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
-                                if let Some(completed) = completed {
-                                    report_direct_connection_task(completed);
-                                }
-                            }
-                            _ = tokio::time::sleep(pause) => {}
-                        }
-                    }
-                }
-                Err(_) => {
-                    // The 1s poll timeout — normal idle; loop to re-check disabled/port.
-                    accept_err_streak = 0; // R-T12: idle, not erroring — reset the back-off
-                }
             }
-        } else {
-            tokio::select! {
-                biased;
-                _ = connection_cancellation.cancelled() => break 'admission,
-                completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
-                    if let Some(completed) = completed {
-                        report_direct_connection_task(completed);
+            Err(e) => {
+                crate::server::note_accept_error(&e);
+                if let Some(pause) = pause_after_accept_error(&e, &mut accept_err_streak) {
+                    tokio::select! {
+                        biased;
+                        _ = connection_cancellation.cancelled() => break 'admission,
+                        completed = connection_tasks.join_next(), if !connection_tasks.is_empty() => {
+                            if let Some(completed) = completed {
+                                report_direct_connection_task(completed);
+                            }
+                        }
+                        _ = tokio::time::sleep(pause) => {}
                     }
                 }
-                _ = sleep(0.2) => {}
             }
         }
+        last_accept = tokio::time::Instant::now();
     }
 
     // Admission closes before cancellation reaches any connection. `JoinSet` is not used as an
@@ -1499,6 +1522,9 @@ async fn direct_server(
     let drained = drain_direct_connection_tasks(&mut connection_tasks).await;
     log::info!("direct listener drained {drained} accepted connection task(s)");
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod accept_loop_tests;
 
 #[cfg(test)]
 mod accept_policy_tests {

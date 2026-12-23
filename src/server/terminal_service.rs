@@ -436,6 +436,8 @@ fn reserve_service_attachment(
             created_entry: true,
         }
     };
+    drop(services);
+    wake_cleanup_task();
     Ok(reservation)
 }
 
@@ -945,6 +947,7 @@ fn add_to_reaper(child: Box<dyn Child + Send + Sync>) {
     if let Ok(mut tasks) = TERMINAL_TASKS.lock() {
         tasks.push(child);
     }
+    wake_cleanup_task();
 }
 
 /// Check and reap zombie terminal processes
@@ -1030,6 +1033,22 @@ fn monitor_detached_sessions_once() {
     }
 }
 
+/// How often the cleanup task looks while there is a terminal or a child that was told to end. Nothing says that a
+/// shell without a viewer has ended, while something in it runs on, nor that the time of a former password is over.
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(1);
+
+fn nothing_to_clean_up() -> bool {
+    TERMINAL_SERVICES.lock().unwrap().is_empty()
+        && TERMINAL_TASKS.lock().map_or(true, |tasks| tasks.is_empty())
+}
+
+/// After something was added that it has to look after. If the task is not asleep, its next sleep ends at once.
+fn wake_cleanup_task() {
+    if let Some(task) = CLEANUP_TASK.lock().unwrap().as_ref() {
+        task.thread().unpark();
+    }
+}
+
 /// Ensure the cleanup task is running
 fn ensure_cleanup_task() -> Result<()> {
     ensure_teardown_workers()?;
@@ -1052,8 +1071,6 @@ fn ensure_cleanup_task() -> Result<()> {
                 log::info!("Started cleanup task");
                 let mut last_service_cleanup = Instant::now();
                 let password = Config::watch_permanent_password_state();
-                #[cfg(target_os = "windows")]
-                let mut last_authority_check = Instant::now() - Duration::from_secs(2);
                 loop {
                     check_zombie_terminals();
                     monitor_detached_sessions_once();
@@ -1072,12 +1089,13 @@ fn ensure_cleanup_task() -> Result<()> {
                     }
 
                     #[cfg(target_os = "windows")]
-                    if last_authority_check.elapsed() >= Duration::from_secs(1) {
-                        monitor_all_service_authorities();
-                        last_authority_check = Instant::now();
-                    }
+                    monitor_all_service_authorities();
 
-                    thread::sleep(Duration::from_millis(100));
+                    if nothing_to_clean_up() {
+                        thread::park();
+                    } else {
+                        thread::park_timeout(CLEANUP_INTERVAL);
+                    }
                 }
             })
             .map_err(|err| anyhow!("Failed to start terminal cleanup task: {err}"))?;
@@ -3995,6 +4013,37 @@ mod tests {
             true,
         )
         .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_cleanup_rests_without_terminals_and_misses_no_child() {
+        use crate::wake_ups;
+        use std::{path::Path, process::Command, time::{Duration, Instant}};
+
+        super::ensure_cleanup_task().unwrap();
+        // Of other tests, also children that never end.
+        TERMINAL_SERVICES.lock().unwrap().clear();
+        super::TERMINAL_TASKS.lock().unwrap().clear();
+        assert_eq!(wake_ups::in_a_second(&wake_ups::named("terminal-cleanup")), 0);
+        for round in 0..200 {
+            let child = Command::new("true").spawn().unwrap();
+            let entry = format!("/proc/{}", child.id());
+            // Until it has ended. A look that comes too early would be repeated only after a second.
+            while !std::fs::read_to_string(format!("{entry}/stat")).unwrap().contains(") Z ") {
+                std::thread::yield_now();
+            }
+            // Before the task sleeps, while it goes to sleep, and after that.
+            for _ in 0..round * 64 {
+                std::hint::spin_loop();
+            }
+            super::add_to_reaper(Box::new(child));
+            let began = Instant::now();
+            while Path::new(&entry).exists() {
+                assert!(began.elapsed() < Duration::from_secs(10), "nobody has reaped the child");
+                std::thread::yield_now();
+            }
+        }
     }
 
     #[test]

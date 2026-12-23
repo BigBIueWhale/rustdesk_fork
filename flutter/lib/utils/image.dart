@@ -92,6 +92,19 @@ Future<ui.Image?> decodeImageFromPixels(
   }
 }
 
+/// Flutter wants the colours of `PixelFormat.rgba8888` multiplied with the opacity. Pointers come without that.
+Uint8List multipliedWithOpacity(Uint8List rgba) {
+  final result = Uint8List.fromList(rgba);
+  for (var at = 0; at + 3 < result.length; at += 4) {
+    final opacity = result[at + 3];
+    if (opacity == 255) continue;
+    for (var color = at; color < at + 3; color++) {
+      result[color] = (result[color] * opacity + 127) ~/ 255;
+    }
+  }
+  return result;
+}
+
 class OwnedImagePaint extends StatefulWidget {
   const OwnedImagePaint({
     super.key,

@@ -663,5 +663,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Lines: {}", "Righe: {}"),
         ("The other computer asked for administrator rights. Only it can end this session.", "L’altro computer ha chiesto diritti di amministratore. Solo lui può terminare questa sessione."),
         ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "L’altro computer non ha uno schermo, quindi non c’è immagine. I file e il terminale funzionano. Un monitor o un connettore fittizio sulla sua scheda grafica gliene dà uno."),
+        ("Type system password", "Digita la password di sistema"),
+        ("Password of the remote system", "Password del sistema remoto"),
+        ("It is typed where the cursor is on the remote computer. Click into the field for the password there first, and press Enter yourself.", "Viene digitata dove si trova il cursore sul computer remoto. Fai prima clic nel campo della password e premi tu stesso Invio."),
+        ("Save it, and type it with one click from now on", "Salvala e d’ora in poi digitala con un clic"),
+        ("It lies encrypted on this computer, but every program that runs under your account here can read it.", "È cifrata su questo computer, ma ogni programma eseguito qui con il tuo account può leggerla."),
+        ("One is saved for this computer.", "Per questo computer ne è salvata una."),
+        ("the saved password cannot be read on this computer", "La password salvata non può essere letta su questo computer."),
+        ("this cannot be typed as a password", "Questo non può essere digitato come password."),
+        ("there is no connection at the moment", "Al momento non c’è connessione."),
+        ("Type it", "Digitala"),
+        ("The text is too long to be typed. Copy it, or send it as a file.", "Il testo è troppo lungo per essere digitato. Copialo o invialo come file."),
     ].iter().cloned().collect();
 }

@@ -903,11 +903,11 @@ pub fn session_input_key(
     Ok(SyncReturn(()))
 }
 
-pub fn session_input_string(session_id: SessionID, value: String) {
+pub fn session_input_string(session_id: SessionID, value: String) -> Result<()> {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        // #[cfg(any(target_os = "android", target_os = "ios"))]
-        session.input_string(&value);
+        session.input_string(&value)?;
     }
+    Ok(())
 }
 
 // chat_client_mode
@@ -966,10 +966,48 @@ pub fn session_get_peer_option(session_id: SessionID, name: String) -> String {
     "".to_string()
 }
 
-pub fn session_input_os_password(session_id: SessionID, value: String) {
+pub fn session_click_for_picture(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
-        session.input_os_password(value, true);
+        session.click_for_picture();
     }
+}
+
+/// The session of this window, and the computer that it belongs to.
+fn session_for_system_password(session_id: &SessionID) -> Result<(crate::flutter::FlutterSession, String)> {
+    use crate::client::Interface;
+
+    let session =
+        sessions::get_session_by_session_id(session_id).ok_or_else(|| anyhow!("Session is unavailable"))?;
+    let computer = session.get_id();
+    Ok((session, computer))
+}
+
+/// Types the saved password of the system in this session. Only a click of the user leads here. Returns false if there is
+/// none. The interface never gets to see it.
+pub fn session_type_saved_system_password(session_id: SessionID) -> Result<bool> {
+    let (session, computer) = session_for_system_password(&session_id)?;
+    match PeerConfig::read_system_password(&computer)? {
+        Some(password) => session.type_system_password(&password).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// The same with one that the user has just entered, which is saved before if he wants that.
+pub fn session_type_system_password(session_id: SessionID, password: String, save: bool) -> Result<()> {
+    let (session, computer) = session_for_system_password(&session_id)?;
+    config::check_system_password(&password)?;
+    if save {
+        PeerConfig::save_system_password(&computer, &password)?;
+    }
+    session.type_system_password(&password)
+}
+
+pub fn session_has_system_password(session_id: SessionID) -> Result<bool> {
+    Ok(PeerConfig::has_system_password(&session_for_system_password(&session_id)?.1)?)
+}
+
+pub fn session_delete_system_password(session_id: SessionID) -> Result<()> {
+    Ok(PeerConfig::delete_system_password(&session_for_system_password(&session_id)?.1)?)
 }
 
 // File Action

@@ -824,8 +824,7 @@ async fn a_new_connection_in_the_background_begins_without_pictures() {
     // What else waits for the first picture, such as the privacy mode, does not wait for this.
     assert!(remote.first_frame);
     // The window misses its first picture and wants to wake the screen there with a click.
-    let click = || Data::InputOsPassword { password: String::new(), activate: true };
-    assert!(remote.handle_msg_from_ui(click(), &mut viewer).await);
+    assert!(remote.handle_msg_from_ui(Data::WakingClick, &mut viewer).await);
     assert!(tokio::time::timeout(Duration::from_millis(400), remote.receiver.recv()).await.is_err());
     // Then it asks for what it showed before the connection was lost.
     let select = client::DisplaySelectionCommand::capture_set(vec![0, 3]).unwrap();

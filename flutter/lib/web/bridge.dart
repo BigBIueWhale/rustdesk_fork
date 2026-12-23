@@ -896,11 +896,30 @@ class RustdeskImpl {
         () => js.context.callMethod('getByName', ['option:session', name]));
   }
 
-  Future<void> sessionInputOsPassword(
-      {required UuidValue sessionId, required String value, dynamic hint}) {
+  Future<void> sessionClickForPicture(
+      {required UuidValue sessionId, dynamic hint}) {
     return Future(
-        () => js.context.callMethod('setByName', ['input_os_password', value]));
+        () => js.context.callMethod('setByName', ['input_os_password', '']));
   }
+
+  Future<bool> sessionTypeSavedSystemPassword(
+          {required UuidValue sessionId, dynamic hint}) =>
+      throw UnimplementedError('sessionTypeSavedSystemPassword');
+
+  Future<void> sessionTypeSystemPassword(
+          {required UuidValue sessionId,
+          required String password,
+          required bool save,
+          dynamic hint}) =>
+      throw UnimplementedError('sessionTypeSystemPassword');
+
+  Future<bool> sessionHasSystemPassword(
+          {required UuidValue sessionId, dynamic hint}) =>
+      throw UnimplementedError('sessionHasSystemPassword');
+
+  Future<void> sessionDeleteSystemPassword(
+          {required UuidValue sessionId, dynamic hint}) =>
+      throw UnimplementedError('sessionDeleteSystemPassword');
 
   Future<void> sessionReadRemoteDir(
       {required UuidValue sessionId,

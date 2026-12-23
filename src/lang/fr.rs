@@ -663,5 +663,16 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Lines: {}", "Lignes : {}"),
         ("The other computer asked for administrator rights. Only it can end this session.", "L’autre ordinateur a demandé des droits d’administrateur. Lui seul peut mettre fin à cette session."),
         ("The other computer has no screen, so there is no picture. Files and the terminal work. A monitor or a dummy plug at its graphics card gives it a screen.", "L’autre ordinateur n’a pas d’écran, il n’y a donc pas d’image. Les fichiers et le terminal fonctionnent. Un moniteur ou une fiche factice sur sa carte graphique lui en donne un."),
+        ("Type system password", "Saisir le mot de passe du système"),
+        ("Password of the remote system", "Mot de passe du système distant"),
+        ("It is typed where the cursor is on the remote computer. Click into the field for the password there first, and press Enter yourself.", "Il est saisi là où se trouve le curseur sur l’ordinateur distant. Cliquez d’abord dans le champ du mot de passe, et appuyez vous-même sur Entrée."),
+        ("Save it, and type it with one click from now on", "L’enregistrer et le saisir d’un clic à l’avenir"),
+        ("It lies encrypted on this computer, but every program that runs under your account here can read it.", "Il est chiffré sur cet ordinateur, mais tout programme exécuté ici avec votre compte peut le lire."),
+        ("One is saved for this computer.", "Un mot de passe est enregistré pour cet ordinateur."),
+        ("the saved password cannot be read on this computer", "Le mot de passe enregistré ne peut pas être lu sur cet ordinateur."),
+        ("this cannot be typed as a password", "Cela ne peut pas être saisi comme mot de passe."),
+        ("there is no connection at the moment", "Il n’y a pas de connexion pour le moment."),
+        ("Type it", "Le saisir"),
+        ("The text is too long to be typed. Copy it, or send it as a file.", "Le texte est trop long pour être saisi. Copiez-le ou envoyez-le sous forme de fichier."),
     ].iter().cloned().collect();
 }

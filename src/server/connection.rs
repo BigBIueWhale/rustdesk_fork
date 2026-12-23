@@ -11919,11 +11919,13 @@ impl Connection {
             lock.ensure_video_service(video_source, *display);
         }
         if !add.is_empty() {
-            lock.capture_displays(self.inner.clone(), video_source, add, true, false);
+            lock.capture_displays(self.inner.clone(), video_source, add, false);
         } else if !sub.is_empty() {
-            lock.capture_displays(self.inner.clone(), video_source, sub, false, true);
+            for display in sub {
+                lock.subscribe(&video_service::get_service_name(video_source, *display), self.inner.clone(), false);
+            }
         } else {
-            lock.capture_displays(self.inner.clone(), video_source, set, true, true);
+            lock.capture_displays(self.inner.clone(), video_source, set, true);
         }
         self.multi_ui_session = lock.get_subbed_displays_count(self.inner.id()) > 1;
         if self.follow_remote_window {

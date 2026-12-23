@@ -206,6 +206,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted || !gFFI.isCurrentSession(sessionId)) return;
+    // An inactive app can still be visible, for example beside another one.
+    if (state != AppLifecycleState.inactive) {
+      bind.sessionSetPicturesSeen(
+          sessionId: sessionId, seen: state == AppLifecycleState.resumed);
+    }
     if (state == AppLifecycleState.resumed) {
       _resumePresentation();
       trySyncClipboard();

@@ -777,6 +777,8 @@ struct Shared {
     quality: f64,
     /// The longest time until a new page or letter was sharp.
     sharp_after: f64,
+    /// Bytes of the paste.
+    most_unconfirmed: usize,
 }
 
 /// The pieces of a paste and the pictures delay each other, and each side decides by itself how much of it is under way. After ten
@@ -800,6 +802,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
     let mut at_the_viewer: VecDeque<(f64, Arrives)> = VecDeque::new();
     let (mut generation, mut last_part, mut arrived, mut unconfirmed, mut has_moved) = (0, 0, 0, 0, false);
     let mut confirmations: VecDeque<(f64, usize)> = VecDeque::new();
+    let (mut at_the_host, mut most_unconfirmed): (VecDeque<(f64, usize)>, usize) = (VecDeque::new(), 0);
     let mut receipts: VecDeque<(f64, Arrives)> = VecDeque::new();
     let (mut ages, mut letters, mut pasted, mut pasted_later, mut rates) = (Vec::new(), Vec::new(), 0, 0, Vec::new());
     let mut qos = crate::server::video_qos::VideoQoS::settled(std::iter::once(7), round_trip_ms as u32).with_a_display();
@@ -833,6 +836,10 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             let last_other_data = pacer.last_other_data(at(now));
             qos.user_line_load(7, pacer.load(qos.spf(), at(now)));
             match last_other_data.map_or(true, |last| last < at(sent)) {
+                true if is_upload && now > paste_begins => {
+                    let held_back = if pacer.load(qos.spf(), at(now)) > crate::server::video_qos::FULL_LINE { pacer.held_back(at(now)) } else { 0.0 };
+                    qos.user_delay_beside_other_data(7, crate::server::video_qos::BesideOtherData { held_back, ..Default::default() }, false);
+                }
                 true => qos.user_network_delay(7, ((now - sent) * 1000.0) as u32),
                 false => qos.user_delay_beside_other_data(7, beside(&pacer, at(now)), false),
             }
@@ -864,6 +871,11 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             line_is_free = line_is_free.max(now) + takes(bytes);
             line_is_free
         };
+        // The host confirms the pieces of an upload behind its pictures.
+        while at_the_host.front().map_or(false, |(time, _)| *time <= now) {
+            let (_, piece) = at_the_host.pop_front().unwrap();
+            confirmations.push_back((sends(MESSAGE) + round_trip_ms / 2000.0, piece));
+        }
         if now >= paste_begins && unconfirmed <= paste.limit(true, paste_at(now)) {
             let piece = paste.piece() + 20;
             let leaves = if is_upload {
@@ -877,7 +889,11 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
             sent_up += if is_upload { piece as u64 } else { 0 };
             paste.sends(piece, sent_down.max(sent_up), paste_at(now));
             unconfirmed += piece;
-            confirmations.push_back((leaves + round_trip_ms / 1000.0, piece));
+            match is_upload {
+                true => at_the_host.push_back((leaves + round_trip_ms / 2000.0, piece)),
+                false => confirmations.push_back((leaves + round_trip_ms / 1000.0, piece)),
+            }
+            most_unconfirmed = most_unconfirmed.max(if now >= COUNTS_FROM { unconfirmed } else { 0 });
             pasted += if now >= COUNTS_FROM { piece } else { 0 };
             pasted_later += if now >= Content::FILM_ENDS + 5.0 { piece } else { 0 };
         }
@@ -969,6 +985,7 @@ fn share_a_line(mbits: f64, round_trip_ms: f64, content: Content, is_upload: boo
         allowed: rates.iter().sum::<u32>() as f64 / rates.len() as f64,
         quality: if content.is_typing(0.0) { while_typing } else { quality } / before,
         sharp_after,
+        most_unconfirmed,
     }
 }
 
@@ -1025,8 +1042,8 @@ fn a_paste_goes_on_beside_a_film_and_faster_after_it() {
 fn an_upload_leaves_the_pictures_their_line() {
     let mut lines = Vec::new();
     for (mbits, round_trip_ms, bytes, least) in [(1.0, 40.0, 3_000, 8.0), (2.0, 40.0, 6_000, 12.0), (4.0, 80.0, 12_000, 17.0), (10.0, 40.0, 14_000, 20.0), (50.0, 20.0, 14_000, 29.0)] {
-        let Shared { rate, age, share_of_paste, allowed, quality, .. } = share_a_line(mbits, round_trip_ms, Content::Video(bytes), true, 60.0);
-        lines.push((rate >= least && age <= 0.5, format!("{mbits} Mbit/s, {round_trip_ms} ms: {rate:.1} pictures a second, 95 % not older than {age:.2} s, the upload has {:.0} % of its line, {allowed:.0} pictures were allowed, {:.0} % of the quality", share_of_paste * 100.0, quality * 100.0)));
+        let Shared { rate, age, share_of_paste, allowed, quality, most_unconfirmed, .. } = share_a_line(mbits, round_trip_ms, Content::Video(bytes), true, 60.0);
+        lines.push((rate >= least && age <= 0.5, format!("{mbits} Mbit/s, {round_trip_ms} ms: {rate:.1} pictures a second, 95 % not older than {age:.2} s, the upload has {:.0} % of its line, {allowed:.0} pictures were allowed, {:.0} % of the quality, {} KB on the way at most", share_of_paste * 100.0, quality * 100.0, most_unconfirmed / 1000)));
     }
     let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
     println!("{text}");

@@ -567,9 +567,12 @@ impl Way {
                     took
                 }
             };
-            let (mean, varies) = self.usual.unwrap_or((took, Duration::ZERO));
-            let differs = if took > mean { took - mean } else { mean - took };
-            self.usual = Some(((mean * 7 + took) / 8, (varies * 3 + differs) / 4));
+            // What was on the line before it is a queue of our own, and no whim of the network.
+            let queue = self.speed.map_or(0.0, |speed| part.on_line.saturating_sub(part.bytes) as f64 / speed.max(1.0));
+            let alone = took.saturating_sub(Duration::from_secs_f64(queue));
+            let (mean, varies) = self.usual.unwrap_or((alone, Duration::ZERO));
+            let differs = if alone > mean { alone - mean } else { mean - alone };
+            self.usual = Some(((mean * 7 + alone) / 8, (varies * 3 + differs) / 4));
             let Some(round) = self.round.as_mut() else { continue };
             round.shortest = round.shortest.min(took);
             if part.before >= round.sent {
@@ -1827,7 +1830,8 @@ mod tests {
                 }
                 let holds = (mbits * 125.0 * (round_trip_ms + fluctuates_ms + 200.0)) as usize;
                 let share = used as f64 * 8.0 / 80.0 / (mbits * 1e6);
-                lines.push((most < holds && share > 0.8, format!("{mbits} Mbit/s, {round_trip_ms} ms and up to {fluctuates_ms}, old {is_old}, {seed}: {:.0} % of the line, {} KB at most, {} would be too much, pieces of {}", share * 100.0, most / 1000, holds / 1000, way.piece())));
+                // One piece for an old peer alone can be too much.
+                lines.push(((is_old || most < holds) && share > 0.8, format!("{mbits} Mbit/s, {round_trip_ms} ms and up to {fluctuates_ms}, old {is_old}, {seed}: {:.0} % of the line, {} KB at most, {} would be too much, pieces of {}", share * 100.0, most / 1000, holds / 1000, way.piece())));
             }
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");

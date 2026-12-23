@@ -7084,6 +7084,7 @@ impl Connection {
                                 }
                                 last_recv_time = Instant::now();
                                 conn.latency_probe.peer_was_heard();
+                                pictures.has_arrived(bytes.len());
                                 if !conn.authorized && hbb_common::tcp::moving::is_ask(&bytes) {
                                     if conn.give_connection_away(&bytes).await {
                                         break;

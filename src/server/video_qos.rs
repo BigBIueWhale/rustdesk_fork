@@ -51,7 +51,7 @@ pub(super) const PART_TAKES: Duration = Duration::from_millis(100);
 const UNKNOWN_LINE: f32 = 125_000.0;
 
 /// At four fifths of a line there is no more to gain.
-const FULL_LINE: f32 = 0.8;
+pub(super) const FULL_LINE: f32 = 0.8;
 
 /// What a viewer's `FramePacer` tells while a clip or a file is on the line as well.
 #[derive(Clone, Copy, Debug, Default)]

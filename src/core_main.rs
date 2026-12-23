@@ -658,7 +658,9 @@ pub fn core_main() -> Option<Vec<String>> {
                     );
                     std::process::exit(1);
                 }
-                std::thread::spawn(crate::platform::windows::start_missing_tray);
+                if !crate::platform::windows::is_on_trial() {
+                    std::thread::spawn(crate::platform::windows::start_missing_tray);
+                }
             }
             #[cfg(target_os = "linux")]
             if linux_user_session_ui_allowed(crate::platform::is_root()) {

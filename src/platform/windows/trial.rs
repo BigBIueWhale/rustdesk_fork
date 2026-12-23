@@ -16,7 +16,7 @@
 //! them until nothing leads back any more. The version before puts it in its place when it starts.
 
 use super::{
-    current_service_session_id, get_session_id_of_process, launch_windows_service_server,
+    current_service_session_id, get_session_id_of_process, launch_windows_service_server, pending,
     port_reservation, process_entry_image_name, program_data_dir, WinHandleGuard, WindowsServiceProcessTree,
     WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT,
 };
@@ -67,7 +67,7 @@ pub(crate) fn run() -> i32 {
     leave_note("");
     store_everything();
     alarm.begin_anew(Duration::from_secs(2 * 60));
-    let result = prepare().and_then(|password| {
+    let result = require_new_files().and_then(|()| prepare()).and_then(|password| {
         alarm.begin_anew(LIMIT + Duration::from_secs(60));
         try_this_version(password)
     });
@@ -88,8 +88,26 @@ fn say_failed(reason: &str) {
     leave_note(&format!("failed: {reason}"));
     log::error!("This version does not work, so the one before comes back: {reason}");
     Config::report_windows_event(&format!(
-        "The update to {VERSION} did not work, so the version before comes back: {reason}"
+        "The update to {} did not work, so the version before comes back: {reason}",
+        version_on_trial()
     ));
+}
+
+/// The one that Windows Installer has just installed. If another program holds the library, this code is still that of the
+/// version before.
+fn version_on_trial() -> String {
+    super::current_package_registry_value("DisplayVersion").unwrap_or_else(|_| VERSION.to_owned())
+}
+
+/// Windows replaces a file that another program holds only at its next start. Until then, the old and the new files would be
+/// mixed, and after that a version would run that nobody has tried. Setup waits for such a program before it begins.
+fn require_new_files() -> ResultType<()> {
+    let folder = program_folder().ok_or_else(|| anyhow!("the program has no folder"))?;
+    let held = pending::waiting(&folder).or_else(|| (version_on_trial() != VERSION).then(|| "librustdesk.dll".to_owned()));
+    match held {
+        Some(file) => bail!("another program uses {file}. Close it, or restart Windows, and repeat the update"),
+        None => Ok(()),
+    }
 }
 
 /// Ends the process if a step hangs. Windows Installer waits without an end, and nobody can connect meanwhile. The time in
@@ -214,10 +232,41 @@ fn store_registry() {
     }
 }
 
+/// "Stop service" in the settings leaves this value, and the package does not start the service then.
+fn is_stopped_by_owner() -> bool {
+    super::current_package_registry_value("service_stopped").is_ok_and(|value| value == "true")
+}
+
+/// If another program held one of our files, Windows may plan to delete it at the next start, although the new one has the
+/// name now. After a way back, nothing of what the update has planned may happen.
+fn settle_files() {
+    let Some(folder) = program_folder() else { return };
+    let result = if trial::failed_update().is_some() { pending::forget(&folder) } else { pending::settle(&folder) };
+    if let Err(err) = result {
+        Config::report_windows_event(&format!("Files of RustDesk may be missing after the next start of Windows: {err}"));
+    }
+}
+
+/// What the way back has put aside, because a program of the new version was still running.
+fn delete_leftovers() {
+    let Some(folder) = program_folder() else { return };
+    // One of these may be a new file that gets its name at the next start.
+    if pending::waiting(&folder).is_some() {
+        return;
+    }
+    for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().to_uppercase();
+        if name.starts_with("TB") && name.ends_with(".TMP") {
+            fs::remove_file(entry.path()).ok();
+        }
+    }
+}
+
 /// In the service, some time after its start: an update is over then, whichever version has stayed.
 pub(super) fn clean_up_later() {
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(30));
+        settle_files();
         let has_passed = state_of_own_trial().as_deref() == Some(PASSED);
         if has_passed {
             // Windows Installer has finished behind the second step.
@@ -225,6 +274,7 @@ pub(super) fn clean_up_later() {
             store_everything();
         }
         std::thread::sleep(Duration::from_secs(10 * 60));
+        delete_leftovers();
         let task = super::trusted_system_dir().map(|system| system.join("Tasks").join(TASK));
         if task.is_ok_and(|task| task.exists()) {
             if let Err(err) = run_schtasks(&["/delete", "/tn", TASK, "/f"]) {
@@ -249,6 +299,7 @@ pub(crate) fn watch_service() -> i32 {
     }
     crate::common::global_init();
     crate::load_custom_client();
+    settle_files();
     let Some(problem) = problem_of_service() else {
         forget_settings();
         return 0;
@@ -261,6 +312,11 @@ fn problem_of_service() -> Option<&'static str> {
     const PAUSE: Duration = Duration::from_millis(100);
     const LOOKS: u32 = 150;
     const TOO_MANY_SERVERS: usize = 3;
+    /// Since the last start of Windows.
+    const NEVER_STARTED: u32 = 1077;
+    if is_stopped_by_owner() {
+        return None;
+    }
     let service = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .and_then(|manager| manager.open_service(crate::get_app_name(), ServiceAccess::QUERY_STATUS))
         .ok()?;
@@ -272,7 +328,10 @@ fn problem_of_service() -> Option<&'static str> {
         std::thread::sleep(PAUSE);
         // What cannot be seen is no fault of this version.
         let Ok(status) = service.query_status() else { continue };
-        match status.process_id.filter(|_| status.current_state != ServiceState::Stopped) {
+        let process = status.process_id.filter(|_| status.current_state != ServiceState::Stopped);
+        match process {
+            // Windows Installer has not started it, because the owner has switched it off.
+            None if watched.is_none() && status.exit_code == ServiceExitCode::Win32(NEVER_STARTED) => return None,
             Some(process) if *watched.get_or_insert(process) == process => {
                 for (server, its_session) in servers_of(process).unwrap_or_default() {
                     if session != Some(its_session) {
@@ -396,6 +455,9 @@ fn try_this_version(password: Option<SensitivePassword>) -> ResultType<()> {
     let (mut door, mut reserved) = (Door::default(), ReservedPorts::default());
     let mut is_ready = || {
         // Nobody is served there yet, but the service has to open it right after this.
+        if is_stopped_by_owner() {
+            return Ok(());
+        }
         let open = |port| port_reservation::open_public_port(&mut reserved, port);
         door.keep(door::is_wanted(), &Config::public_ports(), Instant::now(), open);
         match door.failure() {
@@ -425,19 +487,24 @@ fn try_this_version(password: Option<SensitivePassword>) -> ResultType<()> {
     }
 }
 
+fn program_folder() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_owned())
+}
+
 fn place_of_note() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.with_file_name(FAILED_UPDATE))
+    Some(program_folder()?.join(FAILED_UPDATE))
 }
 
 /// It is on the disk when this returns. Other versions only take notice of the first line (`trial::failed_update`), and setup
 /// may show the second one.
 fn leave_note(state: &str) {
-    let note = format!("{VERSION}\n{}\n", state.replace(['\r', '\n'], " "));
+    let version = version_on_trial();
+    let note = format!("{version}\n{}\n", state.replace(['\r', '\n'], " "));
     let written = place_of_note()
         .ok_or(io::ErrorKind::NotFound.into())
         .and_then(|place| write_to_disk(&place, note.as_bytes()));
     if let Err(err) = written {
-        Config::report_windows_event(&format!("The state of the update to {VERSION} cannot be stored: {err}"));
+        Config::report_windows_event(&format!("The state of the update to {version} cannot be stored: {err}"));
     }
 }
 

@@ -154,6 +154,10 @@ mod ipc_listener;
 mod firewall;
 mod port_reservation;
 mod server_page;
+/// Shared with setup.
+#[path = "../../libs/portable/src/pending.rs"]
+#[allow(dead_code)]
+mod pending;
 pub(crate) mod trial;
 mod wallpaper;
 pub use self::wallpaper::WallPaperRemover;

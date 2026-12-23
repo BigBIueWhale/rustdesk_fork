@@ -46,6 +46,10 @@ type ReadPiece = unsafe extern "C" fn(paste: *mut c_void, offset: u64, length: u
 pub(crate) unsafe extern "C" fn cliprdr_read_pieces(
     paste: *mut c_void, read_piece: ReadPiece, offset: u64, rest_of_file: u64, room: *mut u8, space: u32, taken: *mut u32,
 ) -> i32 {
+    // Each answer renews the wait for the next one. A computer that sends a few bytes each time would hold the program for hours.
+    const MOST_SHORT_ANSWERS: usize = 64;
+    const SHORT: u32 = 64 * 1024;
+    let mut short_answers = 0;
     let wanted = rest_of_file.min(space.into()) as u32;
     let mut done = 0;
     while done < wanted {
@@ -57,6 +61,10 @@ pub(crate) unsafe extern "C" fn cliprdr_read_pieces(
         if read == 0 {
             // The file has become shorter.
             break;
+        }
+        short_answers += usize::from(read < length.min(SHORT));
+        if short_answers > MOST_SHORT_ANSWERS {
+            return 0;
         }
         done += read;
     }
@@ -119,6 +127,21 @@ mod tests {
         // The file was longer when it was copied.
         host.file.truncate(PIECE + 3);
         assert!(read(&mut host, 0, size, 2 * PIECE).unwrap() == host.file);
+    }
+
+    #[test]
+    fn a_computer_that_sends_a_few_bytes_each_time_does_not_hold_the_program() {
+        let file = vec![7; 20_000_000];
+        let mut host = Host { file: file.clone(), answer: 1, answers: usize::MAX, asked: vec![] };
+        let (mut room, mut taken) = (vec![0; 20_000_000], 99);
+        let done = unsafe {
+            cliprdr_read_pieces((&mut host as *mut Host).cast(), read_piece, 0, 20_000_000, room.as_mut_ptr(), 20_000_000, &mut taken)
+        };
+        assert_eq!((done, taken), (0, 99));
+        assert!(host.asked.len() < 70);
+        // One that sends 64 KiB each time, whatever it is asked for, is slow and honest.
+        let mut host = Host { file, answer: 64 * 1024, answers: usize::MAX, asked: vec![] };
+        assert_eq!(read(&mut host, 0, 20_000_000, 20_000_000).unwrap().len(), 20_000_000);
     }
 
     #[test]

@@ -84,16 +84,16 @@ class MainService : Service() {
     @Synchronized
     fun rustPointerInput(connectionId: Int, kind: Int, mask: Int, x: Int, y: Int): Boolean {
         val owner = controlledInputOwner(connectionId) ?: return false
+        // turn on screen with LEFT_DOWN when screen off. That needs no Input Control.
+        if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
+            Log.d(logTag, "Turn on Screen")
+            turnScreenOn()
+            return true
+        }
         // Input Control can be off, or come back later than this service after a crash. Input is
         // dropped until then. False would end the session.
         val inputService = InputService.ctx ?: return true
         if (!inputService.registerInputOwner(owner)) {
-            return true
-        }
-        // turn on screen with LEFT_DOWN when screen off
-        if (!powerManager.isInteractive && (kind == 0 || mask == LEFT_DOWN)) {
-            Log.d(logTag, "Turn on Screen")
-            turnScreenOn()
             return true
         } else {
             return when (kind) {

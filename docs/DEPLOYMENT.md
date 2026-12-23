@@ -55,7 +55,7 @@ before.
 - *Take your computers along:* "Keep settings beside this file" in the settings puts them into a folder on the stick: addresses, names of computers and of
   users, the addresses of network cards for waking, the paths of unfinished transfers, and how you like the windows. Passwords never get there. Whoever finds
   the stick can read the rest. If there is such a folder already, for example because somebody else has opened the same file in *Downloads*, the start page
-  says so, and "Keep nothing this time" leaves it as it was.
+  says so, and "Keep nothing this time" leaves it as it was. Opened for one computer, as with `--connect 192.0.2.10`, the viewer only reads the folder.
 - *Windows warns of the file* because nobody known to Microsoft has signed it: *More info*, then *Run anyway*. [Check it](RELEASE-VERIFICATION.md)
   before, on a computer of yours. If the rules of a company allow only installed programs, or *Smart App Control* is on, it does not start.
 - *If it could not clean up,* because the power failed or somebody ended it in the task manager, the files of the program stay in

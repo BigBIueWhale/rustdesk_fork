@@ -56,6 +56,44 @@ void main() {
     }
   });
 
+  testWidgets('what could not be removed is said, and can be tried again in both places', (tester) async {
+    for (final isStartPage in [true, false]) {
+      var state = 'beside';
+      var attempts = 0;
+      Future<void> tryAgain() async {
+        if (++attempts == 2) state = 'nothing';
+      }
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(MaterialApp(
+          home: Material(
+              child: isStartPage
+                  ? ViewerFileNotice(
+                      state: () => state,
+                      translateText: (text) => text,
+                      onLeave: () async => state = 'still-there',
+                      onTryAgain: tryAgain)
+                  : ViewerFileSettings(
+                      state: () => state,
+                      translateText: (text) => text,
+                      onKeep: (_) async => state = 'still-there',
+                      onTryAgain: tryAgain))));
+      await tester.tap(find.text(isStartPage ? 'Keep nothing this time' : 'Delete'));
+      await tester.pumpAndSettle();
+      if (!isStartPage) {
+        await tester.tap(find.text('Delete'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.textContaining('Not everything could be removed'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Not everything could be removed'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      expect(find.text('Try again'), findsNothing);
+    }
+  });
+
   testWidgets('the second copy offers nothing to change', (tester) async {
     await tester.pumpWidget(MaterialApp(
         home: Material(child: ViewerFileSettings(

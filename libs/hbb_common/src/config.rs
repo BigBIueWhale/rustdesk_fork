@@ -27,7 +27,8 @@ mod last_password;
 mod beside;
 mod memory;
 pub use beside::{
-    delete_settings_beside, keep_settings_beside, leave_settings_beside, look_beside, settings_beside, SettingsBeside,
+    delete_settings_beside, finish_settings_beside, keep_settings_beside, leave_settings_beside, look_beside,
+    settings_beside, SettingsBeside,
 };
 pub use memory::{keep_nothing, keeps_nothing};
 

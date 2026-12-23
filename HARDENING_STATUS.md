@@ -695,7 +695,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   - At the end, what was copied in the viewer or on the remote computer goes from the clipboard, and a message says so. Before that, it is marked for
     no history and no cloud. The program of Windows for RDP is told to keep no pictures.
   - A folder beside the file keeps addresses and settings if the user wants that, and never a password or a ticket. The start page says so, and he can
-    leave a folder that was there already as it was. It cannot switch recording on. A second copy changes nothing there, a stick that was away gets
+    leave a folder that was there already as it was. If that fails halfway, nothing new comes there, and the start page says it until it is done. It cannot switch recording on. A second copy changes nothing there, a stick that was away gets
     what it has missed, and another stick gets nothing. (tested on Linux)
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.
 - An update that the owner starts in the RustDesk terminal goes on when the terminal ends with the service. (used) This needs a

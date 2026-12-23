@@ -150,7 +150,7 @@ fn a_stick_gets_the_settings_but_no_password() {
         keep_nothing().unwrap();
         assert_eq!(settings_beside(), SettingsBeside::Impossible);
         assert!(keep_settings_beside().is_err());
-        look_beside(&root.join("rustdesk-viewer.exe"));
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
         assert_eq!(settings_beside(), SettingsBeside::Yes);
         assert_eq!(PeerConfig::peers(None).len(), 1);
         assert_eq!(PeerConfig::read_option(ID, "alias").unwrap(), "mine");
@@ -225,7 +225,7 @@ fn the_second_copy_leaves_the_stick_to_the_first() {
         assert_eq!(unsafe { crate::libc::flock(first.as_raw_fd(), crate::libc::LOCK_EX) }, 0);
 
         keep_nothing().unwrap();
-        look_beside(&root.join("rustdesk-viewer.exe"));
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
         assert_eq!(settings_beside(), SettingsBeside::OfAnotherCopy);
         assert_eq!(Config::get_option("audio-input"), "first");
         Config::set_option("audio-input".into(), "second".into()).unwrap();
@@ -255,7 +255,7 @@ fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
         let before = texts(&folder);
 
         keep_nothing().unwrap();
-        look_beside(&root.join("rustdesk-viewer.exe"));
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
         assert_eq!(LocalConfig::get_option("lang"), "de");
         assert_eq!(LocalConfig::get_option(keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING), "");
         assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "");
@@ -283,7 +283,7 @@ fn another_stick_with_the_same_letter_gets_nothing_unasked() {
     in_private_process("config::memory_tests::another_stick_with_the_same_letter_gets_nothing_unasked", |root| {
         let folder = root.join("RustDesk Viewer settings");
         keep_nothing().unwrap();
-        look_beside(&root.join("rustdesk-viewer.exe"));
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
         assert_eq!(settings_beside(), SettingsBeside::No);
         assert!(!folder.exists());
         keep_settings_beside().unwrap();
@@ -311,5 +311,145 @@ fn another_stick_with_the_same_letter_gets_nothing_unasked() {
         assert!(texts(&folder).contains("mine once more") && texts(&folder).contains("on the second stick"));
         leave_settings_beside().unwrap();
         assert!(!texts(&folder).contains("mine") && texts(&folder).contains("on the second stick"));
+    });
+}
+
+/// With such a folder for the computers, no file in it can be written, renamed or removed.
+fn make_busy(folder: &Path, is_busy: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if is_busy { 0o500 } else { 0o700 };
+    fs::set_permissions(folder.join(PEERS), fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn an_error_does_not_turn_the_decision_into_its_opposite() {
+    in_private_process("config::memory_tests::an_error_does_not_turn_the_decision_into_its_opposite", |root| {
+        let folder = root.join("RustDesk Viewer settings");
+        fs::create_dir_all(folder.join(PEERS)).unwrap();
+        fs::write(folder.join(PEERS).join("192.0.2.99.toml"), "[options]\nalias = 'theirs'\n").unwrap();
+        let before = texts(&folder);
+        keep_nothing().unwrap();
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
+
+        for (decide, left) in [(leave_settings_beside as fn() -> _, before.as_str()), (delete_settings_beside, "")] {
+            PeerConfig::set_option(ID, "alias", "mine".into()).unwrap();
+            assert_eq!(settings_beside(), SettingsBeside::Yes);
+            make_busy(&folder, true);
+            assert!(decide().is_err());
+            assert_eq!(settings_beside(), SettingsBeside::StillThere);
+
+            // The user goes on working, and nothing of that comes there.
+            PeerConfig::set_option("192.0.2.8", "alias", "the next one".into()).unwrap();
+            LocalConfig::set_option("theme".into(), "dark".into()).unwrap();
+            assert_eq!(settings_beside(), SettingsBeside::StillThere);
+            make_busy(&folder, false);
+            assert!(!texts(&folder).contains("the next one") && !texts(&folder).contains("dark"));
+
+            finish_settings_beside().unwrap();
+            assert_eq!(settings_beside(), SettingsBeside::No);
+            assert_eq!(texts(&folder), left);
+            PeerConfig::set_option("192.0.2.8", "alias", "still working".into()).unwrap();
+            assert_eq!(texts(&folder), left);
+
+            // And with the next change it goes by itself.
+            keep_settings_beside().unwrap();
+            assert!(texts(&folder).contains("still working"));
+            make_busy(&folder, true);
+            assert!(decide().is_err());
+            make_busy(&folder, false);
+            PeerConfig::set_option("192.0.2.8", "alias", "later".into()).unwrap();
+            assert_eq!(settings_beside(), SettingsBeside::No);
+            assert_eq!(texts(&folder), left);
+            if !left.is_empty() {
+                keep_settings_beside().unwrap();
+            }
+        }
+        assert!(!folder.exists());
+    });
+}
+
+#[test]
+fn what_is_not_ours_stays() {
+    in_private_process("config::memory_tests::what_is_not_ours_stays", |root| {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = root.join("RustDesk Viewer settings");
+        let computers = folder.join(PEERS);
+        fs::create_dir_all(&computers).unwrap();
+        let unreadable = PeerConfig::path(ID);
+        let unreadable = computers.join(unreadable.file_name().unwrap());
+        fs::write(&unreadable, "[options]\nalias = 'cannot be read'\n").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0)).unwrap();
+        let theirs = computers.join("192.0.2.99.toml");
+        fs::write(&theirs, "[options]\nalias = 'theirs'\n[info]\nplatform = 'Linux'\n").unwrap();
+        keep_nothing().unwrap();
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
+        let is_untouched = || {
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600)).unwrap();
+            let text = fs::read_to_string(&unreadable).unwrap();
+            fs::set_permissions(&unreadable, fs::Permissions::from_mode(0)).unwrap();
+            text.contains("cannot be read")
+        };
+
+        // The settings of this computer cannot be kept, but those of the others are.
+        PeerConfig::set_option(ID, "alias", "mine".into()).unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::Failed);
+        PeerConfig::set_option("192.0.2.8", "alias", "another of mine".into()).unwrap();
+        PeerConfig::remove(ID).unwrap();
+        assert!(is_untouched() && theirs.exists());
+        assert!(computers.join("192.0.2.8.toml").exists());
+
+        // One that comes from somewhere else in the meantime was never here in memory, so an error does not remove it.
+        let others = computers.join("192.0.2.77.toml");
+        fs::write(&others, "[options]\nalias = 'from elsewhere'\n").unwrap();
+        PeerConfig::remove("192.0.2.99").unwrap();
+        assert!(others.exists() && !theirs.exists());
+
+        // What a write has left halfway goes with the rest.
+        fs::write(computers.join("192.0.2.8.new"), "[options]\nalias = 'mi").unwrap();
+        fs::remove_file(&others).unwrap();
+        leave_settings_beside().unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::No);
+        assert!(is_untouched() && theirs.exists());
+        assert_eq!(fs::read_dir(&computers).unwrap().count(), 2);
+    });
+}
+
+#[test]
+fn a_folder_that_was_not_there_goes_again() {
+    in_private_process("config::memory_tests::a_folder_that_was_not_there_goes_again", |root| {
+        let folder = root.join("RustDesk Viewer settings");
+        keep_nothing().unwrap();
+        look_beside(&root.join("rustdesk-viewer.exe"), true);
+        PeerConfig::set_option(ID, "alias", "mine".into()).unwrap();
+        keep_settings_beside().unwrap();
+        assert!(texts(&folder).contains("mine"));
+        leave_settings_beside().unwrap();
+        assert!(!folder.exists());
+
+        // One that was there and empty is a wish of somebody.
+        fs::create_dir(&folder).unwrap();
+        keep_settings_beside().unwrap();
+        leave_settings_beside().unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    });
+}
+
+#[test]
+fn without_a_start_page_the_folder_is_only_read() {
+    in_private_process("config::memory_tests::without_a_start_page_the_folder_is_only_read", |root| {
+        let folder = root.join("RustDesk Viewer settings");
+        fs::create_dir_all(folder.join(PEERS)).unwrap();
+        fs::write(folder.join(PEERS).join("192.0.2.99.toml"), "[options]\nalias = 'known'\n").unwrap();
+        let before = texts(&folder);
+        keep_nothing().unwrap();
+        look_beside(&root.join("rustdesk-viewer.exe"), false);
+        assert_eq!(PeerConfig::read_option("192.0.2.99", "alias").unwrap(), "known");
+        PeerConfig::set_option(ID, "alias", "mine".into()).unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::No);
+        assert_eq!(texts(&folder), before);
+        assert!(!folder.join("in use").exists());
+        keep_settings_beside().unwrap();
+        assert!(texts(&folder).contains("mine") && texts(&folder).contains("known"));
     });
 }

@@ -2536,6 +2536,7 @@ pub fn main_get_common(key: String) -> String {
             OfAnotherCopy => "of-another-copy",
             OnlyRead => "only-read",
             Failed => "failed",
+            StillThere => "still-there",
         }
         .to_owned();
     } else if key == "permanent-password-is-common" {
@@ -2593,6 +2594,7 @@ pub fn main_set_common(_key: String, _value: String) {
         let result = match _value.as_str() {
             "Y" => config::keep_settings_beside(),
             "N" => config::delete_settings_beside(),
+            "again" => config::finish_settings_beside(),
             // For somebody who has not expected to find any.
             _ => config::leave_settings_beside(),
         };

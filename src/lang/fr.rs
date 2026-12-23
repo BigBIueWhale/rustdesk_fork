@@ -666,5 +666,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("The computers that you connect to are kept in the folder beside this file.", "Les ordinateurs auxquels vous vous connectez sont conservés dans le dossier à côté de ce fichier."),
         ("Keep nothing this time", "Ne rien conserver cette fois"),
         ("This viewer runs as administrator. It has read the settings beside this file, but changes nothing there.", "Ce lecteur est exécuté en tant qu’administrateur. Il a lu les paramètres à côté de ce fichier, mais n’y change rien."),
+        ("Not everything could be removed from the folder beside this file yet, for example because the stick is gone or a file is in use. Nothing new comes there.", "Tout n’a pas encore pu être retiré du dossier à côté de ce fichier, par exemple parce que la clé est absente ou qu’un fichier est utilisé. Rien de nouveau n’y est ajouté."),
+        ("Try again", "Réessayer"),
     ].iter().cloned().collect();
 }

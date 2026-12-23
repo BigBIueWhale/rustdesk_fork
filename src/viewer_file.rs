@@ -25,7 +25,8 @@ pub(crate) fn begin(arguments: Vec<String>) -> ResultType<Vec<String>> {
     *config::APP_NAME.write().unwrap() = NAME.to_owned();
     config::HARD_SETTINGS.write().unwrap().insert("conn-type".to_owned(), "outgoing".to_owned());
     if let Some(file) = std::env::var_os("RUSTDESK_VIEWER_FILE") {
-        config::look_beside(std::path::Path::new(&file));
+        // With a computer in the arguments, the start page stays hidden, which would say that settings are kept.
+        config::look_beside(std::path::Path::new(&file), arguments.is_empty());
     }
     Ok(arguments)
 }

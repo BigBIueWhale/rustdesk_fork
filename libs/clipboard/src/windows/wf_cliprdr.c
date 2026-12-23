@@ -223,6 +223,8 @@ struct _CliprdrStream
 	FILEDESCRIPTORW m_Dsc;
 	void *m_pData;
 	UINT32 m_connID;
+	/* The other computer cannot read this file, so it ends here. */
+	BOOL m_unread;
 };
 typedef struct _CliprdrStream CliprdrStream;
 
@@ -303,6 +305,8 @@ struct wf_clipboard
 	char *req_fdata;
 	HANDLE req_fevent;
 	BOOL req_f_received;
+	/* The answer was that it is not possible. */
+	BOOL req_f_refused;
 
 	wfFileList *file_lists;
 
@@ -445,6 +449,21 @@ static ULONG STDMETHODCALLTYPE CliprdrStream_Release(IStream *This)
 	}
 }
 
+/* Whether the last piece did not come because the other computer cannot read this one file. It names the size from its
+ * list, without opening the file. No answer, or a list that is no longer in force, ends the whole paste instead. */
+static BOOL cliprdr_only_this_file_fails(wfClipboard *clipboard, CliprdrStream *instance)
+{
+	BOOL is_listed;
+
+	if (!clipboard->req_f_refused)
+		return FALSE;
+	is_listed = cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance, instance->m_lIndex,
+												  FILECONTENTS_SIZE, 0, 0, sizeof(LONGLONG)) == ERROR_SUCCESS &&
+				clipboard->req_fsize == sizeof(LONGLONG);
+	wf_cliprdr_clear_file_response(clipboard);
+	return is_listed;
+}
+
 static int cliprdr_stream_read_piece(void *paste, unsigned long long offset, UINT32 length, void *room, UINT32 *taken)
 {
 	CliprdrStream *instance = (CliprdrStream *)paste;
@@ -452,12 +471,24 @@ static int cliprdr_stream_read_piece(void *paste, unsigned long long offset, UIN
 	ULARGE_INTEGER position;
 	int fits = FALSE;
 
+	*taken = 0;
+	if (instance->m_unread)
+		return TRUE;
+
 	position.QuadPart = offset;
 	if (cliprdr_send_request_filecontents(clipboard, instance->m_connID, (void *)instance, instance->m_lIndex,
 										  FILECONTENTS_RANGE, position.HighPart, position.LowPart, length) == ERROR_SUCCESS)
 	{
 		*taken = clipboard->req_fsize;
 		fits = cliprdr_take_range(clipboard->req_fdata, *taken, room, length, instance->m_lSize.QuadPart - offset);
+	}
+	else if (cliprdr_only_this_file_fails(clipboard, instance))
+	{
+		/* At an error, the Explorer gives up all files that would come after this one, and does not say which it was. */
+		instance->m_unread = TRUE;
+		cliprdr_file_is_unread(instance->m_connID, instance->m_Dsc.cFileName,
+							   sizeof(instance->m_Dsc.cFileName) / sizeof(instance->m_Dsc.cFileName[0]), offset > 0);
+		fits = TRUE;
 	}
 	wf_cliprdr_clear_file_response(clipboard);
 	return fits;
@@ -1826,6 +1857,7 @@ UINT cliprdr_send_request_filecontents(wfClipboard *clipboard, UINT32 connID, co
 	AcquireSRWLockExclusive(&clipboard->response_lock);
 	wf_cliprdr_clear_file_response(clipboard);
 	clipboard->req_f_received = FALSE;
+	clipboard->req_f_refused = FALSE;
 	clipboard->file_contents_conn_id = connID;
 	clipboard->file_contents_stream_id = streamId;
 	clipboard->file_contents_pending = TRUE;
@@ -3040,6 +3072,7 @@ wf_cliprdr_server_file_contents_response(CliprdrClientContext *context,
 		if (fileContentsResponse->msgFlags != CB_RESPONSE_OK)
 		{
 			/* The peer could not answer. The paste sees that as an empty buffer. */
+			clipboard->req_f_refused = TRUE;
 			rc = CHANNEL_RC_OK;
 			break;
 		}

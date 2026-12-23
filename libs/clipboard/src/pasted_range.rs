@@ -32,6 +32,7 @@ pub(crate) fn answer_is_coming(conn_id: i32) {
 /// waits for one that does not come.
 #[no_mangle]
 pub(crate) extern "C" fn cliprdr_answer_is_coming(conn_id: u32) -> i32 {
+    crate::unread_files::paste_is_waiting(conn_id as i32);
     COMING.lock().unwrap().remove(&(conn_id as i32)).into()
 }
 

@@ -32,6 +32,8 @@ mod copied_files;
 mod dropped_files;
 #[cfg(any(windows, test))]
 mod pasted_range;
+#[cfg(any(windows, test))]
+mod unread_files;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",

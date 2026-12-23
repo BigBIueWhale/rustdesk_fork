@@ -496,8 +496,11 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - The newest copy wins on every way.
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
-  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested on Linux; the list on
-  Windows has the same code, but has not been run there)
+  and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested; used
+  with 80,000 files that were copied on Windows and pasted on Linux)
+- In a large copy on Windows, only the first files are tested before the list is sent, because the virus scanner looks at each file that is
+  opened. A later one that cannot be read fails when it is pasted. The paste goes on with the others: `cp` on Linux names the file (used), and on
+  Windows it stays empty and is named when the paste has ended. (tested)
 - Pasted names stay as they are between Linux computers, also `a\b`. On Windows, what it cannot store is changed, for files and
   folders: `a\b` becomes `a_b`, and `README` beside `readme` is numbered. The viewer says how many names it is, with an example.
   (tested on Linux; the notice has not been seen on Windows)

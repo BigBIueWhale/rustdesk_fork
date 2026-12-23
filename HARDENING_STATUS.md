@@ -451,7 +451,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - What is copied, a large clip or the content of pasted files, goes in pieces of 64 KiB, and only as much of it is on the line as
   waits there for some 40 ms. Pictures and input go between the pieces. (simulated: at 10 Mbit/s a key waits 0.12 s at most, and
   the copy uses nine tenths of the line; used: a picture of 8 MB copied beside a video at 10 Mbit/s left 23 pictures a second, and
-  the longest standstill was 0.16 s) With an older version at the other end the content of a file still goes in one message of up to
+  the longest standstill was 0.16 s; a file of 1 GB pasted from Windows beside a video left 18 pictures a second, in the middle 0.13 s old at
+  10 Mbit/s and 0.25 s at 4 Mbit/s) With an older version at the other end the content of a file still goes in one message of up to
   8 MiB, when Windows pastes it. A file transfer has a connection of its own.
 - The pictures of all sessions and windows together take at most two fifths of the memory of the computer, and no more than is
   free; swap and a page file count. A 4K display needs up to 190 MiB, and 350 where Dart draws it. A display that finds no
@@ -578,7 +579,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - On Linux files are pasted through a mount that belongs to the account; root and several accounts at once work.
 - When a folder is copied, what cannot be pasted is left out, and the rest arrives. The viewer says on pasting how many files
   and folders it is, and names the first. Links follow the same rule as in a file transfer. (tested; used
-  with 80,000 files that were copied on Windows and pasted on Linux)
+  with 80,000 files in each direction between Windows and Linux; the Explorer needs some 8 ms for each)
 - In a large copy on Windows, only the first files are tested before the list is sent, because the virus scanner looks at each file that is
   opened. A later one that cannot be read fails when it is pasted. The paste goes on with the others: `cp` on Linux names the file. (used)
 - On Windows, the Explorer pastes in the background, so its window stays usable. A file that the other computer cannot read is skipped, an
@@ -677,12 +678,12 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   Windows works in the same way, and ends with its window. (used with 3,900 files in both directions, a power cut, and a drive of
   0.5 MB/s whose window was closed and opened again while the former process still saved)
 - Sticks with FAT32, exFAT and NTFS in a Windows host, also with administrator rights: both directions, a power cut, deleting, and a
-  stick on which there is nothing at all. (used with Windows 11; what Windows 10 answers for FAT was written down there and is tested)
+  stick on which there is nothing at all. (used with Windows 11; with Windows 10 a
+  folder to FAT32 and exFAT and deleting there)
 - Network drives in a Windows host, as a letter and as `\\server\share`, both directions. (used with Samba: 13 ms for each small file
   next to the server, and 0.5 s if each answer of the server takes 20 ms)
 - If the drive with the files is pulled out while they are sent, the transfer ends with an error that says so. If some of the files were
-  removed meanwhile, the end says how many, also with an older computer on the other side. (used with a stick in Linux that sends to
-  Windows, and with one in an older Windows host; a present Windows host is only tested)
+  removed meanwhile, the end says how many, also with an older computer on the other side. (used with sticks in Linux and in Windows)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
   drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
 - Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
@@ -720,8 +721,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: sticks with Windows 10, NFS, shared storage on Android, macOS.
-- If the window shows "This PC" of a Windows host, what is sent there lands in `C:\`, and nothing says so.
+- Never run: NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
   without these rights have the same account. On Unix, root does not follow another user's link to a directory

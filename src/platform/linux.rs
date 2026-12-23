@@ -1178,6 +1178,9 @@ pub fn start_os_service() -> ResultType<()> {
     let nobody = Desktop::default();
     let is_on_trial = trial::is_due();
     if is_on_trial && running.load(Ordering::SeqCst) {
+        // It is new after each start of the computer.
+        crate::ipc::make_folder_of_service()
+            .map_err(|err| anyhow!("The service gets no folder for its sockets: {err}"))?;
         public_port.open_first(&mut notification);
         // When the computer starts, the logins wait for this service.
         notification.ready()

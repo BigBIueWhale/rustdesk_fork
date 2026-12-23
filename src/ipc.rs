@@ -168,7 +168,7 @@ type ServiceIpcRequesterAuthorization = ();
 #[cfg(target_os = "linux")]
 use ipc_fs::{prepare_ipc_listener_bind, probe_existing_listener};
 #[cfg(target_os = "linux")]
-pub(crate) use ipc_fs::{let_user_connect_to_service, make_folder_for_server};
+pub(crate) use ipc_fs::{let_user_connect_to_service, make_folder_for_server, make_folder_of_service};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use ipc_fs::ensure_secure_ipc_parent_dir;
 #[cfg(target_os = "macos")]

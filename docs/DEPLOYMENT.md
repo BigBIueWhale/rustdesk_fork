@@ -109,7 +109,7 @@ the update once more outside of it; `sudo journalctl -u rustdesk-update` shows w
 `apt-utils`, would die halfway, and nobody could connect until a restart. After such an attempt, or to avoid it, with the full path of the file:
 
 ```sh
-sudo systemd-run --collect --unit=rustdesk-update sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
+sudo systemd-run --collect --unit=rustdesk-update --setenv=DEBIAN_FRONTEND=noninteractive sh -c 'dpkg --configure -a; apt-get install --yes /home/me/rustdesk-1.4.7-hardened.7.deb'
 ```
 
 The passwords go with the update. In these versions, each account had one of its own, which opened only the desktop of this account. They go

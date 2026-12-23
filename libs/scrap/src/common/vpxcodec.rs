@@ -348,8 +348,7 @@ impl EncoderApi for VpxEncoder {
             #[cfg(target_os = "android")]
             self.android_scale,
         );
-        call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
-        Ok(())
+        self.configure(&c)
     }
 
     fn bitrate(&self) -> u32 {
@@ -373,6 +372,16 @@ impl EncoderApi for VpxEncoder {
 }
 
 impl VpxEncoder {
+    /// Changes a running encoder, but never its size: a VP9 encoder that grows writes outside of its memory
+    /// (docs/NATIVE-CODEC-WATCH.md). Another size needs a new encoder.
+    fn configure(&mut self, config: &vpx_codec_enc_cfg_t) -> ResultType<()> {
+        if (config.g_w as usize, config.g_h as usize) != (self.width, self.height) {
+            return Err(anyhow!("a running encoder cannot change its size from {}x{} to {}x{}", self.width, self.height, config.g_w, config.g_h));
+        }
+        call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, config));
+        Ok(())
+    }
+
     pub fn encode<'a>(&'a mut self, pts: i64, data: &[u8], stride_align: usize) -> Result<EncodeFrames<'a>> {
         let layout = Self::yuv_layout(self.width, self.height, self.i444, stride_align)?;
         if data.len() < layout.len {
@@ -1094,6 +1103,30 @@ mod tests {
         assert!(immediate_cases.into_iter().all(|current| current));
         assert!(sequence_cases.into_iter().all(|exact| exact));
         println!("VIDEO_VPX_REALTIME_NATIVE=pass combinations=6 inputs=48 current=48 tail=0 pixels=checked quality_changes=12");
+    }
+
+    #[test]
+    fn a_running_encoder_refuses_another_size_and_goes_on() {
+        for codec in [VpxVideoCodecId::VP8, VpxVideoCodecId::VP9] {
+            let mut encoder = VpxEncoder::new(
+                crate::codec::EncoderCfg::VPX(VpxEncoderConfig {
+                    width: 160, height: 96, quality: 1.0, codec,
+                    #[cfg(target_os = "android")]
+                    android_scale: 1,
+                    keyframe_interval: None,
+                }), false,
+            ).unwrap();
+            let picture = vec![128; encoder.yuvfmt().buffer_len];
+            for (step, (width, height)) in [(208, 96), (160, 128), (80, 48), (160, 96)].iter().copied().enumerate() {
+                let mut config = unsafe { *encoder.ctx.config.enc };
+                config.g_w = width;
+                config.g_h = height;
+                assert_eq!(encoder.configure(&config).is_ok(), (width, height) == (160, 96), "{}x{}", width, height);
+                let kept = unsafe { *encoder.ctx.config.enc };
+                assert_eq!((kept.g_w, kept.g_h), (160, 96));
+                assert!(encoder.encode(step as i64 * 1000, &picture, STRIDE_ALIGN).unwrap().count() > 0);
+            }
+        }
     }
 
     #[test]

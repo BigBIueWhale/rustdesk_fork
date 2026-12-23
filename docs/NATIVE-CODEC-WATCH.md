@@ -56,7 +56,8 @@ A hostile computer chooses what the decoder reads. The patches on 1.17.0:
 | `0013-small-tokens` | ours | A coefficient waits for the packer in 4 bytes instead of 16: a number for its table of probabilities instead of a pointer. With noise a 4K display took 190 MB more than a calm one, and a host had to keep that back for each. The bits of the result are the same as without it, compared in more than a thousand settings. Three assertions stop the build if a later libvpx has more tables than fit, and `libs/scrap/tests/encoder_round_trip.rs` compares whole pictures with their source. |
 | `0014-zeroed-pages-again` | ours | Goes with 0012. In a gap that an earlier encoder has left, `calloc` clears by hand and so takes everything at once. On Linux and Android the pages are given back first. |
 
-`0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder), `a6d2b2afa` (our
+`0003` to `0005` are for building only. Left out on purpose: upstream `7e000a41a` (we never change the size of a running encoder; a VP9 encoder that grows by 30 % while it runs
+damages its heap in this version, with and without our patches, and `VpxEncoder::configure` refuses that), `a6d2b2afa` (our
 two strides are equal) and `ac888d610` (a limit for each side; we limit the area).
 
 *Memory.* A hostile computer can make one VP9 decoder take about 720 MiB, or 1.3 GiB with full color (4:4:4), and it can have sixteen displays.

@@ -1608,6 +1608,8 @@ mod tests {
         fn RegisterClipboardFormatW(name: *const u16) -> u32;
         fn PeekMessageA(message: *mut Message, window: isize, first: u32, last: u32, remove: u32) -> BOOL;
         fn DispatchMessageA(message: *const Message) -> isize;
+        fn GetOpenClipboardWindow() -> isize;
+        fn GetClassNameA(window: isize, name: *mut u8, room: i32) -> i32;
     }
 
     #[repr(C)]
@@ -1652,41 +1654,48 @@ mod tests {
             format_list: vec![(1, FILE_GROUP_DESCRIPTOR_FORMAT.to_owned()), (2, FILE_CONTENTS_FORMAT.to_owned())],
         };
         let pause = std::time::Duration::from_millis(800);
-        let hold = || {
-            for _ in 0..100 {
-                if unsafe { OpenClipboard(holder) } != 0 { return; }
+        let hold = |step: &str| {
+            let begun = Instant::now();
+            while begun.elapsed() < std::time::Duration::from_secs(10) {
+                if unsafe { OpenClipboard(holder) } != 0 {
+                    if begun.elapsed() > std::time::Duration::from_secs(1) { println!("{step}: free after {:?}", begun.elapsed()); }
+                    return;
+                }
                 wait(std::time::Duration::from_millis(20));
             }
-            panic!("the clipboard is never free");
+            let mut name = [0u8; 80];
+            let window = unsafe { GetOpenClipboardWindow() };
+            let length = unsafe { GetClassNameA(window, name.as_mut_ptr(), name.len() as i32) }.max(0) as usize;
+            panic!("{step}: the clipboard is never free, open by {window:#x} {}", String::from_utf8_lossy(&name[..length]));
         };
         let release = || unsafe { assert!(CloseClipboard() != 0) };
-        let clear = || {
-            hold();
+        let clear = |step: &str| {
+            hold(step);
             unsafe { assert!(EmptyClipboard() != 0) };
             release();
         };
-        let begin = |context: &mut Box<CliprdrClientContext>| {
-            clear();
-            hold();
+        let begin = |context: &mut Box<CliprdrClientContext>, step: &str| {
+            clear(step);
+            hold(step);
             context.server_clip_file(conn_id, list.clone()).unwrap();
             wait(pause);
             assert!(!offered());
         };
 
-        begin(&mut context);
+        begin(&mut context, "the first copy");
         release();
         wait(pause);
         assert!(offered(), "the files are lost");
 
         // Somebody copies something else before the clipboard is free.
-        begin(&mut context);
+        begin(&mut context, "something else is copied");
         unsafe { assert!(EmptyClipboard() != 0) };
         release();
         wait(pause);
         assert!(!offered());
 
         // A newer clip has come some other way.
-        begin(&mut context);
+        begin(&mut context, "a newer clip");
         context.forget_unset_files();
         wait(pause);
         release();
@@ -1694,15 +1703,15 @@ mod tests {
         assert!(!offered());
 
         // Their session has ended.
-        begin(&mut context);
+        begin(&mut context, "the session ends");
         context.empty_clipboard(conn_id).unwrap();
         wait(pause);
         release();
         wait(pause);
         assert!(!offered());
 
+        clear("the end");
         unsafe { DestroyWindow(holder) };
-        clear();
     }
 
     #[test]

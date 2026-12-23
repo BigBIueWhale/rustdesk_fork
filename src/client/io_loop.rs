@@ -856,6 +856,8 @@ pub struct Remote<T: InvokeUiSession> {
     video_threads: HashMap<usize, VideoThread>,
     /// The displays that this connection wants to see. The pictures of others are not decoded.
     wanted_displays: HashSet<usize>,
+    /// Those that it wants again as soon as somebody can see them.
+    resting_displays: Vec<i32>,
     video_receipts: Option<VideoReceipts>,
     video_frame_receipt_tracker: VideoFrameReceiptTracker,
     decoder_progress: Arc<tokio::sync::Notify>,
@@ -1442,6 +1444,7 @@ impl<T: InvokeUiSession> Remote<T> {
             peer_info: Default::default(),
             video_threads: Default::default(),
             wanted_displays: Default::default(),
+            resting_displays: Vec::new(),
             video_receipts: None,
             video_frame_receipt_tracker: Default::default(),
             decoder_progress: Default::default(),
@@ -2619,6 +2622,34 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// While the app of a phone is in the background, nobody sees the pictures. They would still use the battery, the memory and
+    /// the mobile data. Sound, copies and all else go on, and a recording keeps its pictures.
+    async fn rest_pictures(&mut self, rests: bool, peer: &mut Stream) -> bool {
+        let message = if rests {
+            if self.recording_requested || self.recording.is_some() || self.wanted_displays.is_empty() {
+                return true;
+            }
+            let mut displays: Vec<_> = self.wanted_displays.iter().filter_map(|display| i32::try_from(*display).ok()).collect();
+            displays.sort_unstable();
+            self.want_displays(&[]);
+            let message = super::DisplaySelectionCommand::no_capture_message(&displays);
+            self.resting_displays = displays;
+            message
+        } else {
+            let displays = std::mem::take(&mut self.resting_displays);
+            if displays.is_empty() {
+                return true;
+            }
+            self.want_displays(&displays);
+            super::DisplaySelectionCommand::capture_message(&displays)
+        };
+        if let Err(err) = peer.send(&message).await {
+            log::error!("The host does not learn that the pictures rest ({rests}): {err}");
+            return false;
+        }
+        true
+    }
+
     async fn handle_video_refresh(
         &mut self,
         request: ViewerVideoRefreshRequest,
@@ -3097,6 +3128,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     self.handle_job_status(id, 0, err);
                 }
             }
+            Data::RestPictures(rests) => return self.rest_pictures(rests, peer).await,
             Data::RecordScreen(start) => {
                 self.recording_requested = start;
                 if !self.update_record_state(peer).await {
@@ -5588,6 +5620,7 @@ impl<T: InvokeUiSession> Remote<T> {
     /// Decode these displays from now on, and free what the decoders of the others hold. Coming back to a display
     /// takes no longer for that, because the refresh that goes with a selection starts its decoder anew anyway.
     fn want_displays(&mut self, displays: &[i32]) {
+        self.resting_displays.clear();
         self.wanted_displays = displays
             .iter()
             .filter_map(|display| usize::try_from(*display).ok())

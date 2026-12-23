@@ -818,6 +818,9 @@ class RustdeskImpl {
 
   void sessionAskForPhoneClip({required UuidValue sessionId, dynamic hint}) {}
 
+  void sessionRestPictures(
+      {required UuidValue sessionId, required bool rests, dynamic hint}) {}
+
   void sessionInputKey(
       {required UuidValue sessionId,
       required UuidValue clientOwnerId,

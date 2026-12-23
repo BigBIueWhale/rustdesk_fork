@@ -4680,11 +4680,17 @@ impl DisplaySelectionCommand {
     }
 
     fn capture_message(capture_set: &[i32]) -> Message {
+        Self::displays_message(CaptureDisplays { set: capture_set.to_vec(), ..Default::default() })
+    }
+
+    /// The host sends no pictures of these displays any more. An empty set would not say that.
+    fn no_capture_message(displays: &[i32]) -> Message {
+        Self::displays_message(CaptureDisplays { sub: displays.to_vec(), ..Default::default() })
+    }
+
+    fn displays_message(displays: CaptureDisplays) -> Message {
         let mut misc = Misc::new();
-        misc.set_capture_displays(CaptureDisplays {
-            set: capture_set.to_vec(),
-            ..Default::default()
-        });
+        misc.set_capture_displays(displays);
         let mut message = Message::new();
         message.set_misc(misc);
         message
@@ -4769,6 +4775,8 @@ pub enum Data {
     CloseVoiceCall,
     ResetDecoder(Option<usize>),
     DisplaySelection(DisplaySelectionCommand),
+    /// Nobody sees the pictures now, or somebody does again.
+    RestPictures(bool),
     KeyboardInput(KeyboardInputCommand),
     /// The clip in `ViewerCommandControl` is ready.
     LargeClip,
@@ -5018,6 +5026,7 @@ impl Data {
             | Self::CloseVoiceCall
             | Self::LargeClip
             | Self::OfferClip
+            | Self::RestPictures(_)
             | Self::ResetDecoder(_) => Some(0),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             Self::RequestRdpLaunch(_) => Some(0),

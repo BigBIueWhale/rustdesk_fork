@@ -717,6 +717,46 @@ async fn a_decoder_asks_for_a_key_frame_and_the_user_for_a_new_capture() {
     }
 }
 
+/// The app of a phone is in the background. Neither the decoder nor the network has anything to do then.
+#[tokio::test(flavor = "current_thread")]
+async fn displays_that_nobody_sees_rest_until_somebody_does() {
+    let (mut viewer, mut host) = keyed_pair().await;
+    let mut remote = remote(ConnType::DEFAULT_CONN);
+    remote.recording_requested = false;
+    remote.peer_info.display_count = 3;
+    remote.peer_info.announced_displays = 3;
+    let capture = |displays: CaptureDisplays| {
+        let mut message = Message::new();
+        let mut misc = Misc::new();
+        misc.set_capture_displays(displays);
+        message.set_misc(misc);
+        message
+    };
+    let none = capture(CaptureDisplays { sub: vec![0, 2], ..Default::default() });
+    let both = capture(CaptureDisplays { set: vec![0, 2], ..Default::default() });
+    remote.want_displays(&[2, 0]);
+    // The system says several times that the app is hidden, and also that it is there when it had not been away.
+    for (rests, wanted) in [(false, 2), (true, 0), (true, 0), (false, 2), (false, 2)] {
+        assert!(remote.handle_msg_from_ui(Data::RestPictures(rests), &mut viewer).await);
+        assert_eq!(remote.wanted_displays.len(), wanted);
+    }
+    assert_eq!(exchange(&mut remote, &mut viewer, &mut host, &Message::new()).await, [none, both]);
+
+    // Another choice counts more than the one from before.
+    assert!(remote.handle_msg_from_ui(Data::RestPictures(true), &mut viewer).await);
+    let select = client::DisplaySelectionCommand::capture_set(vec![1]).unwrap();
+    assert!(remote.handle_msg_from_ui(Data::DisplaySelection(select), &mut viewer).await);
+    assert!(remote.handle_msg_from_ui(Data::RestPictures(false), &mut viewer).await);
+    assert_eq!(remote.wanted_displays, HashSet::from([1]));
+    exchange(&mut remote, &mut viewer, &mut host, &Message::new()).await;
+
+    // Who records wants all of it.
+    remote.recording_requested = true;
+    assert!(remote.handle_msg_from_ui(Data::RestPictures(true), &mut viewer).await);
+    assert!(exchange(&mut remote, &mut viewer, &mut host, &Message::new()).await.is_empty());
+    assert_eq!(remote.wanted_displays, HashSet::from([1]));
+}
+
 /// An old picture that stands still looks alive.
 #[tokio::test(flavor = "current_thread")]
 async fn a_display_without_a_new_picture_says_so_until_it_has_one() {

@@ -604,9 +604,14 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - Wayland with Plasma 6: the same, at SDDM's login screen on Wayland and on X11, also when accounts are switched and after a logout or restart
   from Plasma's own menu, with sound, and without a question to anybody at the computer. (used with Kubuntu 26.04, KWin 6.6, in a virtual machine)
 - KWin keeps a changed resolution for good. If the desktop or the computer ends during a session, the monitor gets its own one back at the next login,
-  with its refresh rate. Another monitor, or one that somebody has set since, is left alone. (tested)
+  with its refresh rate. (used: a logout and a power cut in the middle of a session) Another monitor, or one that somebody has set since, is left
+  alone. (tested)
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
-  screen, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays there. (used with Plasma 6.6)
+  screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
+  there. (used with Plasma 6.6)
+- The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it in the
+  window's own code, so also when the session hangs. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards and
+  from X11)
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
 - Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)
@@ -625,8 +630,7 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   the viewer and the log say which card, driver and format it was.
 - Wayland, not tried yet: Plasma 6.3 of Debian 13, Plasma's own login manager, and other desktops than GNOME and Plasma. Changing the resolution
   is built for these two only.
-- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, the pointer in a window on a scaled monitor, a call. The relative mouse
-  is not offered, because no program may move the pointer on Wayland.
+- A viewer on Wayland, not tried yet: GNOME since the keyboard works there, and the relative mouse towards Windows.
 - Plasma lets a real computer sleep after 15 minutes without a user, also on mains power, and GNOME does so in some distributions. Nobody can
   connect then. The owner has to switch it off once; the guide says how. (read)
 - "Show my cursor" draws the pointer on a Linux computer without the name beside it, if neither Courier New nor Arial is installed.

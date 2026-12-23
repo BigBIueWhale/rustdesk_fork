@@ -105,7 +105,7 @@ gboolean on_key(GtkWidget* /*window*/, GdkEventKey* event, gpointer data) {
   return FALSE;
 }
 
-// A window that goes and comes, as when it is brought to the front, has another surface afterwards.
+// A window that is hidden and shown again has another surface afterwards.
 void on_unmap(GtkWidget* /*window*/, gpointer data) { let_go(static_cast<PointerLock*>(data)); }
 
 void on_map(GtkWidget* /*window*/, gpointer data) {

@@ -1517,23 +1517,25 @@ mod tests {
     }
 
     /// The viewer asks for 32 small files ahead, and for the next one when one has come. A paste that has the line for itself
-    /// needs hardly longer than without any limit here, and a key does not wait long behind it.
+    /// needs hardly longer than without any limit here, and a key does not wait long behind it. At the beginning the line is not
+    /// known, so a key can wait longer for some seconds.
     #[test]
     fn a_folder_of_small_files_uses_the_line() {
         const FILES: usize = 3_000;
         const AHEAD: usize = 32;
         const BYTES: usize = 10_600;
         let mut lines = Vec::new();
-        for (mbits, round_trip_ms, most_ms) in [(1000.0, 1.0, 20.0), (1000.0, 41.0, 20.0), (1000.0, 200.0, 20.0), (100.0, 20.0, 60.0),
-            (100.0, 100.0, 60.0), (10.0, 40.0, 300.0), (2.0, 40.0, 1_500.0)] {
+        for (mbits, round_trip_ms, most_ms, first_ms) in [(1000.0, 1.0, 20.0, 20.0), (1000.0, 41.0, 20.0, 20.0),
+            (1000.0, 200.0, 20.0, 20.0), (100.0, 20.0, 60.0, 60.0), (100.0, 100.0, 60.0, 60.0), (10.0, 40.0, 150.0, 200.0),
+            (2.0, 40.0, 600.0, 1_000.0)] {
             let way_back = round_trip_ms / 2000.0;
             let takes = BYTES as f64 * 8.0 / (mbits * 1e6);
-            // How long it takes, and how long a message waits at the longest before it is on the line.
+            // How long it takes, and how long a message waits at the longest before it is on the line, later and at first.
             let paste = |is_limited: bool| {
                 let start = Instant::now();
                 let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
                 let mut way = Way::default();
-                let (mut now, mut free, mut longest) = (0.0f64, 0.0f64, 0.0f64);
+                let (mut now, mut free, mut longest, mut first) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
                 let mut arrived: Vec<f64> = Vec::new();
                 // What the peer reports when: at once when 64 KiB have come together, and otherwise after a tenth of a second.
                 let mut reports: VecDeque<(f64, usize)> = VecDeque::new();
@@ -1554,7 +1556,8 @@ mod tests {
                     way.sends(BYTES, at(now));
                     unconfirmed += BYTES;
                     free = free.max(now) + takes;
-                    longest = longest.max(free - now);
+                    let waits = if now > 3.0 { &mut longest } else { &mut first };
+                    *waits = waits.max(free - now);
                     let arrives = free + way_back;
                     arrived.push(arrives);
                     if unreported > 0 && arrives >= first_unreported + 0.1 {
@@ -1565,12 +1568,13 @@ mod tests {
                     if unreported >= PART_BYTES { reports.push_back((arrives + way_back, std::mem::take(&mut unreported))); }
                     now += 0.000_02;
                 }
-                (arrived[FILES - 1], longest * 1000.0)
+                (arrived[FILES - 1], longest * 1000.0, first * 1000.0)
             };
-            let (alone, _) = paste(false);
-            let (time, waits) = paste(true);
-            lines.push((time < alone * 1.15 + 0.3 && waits < most_ms, format!(
-                "{mbits} Mbit/s, {round_trip_ms} ms: {time:.1} s, {alone:.1} without a limit, and a key waits {waits:.0} ms at most")));
+            let (alone, ..) = paste(false);
+            let (time, waits, first) = paste(true);
+            lines.push((time < alone * 1.15 + 0.3 && waits < most_ms && first < first_ms, format!(
+                "{mbits} Mbit/s, {round_trip_ms} ms: {time:.1} s, {alone:.1} without a limit, and a key waits {waits:.0} ms at most, \
+                    {first:.0} in the first seconds")));
         }
         let text = lines.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join("\n");
         assert!(lines.iter().all(|(good, _)| *good), "\n{text}");

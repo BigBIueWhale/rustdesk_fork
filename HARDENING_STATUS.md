@@ -279,7 +279,7 @@ control only. (tested on Linux; read elsewhere)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard; a message
-  or a call brings it to the front.
+  or a call brings it to the front. (used with Plasma 6.6 on Wayland, also while the owner types and when the screen was locked)
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
   every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
   changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at
@@ -609,9 +609,11 @@ root at the login screen, and replaces it when it ends or when the desktop chang
 - A viewer on Wayland: typing with an English, a German and a Hebrew layout, AltGr, dead keys, a held key, the shortcuts of the desktop, full
   screen, a turned monitor at 150 %, a call, and text, pictures and folders in both directions. What is typed at the viewer's own lock screen stays
   there. (used with Plasma 6.6)
-- The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it in the
-  window's own code, so also when the session hangs. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards and
-  from X11)
+- The relative mouse of a viewer on Wayland: the desktop holds the pointer in place and tells how the mouse moves. Ctrl+Alt frees it, also when
+  the host hangs, and it is free when the viewer dies. It works towards Linux computers too, from every viewer. (used with Plasma 6.6, towards
+  and from X11)
+- When the viewer itself hangs on Wayland, the desktop gets the pointer and its own shortcuts back after about five seconds. (used with Plasma 6.6,
+  with a main thread that was halted) If its whole process is halted, only a text console helps.
 - "Restart remote device" restarts at once, also when a program with an unsaved document holds the shutdown up. The service does it. If the
   computer is still there after 90 seconds, the viewer says so. (used on Wayland; on X11 the part of the service was tried)
 - Only an update by `apt` or `dpkg` is not cut off: the restart waits for it, ten minutes at most, and the viewer says so. (used on Wayland)

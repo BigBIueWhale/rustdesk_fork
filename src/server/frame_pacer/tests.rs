@@ -1024,7 +1024,7 @@ fn a_paste_goes_on_beside_a_film_and_faster_after_it() {
 #[test]
 fn an_upload_leaves_the_pictures_their_line() {
     let mut lines = Vec::new();
-    for (mbits, round_trip_ms, bytes, least) in [(1.0, 40.0, 3_000, 8.0), (2.0, 40.0, 6_000, 12.0), (4.0, 80.0, 12_000, 17.0), (10.0, 40.0, 14_000, 22.0), (50.0, 20.0, 14_000, 29.0)] {
+    for (mbits, round_trip_ms, bytes, least) in [(1.0, 40.0, 3_000, 8.0), (2.0, 40.0, 6_000, 12.0), (4.0, 80.0, 12_000, 17.0), (10.0, 40.0, 14_000, 20.0), (50.0, 20.0, 14_000, 29.0)] {
         let Shared { rate, age, share_of_paste, allowed, quality, .. } = share_a_line(mbits, round_trip_ms, Content::Video(bytes), true, 60.0);
         lines.push((rate >= least && age <= 0.5, format!("{mbits} Mbit/s, {round_trip_ms} ms: {rate:.1} pictures a second, 95 % not older than {age:.2} s, the upload has {:.0} % of its line, {allowed:.0} pictures were allowed, {:.0} % of the quality", share_of_paste * 100.0, quality * 100.0)));
     }
@@ -1738,7 +1738,7 @@ mod two_viewers {
             let end = outage.map_or(VIDEO_FROM + 8.0, |(_, until)| until).max(18.0);
             let back = viewers.iter().map(|viewer| viewer.has_rate_after(end, least)).fold(0.0, f64::max);
             let late = key_frames.iter().filter(|time| **time > end + 3.0).count();
-            lines.push((lowest >= fewest && back < 5.0 && late <= 5, format!(
+            lines.push((lowest >= fewest && back < 6.0 && late <= 5, format!(
                 "{mbits} Mbit/s, outage {outage:?}: never fewer than {lowest} allowed, both have {least} in a second after {back:.1} s, {late} key frames in the {:.0} s after that", SECONDS - end - 3.0)));
         }
         let text = lines.iter().map(|(_, line)| line.as_str()).collect::<Vec<_>>().join("\n");

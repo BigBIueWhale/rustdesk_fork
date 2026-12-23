@@ -481,7 +481,9 @@ impl Default for Way {
 impl Way {
     const MOST: usize = 8 << 20;
     /// In seconds.
-    const PIECE_TAKES: f64 = 0.14;
+    const PIECE_TAKES: f64 = 0.08;
+    /// So much of what the line carries may be on it at the most to get half of it beside the pictures. In seconds as well.
+    const CROWDED: f64 = 0.3;
     /// Before anything is known about the line.
     const FIRST_PIECE: usize = PART_BYTES / 2;
     /// Parts that all take so much longer than the fastest one wait for others. Pictures and input wait as long.
@@ -578,13 +580,19 @@ impl Way {
         let a_second = |bytes: u64| bytes as f64 / now.saturating_duration_since(round.began).as_secs_f64().max(0.000_1);
         // Pictures take a part of the line, and the pieces are as large as the whole of it allows. If they became smaller because the
         // pictures leave less, the pictures would take even more.
-        let speed = a_second(self.passed.saturating_sub(round.passed).max(went));
+        let passed = self.passed.saturating_sub(round.passed).max(went);
+        let speed = a_second(passed);
         if round.shortest > fastest + Self::FULL {
             // So much goes through the line in the time of the fastest part, and a little more.
             let holds = (a_second(went) * (fastest + Self::WAITS).as_secs_f64()) as usize;
             self.speed = Some(speed);
             self.cut_pieces(speed, true);
-            self.room = holds.min(self.room).max(self.least());
+            let is_crowded = self.confirms_pieces && went * 2 < passed;
+            self.room = match is_crowded {
+                // It is full of pictures. With less on it, the paste would get even less.
+                true => (self.room + self.piece).min((speed * Self::CROWDED) as usize),
+                false => holds.min(self.room),
+            }.max(self.least());
             self.was_full = true;
             return;
         }

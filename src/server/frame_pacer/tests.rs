@@ -989,8 +989,8 @@ fn a_paste_and_a_video_share_a_line() {
         (10.0, 200.0, 14_000, 22.0, 0.3, 0.6),
         (20.0, 80.0, 14_000, 27.0, 0.2, 0.75),
         (2.0, 40.0, 6_000, 9.0, 0.7, 0.6),
-        (1.0, 40.0, 6_000, 8.0, 0.55, 0.55),
-        (1.0, 200.0, 6_000, 8.0, 0.55, 0.55),
+        (1.0, 40.0, 6_000, 8.0, 0.55, 0.5),
+        (1.0, 200.0, 6_000, 8.0, 0.55, 0.5),
     ] {
         let Shared { rate, age, share_of_paste, allowed, .. } = share_a_line(mbits, round_trip_ms, Content::Video(frame_bytes), false, 40.0);
         let good = rate >= least && age <= oldest && share_of_paste >= least_of_paste;

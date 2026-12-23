@@ -416,8 +416,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 - When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
   is known to carry it. A new viewer does not begin with the quality that a dead one has left. (used)
 - Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
-  paste goes from the viewer to the host, the answers behind it look like a bad network: 7 to 9 pictures a second at 4 Mbit/s, and some
-  4 at 2 Mbit/s or less. (used, except for the last number, which is simulated)
+  paste goes from the viewer to the host, the answers behind it look like a bad network: 5 to 9 pictures a second at 4 Mbit/s, and some
+  4 at 2 Mbit/s or less. Afterwards a film is back at 24 to 25 of 28. (used, except for the last number, which is simulated)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a

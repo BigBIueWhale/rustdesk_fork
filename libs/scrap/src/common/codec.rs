@@ -689,7 +689,7 @@ mod tests {
     };
     use crate::{
         vpxcodec::{VpxEncoderConfig, VpxVideoCodecId},
-        CodecFormat, ImageFormat, ImageRgb, ImageTexture, STRIDE_ALIGN,
+        CodecFormat, ImageFormat, ImageRgb, STRIDE_ALIGN,
     };
     use hbb_common::message_proto::{
         supported_decoding::PreferCodec, video_frame, Chroma, CodecAbility, EncodedVideoFrame,
@@ -924,7 +924,7 @@ mod tests {
         assert!(!encoding.av1);
         assert!(!encoding.i444.av1);
 
-        let decoding = Decoder::supported_decodings(None, false, None, &Vec::new());
+        let decoding = Decoder::supported_decodings(None, &Vec::new());
         assert_eq!(decoding.ability_av1, 0);
         assert!(!decoding.i444.av1);
 
@@ -946,12 +946,10 @@ mod tests {
 
     #[test]
     fn av1_decoder_is_policy_disabled() {
-        let mut decoder = Decoder::new(CodecFormat::AV1, None);
+        let mut decoder = Decoder::new(CodecFormat::AV1);
         assert!(!decoder.valid());
 
         let mut rgb = ImageRgb::new(ImageFormat::ARGB, STRIDE_ALIGN);
-        let mut texture = ImageTexture::default();
-        let mut pixelbuffer = false;
         let mut chroma = None;
         let frame = video_frame::Union::Av1s(EncodedVideoFrames {
             frames: vec![EncodedVideoFrame {
@@ -962,8 +960,6 @@ mod tests {
             ..Default::default()
         });
 
-        assert!(decoder
-            .handle_video_frame(&frame, &mut rgb, &mut texture, &mut pixelbuffer, &mut chroma)
-            .is_err());
+        assert!(decoder.handle_video_frame(&frame, &mut rgb, &mut chroma).is_err());
     }
 }

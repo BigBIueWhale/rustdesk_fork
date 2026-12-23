@@ -92,8 +92,53 @@ static FlMethodResponse* set_prevent_close(WindowManagerPlugin* self,
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
 
+// On Wayland no program can take a minimized window back or put one in front of another: the desktop only marks its icon. A window
+// that appears anew is in front. So one that the user has left goes for a moment, which nobody but GTK notices.
+#ifdef GDK_WINDOWING_WAYLAND
+static const char kIsLeft[] = "is-left";
+
+static gboolean on_left(GtkWidget* window, GdkEventFocus* /*event*/, gpointer /*data*/) {
+  g_object_set_data(G_OBJECT(window), kIsLeft, GINT_TO_POINTER(1));
+  return FALSE;
+}
+
+static gboolean on_entered(GtkWidget* window, GdkEventFocus* /*event*/, gpointer /*data*/) {
+  g_object_set_data(G_OBJECT(window), kIsLeft, nullptr);
+  return FALSE;
+}
+#endif
+
+static void follow_user(GtkWindow* window) {
+#ifdef GDK_WINDOWING_WAYLAND
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
+    g_signal_connect(window, "focus-out-event", G_CALLBACK(on_left), nullptr);
+    g_signal_connect(window, "focus-in-event", G_CALLBACK(on_entered), nullptr);
+  }
+#endif
+}
+
+static void minimize_window(GtkWindow* window) {
+  gtk_window_iconify(window);
+#ifdef GDK_WINDOWING_WAYLAND
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) on_left(GTK_WIDGET(window), nullptr, nullptr);
+#endif
+}
+
+static void raise_window(GtkWindow* window) {
+  gtk_window_deiconify(window);
+#ifdef GDK_WINDOWING_WAYLAND
+  GtkWidget* widget = GTK_WIDGET(window);
+  if (g_object_get_data(G_OBJECT(window), kIsLeft) != nullptr && gtk_widget_get_mapped(widget)) {
+    on_entered(widget, nullptr, nullptr);
+    gtk_widget_unmap(widget);
+    gtk_widget_map(widget);
+  }
+#endif
+  gtk_window_present(window);
+}
+
 static FlMethodResponse* focus(WindowManagerPlugin* self) {
-  gtk_window_present(get_window(self));
+  raise_window(get_window(self));
   g_autoptr(FlValue) result = fl_value_new_bool(true);
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
@@ -160,7 +205,7 @@ static FlMethodResponse* is_minimized(WindowManagerPlugin* self) {
 }
 
 static FlMethodResponse* minimize(WindowManagerPlugin* self) {
-  gtk_window_iconify(get_window(self));
+  minimize_window(get_window(self));
   g_autoptr(FlValue) result = fl_value_new_bool(true);
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
@@ -172,7 +217,7 @@ static FlMethodResponse* show_minimized(WindowManagerPlugin* self) {
 #ifdef GDK_WINDOWING_WAYLAND
   // On Wayland a hidden window does not exist, and what was asked before is lost.
   if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(get_window(self))))) {
-    gtk_window_iconify(get_window(self));
+    minimize_window(get_window(self));
   }
 #endif
   g_autoptr(FlValue) result = fl_value_new_bool(true);
@@ -201,8 +246,7 @@ static FlMethodResponse* undock(WindowManagerPlugin* self) {
 }
 
 static FlMethodResponse* restore(WindowManagerPlugin* self) {
-  gtk_window_deiconify(get_window(self));
-  gtk_window_present(get_window(self));
+  raise_window(get_window(self));
   g_autoptr(FlValue) result = fl_value_new_bool(true);
   return FL_METHOD_RESPONSE(fl_method_success_response_new(result));
 }
@@ -1198,6 +1242,7 @@ GObject* window_manager_plugin_register_with_registrar_for_window(
                      plugin);
     g_signal_connect(window, "focus-out-event", G_CALLBACK(on_window_blur),
                      plugin);
+    follow_user(window);
     g_signal_connect(window, "show", G_CALLBACK(on_window_show), plugin);
     g_signal_connect(window, "hide", G_CALLBACK(on_window_hide), plugin);
     g_signal_connect(window, "check-resize", G_CALLBACK(on_window_resize),

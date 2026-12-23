@@ -27,6 +27,9 @@ public:
 
   void Focus();
 
+  /// From when the window exists. `Focus` has to know whether the user has left it.
+  void FollowUser();
+
   bool IsFullScreen();
 
   void SetFullscreen(bool fullscreen);

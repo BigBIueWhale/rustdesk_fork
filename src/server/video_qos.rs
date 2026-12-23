@@ -50,6 +50,9 @@ pub(super) const PART_TAKES: Duration = Duration::from_millis(100);
 /// Bytes a second, as long as nothing has arrived. That is 1 Mbit/s.
 const UNKNOWN_LINE: f32 = 125_000.0;
 
+/// At four fifths of a line there is no more to gain.
+const FULL_LINE: f32 = 0.8;
+
 /// What a viewer's `FramePacer` tells while a clip or a file is on the line as well.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct BesideOtherData {
@@ -97,8 +100,7 @@ impl UserDelay {
             Some(rtt) => delay.saturating_sub(rtt),
             None => delay,
         };
-        // At four fifths of the line there is no more to gain.
-        delay.max((self.line_load / 0.8 * DELAY_THRESHOLD_150MS as f32) as u32)
+        delay.max((self.line_load / FULL_LINE * DELAY_THRESHOLD_150MS as f32) as u32)
     }
 }
 
@@ -312,7 +314,11 @@ impl VideoQoS {
     /// What happens every three seconds.
     #[cfg(test)]
     pub(super) fn adjusted_quality(&mut self, pictures: usize) -> f32 {
+        let before = self.ratio;
         self.adjust_ratio(pictures >= ADJUST_RATIO_INTERVAL * DYNAMIC_SCREEN_THRESHOLD);
+        for display in self.displays.values_mut() {
+            display.bitrate = (display.bitrate as f32 * self.ratio / before).round() as u32;
+        }
         self.ratio
     }
 
@@ -754,6 +760,17 @@ impl VideoQoS {
             .unwrap_or_default()
     }
 
+    /// With this quality, the bitrate of all displays would just fit into the slowest line, as far as the lines are known.
+    fn ratio_that_fits(&self) -> f32 {
+        let bitrate = self.total_bitrate() as f32 * 1000.0;
+        let share = self.pacing_users().filter_map(|user| {
+            // Beside a paste the pictures get a third.
+            let share = if user.delay.beside_other_data.is_some() { 0.33 } else { FULL_LINE };
+            user.line_speed.map(|bytes| bytes * 8.0 * share)
+        });
+        share.reduce(f32::min).filter(|_| bitrate > 0.0).map_or(f32::MAX, |fits| self.ratio * fits / bitrate)
+    }
+
     // Adjust quality ratio based on network delay and screen changes
     fn adjust_ratio(&mut self, dynamic_screen: bool) {
         if !self.in_vbr_state() {
@@ -834,14 +851,15 @@ impl VideoQoS {
         };
         let max = target_ratio * MAX_BR_MULTIPLE;
 
-        // A few pictures use little of the network, so nothing is at risk if they have the quality that the user has chosen. Before,
-        // text stayed blurred for as long as somebody read or typed, although the network was free.
+        // Few pictures use little of the network, so nothing is at risk if the quality that the user has chosen comes back. Before, text
+        // stayed blurred for as long as somebody read or typed. But the next moment he can scroll. If the line is known not to carry
+        // that quality then, it would only have to fall again. What rests becomes as sharp as he has chosen anyway (`part`).
         let has_few_pictures = !dynamic_screen && max_delay < 100 && held_back.map_or(true, |share| share < 0.25);
         let mut v = current_ratio;
 
         // Adjust ratio based on network delay thresholds
         if has_few_pictures {
-            v = current_ratio + target_ratio / 4.0;
+            v = (current_ratio + target_ratio / 4.0).min(self.ratio_that_fits().max(current_ratio));
         } else if let (Some(before), Some(share), true) = (self.ratio_before, held_back, max_delay < DELAY_THRESHOLD_150MS) {
             if dynamic_screen && share < 0.25 {
                 v = (current_ratio * 1.05).min(before.max(current_ratio));
@@ -2060,6 +2078,27 @@ mod tests {
                 assert_eq!(back[3], chosen, "{quality} {bitrate} {paste:?}: {back:?}");
                 assert!(calm(20, 0) == chosen, "no more than what was chosen");
             }
+        }
+        // At 700 kbit/s for the chosen quality. Of a line that is known, four fifths are for the pictures, or a third beside a paste.
+        for (line, paste, share) in [(500, false, 400.0 / 700.0), (4_000, false, 1.0), (500, true, 0.0), (1_600, true, 528.0 / 700.0)] {
+            let mut qos = healthy_controller().with_a_display();
+            store_test_bitrate(&mut qos, 700);
+            let chosen = qos.ratio();
+            for _ in 0..12 {
+                qos.user_network_delay(7, 700);
+                qos.adjusted_quality(20);
+            }
+            let low = qos.ratio();
+            qos.user_line_speed(7, line as f32 * 125.0);
+            for _ in 0..10 {
+                match paste {
+                    true => qos.user_delay_beside_other_data(7, beside(0.0, 12.0), false),
+                    false => qos.user_network_delay(7, 20),
+                }
+                qos.adjusted_quality(3);
+            }
+            let expected = low.max(chosen * share);
+            assert!((qos.ratio() - expected).abs() < 0.01, "{line} {paste}: {} instead of {expected}", qos.ratio());
         }
         // Few pictures go because they have to wait for the paste.
         let mut qos = healthy_controller().with_a_display();

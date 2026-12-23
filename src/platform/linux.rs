@@ -1629,6 +1629,18 @@ pub fn is_prelogin() -> bool {
         .unwrap_or(false)
 }
 
+pub(super) fn is_login_screen() -> bool {
+    hbb_common::users::get_user_by_uid(hbb_common::users::get_effective_uid()).map_or(false, |user| {
+        is_account_of_login_screen(crate::common::is_service_owned_server_process(), user.shell())
+    })
+}
+
+/// Nobody can log in with the account of a login screen. That also holds for the user of many containers, whose
+/// desktop starts this program itself. At a login screen only the service does that.
+fn is_account_of_login_screen(is_started_by_service: bool, shell: &Path) -> bool {
+    is_started_by_service && is_non_login_shell(shell)
+}
+
 fn is_non_login_shell(shell: &Path) -> bool {
     shell == Path::new("/bin/false")
         || shell
@@ -3817,6 +3829,19 @@ mod desktop {
             assert!(is_non_login_shell(Path::new("/usr/sbin/nologin")));
             assert!(is_non_login_shell(Path::new("/sbin/nologin")));
             assert!(!is_non_login_shell(Path::new("/bin/bash")));
+        }
+
+        /// In many containers the user of the desktop has such a shell, too.
+        #[test]
+        fn a_desktop_that_starts_this_program_itself_is_no_login_screen() {
+            for (is_started_by_service, shell, expected) in [
+                (true, "/bin/false", true),
+                (true, "/bin/bash", false),
+                (false, "/bin/false", false),
+                (false, "/usr/sbin/nologin", false),
+            ] {
+                assert_eq!(is_account_of_login_screen(is_started_by_service, Path::new(shell)), expected, "{shell}");
+            }
         }
     }
 }

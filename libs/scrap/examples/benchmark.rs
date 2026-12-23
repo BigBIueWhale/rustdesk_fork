@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// cargo run --package scrap --example benchmark --release --features hwcodec
+// cargo run --package scrap --example benchmark --release
 
 const USAGE: &'static str = "
 Codec benchmark.
@@ -72,10 +72,6 @@ fn main() {
             if codec == VP8 { false } else { args.flag_i444 },
         )
     });
-    #[cfg(feature = "hwcodec")]
-    {
-        hw::test(&mut c, width, height, quality, yuv_count);
-    }
 }
 
 fn test_vpx(
@@ -160,108 +156,3 @@ fn test_vpx(
     );
 }
 
-#[cfg(feature = "hwcodec")]
-mod hw {
-    use hwcodec::ffmpeg_ram::CodecInfo;
-    use scrap::{
-        hwcodec::{HwRamDecoder, HwRamEncoder, HwRamEncoderConfig},
-        CodecFormat,
-    };
-
-    use super::*;
-
-    pub fn test(c: &mut Capturer, width: usize, height: usize, quality: f32, yuv_count: usize) {
-        let mut h264s = Vec::new();
-        let mut h265s = Vec::new();
-        if let Some(info) = HwRamEncoder::try_get(CodecFormat::H264) {
-            test_encoder(width, height, quality, info, c, yuv_count, &mut h264s);
-        }
-        if let Some(info) = HwRamEncoder::try_get(CodecFormat::H265) {
-            test_encoder(width, height, quality, info, c, yuv_count, &mut h265s);
-        }
-        test_decoder(CodecFormat::H264, &h264s);
-        test_decoder(CodecFormat::H265, &h265s);
-    }
-
-    fn test_encoder(
-        width: usize,
-        height: usize,
-        quality: f32,
-        info: CodecInfo,
-        c: &mut Capturer,
-        yuv_count: usize,
-        h26xs: &mut Vec<Vec<u8>>,
-    ) {
-        let mut encoder = HwRamEncoder::new(
-            EncoderCfg::HWRAM(HwRamEncoderConfig {
-                name: info.name.clone(),
-                mc_name: None,
-                width,
-                height,
-                quality,
-                keyframe_interval: None,
-            }),
-            false,
-        )
-        .unwrap();
-        let mut size = 0;
-
-        let mut yuv = Vec::new();
-        let mut mid_data = Vec::new();
-        let mut counter = 0;
-        let mut time_sum = Duration::ZERO;
-        let start = std::time::Instant::now();
-        loop {
-            match c.frame(std::time::Duration::from_millis(30)) {
-                Ok(frame) => {
-                    let tmp_timer = Instant::now();
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data).unwrap();
-                    let yuv = frame.yuv().unwrap();
-                    for ref frame in encoder
-                        .encode(&yuv, start.elapsed().as_millis() as _)
-                        .unwrap()
-                    {
-                        size += frame.data.len();
-
-                        h26xs.push(frame.data.to_vec());
-                        counter += 1;
-                        print!("\r{:?} {}/{}", info.name, counter, yuv_count);
-                        std::io::stdout().flush().ok();
-                    }
-                    time_sum += tmp_timer.elapsed();
-                }
-                Err(e) => {
-                    log::error!("{e:?}");
-                }
-            }
-            if counter >= yuv_count {
-                println!();
-                break;
-            }
-        }
-        println!(
-            "{}: {:?}, {} byte",
-            info.name,
-            time_sum / yuv_count as u32,
-            size / yuv_count,
-        );
-    }
-
-    fn test_decoder(format: CodecFormat, h26xs: &Vec<Vec<u8>>) {
-        let mut decoder = HwRamDecoder::new(format).unwrap();
-        let start = Instant::now();
-        let mut cnt = 0;
-        for h26x in h26xs {
-            let _ = decoder.decode(h26x).unwrap();
-            cnt += 1;
-        }
-        let device = format!("{:?}", decoder.info.hwdevice).to_lowercase();
-        let device = device.split("_").last().unwrap();
-        println!(
-            "{} {}: {:?}",
-            decoder.info.name,
-            device,
-            start.elapsed() / cnt
-        );
-    }
-}

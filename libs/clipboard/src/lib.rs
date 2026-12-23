@@ -34,6 +34,8 @@ mod dropped_files;
 mod pasted_range;
 #[cfg(any(windows, test))]
 mod pastes;
+#[cfg(any(windows, all(target_os = "linux", feature = "unix-file-copy-paste"), test))]
+mod read_ahead;
 pub mod platform;
 #[cfg(any(
     target_os = "windows",
@@ -70,6 +72,9 @@ pub trait CliprdrServiceContext: Send + Sync {
     fn server_clip_file(&mut self, conn_id: i32, msg: ClipboardFile) -> Result<(), CliprdrError>;
     /// cancel the paste task.
     fn cancel(&mut self);
+    /// tell a connection about files that were copied before it was there.
+    #[cfg(target_os = "windows")]
+    fn announce_files(&mut self, conn_id: i32) -> Result<(), CliprdrError>;
     /// forget the local files a retired connection was reading.
     #[cfg(target_os = "windows")]
     fn release_files(&mut self, conn_id: i32);
@@ -567,6 +572,9 @@ impl ClipboardFileEgressReceiver {
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn try_next(&mut self) -> Result<Option<ClipboardFileEgressItem>, ()> { self.take_next() }
 
     #[cfg(test)]
     pub(crate) fn blocking_recv(&mut self) -> Option<ClipboardFileEgressItem> {

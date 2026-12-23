@@ -333,6 +333,12 @@ impl Half {
         Some(Frame::Received(self.received))
     }
 
+    /// Shows that this side is there, and nothing else.
+    pub fn repeat_report(&self) -> Option<Frame> {
+        self.link?;
+        Some(Frame::Received(self.reported))
+    }
+
     pub fn has_news(&self) -> bool {
         self.reported != self.received
     }

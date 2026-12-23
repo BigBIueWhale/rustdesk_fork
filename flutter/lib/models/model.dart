@@ -1403,7 +1403,7 @@ class FfiModel with ChangeNotifier {
     waitForImageTimer = Timer(Duration(milliseconds: 1500), () {
       if (!_isCurrentSession(sessionId)) return;
       if (waitForFirstImage.isTrue && !isRefreshing) {
-        bind.sessionInputOsPassword(sessionId: sessionId, value: '');
+        bind.sessionClickForPicture(sessionId: sessionId);
       }
     });
     bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);

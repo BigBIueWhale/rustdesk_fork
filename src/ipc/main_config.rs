@@ -11,6 +11,8 @@ pub enum MainConfigKey {
     DirectListenerBound {},
     PublicPort {},
     FormerPassword {},
+    /// Of the clip on this desktop, see `clipboard::told_mark`.
+    ClipMark {},
 }
 
 #[cfg(test)]
@@ -28,6 +30,7 @@ mod tests {
             (MainConfigKey::DirectListenerBound {}, "DirectListenerBound"),
             (MainConfigKey::PublicPort {}, "PublicPort"),
             (MainConfigKey::FormerPassword {}, "FormerPassword"),
+            (MainConfigKey::ClipMark {}, "ClipMark"),
         ] {
             let wire = format!(r#"{{"t":"{tag}"}}"#);
             assert_eq!(serde_json::to_string(&key).unwrap(), wire);

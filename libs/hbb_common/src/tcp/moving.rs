@@ -49,6 +49,8 @@ const MOBILE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 const SMALL: usize = if MOBILE { 64 * 1024 } else { 256 * 1024 };
 const LARGE: usize = if MOBILE { 2 << 20 } else { LARGE_ON_A_COMPUTER };
 const LARGE_ON_A_COMPUTER: usize = 8 << 20;
+/// A peer that waits for confirmations sends no more than this without one, apart from what cannot wait.
+pub const MOST_UNCONFIRMED: usize = LARGE_ON_A_COMPUTER;
 const SHARED: usize = if MOBILE { 8 << 20 } else { 56 << 20 };
 /// What cannot wait, such as a key or an answer, may exceed `LARGE` by this: some small messages, and one
 /// that is as long as any can be, such as the list of a large folder. A session that needs more is
@@ -267,6 +269,8 @@ pub(super) struct Moving {
     has_begun: bool,
     unreported: usize,
     report_at: Option<Instant>,
+    /// See `withhold_reports`.
+    withholds: bool,
     sent_at: Instant,
     share: Share,
     signals: Signals,
@@ -493,6 +497,7 @@ impl FramedStream {
             has_begun: role == Role::Viewer,
             unreported: 0,
             report_at: None,
+            withholds: false,
             sent_at: Instant::now(),
             share: Share::default(),
             signals: Signals::default(),
@@ -716,9 +721,22 @@ impl FramedStream {
         };
         moving.report_at = None;
         moving.unreported = 0;
-        if let Some(report) = moving.half.report() {
+        let report = if moving.withholds { moving.half.repeat_report() } else { moving.half.report() };
+        if let Some(report) = report {
             self.transmit(report, None);
         }
+    }
+
+    /// While the program has more than it can work on, the peer does not learn what has arrived. So it sends only what may
+    /// exceed its limit, such as a cancellation or an answer, and no files. The program still takes all of it.
+    pub fn withhold_reports(&mut self, withholds: bool) {
+        let Some(moving) = &mut self.moving else {
+            return;
+        };
+        if moving.withholds && !withholds && moving.half.has_news() {
+            moving.report_at = Some(Instant::now());
+        }
+        moving.withholds = withholds;
     }
 
     /// The next message for the program.
@@ -731,7 +749,7 @@ impl FramedStream {
                 let has_number = matches!(frame, Frame::Message(_));
                 let link = moving.half.link();
                 let message = link.map_or(Ok(None), |link| moving.half.receive(link, frame));
-                if has_number {
+                if has_number && !moving.withholds {
                     moving.unreported += length;
                     let soon = Instant::now() + REPORT_DELAY;
                     moving.report_at.get_or_insert(soon);

@@ -1825,9 +1825,14 @@ mod tests {
 
     #[test]
     fn custom_client_config_is_executable_relative() {
+        #[cfg(not(target_os = "windows"))]
         let executable = std::path::Path::new("/opt/rustdesk/bin/rustdesk");
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "windows")]
+        let executable = std::path::Path::new(r"C:\Program Files\RustDesk\rustdesk.exe");
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let expected = std::path::Path::new("/opt/rustdesk/bin/custom.txt");
+        #[cfg(target_os = "windows")]
+        let expected = std::path::Path::new(r"C:\Program Files\RustDesk\custom.txt");
         #[cfg(target_os = "macos")]
         let expected = std::path::Path::new("/opt/rustdesk/bin/../Resources/custom.txt");
 

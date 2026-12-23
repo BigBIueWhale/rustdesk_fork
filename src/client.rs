@@ -21,7 +21,6 @@ use ringbuf::{ring_buffer::RbBase, Rb};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::c_void,
     net::SocketAddr,
     ops::Deref,
     sync::{
@@ -71,7 +70,7 @@ use hbb_common::{
 pub use helper::*;
 use scrap::{
     codec::Decoder,
-    CodecFormat, ImageFormat, ImageRgb, ImageTexture,
+    CodecFormat, ImageFormat, ImageRgb,
 };
 
 #[cfg(not(target_os = "ios"))]
@@ -1448,7 +1447,6 @@ impl AudioHandler {
 pub struct VideoHandler {
     decoder: Decoder,
     pub rgb: ImageRgb,
-    pub texture: ImageTexture,
     _display: usize, // useful for debug
 }
 
@@ -1463,9 +1461,8 @@ impl VideoHandler {
                 ImageFormat::ARGB
             };
         VideoHandler {
-            decoder: Decoder::new(format, None),
+            decoder: Decoder::new(format),
             rgb: ImageRgb::new(rgba_format, crate::get_dst_align_rgba()),
-            texture: Default::default(),
             _display,
         }
     }
@@ -1475,7 +1472,6 @@ impl VideoHandler {
     pub fn handle_frame(
         &mut self,
         vf: &VideoFrame,
-        pixelbuffer: &mut bool,
         chroma: &mut Option<Chroma>,
     ) -> ResultType<bool> {
         let format = CodecFormat::from(vf);
@@ -1483,15 +1479,7 @@ impl VideoHandler {
             self.reset(Some(format));
         }
         match &vf.union {
-            Some(frame) => {
-                self.decoder.handle_video_frame(
-                    frame,
-                    &mut self.rgb,
-                    &mut self.texture,
-                    pixelbuffer,
-                    chroma,
-                )
-            }
+            Some(frame) => self.decoder.handle_video_frame(frame, &mut self.rgb, chroma),
             _ => Ok(false),
         }
     }
@@ -1505,7 +1493,7 @@ impl VideoHandler {
         #[cfg(target_os = "macos")]
         self.rgb.set_align(crate::get_dst_align_rgba());
         let format = format.unwrap_or(self.decoder.format());
-        self.decoder = Decoder::new(format, None);
+        self.decoder = Decoder::new(format);
         // The next picture makes it anew. The display may have been left for good.
         self.rgb.clear();
     }
@@ -1817,9 +1805,8 @@ impl LoginConfigHandler {
         self.record_permission = true;
     }
 
-    // R-S18 / Appendix C #22: `should_auto_login` is removed. It returned the PERSISTED os-password
-    // (deleted now) to auto-type into the remote OS on connect — a stored second OS credential. The
-    // manual input_os_password path (operator types a fresh password) is unaffected.
+    // R-S18: nothing here types a password of the system by itself. Only a click does, see
+    // `session_type_saved_system_password`.
 
     fn load_saved_config(&mut self) {
         debug_assert!(self.id.len() > 0);
@@ -2400,12 +2387,7 @@ impl LoginConfigHandler {
     }
 
     pub fn get_supported_decoding(&self) -> SupportedDecoding {
-        Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            None,
-            &self.mark_unsupported,
-        )
+        Decoder::supported_decodings(Some(&self.id), &self.mark_unsupported)
     }
 
     /// Parse the image quality option.
@@ -2480,6 +2462,11 @@ impl LoginConfigHandler {
     /// Whether the peer takes and sends the list of the files of a transfer in pieces.
     pub fn takes_file_lists_in_pieces(&self) -> bool {
         self.features.as_ref().map_or(false, |features| features.file_list_pieces)
+    }
+
+    /// Whether the peer answers for files that are announced before their turn.
+    pub fn takes_files_ahead(&self) -> bool {
+        self.features.as_ref().map_or(false, |features| features.files_ahead)
     }
 
     pub fn is_privacy_mode_supported(&self) -> bool {
@@ -2795,12 +2782,7 @@ impl LoginConfigHandler {
     }
 
     pub fn update_supported_decodings(&self) -> Message {
-        let decoding = Decoder::supported_decodings(
-            Some(&self.id),
-            use_texture_render(),
-            None,
-            &self.mark_unsupported,
-        );
+        let decoding = Decoder::supported_decodings(Some(&self.id), &self.mark_unsupported);
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
             supported_decoding: hbb_common::protobuf::MessageField::some(decoding),
@@ -3745,7 +3727,7 @@ pub(crate) fn start_video_thread<F, T>(
     video_callback: F,
 ) -> std::thread::JoinHandle<()>
 where
-    F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) -> scrap::Result<()> + Send,
+    F: 'static + FnMut(usize, &mut scrap::ImageRgb) -> scrap::Result<()> + Send,
     T: InvokeUiSession,
 {
     let mut video_callback = video_callback;
@@ -3810,11 +3792,10 @@ where
                             video_handler = Some(VideoHandler::new(format, display));
                         }
                         if let Some(handler) = video_handler.as_mut() {
-                            let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
                             let begins = if picture.is_fresh.load(Ordering::Relaxed) { None } else { Beginning::wait() };
-                            let decoded = handler.handle_frame(&vf, &mut pixelbuffer, &mut tmp_chroma);
+                            let decoded = handler.handle_frame(&vf, &mut tmp_chroma);
                             if !video_receiver.generation_is_current(generation) {
                                 handler.reset(None);
                                 decoder_generation = None;
@@ -3828,11 +3809,7 @@ where
                                         continue;
                                     }
                                     if let (Some(writer), Some(frame)) = (recording.as_mut(), &vf.union) {
-                                        let (width, height) = if pixelbuffer {
-                                            (handler.rgb.w, handler.rgb.h)
-                                        } else {
-                                            (handler.texture.w, handler.texture.h)
-                                        };
+                                        let (width, height) = (handler.rgb.w, handler.rgb.h);
                                         if width > 0 && height > 0 && !writer.write(frame, width, height) {
                                             drop(recording.take());
                                         }
@@ -3862,12 +3839,7 @@ where
                                         }
                                         let window_draws = || !session.ui_handler.picture_waits(display);
                                         window_takes_pictures |= window_draws();
-                                        if let Err(error) = video_callback(
-                                            display,
-                                            &mut handler.rgb,
-                                            handler.texture.texture,
-                                            pixelbuffer,
-                                        ) {
+                                        if let Err(error) = video_callback(display, &mut handler.rgb) {
                                             picture.explain(display, &error.into(), handler);
                                             video_receiver.invalidate_generation(generation);
                                             decoder_generation = None;
@@ -4165,16 +4137,8 @@ pub fn send_pointer_device_event(
     interface.send(Data::Message(msg_out));
 }
 
-fn send_os_password_input(sender: &ViewerCommandSender, message: Message) -> bool {
-    if sender.send(Data::Message(message)).is_ok() {
-        true
-    } else {
-        log::debug!("stopped OS-password input because its connection round retired");
-        false
-    }
-}
-
-struct OsPasswordActivationSequence {
+/// The right click with which the viewer wakes a screen that has sent no picture yet.
+pub(crate) struct WakingClick {
     release_left: Message,
     origin: Message,
     diagonal: Message,
@@ -4182,97 +4146,33 @@ struct OsPasswordActivationSequence {
     click_up: Message,
 }
 
-pub(crate) struct InputOsPasswordSequence {
-    activation: Option<OsPasswordActivationSequence>,
-    password: Option<(Message, Message)>,
-}
-
 /// Prepare every message synchronously while the admitting Remote is current. The delayed task
 /// receives no Session clone or other capability that can resolve a replacement round's sender.
-pub(crate) fn prepare_input_os_password_sequence(
-    p: String,
-    activate: bool,
-    interface: &impl Interface,
-) -> InputOsPasswordSequence {
-    let input_password = !p.is_empty();
-    let activation = activate.then(|| {
-        let left_down = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_DOWN;
-        let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
-        let right_down = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_DOWN;
-        let right_up = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_UP;
-        let (click_down, click_up) = if input_password {
-            (left_down, left_up)
-        } else {
-            (right_down, right_up)
-        };
-        OsPasswordActivationSequence {
-            release_left: new_mouse_message(left_up, 0, 0, false, false, false, false, interface),
-            origin: new_mouse_message(0, 0, 0, false, false, false, false, interface),
-            diagonal: new_mouse_message(0, 3, 3, false, false, false, false, interface),
-            click_down: new_mouse_message(click_down, 0, 0, false, false, false, false, interface),
-            click_up: new_mouse_message(click_up, 0, 0, false, false, false, false, interface),
-        }
-    });
-    let password = input_password.then(|| {
-        let mut key_event = KeyEvent::new();
-        key_event.mode = KeyboardMode::Legacy.into();
-        key_event.press = true;
-        key_event.set_seq(p);
-        let mut password = Message::new();
-        password.set_key_event(key_event.clone());
-        key_event.set_control_key(ControlKey::Return);
-        let mut enter = Message::new();
-        enter.set_key_event(key_event);
-        (password, enter)
-    });
-    InputOsPasswordSequence {
-        activation,
-        password,
+pub(crate) fn prepare_waking_click(interface: &impl Interface) -> WakingClick {
+    let mouse = |mask, x, y| new_mouse_message(mask, x, y, false, false, false, false, interface);
+    WakingClick {
+        release_left: mouse(MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP, 0, 0),
+        origin: mouse(0, 0, 0),
+        diagonal: mouse(0, 3, 3),
+        click_down: mouse(MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_DOWN, 0, 0),
+        click_up: mouse(MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_UP, 0, 0),
     }
 }
 
-/// Activate the remote OS through one exact outgoing connection round.
-async fn activate_os(sequence: OsPasswordActivationSequence, sender: &ViewerCommandSender) -> bool {
-    if !send_os_password_input(sender, sequence.release_left) {
-        return false;
-    }
-    hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
-    if !send_os_password_input(sender, sequence.origin) {
-        return false;
-    }
-    hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
-    if !send_os_password_input(sender, sequence.diagonal) {
-        return false;
-    }
-    hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
-    if !send_os_password_input(sender, sequence.click_down) {
-        return false;
-    }
-    send_os_password_input(sender, sequence.click_up)
-}
-
-/// Run one OS-password input sequence against the sender captured from the exact
-/// outgoing connection round that admitted it.
-pub(crate) async fn run_input_os_password_sequence(
-    sequence: InputOsPasswordSequence,
-    sender: ViewerCommandSender,
-) {
-    if let Some(activation) = sequence.activation {
-        // Click event is used to bring up the password input box.
-        if !activate_os(activation, &sender).await {
+/// Runs it against the sender captured from the exact outgoing connection round that admitted it.
+pub(crate) async fn run_waking_click(click: WakingClick, sender: ViewerCommandSender) {
+    let WakingClick { release_left, origin, diagonal, click_down, click_up } = click;
+    for message in [release_left, origin, diagonal, click_down] {
+        let is_down = message.mouse_event().mask & 0b111 == MOUSE_TYPE_DOWN;
+        if sender.send(Data::Message(message)).is_err() {
+            log::debug!("stopped the click for a picture because its connection round retired");
             return;
         }
-        hbb_common::tokio::time::sleep(Duration::from_millis(1200)).await;
+        if !is_down {
+            hbb_common::tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
-    let Some((password, enter)) = sequence.password else {
-        return;
-    };
-    if !send_os_password_input(&sender, password) {
-        return;
-    }
-    if !send_os_password_input(&sender, enter) {
-        return;
-    }
+    sender.send(Data::Message(click_up)).ok();
 }
 
 #[derive(Copy, Clone)]
@@ -4740,10 +4640,7 @@ impl DisplaySelectionCommand {
 pub enum Data {
     Close,
     Login((String, bool)),
-    InputOsPassword {
-        password: String,
-        activate: bool,
-    },
+    WakingClick,
     Message(Message),
     FileMessage(Message),
     SendFiles((i32, JobType, String, String, i32, bool, bool)),
@@ -5008,6 +4905,7 @@ impl Data {
     fn viewer_command_payload_bytes(&self) -> Option<usize> {
         match self {
             Self::Close
+            | Self::WakingClick
             | Self::ConfirmDeleteFiles(_)
             | Self::SetNoConfirm(_)
             | Self::CancelJob(_)
@@ -5024,7 +4922,6 @@ impl Data {
             #[cfg(all(target_os = "windows", not(feature = "flutter")))]
             Self::ToggleClipboardFile => Some(0),
             Self::Login((password, _)) => checked_string_bytes(&[password]),
-            Self::InputOsPassword { password, .. } => checked_string_bytes(&[password]),
             Self::Message(message) | Self::FileMessage(message) => {
                 usize::try_from(message.compute_size()).ok()
             }

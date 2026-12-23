@@ -212,6 +212,20 @@ impl Clipboard {
 		self.platform.is_set_by_us(mark)
 	}
 
+	/// Whether nothing at all is there, as far as the system says it. This reads nothing. On Linux, whoever
+	/// listens for changes is told that with the change.
+	#[cfg(any(windows, target_os = "macos"))]
+	pub fn is_empty(&mut self) -> bool {
+		self.platform.is_empty()
+	}
+
+	/// Notes something on the window that owns our X11 clipboard, so that other programs find it there without
+	/// asking us. For the next `set_formats`.
+	#[cfg(target_os = "linux")]
+	pub fn note_on_window(&mut self, name: &str, data: &[u8]) -> Result<(), Error> {
+		self.platform.note_on_window(name, data)
+	}
+
 	pub fn set_formats(&mut self, data: &[ClipboardData]) -> Result<(), Error> {
 		self.set().formats(data)
 	}

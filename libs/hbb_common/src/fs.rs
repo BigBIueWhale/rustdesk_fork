@@ -482,9 +482,14 @@ pub struct TransferJob {
     // What the drive is doing.
     #[serde(skip_serializing)]
     saving: Option<Saving>,
-    // The folders whose earlier files are on the drive, or are when `unsaved` is.
+    // The folders whose earlier files are on the drive, or are when `unsaved` is. If other jobs have given names since then,
+    // there are more, see `named_by_others`.
     #[serde(skip_serializing)]
-    known_folders: std::collections::HashSet<PathBuf>,
+    known_folders: std::collections::HashMap<PathBuf, Option<u64>>,
+    // Until this moment, the drive has done what this job has told.
+    #[cfg(all(test, target_os = "linux"))]
+    #[serde(skip_serializing)]
+    told_at: u64,
     // An announced file whose part another job has, and since when.
     #[serde(skip_serializing)]
     waiting: Option<(std::time::Instant, FileTransferDigest)>,
@@ -3176,6 +3181,8 @@ impl TransferJob {
         let Some(saving) = &mut self.saving else { return std::task::Poll::Ready(Ok(())) };
         let done = std::task::ready!(saving.poll(context));
         self.saving = None;
+        #[cfg(all(test, target_os = "linux"))]
+        { self.told_at = power_cut::now(); }
         std::task::Poll::Ready(match done {
             Err(error) => Err(error.into()),
             Ok(Done::Piece(Ok(()))) => Ok(()),
@@ -3333,7 +3340,7 @@ impl TransferJob {
             message.files.push(file_num);
             message.answers.push(answer.into());
             if answer == Answer::AtItsTurn { continue; }
-            if answer == Answer::Skip && resumes { self.note_earlier_file(file_num); }
+            if answer == Answer::Skip { self.note_earlier_file(file_num); }
             self.agreements.insert(file_num, Agreed { digest, is_wanted: answer == Answer::Send, is_new });
         }
         self.pass_left_out();
@@ -3347,7 +3354,9 @@ impl TransferJob {
         let Ok(target) = self.target_of(file_num) else { return };
         let folder = if cfg!(target_os = "linux") { self.path.clone() }
             else { Self::join(&self.path, &target.name).parent().map(Path::to_owned).unwrap_or_default() };
-        if !self.known_folders.insert(folder) { return; }
+        let others = receive::named_by_others(self.conn_id, &self.path);
+        if others.is_some() && self.known_folders.get(&folder) == Some(&others) { return; }
+        self.known_folders.insert(folder, others);
         let name = self.file(file_num).map(|file| file.name.clone()).unwrap_or_default();
         self.unsaved.add_earlier(file_num, name, target);
     }
@@ -8180,19 +8189,33 @@ mod tests {
             let time = filetime::FileTime::from_last_modification_time(&std::fs::metadata(tmp.join("from").join(&name)).unwrap());
             filetime::set_file_mtime(tmp.join("to").join(&name), time).unwrap();
         }
-        let mut wire = wire_that_asks_ahead(&tmp).await;
-        let mut receiver = wire.receiver;
-        for (saved, file_num) in [(0, 32), (32, 40)] {
-            let ahead = wire.sender.next_announcement().await.unwrap().unwrap();
-            let answers = receiver.look_ahead(&ahead, None, true).await.unwrap();
-            assert!(answers.answers.iter().all(|answer| *answer == Answer::Skip.into()));
-            // The second time, the drive has everything that was here when this attempt began.
-            let counted = if saved == 0 { 0 } else { file_num };
-            assert_eq!((answers.saved, receiver.file_num()), (counted, file_num));
-            assert_eq!(receiver.has_room(1), saved != 0);
-            receiver.saved().await.unwrap();
-            // After the last one, a later attempt begins with it.
-            assert_eq!(receiver.gen_meta().file_num, file_num.min(39));
+        for has_other in [false, true] {
+            let mut wire = wire_that_asks_ahead(&tmp).await;
+            let mut receiver = wire.receiver;
+            receiver.conn_id = 2;
+            for (is_first, file_num) in [(true, 32), (false, 40)] {
+                let ahead = wire.sender.next_announcement().await.unwrap().unwrap();
+                let answers = receiver.look_ahead(&ahead, None, true).await.unwrap();
+                assert!(answers.answers.iter().all(|answer| *answer == Answer::Skip.into()));
+                // The second time, the drive has everything that was here the first time. Unless the job of a dead connection
+                // has given names since then.
+                let is_known = !is_first && !has_other;
+                assert_eq!((answers.saved, receiver.file_num()), (if is_known { 40 } else { file_num / 40 * 32 }, file_num));
+                assert_eq!(receiver.has_room(1), is_known);
+                receiver.saved().await.unwrap();
+                // After the last one, a later attempt begins with it.
+                assert_eq!(receiver.gen_meta().file_num, file_num.min(39));
+                if has_other && is_first {
+                    let mut dead = receive_job(&tmp.join("to"), &[("other", 6)]);
+                    dead.conn_id = 1;
+                    dead.inspect_receive_digest(&receive_digest(0, 6), true).await.unwrap();
+                    dead.confirm_with_offset(0, 0).await.unwrap();
+                    dead.write(receive_block(0, b"abcdef")).await.unwrap();
+                    dead.finish_current_write_file().await.unwrap();
+                    dead.begin_saving().await.unwrap();
+                    dead.saved().await.unwrap();
+                }
+            }
         }
     }
 
@@ -8558,10 +8581,11 @@ mod tests {
                             let parts = job.unsaved.parts().into_iter().chain(saving).chain(job.incoming.as_ref().map(Incoming::part_name));
                             abandoned.extend(parts.filter(|(_, is_found)| is_dead || !is_found).map(|(name, _)| name));
                         }
-                        // The drive may have done nothing yet of what it was given last.
+                        // The drive may have done nothing yet of what it was given last. But the sender knows what it has done.
                         #[cfg(target_os = "linux")]
                         let last = dead.iter().chain([&wire.receiver]).filter_map(|job| job.saving.as_ref())
-                            .map(|saving| saving.began).min().filter(|_| random.once_in(2)).unwrap_or(u64::MAX);
+                            .map(|saving| saving.began.max(wire.receiver.told_at)).min()
+                            .filter(|_| random.once_in(2)).unwrap_or(u64::MAX);
                         for mut job in std::mem::take(&mut dead).into_iter().chain([wire.receiver]) {
                             job.drive_ends(&mut unheard).await;
                             std::mem::take(&mut job.unsaved).crash();

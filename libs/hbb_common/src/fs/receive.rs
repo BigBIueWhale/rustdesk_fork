@@ -168,7 +168,37 @@ struct Lease {
     part: OsString,
     /// Jobs of the same connection live and die together, so they never ask each other.
     connection: i32,
+    /// What the user has selected.
+    base: PathBuf,
     state: std::sync::Mutex<LeaseState>,
+}
+
+/// The names that the jobs of a connection give to files below a folder.
+struct Named {
+    connection: i32,
+    base: PathBuf,
+    begun: u64,
+    given: u64,
+}
+
+static NAMED: std::sync::Mutex<Vec<Named>> = std::sync::Mutex::new(Vec::new());
+
+fn note_names(lease: &Lease, note: impl FnOnce(&mut Named)) {
+    let mut named = NAMED.lock().unwrap();
+    let known = named.iter().position(|named| named.connection == lease.connection && named.base == lease.base);
+    let index = known.unwrap_or_else(|| {
+        named.push(Named { connection: lease.connection, base: lease.base.clone(), begun: 0, given: 0 });
+        named.len() - 1
+    });
+    note(&mut named[index]);
+}
+
+/// How many names jobs of other connections have given below `base`. None while one of them gives another.
+pub(super) fn named_by_others(connection: i32, base: &Path) -> Option<u64> {
+    let named = NAMED.lock().unwrap();
+    let others = named.iter().filter(|other| other.connection != connection
+        && (other.base.starts_with(base) || base.starts_with(&other.base)));
+    others.map(|other| (other.begun == other.given).then_some(other.given)).sum()
 }
 
 #[derive(Debug)]
@@ -217,11 +247,12 @@ const IDLE: Duration = if cfg!(test) { Duration::from_millis(20) } else { Durati
 pub(super) const PATIENCE: Duration = Duration::from_millis(IDLE.as_millis() as u64 * 3);
 
 impl Lease {
-    fn new(folder: &Folder, part: &OsStr, connection: i32) -> std::sync::Arc<Self> {
+    fn new(folder: &Folder, part: &OsStr, target: &Target) -> std::sync::Arc<Self> {
         let lease = std::sync::Arc::new(Self {
             folder: folder.identity().unwrap_or_default(),
             part: part.to_owned(),
-            connection,
+            connection: target.connection,
+            base: target.base.clone(),
             state: std::sync::Mutex::new(LeaseState { used: Instant::now(), claim: Claim::None, works: 0,
                 free_since: Instant::now() }),
         });
@@ -385,6 +416,8 @@ pub(super) struct Incoming {
     lease: std::sync::Arc<Lease>,
     // While it is being saved.
     work: Option<Work>,
+    // Another job has given the name to the same file, and the drive may not have it yet.
+    is_twice: bool,
     finished: bool,
 }
 
@@ -409,11 +442,11 @@ impl Incoming {
         for (is_known, part) in [(true, known), (false, random_part_name(&name)), (false, random_part_name(OsStr::new("")))] {
             match folder.create_file(&part) {
                 Ok(file) => {
-                    let lease = Lease::new(&folder, &part, target.connection);
+                    let lease = Lease::new(&folder, &part, target);
                     let replaces = existing.as_ref().map_or(false, |existing| !target.protects(existing));
                     // A later attempt looks only for the known name.
                     let incoming = Self { folder, name, part, began: began(&file)?, file, resumable: is_known && digest.size > 0,
-                        replaces, digest: *digest, cleans: first_in_folder, lease, work: None, finished: false };
+                        replaces, digest: *digest, cleans: first_in_folder, lease, work: None, is_twice: false, finished: false };
                     super::try_lock(&incoming.file);
                     // Whoever may not read the old file may not read the new one while it arrives.
                     if let Some(mode) = existing.and_then(|existing| existing.mode) {
@@ -455,9 +488,9 @@ impl Incoming {
         // The user has agreed to replace the file that was there when the part began. A newer one stays.
         let known = file.metadata()?.created().ok().or(target.since);
         let replaces = Self::may_replace(folder.existing(&name)?.as_ref(), known);
-        let lease = Lease::new(&folder, &part, target.connection);
+        let lease = Lease::new(&folder, &part, target);
         Ok(Self { folder, name, part, began: began(&file)?, file, resumable: true, replaces, digest: *digest, cleans: true, lease,
-            work: None, finished: false })
+            work: None, is_twice: false, finished: false })
     }
 
     /// Whether there is a file that was there already when the part began. Not every filesystem knows when that
@@ -586,6 +619,7 @@ impl Incoming {
                 if number == 0 && (!keeps_both || self.is_here(&name)) {
                     // A later attempt has brought the same file, or will do it.
                     self.finished = true;
+                    self.is_twice = true;
                     self.folder.remove(&self.part, &self.file)?;
                     return Ok(None);
                 }
@@ -722,7 +756,12 @@ impl Group {
         let mut published = Vec::new();
         for (((file_num, listed, mut incoming), begun), synced) in files.into_iter().zip(begun).zip(synced) {
             let keeps_both = keeps_both.load(Ordering::Relaxed);
-            let mut result = begun.and(synced).and_then(|()| incoming.publish(keeps_both));
+            let mut result = begun.and(synced).and_then(|()| {
+                note_names(&incoming.lease, |names| names.begun += 1);
+                let published = incoming.publish(keeps_both);
+                note_names(&incoming.lease, |names| names.given += 1);
+                published
+            });
             if is_fat && result.is_ok() {
                 // Before the next rename, because the entries of both can share a sector.
                 if let Err(error) = super::sync_file(&incoming.file) { result = Err(error); }
@@ -741,6 +780,14 @@ impl Group {
             published.push((file_num, listed, Some(incoming), result));
         }
         sync_names(&mut published);
+        let twice = |(_, _, incoming, result): &Published| result.is_ok() && incoming.as_ref().map_or(false, |incoming| incoming.is_twice);
+        let synced = published.iter().find(|file| twice(file)).and_then(|(_, _, incoming, _)| incoming.as_ref())
+            .map_or(Ok(()), |incoming| incoming.folder.sync_drive());
+        if let Err(error) = synced {
+            for file in published.iter_mut().filter(|file| twice(file)) {
+                file.3 = Err(error.raw_os_error().map_or_else(|| error.kind().into(), io::Error::from_raw_os_error));
+            }
+        }
         let mut saved: Vec<_> = published.into_iter().map(|(file_num, listed, _, result)| (file_num, listed, result)).collect();
         for (file_num, listed, target) in earlier {
             let synced = target.open(false).and_then(|(folder, _)| folder.sync_drive());
@@ -1388,6 +1435,30 @@ mod tests {
         assert_eq!(inspect(&target, &DIGEST, None).unwrap().0, 6);
         // A job has just asked for it, so it is not an old one, whenever it was made.
         assert!(used().elapsed().unwrap() < PART_LIFETIME);
+    }
+
+    /// The job of a dead connection has just given its name to the same file. What this job tells has to be true, too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_two_jobs_have_brought_is_on_the_drive() {
+        for drive in ["power cut", "power cut/fat"] {
+            let dir = Dir::new();
+            let base = dir.0.join(drive);
+            std::fs::create_dir_all(&base).unwrap();
+            let start = |connection| {
+                let target = Target { base: base.clone(), name: "file".to_owned(), drive: None, connection, since: None };
+                Incoming::receive(&target, &DIGEST, true, false, b"abcdef").unwrap()
+            };
+            let (mut dead, incoming) = (start(1), start(2));
+            super::super::sync_file(&dead.file).unwrap();
+            assert_eq!(dead.publish(true).unwrap(), None);
+            let mut group = Group::default();
+            group.add(0, String::new(), incoming, 6);
+            assert!(group.save(&AtomicBool::new(true)).pop().unwrap().2.unwrap().is_none());
+            super::super::power_cut::cut(&base, u64::MAX);
+            assert_eq!(std::fs::read(base.join("file")).unwrap(), b"abcdef", "{drive}");
+            assert_eq!(std::fs::read_dir(&base).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_file()).count(), 1);
+        }
     }
 
     /// Two jobs had the same file, because the first one did not know that its connection was dead.

@@ -656,9 +656,10 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - Sticks with FAT32, exFAT and NTFS in a Windows host, also with administrator rights: both directions, a power cut, deleting, and a
   stick on which there is nothing at all. (used with Windows 11; what Windows 10 answers for FAT was written down there and is tested)
 - Network drives in a Windows host, as a letter and as `\\server\share`, both directions. (used with Samba: 13 ms for each small file
-  next to the server, and 0.5 s if the server is 20 ms away, because Windows asks it some 25 times for each)
+  next to the server, and 0.5 s if each answer of the server takes 20 ms)
 - If the drive with the files is pulled out while they are sent, the transfer ends with an error that says so. If some of the files were
-  removed meanwhile, the end says how many, also with an older computer on the other side. (tested)
+  removed meanwhile, the end says how many, also with an older computer on the other side. (used with a stick in Linux that sends to
+  Windows, and with one in an older Windows host; a present Windows host is only tested)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
   drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
 - Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
@@ -676,7 +677,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   not yet used)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
-  folder ends the item. (used from Linux to Windows, by the file window and by a paste in the Explorer; tested for the other way)
+  folder ends the item. (used from Linux to Windows, by the file window and by a paste in the Explorer; tested for both systems)
 - A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to

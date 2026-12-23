@@ -238,8 +238,9 @@ fn explain(err: &std::io::Error) -> String {
 fn tell(_: system_dlls::Only, text: &str, icon: MESSAGEBOX_STYLE) {
     use windows::{
         core::w,
-        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK},
+        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK, MB_TOPMOST},
     };
     let text = text.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("RustDesk Viewer"), MB_OK | icon) };
+    // When the viewer has closed its last window, Windows brings that of another program forward, and the message would open behind it.
+    unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), w!("RustDesk Viewer"), MB_OK | MB_TOPMOST | icon) };
 }

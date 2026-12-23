@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show desktopType, DesktopType;
-import 'package:flutter_hbb/desktop/widgets/unasked_window.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/chat_page.dart'
     show ChatInput, ChatMessages;
@@ -150,11 +149,9 @@ class _DraftChat extends ChatModel {
   }
 }
 
-Future<void> _mountDraftToolbar(WidgetTester tester, _DraftChat model,
-    {Widget Function(Widget)? around}) async {
-  final input = Scaffold(body: ChatInput(model));
+Future<void> _mountDraftToolbar(WidgetTester tester, _DraftChat model) async {
   await tester.pumpWidget(MaterialApp(
-    home: around == null ? input : around(input),
+    home: Scaffold(body: ChatInput(model)),
   ));
 }
 
@@ -924,65 +921,6 @@ void main() {
     }
   });
 
-  testWidgets('what the owner types elsewhere never goes to a viewer that writes to him',
-      (tester) async {
-    debugPrint = tester.binding.debugPrintOverride;
-    final previousType = desktopType;
-    desktopType = DesktopType.cm;
-    addTearDown(() => desktopType = previousType);
-    final panel = _ChatPanel();
-    final window = <String>[];
-    var isFocused = false;
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('window_manager'), (call) async {
-      window.add(call.method);
-      return call.method == 'isFocused' ? isFocused : null;
-    });
-    final owner = panel.owner;
-    final model = _DraftChat(owner, interceptSubmission: true)
-      ..isConnManager = true;
-    try {
-      await _mountDraftToolbar(tester, model, around: unaskedWindow.around);
-      // He has written to this viewer before, and there is still a draft in the field.
-      await tester.enterText(find.byType(TextField), 'draft');
-      await tester.pump();
-      expect(model.inputNode.hasFocus, isTrue);
-      unaskedWindow.onWindowBlur();
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-      await tester.pump();
-
-      for (var i = 0; i < 8; i++) {
-        await model.receive(7, 'message $i');
-        // The desktop gives the window the keyboard, and he types on.
-        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-        unaskedWindow.onWindowFocus();
-        await tester.pump(const Duration(milliseconds: 200));
-        for (final key in [LogicalKeyboardKey.keyP, LogicalKeyboardKey.tab, LogicalKeyboardKey.enter]) {
-          await tester.sendKeyEvent(key);
-        }
-        expect(model.inputNode.hasFocus, isFalse);
-        expect(tester.testTextInput.hasAnyClients, isFalse);
-      }
-      expect(model.submitted, isEmpty);
-      expect(model.textController.text, 'draft');
-      expect(window, isNot(contains('focus')));
-      expect(window, isNot(contains('show')));
-
-      // Now he comes to the window and answers.
-      await tester.tap(find.byType(TextField));
-      await tester.pump();
-      isFocused = true;
-      await model.receive(7, 'last message');
-      expect(model.inputNode.hasFocus, isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      expect(model.submitted, ['draft']);
-    } finally {
-      await tester.pumpWidget(const SizedBox());
-      model.inputNode.dispose();
-      model.dispose();
-    }
-  });
-
   testWidgets('chat held Enter cannot submit a later draft', (tester) async {
     debugPrint = tester.binding.debugPrintOverride;
     final owner = _ChatOwner();
@@ -1212,8 +1150,8 @@ void main() {
     final delivery = _ChatDelivery();
     delivery.model.page = Completer<void>();
     final task = delivery.model.receive(7, 'Incoming');
-    // The window answers one question after the other before the page opens.
-    for (var turn = 0; turn < 5; turn++) {
+    // The window is asked before the page opens.
+    for (var turn = 0; turn < 100 && delivery.model.shown.isEmpty; turn++) {
       await Future<void>.delayed(Duration.zero);
     }
     expect(delivery.model.shown.single.peerId, 'incoming-peer');

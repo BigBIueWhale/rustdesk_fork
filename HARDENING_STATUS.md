@@ -750,9 +750,10 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 **Works on Linux** (used; many parts tested with rendered windows): start page, sessions in tabs and windows, file manager, settings
 with errors that are shown and can be repeated, all languages, right to left as well, large texts.
 
-- On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (read)
-- A link, or another start from the command line while a session is open, is asked about in the main window. That one comes forward for it,
-  without taking the keyboard. (tested; before, it asked while it was hidden)
+- On Windows, a session window that is still closing gets an error when it calls the main window after the engine of that one has ended. (used:
+  36 closed terminals without a crash; before, about every fifth one crashed after its end)
+- A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes
+  forward for it, without taking the keyboard. (tested)
 
 **Open.**
 

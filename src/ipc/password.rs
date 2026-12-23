@@ -400,6 +400,7 @@ pub(crate) fn encode_status(
         PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure) => 5,
         PasswordMutationStatus::Unknown => 6,
         PasswordMutationStatus::ShuttingDown => 7,
+        PasswordMutationStatus::FormerPassword => 8,
     };
     let mut bytes = [0u8; STATUS_FRAME_BYTES];
     bytes[..8].copy_from_slice(&STATUS_MAGIC);
@@ -438,6 +439,7 @@ pub(crate) fn decode_status(
         )),
         6 => Ok(PasswordMutationStatus::Unknown),
         7 => Ok(PasswordMutationStatus::ShuttingDown),
+        8 => Ok(PasswordMutationStatus::FormerPassword),
         _ => bail!("unsupported sensitive password status code"),
     }
 }
@@ -1038,6 +1040,7 @@ mod tests {
             PasswordMutationStatus::Complete(IpcMutationResult::InternalFailure),
             PasswordMutationStatus::Unknown,
             PasswordMutationStatus::ShuttingDown,
+            PasswordMutationStatus::FormerPassword,
         ];
         for status in statuses {
             let bytes = encode_status(UUID, status);

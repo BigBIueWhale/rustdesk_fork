@@ -72,8 +72,20 @@ function Natives {
     $env:Path = $path
 }
 
+# Both are installed by hand, and only rustup obeys rust-toolchain.toml.
+function Versions {
+    $pins = Get-Content "$S\scripts\pins.env"; Set-Location $S
+    $pinned = @{}; foreach ($name in 'RUST_VERSION', 'FLUTTER_VERSION') { $pinned[$name] = ($pins | Select-String "^$name=""([^""]+)""").Matches[0].Groups[1].Value }
+    $rust = "$(rustc --version)".Split(' ')[1]
+    $flutter = (Get-Content C:\flutter\bin\cache\flutter.version.json -Raw | ConvertFrom-Json).frameworkVersion
+    Log "Rust $rust, Flutter $flutter"
+    if (-not "$rust.".StartsWith("$($pinned.RUST_VERSION).")) { Die "scripts\pins.env wants Rust $($pinned.RUST_VERSION)" }
+    if ($flutter -ne $pinned.FLUTTER_VERSION) { Die "scripts\pins.env wants Flutter $($pinned.FLUTTER_VERSION)" }
+}
+
 # build.py also collects the licences and refuses programs that need what a fresh Windows does not have.
 function Program {
+    Versions
     Set-Location "$S\flutter"
     Run 'Dart packages' 'program.log' { flutter pub get --offline --enforce-lockfile }
     Set-Location $S

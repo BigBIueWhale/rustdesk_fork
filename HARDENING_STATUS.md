@@ -713,8 +713,9 @@ View-only sessions take no keys.
 - At "This PC" of Windows nothing is sent and no folder is made: the window says that a drive has to be opened first, and the selection stays. A
   Windows computer refuses the same from an older viewer. Before, such files landed in `C:\`. (used with a Linux viewer, an older one and a
   Windows viewer)
-- Files and folders that are dropped onto the list of the other computer are sent, with odd names and empty folders. Before, the window asked the
-  other computer for the local path. (used with a Linux viewer and a Windows 11 host)
+- Files and folders that are dropped onto the list of the other computer are sent to the computer of the shown tab, with odd names and empty
+  folders; Ctrl+A and typing stay on the shown tab too. (used with Linux and Windows viewers, two tabs and two file windows, and closing the
+  window in mid-drag and mid-transfer)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
   folder ends the item. (used from Linux to Windows, by the file window and by a paste in the Explorer; tested for both systems)
@@ -1032,8 +1033,7 @@ the account of the login screen, for example `gdm-greeter`, and replaces it when
    viewer of another Windows computer.
 2. An update with the MSI leaves the tray icon that Windows started at the logon running until a restart, which it asks for (3010), and a
    second icon appears beside it. The setup program ends that icon first. (seen on Windows 11)
-3. The file window of Windows takes no drop: dragging onto it shows the "no drop" pointer. (seen on Windows 11)
-4. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
+3. Privacy mode beside the On-Screen Keyboard, the Magnifier and full-screen programs, and with a screen that is plugged in meanwhile.
 
 Known limits:
 

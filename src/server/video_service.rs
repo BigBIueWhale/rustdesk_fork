@@ -2040,10 +2040,9 @@ fn part_that_is_due(
         let video_qos = VIDEO_QOS.lock().unwrap();
         (video_qos.part(is_still), video_qos.pause_after_part(is_still))
     };
-    encoder.is_unfinished(&part, ms).then(|| {
-        *next = Instant::now() + pause;
-        part
-    })
+    let pause = pause.filter(|_| encoder.is_unfinished(&part, ms))?;
+    *next = Instant::now() + pause;
+    Some(part)
 }
 
 /// Continues with whether a frame was encoded and handed to the recording and to the current

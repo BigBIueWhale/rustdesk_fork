@@ -465,15 +465,19 @@ impl VideoQoS {
         Part { quality: self.latest_quality().ratio(), bytes: bytes as usize, is_still }
     }
 
-    /// How long after a part the next one may go. What moves beside the text needs its share of the line, so the parts get half of what
-    /// that leaves. And it stands still in a part, which counts if the network allows only few pictures.
-    pub(super) fn pause_after_part(&self, is_still: bool) -> Duration {
+    /// How long after a part the next one may go. `None` if none may go now: beside a film that needs most of the line, a letter would wait
+    /// behind both. And the film stands still in a part, which counts if the network allows only few pictures.
+    pub(super) fn pause_after_part(&self, is_still: bool) -> Option<Duration> {
         let least = 2 * PART_TAKES;
         if is_still {
-            return least;
+            return Some(least);
         }
-        let load = self.pacing_users().map(|user| user.delay.line_load).fold(0.0, f32::max);
-        (6 * self.spf()).max(least).div_f32(((1.0 - load) * 2.0).clamp(0.1, 1.0))
+        if self.pacing_users().any(|user| user.delay.line_load > 0.6) {
+            return None;
+        }
+        // Beside a paste nobody knows how much of the line the pictures take.
+        let is_shared = self.pacing_users().any(|user| user.delay.beside_other_data.is_some());
+        Some((6 * self.spf()).max(if is_shared { 10 * PART_TAKES } else { least }))
     }
 
     pub fn user_line_load(&mut self, id: i32, load: f32) {
@@ -2356,20 +2360,21 @@ mod tests {
     #[test]
     fn beside_a_film_the_parts_live_on_what_it_leaves() {
         let mut qos = healthy_controller();
-        let pauses = |qos: &VideoQoS| [true, false].map(|is_still| qos.pause_after_part(is_still).as_millis());
-        assert_eq!(pauses(&qos), [200, 200]);
-        for (load, pause) in [(0.4, 200), (0.75, 400), (0.9, 1_000), (3.0, 2_000)] {
-            qos.user_line_load(7, load);
-            let [still, moving] = pauses(&qos);
-            assert!(still == 200 && (pause - 2..=pause + 2).contains(&moving), "{load}: {moving}");
-        }
+        let pauses = |qos: &VideoQoS| [true, false].map(|is_still| qos.pause_after_part(is_still).map(|pause| pause.as_millis()));
+        assert_eq!(pauses(&qos), [Some(200), Some(200)]);
+        qos.user_line_load(7, 0.5);
+        assert_eq!(pauses(&qos), [Some(200), Some(200)]);
+        qos.user_line_load(7, 0.8);
+        assert_eq!(pauses(&qos), [Some(200), None]);
         // Another viewer does not make the line of the first one free.
         qos.on_connection_open(8);
-        assert!(pauses(&qos)[1] >= 1_998);
+        assert_eq!(pauses(&qos), [Some(200), None]);
         qos.on_connection_close(8);
         qos.user_line_load(7, 0.0);
         qos.user_custom_fps(7, 10);
-        assert_eq!(pauses(&qos), [200, 600]);
+        assert_eq!(pauses(&qos), [Some(200), Some(600)]);
+        qos.user_delay_beside_other_data(7, beside(0.0, 12.0), false);
+        assert_eq!(pauses(&qos), [Some(200), Some(1_000)]);
     }
 
     /// A letter that is typed next waits for the part of a resting picture that is on the line.

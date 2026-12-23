@@ -295,9 +295,15 @@ impl Door {
     /// Why no port opens, unless another program has it.
     #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn failure(&self) -> Option<&io::Error> {
-        let is_failure = |err: &&io::Error| err.kind() != io::ErrorKind::AddrInUse;
-        self.refused().filter(|_| self.state() == DoorState::Unavailable).filter(is_failure)
+        self.refused().filter(|_| self.state() == DoorState::Unavailable).filter(|err| !is_taken(err))
     }
+}
+
+/// Whether another program or the system itself has the port. Windows gives another reason if that program wants it for
+/// itself alone, and any account may do that.
+#[cfg(any(windows, target_os = "linux"))]
+fn is_taken(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::AddrInUse || cfg!(windows) && err.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// The ports to store when `port` was chosen while it was `ports`. The last one of these is the one on

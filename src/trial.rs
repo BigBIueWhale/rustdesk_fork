@@ -20,6 +20,7 @@ const FIRST_PATIENCE: Duration = Duration::from_secs(60);
 pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// Beside the program.
 pub(crate) const FAILED_UPDATE: &str = "failed-update";
+pub(crate) const SETTINGS_WITH_PASSWORD: [&str; 2] = ["RustDesk.toml", "RustDesk_password.toml"];
 
 /// A server process that only the trial can reach.
 pub(crate) trait Child {

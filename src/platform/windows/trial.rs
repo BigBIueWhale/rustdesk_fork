@@ -14,12 +14,12 @@ use super::{
 use crate::{
     direct_service::door::{self, Door, ReservedPorts},
     ipc::SensitivePassword,
-    trial::{self, connect_to_itself, prove, ANSWER_LIMIT, FAILED_UPDATE, LIMIT},
+    trial::{self, connect_to_itself, prove, ANSWER_LIMIT, FAILED_UPDATE, LIMIT, SETTINGS_WITH_PASSWORD},
 };
 use hbb_common::{
     anyhow::anyhow,
     bail,
-    config::{Config, PermanentPasswordPrsRead},
+    config::{self, Config, PermanentPasswordPrsRead},
     log, ResultType,
 };
 use std::{
@@ -28,6 +28,8 @@ use std::{
     path::Component,
     time::{Duration, Instant},
 };
+
+const PASSWORD_PATIENCE: Duration = Duration::from_secs(30);
 
 /// Returns the exit code for Windows Installer.
 pub(crate) fn run() -> i32 {
@@ -71,7 +73,8 @@ fn prepare() -> ResultType<()> {
 }
 
 fn try_this_version() -> ResultType<()> {
-    let password = stored_password()?;
+    // A program that only connects to others lets nobody in.
+    let password = if config::is_outgoing_only() { None } else { stored_password()? };
     let (mut door, mut reserved) = (Door::default(), ReservedPorts::default());
     let mut is_ready = || {
         // Nobody is served there yet, but the service has to open it right after this.
@@ -130,12 +133,28 @@ fn store_everything() {
 
 /// The password of the service, or nothing if there is none.
 fn stored_password() -> ResultType<Option<SensitivePassword>> {
+    let begin = Instant::now();
+    loop {
+        match read_password() {
+            // Another program may only have the file open for a moment.
+            Err(err) if begin.elapsed() < PASSWORD_PATIENCE => log::warn!("Trying again: {err}"),
+            result => return result,
+        }
+        std::thread::sleep(Duration::from_secs(1));
+        Config::find_missing_password();
+    }
+}
+
+fn read_password() -> ResultType<Option<SensitivePassword>> {
     match Config::read_permanent_password_prs() {
         PermanentPasswordPrsRead::Available(prs) => Ok(Some(SensitivePassword::new(prs))),
         PermanentPasswordPrsRead::UndecryptableStorage => bail!("it cannot read the password"),
         PermanentPasswordPrsRead::Empty => {
-            let settings = fs::read_to_string(Config::file()).unwrap_or_default();
-            if trial::holds_password(&settings) {
+            let is_there = |name| {
+                let settings = fs::read_to_string(Config::file().with_file_name(name));
+                settings.is_ok_and(|settings| trial::holds_password(&settings))
+            };
+            if SETTINGS_WITH_PASSWORD.into_iter().any(is_there) {
                 bail!("it does not find the password that the version before had");
             }
             Ok(None)

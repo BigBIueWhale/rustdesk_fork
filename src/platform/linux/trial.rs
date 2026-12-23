@@ -4,7 +4,7 @@
 use super::{connections::Channel, service_child::ServiceChild, stop_server};
 use crate::{
     ipc::SensitivePassword,
-    trial::{self, connect_to_itself, holds_password, prove, ANSWER_LIMIT},
+    trial::{self, connect_to_itself, holds_password, prove, ANSWER_LIMIT, SETTINGS_WITH_PASSWORD},
 };
 use hbb_common::{
     bail,
@@ -48,7 +48,7 @@ pub(super) fn has_lost_password() -> bool {
     };
     !Config::has_permanent_password()
         && !Config::has_former_passwords()
-        && ["RustDesk.toml", "RustDesk_password.toml"].into_iter().any(is_there)
+        && SETTINGS_WITH_PASSWORD.into_iter().any(is_there)
 }
 
 /// See `crate::trial`.

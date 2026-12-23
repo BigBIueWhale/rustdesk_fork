@@ -11,19 +11,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// How long the path of a pasted file can be in UTF-16. Windows has given the format, and so this limit, for
-/// the paste between all systems.
+/// How long the path of a pasted file can be in UTF-16 in the usual list. Windows has given its format.
 pub(crate) const MAX_PATH_UNITS: usize = 259;
+/// The same in the list with longer paths, and the longest path of Windows.
+pub(crate) const MAX_LONG_PATH_UNITS: usize = 32_767;
 pub(crate) const PATH_TOO_LONG: &str = "its path is too long for a paste, but not for the file transfer";
 
 /// Calls `add` with the place of each file, the folder that its path in the paste begins after, and what it is.
-/// `first_error` is there if there is nothing to paste at all.
+/// `first_error` is there if there is nothing to paste at all. A path of more than `longest` units is left out.
 pub(crate) fn list(
     copied: &[PathBuf],
+    longest: usize,
     add: &mut dyn FnMut(&Path, &Path, &Metadata) -> io::Result<()>,
 ) -> Result<LeftOut, (PathBuf, io::Error)> {
     let mut listing = Listing {
         add,
+        longest,
         around: PathBuf::new(),
         names: HashSet::new(),
         links: Links::new(copied.iter().map(PathBuf::as_path), true),
@@ -44,6 +47,7 @@ pub(crate) fn list(
 
 struct Listing<'a> {
     add: &'a mut dyn FnMut(&Path, &Path, &Metadata) -> io::Result<()>,
+    longest: usize,
     around: PathBuf,
     /// Of the items themselves, and all others that can meet.
     names: HashSet<String>,
@@ -72,7 +76,7 @@ impl Listing<'_> {
         };
         if path.file_name().is_none() { return Err(refused("a whole file system has no name")); }
         let name = path.strip_prefix(&self.around).unwrap_or(path).to_string_lossy();
-        if name.encode_utf16().count() > MAX_PATH_UNITS { return Err(refused(PATH_TOO_LONG)); }
+        if name.encode_utf16().count() > self.longest { return Err(refused(PATH_TOO_LONG)); }
         // What is no Unicode is replaced, and then two names can be the same.
         if (is_chosen || name.contains('\u{fffd}')) && !self.names.insert(name.into_owned()) {
             return Err(refused("another copied file has the same name"));

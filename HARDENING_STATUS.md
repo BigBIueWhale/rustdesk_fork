@@ -401,8 +401,9 @@ sessions take no keys.
 **Open.**
 
 - Pictures above 32 MiB, large texts and thousands of files between Windows and Linux: never used.
-- A path of more than 259 characters inside of a copied folder cannot be pasted; it is left out and named. The format of the
-  list is that of Windows and has no more room. The file transfer has no such limit.
+- A path of more than 259 characters inside of a copied folder can be pasted on Linux and macOS, also if it was copied on Windows. (tested;
+  never used) On Windows it is left out and named, because the Explorer takes the list in a format that has no more room. The file
+  transfer has no such limit.
 - What was copied on a controlled computer or phone before the login does not come to the viewer. The host only reports
   what is copied from then on, and the clip that the viewer brings replaces the older one.
 - A controlled phone sends its clipboard only while Input Control is on and the screen is unlocked. Pictures stay on it.

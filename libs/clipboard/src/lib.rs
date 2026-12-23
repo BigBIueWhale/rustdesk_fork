@@ -22,6 +22,8 @@ use thiserror::Error;
 pub mod context_send;
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 mod exchange;
+#[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+pub use exchange::{best_list_format_id, long_paths_format};
 #[cfg(any(target_os = "windows", test))]
 mod paste_names;
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

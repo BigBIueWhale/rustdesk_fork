@@ -19,6 +19,12 @@ pub(crate) type AnnouncedFiles = ();
 
 pub(crate) const FILE_GROUP_DESCRIPTOR_FORMAT: &str = "FileGroupDescriptorW";
 pub(crate) const FILE_CONTENTS_FORMAT: &str = "FileContents";
+/// The list of the descriptors, and after it the paths that have no room in them. Only RustDesk knows it: whoever
+/// has copied something offers it beside the usual list, and Linux and macOS ask for it. The Explorer of Windows
+/// cannot paste such paths.
+pub(crate) const LONG_PATHS_FORMAT: &str = "RustDeskFilePaths";
+/// Windows gives no format an ID of more than 16 bits.
+pub(crate) const LONG_PATHS_FORMAT_ID: i32 = 0x1_5244;
 
 const RESPONSE_OK: i32 = 1;
 const FILE_CONTENTS_SIZE: i32 = 1;
@@ -74,6 +80,25 @@ pub(crate) fn descriptor_format_id(format_list: &[(i32, String)]) -> Option<i32>
         .map(|(id, _)| *id)
 }
 
+pub fn long_paths_format() -> (i32, String) { (LONG_PATHS_FORMAT_ID, LONG_PATHS_FORMAT.to_owned()) }
+
+/// Which list to ask for, if the paste here can have paths of any length.
+pub fn best_list_format_id(format_list: &[(i32, String)]) -> Option<i32> {
+    let has_long_paths = format_list.contains(&long_paths_format());
+    descriptor_format_id(format_list).map(|usual| if has_long_paths { LONG_PATHS_FORMAT_ID } else { usual })
+}
+
+/// What stands after the descriptors: how many paths, and each with the index of its file and its length.
+pub(crate) fn write_long_paths<'a>(list: &mut Vec<u8>, paths: impl ExactSizeIterator<Item = (usize, &'a [u16])>) {
+    if paths.len() == 0 { return; }
+    list.extend((paths.len() as u32).to_le_bytes());
+    for (index, path) in paths {
+        list.extend((index as u32).to_le_bytes());
+        list.extend((path.len() as u32).to_le_bytes());
+        list.extend(path.iter().flat_map(|unit| unit.to_le_bytes()));
+    }
+}
+
 fn refused(description: &str) -> CliprdrError {
     CliprdrError::InvalidRequest {
         description: description.to_owned(),
@@ -93,6 +118,12 @@ impl FileClipboardExchange {
             descriptor_format_id,
             files,
         });
+    }
+
+    /// The format that the C code knows the announced list by.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn announced_format_id(&self) -> Option<i32> {
+        self.announced.as_ref().map(|announced| announced.descriptor_format_id)
     }
 
     /// The announced list is being sent, so from now on the peer may read the files in it.
@@ -221,7 +252,9 @@ impl FileClipboardExchange {
                 self.served = None;
                 self.announced
                     .as_ref()
-                    .filter(|announced| announced.descriptor_format_id == *requested_format_id)
+                    .filter(|announced| {
+                        [announced.descriptor_format_id, LONG_PATHS_FORMAT_ID].contains(requested_format_id)
+                    })
                     .map(|_| ())
                     .ok_or_else(|| refused("no such file list was announced to this connection"))
             }

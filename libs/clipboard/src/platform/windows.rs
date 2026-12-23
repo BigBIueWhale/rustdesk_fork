@@ -7,7 +7,10 @@
 
 use crate::{
     admit_peer_message, copied_files, dropped_files,
-    exchange::{descriptor_format_id, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT},
+    copied_files::{MAX_LONG_PATH_UNITS, MAX_PATH_UNITS},
+    exchange::{
+        descriptor_format_id, write_long_paths, FILE_CONTENTS_FORMAT, FILE_GROUP_DESCRIPTOR_FORMAT, LONG_PATHS_FORMAT_ID,
+    },
     paste_names::{adapt_descriptor_names, ToldNames},
     send_data, send_data_exclude, ClipboardFile, CliprdrError, CliprdrServiceContext, LeftOut,
     ResultType, ERR_CODE_INVALID_PARAMETER, ERR_CODE_SEND_MSG,
@@ -649,6 +652,8 @@ lazy_static::lazy_static! {
     /// been told.
     static ref LEFT_OUT: Mutex<HashMap<i32, (LeftOut, bool)>> = Default::default();
     static ref TOLD_NAMES: Mutex<ToldNames> = Default::default();
+    /// The connections that are getting a list which can have longer paths, and those paths.
+    static ref LONG_PATHS: Mutex<HashMap<i32, Vec<(usize, Vec<u16>)>>> = Default::default();
 }
 
 /// Some computers ask for the list after each copy. So only a request for the content of a file means a paste,
@@ -685,8 +690,17 @@ unsafe extern "C" fn list_copied_files(
     };
     let copied: Vec<_> = paths.iter().map(|path| PathBuf::from(OsString::from_wide(path))).collect();
     let mut has_file = false;
-    let listed = copied_files::list(&copied, &mut |path, around, metadata| {
-        let name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let mut long_paths = LONG_PATHS.lock().unwrap();
+    let mut long_paths = long_paths.get_mut(&conn_id);
+    let longest = if long_paths.is_some() { MAX_LONG_PATH_UNITS } else { MAX_PATH_UNITS };
+    let mut count = 0;
+    let listed = copied_files::list(&copied, longest, &mut |path, around, metadata| {
+        let mut name = path.strip_prefix(around).unwrap_or(path).as_os_str().encode_wide().collect::<Vec<_>>();
+        if let Some(long_paths) = long_paths.as_mut().filter(|_| name.len() > MAX_PATH_UNITS) {
+            long_paths.push((count, std::mem::take(&mut name)));
+        }
+        count += 1;
+        name.push(0);
         let (attributes, written) = (metadata.file_attributes(), metadata.last_write_time());
         let place = native_path(path);
         if add(list, place.as_ptr(), name.as_ptr(), attributes, metadata.file_size(), written) == FALSE {
@@ -819,7 +833,13 @@ pub fn server_clip_file(
             requested_format_id,
         } => {
             log::debug!("server_format_data_request called");
+            // The C code knows only the usual list.
+            let takes_long_paths = requested_format_id == LONG_PATHS_FORMAT_ID;
+            let usual = || crate::route_exchange(conn_id)?.lock().unwrap().announced_format_id();
+            let requested_format_id = if takes_long_paths { usual() } else { None }.unwrap_or(requested_format_id);
+            if takes_long_paths { LONG_PATHS.lock().unwrap().insert(conn_id, Vec::new()); }
             ret = server_format_data_request(context, conn_id, requested_format_id);
+            LONG_PATHS.lock().unwrap().remove(&conn_id);
             tell_left_out(conn_id, true);
             log::debug!(
                 "server_format_data_request called, conn_id {}, requested_format_id {}, return {}",
@@ -1234,6 +1254,7 @@ extern "C" fn client_format_list(
         conn_id,
         &format_list
     );
+    if descriptor_format_id(&format_list).is_some() { format_list.push(crate::long_paths_format()); }
     let data = ClipboardFile::FormatList { format_list };
     if conn_id == 0 {
         send_data_exclude(0, data);
@@ -1308,7 +1329,7 @@ extern "C" fn client_format_data_response(
 ) -> UINT {
     let conn_id;
     let msg_flags;
-    let format_data;
+    let mut format_data;
     unsafe {
         conn_id = (*format_data_response).connID as i32;
         msg_flags = (*format_data_response).msgFlags as i32;
@@ -1327,6 +1348,9 @@ extern "C" fn client_format_data_response(
         conn_id,
         msg_flags
     );
+    if let Some(paths) = LONG_PATHS.lock().unwrap().get(&conn_id).filter(|_| msg_flags != RESPONSE_FAIL) {
+        write_long_paths(&mut format_data, paths.iter().map(|(index, path)| (*index, path.as_slice())));
+    }
     let data = ClipboardFile::FormatDataResponse {
         msg_flags,
         format_data,

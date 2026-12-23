@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     platform::unix::{
-        filetype::FileDescription, FILECONTENTS_FORMAT_NAME, FILEDESCRIPTORW_FORMAT_NAME,
+        filetype::FileDescription, FILECONTENTS_FORMAT_NAME,
     },
     send_data, ClipboardFile, CliprdrError, CliprdrServiceContext,
 };
@@ -548,11 +548,7 @@ impl PasteboardContext {
                     description: "no file contents format found".to_string(),
                 });
             };
-            let Some(file_descriptor_id) = format_list
-                .iter()
-                .find(|(_, name)| name == FILEDESCRIPTORW_FORMAT_NAME)
-                .map(|(id, _)| *id)
-            else {
+            let Some(file_descriptor_id) = crate::exchange::best_list_format_id(&format_list) else {
                 return Err(CliprdrError::CommonError {
                     description: "no file descriptor format found".to_string(),
                 });

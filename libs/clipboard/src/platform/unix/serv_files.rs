@@ -1,5 +1,8 @@
 use super::local_file::LocalFile;
-use crate::{platform::unix::local_file::construct_file_list, ClipboardFile, CliprdrError, LeftOut};
+use crate::{
+    copied_files::PATH_TOO_LONG, exchange::write_long_paths, platform::unix::local_file::construct_file_list,
+    ClipboardFile, CliprdrError, LeftOut,
+};
 use hbb_common::{
     bytes::{BufMut, BytesMut},
     log,
@@ -33,7 +36,10 @@ enum FileContentsRequest {
 pub struct ClipFiles {
     file_list: Vec<LocalFile>,
     files_pdu: Vec<u8>,
+    /// How many files the usual list has. The paths of the others are too long for it.
+    usual_count: usize,
     left_out: LeftOut,
+    has_left_out_long_paths: bool,
 }
 
 impl ClipFiles {
@@ -43,13 +49,22 @@ impl ClipFiles {
             .map(|s| PathBuf::from(s))
             .collect::<Vec<_>>();
         let (file_list, left_out) = construct_file_list(&clipboard_paths)?;
-        let mut files = Self { file_list, files_pdu: Vec::new(), left_out };
+        let usual_count = file_list.iter().take_while(|file| !file.has_long_path()).count();
+        let mut files =
+            Self { file_list, files_pdu: Vec::new(), usual_count, left_out, has_left_out_long_paths: false };
         files.build_file_list_pdu()?;
         Ok(files)
     }
 
-    pub fn file_list_pdu(&self) -> Vec<u8> {
-        self.files_pdu.clone()
+    /// The list as the other computer can take it.
+    pub fn file_list_pdu(&mut self, takes_long_paths: bool) -> Vec<u8> {
+        if takes_long_paths || self.usual_count == self.file_list.len() { return self.files_pdu.clone(); }
+        if !std::mem::replace(&mut self.has_left_out_long_paths, true) {
+            for file in &self.file_list[self.usual_count..] { self.left_out.add(&file.pasted_path(), PATH_TOO_LONG); }
+        }
+        let mut list = self.files_pdu[..4 + 592 * self.usual_count].to_vec();
+        list[..4].copy_from_slice(&(self.usual_count as u32).to_le_bytes());
+        list
     }
 
     /// What the user has to know when he pastes this, once. Some computers ask for the list after each copy, so
@@ -59,13 +74,20 @@ impl ClipFiles {
         Some(std::mem::take(&mut self.left_out))
     }
 
+    #[cfg(test)]
+    pub(super) fn place_of(&self, index: usize) -> PathBuf { self.file_list[index].path.clone() }
+
     fn build_file_list_pdu(&mut self) -> Result<(), CliprdrError> {
         let mut data = BytesMut::with_capacity(4 + 592 * self.file_list.len());
         data.put_u32_le(self.file_list.len() as u32);
         for file in self.file_list.iter() {
             data.put(file.as_bin()?.as_slice());
         }
-        self.files_pdu = data.to_vec();
+        let mut list = data.to_vec();
+        let long: Vec<(usize, Vec<u16>)> = self.file_list.iter().enumerate().skip(self.usual_count)
+            .map(|(index, file)| (index, file.pasted_path().encode_utf16().collect())).collect();
+        write_long_paths(&mut list, long.iter().map(|(index, path)| (*index, path.as_slice())));
+        self.files_pdu = list;
         Ok(())
     }
 
@@ -266,7 +288,9 @@ mod tests {
         let mut files = super::ClipFiles {
             file_list: vec![good, bad],
             files_pdu: b"previous complete PDU".to_vec(),
+            usual_count: 2,
             left_out: Default::default(),
+            has_left_out_long_paths: false,
         };
         assert!(files.build_file_list_pdu().is_err());
         assert_eq!(files.files_pdu, b"previous complete PDU");

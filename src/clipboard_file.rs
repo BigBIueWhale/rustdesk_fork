@@ -419,6 +419,7 @@ pub mod unix_file_clip {
             format_list: vec![
                 (FILEDESCRIPTOR_FORMAT_ID, fd_format_name),
                 (FILECONTENTS_FORMAT_ID, fc_format_name),
+                clipboard::long_paths_format(),
             ],
         }
     }
@@ -455,11 +456,7 @@ pub mod unix_file_clip {
                     log::error!("no file contents format found");
                     return vec![];
                 };
-                let Some(file_descriptor_id) = format_list
-                    .iter()
-                    .find(|(_, name)| name == FILEDESCRIPTORW_FORMAT_NAME)
-                    .map(|(id, _)| *id)
-                else {
+                let Some(file_descriptor_id) = clipboard::best_list_format_id(&format_list) else {
                     log::error!("no file descriptor format found");
                     return vec![];
                 };
@@ -484,7 +481,8 @@ pub mod unix_file_clip {
                 let Some(files) = clipboard::serve_announced_files(conn_id) else {
                     return refusal_msg(&clip).into_iter().collect();
                 };
-                let format_data = files.lock().file_list_pdu();
+                let takes_long_paths = requested_format_id == clipboard::long_paths_format().0;
+                let format_data = files.lock().file_list_pdu(takes_long_paths);
                 tell_left_out(conn_id, &files, true);
                 return vec![clip_2_msg(ClipboardFile::FormatDataResponse {
                     msg_flags: 1,

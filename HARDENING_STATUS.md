@@ -985,7 +985,11 @@ only by the service. (read, tested on Linux)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
 - The password of the remote system can be saved at the viewer too, in a field of its own. A click in the menu of a session types it, into this session and
   without Enter; nothing else opens it, and the remote computer gets it as typed text and cannot ask for it. The dialog says that programs of the same
-  account can read it. "Forget password" removes it as well. (tested; not yet used at a login screen)
+  account can read it. "Forget password" removes it as well. (used with one click, and Enter by hand, at GDM of
+  Ubuntu 24.04 and SDDM of Kubuntu 26.04 on Wayland, also with only a German keyboard there after a restart; clipboard keystrokes at that GDM. At the login screen
+  of Windows only read)
+- Open: with several keyboard layouts, the login screen of GNOME tells no other program which one is active. The host takes the first one. If somebody has
+  switched to Hebrew there, the password arrives in Hebrew letters and is refused. (used)
 - On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
   favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
   everything in it goes with it.

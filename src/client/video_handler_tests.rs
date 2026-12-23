@@ -478,4 +478,20 @@ mod worker_tests {
         worker.join().unwrap();
         assert!(ends.elapsed() < Duration::from_millis(200), "the end of a session does not wait for the window");
     }
+    /// Four displays that begin at once and memory for one: the first one has to get all that it needs.
+    #[test]
+    fn displays_begin_one_after_the_other_and_wait_for_none_that_hangs() {
+        let first = super::super::Beginning::wait().expect("no other test begins a display for so long");
+        let began = Instant::now();
+        let next = thread::spawn(move || super::super::Beginning::wait().map(|_| began.elapsed()));
+        thread::sleep(Duration::from_millis(100));
+        drop(first);
+        let waited = next.join().unwrap().expect("its turn");
+        assert!(waited >= Duration::from_millis(100) && waited < Duration::from_millis(450), "{waited:?}");
+        // One that hangs has its turn for half a second.
+        let hangs = super::super::Beginning::wait().unwrap();
+        let began = Instant::now();
+        assert!(super::super::Beginning::wait().is_none() && began.elapsed() >= Duration::from_millis(500));
+        drop(hangs);
+    }
 }

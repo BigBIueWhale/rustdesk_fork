@@ -5567,6 +5567,8 @@ impl<T: InvokeUiSession> Remote<T> {
             if let Err(err) = self.handler.refresh_video(*display as _) {
                 log::error!("failed to ask for display {display} again: {err}");
             }
+            // The next one looks at what this one leaves.
+            break;
         }
     }
 

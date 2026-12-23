@@ -62,6 +62,9 @@ enum DecoderMemory {
 #[derive(Default)]
 struct FramePool {
     buffers: Vec<FrameBuffer>,
+    /// For those that come with the next frames. Otherwise another display could take their place, and this one would have to end
+    /// again when it needs them.
+    ahead: Held,
     /// Why the last request failed. libvpx passes on only that it did.
     missing: usize,
 }
@@ -73,6 +76,9 @@ struct FrameBuffer {
 }
 
 impl FramePool {
+    /// The new picture and the three that it can refer to.
+    const USUAL: usize = 4;
+
     fn take(&mut self, size: usize) -> Result<&mut FrameBuffer> {
         // Those of another size will not be used again.
         self.buffers.retain(|buffer| buffer.in_use || buffer.data.len() == size);
@@ -81,7 +87,11 @@ impl FramePool {
             None => {
                 let mut held = Held::default();
                 // For each picture libvpx also keeps the motion vectors, and for all together the modes of the blocks.
-                held.resize(size.saturating_add(size / 4))?;
+                let each = size.saturating_add(size / 4);
+                let later = Self::USUAL.saturating_sub(self.buffers.len() + 1);
+                self.ahead.resize(0)?;
+                held.resize(each)?;
+                self.ahead.resize(each.saturating_mul(later))?;
                 let mut data = Vec::new();
                 data.try_reserve_exact(size).map_err(|_| Error::NoMemory { missing: size })?;
                 data.resize(size, 0);

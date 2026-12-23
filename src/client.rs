@@ -3578,6 +3578,32 @@ impl Drop for OwnedVideoThread {
     }
 }
 
+/// Displays begin one after the other. When all of them are chosen at once and there is memory for one, each would take a part
+/// of it, and none would be shown.
+struct Beginning;
+
+static BEGINS: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+impl Beginning {
+    /// `None` if another one does not come to its end. A decoder that hangs must not hold up all displays.
+    fn wait() -> Option<Self> {
+        const LONGEST: Duration = Duration::from_millis(500);
+        let begins = BEGINS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (mut begins, _) = BEGINS.1.wait_timeout_while(begins, LONGEST, |begins| *begins).unwrap_or_else(|poisoned| poisoned.into_inner());
+        if std::mem::replace(&mut *begins, true) {
+            return None;
+        }
+        Some(Self)
+    }
+}
+
+impl Drop for Beginning {
+    fn drop(&mut self) {
+        *BEGINS.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        BEGINS.1.notify_one();
+    }
+}
+
 /// The sentence that stands for the picture of a display that cannot be shown.
 struct NoPicture<'a, T: InvokeUiSession> {
     session: &'a Session<T>,
@@ -3607,6 +3633,8 @@ impl<T: InvokeUiSession> NoPicture<'_, T> {
             _ => return false,
         };
         handler.reset(None);
+        // The next display that begins looks at what the system says is free.
+        scrap::picture_memory::give_back_to_the_system();
         if self.text.as_ref() != Some(&text) {
             self.end();
             log::warn!("{text} {error}");
@@ -3660,6 +3688,7 @@ where
         let mut independent_stage_reported = false;
         let mut no_picture = NoPicture { session: &session, display, text: None, needs };
         let mut window_takes_pictures = true;
+        let mut is_shown = false;
         loop {
             if let Some(data) = video_receiver.recv() {
                 match data {
@@ -3714,6 +3743,7 @@ where
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
+                            let begins = if is_shown { None } else { Beginning::wait() };
                             let decoded = handler.handle_frame(&vf, &mut pixelbuffer, &mut tmp_chroma);
                             if !video_receiver.generation_is_current(generation) {
                                 handler.reset(None);
@@ -3768,11 +3798,14 @@ where
                                             pixelbuffer,
                                         ) {
                                             no_picture.explain(&error.into(), handler);
+                                            is_shown = false;
                                             video_receiver.invalidate_generation(generation);
                                             decoder_generation = None;
                                             continue;
                                         }
                                         no_picture.end();
+                                        is_shown = true;
+                                        drop(begins);
 
                                         // chroma
                                         if tmp_chroma.is_some() && last_chroma != tmp_chroma {
@@ -3800,6 +3833,7 @@ where
                                 }
                                 Err(e) => {
                                     log::error!("handle video frame error, {}", e);
+                                    is_shown = false;
                                     if no_picture.explain(&e, handler) {
                                         video_receiver.invalidate_generation(generation);
                                     } else if video_receiver.invalidate_generation(generation) {
@@ -3836,11 +3870,13 @@ where
                     }
                     VideoMailboxItem::Control(control @ (VideoControl::Reset | VideoControl::Release)) => {
                         decoder_generation = None;
-                        if matches!(control, VideoControl::Release) {
-                            no_picture.end();
-                        }
+                        is_shown = false;
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
+                        }
+                        if matches!(control, VideoControl::Release) {
+                            no_picture.end();
+                            scrap::picture_memory::give_back_to_the_system();
                         }
                     }
                     VideoMailboxItem::Control(VideoControl::RecordScreen(next)) => {

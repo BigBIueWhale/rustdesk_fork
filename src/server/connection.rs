@@ -4874,6 +4874,9 @@ pub struct Connection {
     /// When the copy was made that the viewer has announced. A large one needs minutes to arrive.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     announced_copy: Option<age::Copied>,
+    /// The viewer has asked for the clip before the services have begun.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    clip_waits_for_services: bool,
     /// The viewer has asked for the clip, and the connection manager looks whether it is files.
     #[cfg(target_os = "windows")]
     wants_clip: bool,
@@ -6507,6 +6510,8 @@ impl Connection {
             clips_in: wire::Inbox::new(clip_gate.clone()),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             announced_copy: None,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            clip_waits_for_services: false,
             #[cfg(target_os = "windows")]
             wants_clip: false,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8448,7 +8453,7 @@ impl Connection {
             self.send_permission(Permission::Keyboard, false).await;
         } else if sub_service {
             if !wait_session_id_confirm {
-                self.try_sub_monitor_services();
+                self.begin_monitor_services().await;
             }
         }
         Some(cm_login_followup)
@@ -8635,15 +8640,32 @@ impl Connection {
         }
     }
 
+    /// The picture and the clipboard begin, and then the viewer can have the clip that it has asked for.
+    async fn begin_monitor_services(&mut self) {
+        self.try_sub_monitor_services();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if std::mem::take(&mut self.clip_waits_for_services) {
+            self.answer_with_clip().await;
+        }
+    }
+
     /// The viewer wants the clip that was here before it came.
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     async fn answer_with_clip(&mut self) {
-        if !self.is_authed_remote_conn() || !self.can_sub_clipboard_service() || !self.services_subed {
+        if !self.is_authed_remote_conn() || !self.can_sub_clipboard_service() {
             self.send(wire::news(clipboard_news::Kind::Nothing)).await;
             return;
         }
-        // It may take a while.
-        self.send(wire::news(clipboard_news::Kind::Copied)).await;
+        if !self.services_subed {
+            // The user still chooses between the sessions of Windows. "Nothing" would bring the older clip of the
+            // viewer here.
+            self.clip_waits_for_services = true;
+            return;
+        }
+        // It may take a while until the clip follows.
+        if let Some(age) = super::clipboard_service::age_of_clip() {
+            self.send(wire::news_of_copy(age)).await;
+        }
         #[cfg(target_os = "windows")]
         {
             // The connection manager announces files like a new copy. The host itself does not see them.
@@ -8684,11 +8706,9 @@ impl Connection {
         }
         let Some(age) = age::of_clip_since(&self.login_time) else { return };
         self.send(wire::news_of_copy(age)).await;
+        // If the viewer has just asked for the clip, this answers it, too.
         #[cfg(target_os = "windows")]
-        {
-            self.wants_clip = false;
-            self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
-        }
+        self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
         #[cfg(feature = "unix-file-copy-paste")]
         super::clipboard_service::offer_files(self.inner.id());
     }
@@ -10943,7 +10963,7 @@ impl Connection {
                             } else if self.view_camera {
                                 self.try_sub_camera_displays();
                             } else if !self.terminal {
-                                self.try_sub_monitor_services();
+                                self.begin_monitor_services().await;
                             }
                         }
                     }
@@ -11940,6 +11960,10 @@ impl Connection {
         if let Some(list) = self.viewer_files.manager_says(&clip) {
             self.send_to_cm(ipc::Data::ClipboardFile(list)).await;
         }
+        if matches!(clip, clipboard::ClipboardFile::FormatList { .. }) {
+            // This answers the question of the viewer, too.
+            self.wants_clip = false;
+        }
         match clip {
             // Files announcement: consumed without forwarding (upstream
             // intercepted it here to audit-only); the egress is removed.
@@ -11953,7 +11977,13 @@ impl Connection {
     /// The connection manager is gone, and with it the window in which a person here could end a call.
     async fn on_cm_lost(&mut self) {
         #[cfg(target_os = "windows")]
-        self.viewer_files.manager_is_lost();
+        {
+            self.viewer_files.manager_is_lost();
+            // It has taken the question with it. Until the next one is there, this waits.
+            if self.wants_clip {
+                self.send_to_cm(ipc::Data::AnnounceCopiedFiles).await;
+            }
+        }
         if self.voice_call_request_timestamp.is_some() {
             self.handle_voice_call(false).await;
         } else if self.close_voice_call().await {

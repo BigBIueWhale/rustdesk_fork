@@ -4082,7 +4082,7 @@ mod tests {
         let answer = async {
             loop {
                 match peer.next().await.unwrap() {
-                    Some(Data::ClipboardFile(clipboard::ClipboardFile::MonitorReady)) => {}
+                    Some(Data::CmReady | Data::ClipboardFile(clipboard::ClipboardFile::MonitorReady)) => {}
                     answer => return answer,
                 }
             }

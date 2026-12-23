@@ -1305,26 +1305,52 @@ async fn the_clip_of_the_host_comes_only_if_it_is_still_the_newest() {
     }
 }
 
+/// It may list a large folder for minutes, or a stalled line holds up a large picture. The older clip from here
+/// must not replace the newer one meanwhile.
 #[tokio::test(flavor = "current_thread")]
-async fn a_host_that_does_not_answer_gets_the_clip_that_is_here() {
+async fn only_a_host_with_nothing_gets_the_older_clip() {
     use crate::clipboard::age::testing;
     let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    let mut part = Message::new();
+    part.set_clipboard_part(ClipboardPart { clip: 1, size: 100, data: vec![0; 10].into(), ..Default::default() });
     testing::copied(120 * MINUTE as i64);
     let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |_| {}).await;
     assert!(asked);
-    // It reads its clip, or a large one is on its way.
-    let mut part = Message::new();
-    part.set_clipboard_part(ClipboardPart { clip: 1, size: 100, data: vec![0; 10].into(), ..Default::default() });
-    for (heard, time) in [(wire::news(clipboard_news::Kind::Copied), READ_CLIP), (part, ANSWER_WITH_CLIP)] {
-        remote.asked_clip.as_mut().unwrap().1 = Instant::now();
-        let _ = exchange(&mut remote, &mut viewer, &mut host, &heard).await;
-        remote.look_after_asked_clip();
-        let left = remote.asked_clip.as_ref().unwrap().1 - Instant::now();
-        assert!(left <= time && left + Duration::from_secs(5) > time, "{left:?}");
+    for heard in [wire::news_of_copy(age(40 * MINUTE, 40 * MINUTE).unwrap()), part] {
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &heard).await.is_empty());
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        remote.announce_waiting_files(&mut viewer).await;
+        assert!(remote.asked_clip.is_some() && own_clip(&mut remote).await.is_none());
     }
-    remote.asked_clip.as_mut().unwrap().1 = Instant::now();
-    remote.look_after_asked_clip();
+    let nothing = wire::news(clipboard_news::Kind::Nothing);
+    assert!(exchange(&mut remote, &mut viewer, &mut host, &nothing).await.is_empty());
     assert!(remote.asked_clip.is_none() && own_clip(&mut remote).await.is_some());
+}
+
+/// Something else can have been copied at the host since it has named the age of its clip.
+#[tokio::test(flavor = "current_thread")]
+async fn what_the_host_has_said_last_counts() {
+    use crate::clipboard::age::{self as ages, testing};
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let files = crate::clipboard_file::unix_file_clip::get_format_list();
+    for (told, expected) in [(age(5 * MINUTE, 5 * MINUTE), 5 * MINUTE), (None, 0)] {
+        testing::copied(120 * MINUTE as i64);
+        let (mut remote, mut viewer, mut host, asked) = begun_with(age(40 * MINUTE, 40 * MINUTE), |remote| {
+            remote.handler.lc.write().unwrap().id = format!("host-{:016x}", hbb_common::rand::random::<u64>());
+        }).await;
+        assert!(asked);
+        remote.handle_local_clipboard_msg(&mut viewer, files.clone()).await;
+        let news = told.clone().map_or_else(|| wire::news(clipboard_news::Kind::Copied), wire::news_of_copy);
+        assert!(exchange(&mut remote, &mut viewer, &mut host, &news).await.is_empty());
+        // The files here are older than a copy that was just made there.
+        assert_eq!(remote.unannounced_files.is_some(), told.is_some());
+        let _ = exchange(&mut remote, &mut viewer, &mut host, &host_clip()).await;
+        let here = ages::of_clip().unwrap().at_most.unwrap();
+        assert!((expected..expected + MINUTE).contains(&here), "{here}");
+        assert_eq!(remote.handler.ui_handler.take_toasts().len(), usize::from(told.is_some()));
+        assert!(own_clip(&mut remote).await.is_none());
+    }
 }
 
 /// It has copied a drawing, for example, in a form that no session carries. The older clip from here would

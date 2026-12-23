@@ -360,6 +360,22 @@ pub(crate) fn is_set_by_us(ctx: &mut Option<ClipboardContext>) -> bool {
         .is_some_and(|ctx| ctx.inner.is_set_by_us(RUSTDESK_CLIPBOARD_OWNER_FORMAT))
 }
 
+/// Whether the clip is files of another computer. They come without a mark of ours, but a window of ours offers them:
+/// that of the viewer, or that of the connection manager, which works for the host. The host runs as the system, and
+/// sees the window but no files. Our other windows only copy text.
+#[cfg(target_os = "windows")]
+fn are_files_by_us() -> bool {
+    use winapi::um::winuser::{GetClipboardOwner, GetWindowThreadProcessId, IsClipboardFormatAvailable, CF_UNICODETEXT};
+    let mut process = 0;
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) != 0 {
+            return false;
+        }
+        GetWindowThreadProcessId(GetClipboardOwner(), &mut process);
+    }
+    process != 0 && crate::ipc::runs_our_program(process)
+}
+
 /// What a program of ours has noted about its clip. Another clip has no such mark, and is not read.
 #[cfg(not(target_os = "android"))]
 fn read_mark(ctx: &mut Option<ClipboardContext>) -> Option<Vec<u8>> {
@@ -579,6 +595,39 @@ mod native_clipboard_limit_tests {
             let received = sanitize_multi_clipboards_for_native_proto(sent.clipboards).unwrap();
             let pasted = super::native_clipboard_data_from_multi_clipboards(received.clipboards);
             assert_eq!(format!("{pasted:?}"), format!("{expected:?}"));
+        }
+    }
+
+    /// The window belongs to this program. Nobody else gets the clipboard meanwhile, because it stays open.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn files_of_another_computer_are_known_by_the_window_that_offers_them() {
+        use std::ptr::null_mut;
+        use winapi::um::winuser::*;
+        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let begin = |owner| {
+            let is_open = (0..200).any(|_| unsafe { OpenClipboard(owner) } != 0
+                || { std::thread::sleep(std::time::Duration::from_millis(20)); false });
+            assert!(is_open && unsafe { EmptyClipboard() } != 0);
+        };
+        unsafe {
+            let files = RegisterClipboardFormatW(wide("FileGroupDescriptorW").as_ptr());
+            let window = CreateWindowExW(0, wide("STATIC").as_ptr(), null_mut(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(),
+                null_mut(), null_mut());
+            assert!(files != 0 && !window.is_null());
+            // As files are offered: they are only made when somebody pastes.
+            begin(window);
+            SetClipboardData(files, null_mut());
+            assert!(super::are_files_by_us());
+            // Copied from a field of our window.
+            SetClipboardData(CF_UNICODETEXT, null_mut());
+            assert!(!super::are_files_by_us());
+            CloseClipboard();
+            begin(null_mut());
+            SetClipboardData(files, null_mut());
+            assert!(!super::are_files_by_us());
+            CloseClipboard();
+            DestroyWindow(window);
         }
     }
 
@@ -988,18 +1037,26 @@ fn drop_empty_text(data: &mut Vec<ClipboardData>) {
 /// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
-    let mut data = vec![ClipboardData::Text(text)];
-    mark_as_sensitive(&mut data);
-    age::brings(age::just_now());
+    let data = secret_of_ours(text);
     let mut ctx = CLIPBOARD_CTX.lock().unwrap();
     let _lock = ARBOARD_MTX.lock().unwrap();
     if ctx.is_none() {
         *ctx = Some(ClipboardContext::new()?);
     }
     match ctx.as_mut() {
-        Some(ctx) => Ok(ctx.inner.set_formats(&data)?),
+        Some(ctx) => Ok(ctx.set_marked(&data)?),
         None => bail!("there is no clipboard"),
     }
+}
+
+/// Without the owner's mark, because the other computers may have it. But the mark of an earlier clip of ours must
+/// not stay for another program of ours.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn secret_of_ours(text: String) -> Vec<ClipboardData> {
+    let mut data = vec![ClipboardData::Text(text)];
+    mark_as_sensitive(&mut data);
+    data.push(ClipboardData::Special((COPIED_FORMAT.to_owned(), age::just_now().mark())));
+    data
 }
 
 /// A sender leaves out the pixels of a picture that it also has as a PNG. Many programs on Windows
@@ -1216,7 +1273,7 @@ impl ClipboardContext {
         Ok(ClipboardContext { inner: board })
     }
 
-    /// `data` has the mark of `append_owner_marker`.
+    /// `data` has the mark that says when it was copied.
     fn set_marked(&mut self, data: &[ClipboardData]) -> Result<(), arboard::Error> {
         // On X11, only the owner knows what the clip has, and nobody may be asked at each copy: xclip can be told
         // to end after the first question. The X server itself says what is on the window.
@@ -2551,8 +2608,14 @@ pub mod clipboard_listener {
     /// computer, or somebody who has copied something.
     fn change_by_somebody(read_mark: impl FnOnce(&mut Option<crate::clipboard::ClipboardContext>) -> Option<Vec<u8>>) -> Change {
         let mut ctx = CTX.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if age::is_coming() && crate::clipboard::is_set_by_us(&mut ctx) {
-            return Change::Brought;
+        if age::is_coming() {
+            #[cfg(target_os = "windows")]
+            if crate::clipboard::are_files_by_us() {
+                return Change::Brought;
+            }
+            if crate::clipboard::is_set_by_us(&mut ctx) {
+                return Change::Brought;
+            }
         }
         read_mark(&mut ctx).and_then(|mark| age::of_mark(&mark)).map_or(Change::Copied, Change::Marked)
     }

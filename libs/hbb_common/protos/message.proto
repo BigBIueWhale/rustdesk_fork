@@ -438,7 +438,7 @@ message ClipboardPart {
 message ClipboardNews {
   enum Kind {
     Copied = 0;       // By the viewer: something was copied and is being read. A paste should wait for it.
-                      // By the host: it reads its clip, because of Wanted.
+                      // By the host: its clip comes, because of Wanted or because files may be copied now.
     Nothing = 1;      // What was copied, or Wanted, has nothing to send.
     PasteWaits = 2;   // By the host, again and again: a paste waits for the copy.
     PasteDropped = 3; // By the host: the copy did not come, so nothing was pasted.

@@ -52,7 +52,7 @@ impl Copied {
     }
 
     /// For another program of ours on this computer, which finds the clip when it begins.
-    fn mark(&self) -> Vec<u8> {
+    pub(super) fn mark(&self) -> Vec<u8> {
         let times = [Some(self.latest), self.earliest].map(|time| time.map_or(i64::MAX, |time| time.max(LONG_AGO)));
         times.iter().flat_map(|time| time.to_le_bytes()).collect()
     }

@@ -56,6 +56,30 @@ async fn files_from_the_time_without_file_copying_come_when_it_is_switched_on() 
     assert!(announced(&mut peer).await.is_none());
 }
 
+/// With several people logged in at a Windows host, the user first chooses a session. The viewer asks before that, and
+/// "nothing" would make it send its older clip.
+#[tokio::test]
+async fn a_question_waits_until_the_services_have_begun() {
+    let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
+    let id = 6_300_003;
+    let (mut conn, mut peer) = session(id).await;
+    conn.services_subed = false;
+    testing::copied(20 * MINUTE as i64);
+    let wanted = wire::news(clipboard_news::Kind::Wanted);
+    assert!(conn.on_message(wanted).await);
+    assert!(next_message(&mut peer).await.is_none());
+    conn.begin_monitor_services().await;
+    let age = announced(&mut peer).await.expect("the clip is announced");
+    assert!((20 * MINUTE..21 * MINUTE).contains(&age.at_most.unwrap()));
+    #[cfg(not(target_os = "windows"))]
+    assert!(crate::server::clipboard_service::is_asked_by(id));
+    #[cfg(target_os = "windows")]
+    assert!(conn.wants_clip);
+    // Once is enough.
+    conn.begin_monitor_services().await;
+    assert!(next_message(&mut peer).await.is_none());
+}
+
 #[tokio::test]
 async fn a_clip_is_as_old_as_its_announcement_however_long_it_takes() {
     let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();

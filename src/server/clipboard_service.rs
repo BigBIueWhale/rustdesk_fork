@@ -43,7 +43,7 @@ pub(super) fn answer_with_clip(conn_id: i32, files: bool) {
     wake_answerer();
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 pub(super) fn is_asked_by(conn_id: i32) -> bool {
     take_wanted().iter().any(|(id, ..)| *id == conn_id)
 }
@@ -107,10 +107,10 @@ pub fn new(name: String) -> GenericService {
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     let result = follow_clipboard(&sp);
-    // Without a clipboard there is no clip, and a viewer that waits for it can send its own.
+    // A viewer still waits. If nothing is there, it can send its own clip.
     if sp.name() == NAME {
         for (conn_id, ..) in take_wanted() {
-            sp.send_to(wire::news(clipboard_news::Kind::Nothing), conn_id);
+            sp.send_to(wire::nothing_to_give(age_of_clip()), conn_id);
         }
     }
     result
@@ -413,14 +413,21 @@ mod tests {
             service.on_subscribe(ConnInner::new(id, Some(sender), None));
             receivers.push(receiver);
         }
-        for _ in 0..3 { answer_with_clip(32, true); }
+        #[cfg(feature = "unix-file-copy-paste")]
+        let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
         std::env::set_var("DISPLAY", ":nowhere");
-        assert!(run(service.clone()).is_err());
-        let mut sent = |index: usize| receivers[index].recv().now_or_never().flatten();
-        assert!(sent(0).is_none());
-        assert!(matches!(sent(1), Some(ControlEgressItem::Message(answer)) if wire::is_nothing(&answer)));
-        assert!(sent(1).is_none());
-        assert!(WANTED.lock().unwrap().is_empty());
+        // The older clip of the viewer may not replace one that is there but cannot be read.
+        for (set_age, keeps_clip) in [(age::testing::nothing as fn(), false), (|| age::testing::copied(3_600_000), true)] {
+            set_age();
+            for _ in 0..3 { answer_with_clip(32, true); }
+            assert!(run(service.clone()).is_err());
+            let mut sent = |index: usize| receivers[index].recv().now_or_never().flatten();
+            assert!(sent(0).is_none());
+            assert!(matches!(sent(1), Some(ControlEgressItem::Message(answer))
+                if wire::is_nothing(&answer) && wire::keeps_clip(&answer) == keeps_clip));
+            assert!(sent(1).is_none());
+            assert!(WANTED.lock().unwrap().is_empty());
+        }
     }
 
     /// On Windows the connection manager may still be starting, and then the question has to wait. Reading a clip can
@@ -449,6 +456,8 @@ mod tests {
 
     #[test]
     fn the_host_names_the_age_of_its_clip() {
+        #[cfg(feature = "unix-file-copy-paste")]
+        let _turn = crate::clipboard::file_exchange_tests::ROUTES.lock().unwrap();
         age::testing::nothing();
         assert!(age_of_clip().is_none());
         age::testing::copied(3_600_000);

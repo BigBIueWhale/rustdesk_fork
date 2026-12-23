@@ -178,7 +178,7 @@ pub fn is_login_screen() -> bool {
     #[cfg(target_os = "linux")]
     if !is_root() {
         // Each desktop has a program of its own, with the account of its user.
-        return linux::has_service_account();
+        return linux::is_login_screen();
     }
     is_prelogin()
 }

@@ -263,6 +263,7 @@ async fn a_viewer_without_a_codec_is_told_once() {
 #[tokio::test]
 async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
     use crate::clipboard::wire;
+    crate::clipboard::age::testing::copied(0);
     let (mut conn, _mailboxes, mut peer) = connection(6_400_011).await;
     conn.authorized = true;
     conn.enter_registry(raii::AuthedConnID::published_for_test(6_400_011, AuthConnType::Remote));
@@ -287,6 +288,28 @@ async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
     // The files were offered without a question. There are none any more.
     conn.on_no_copied_files(false).await;
     assert!(wire::is_nothing(&next_message(&mut peer).await.unwrap()));
+    // Files that the viewer may have from now on take no question away.
+    while queue.try_recv().is_ok() {}
+    assert!(conn.on_message(wire::news(clipboard_news::Kind::Wanted)).await);
+    assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
+    let ten_minutes = 600_000;
+    conn.login_time = age::announced(Some(&ClipAge { at_least: ten_minutes, at_most: Some(ten_minutes), ..Default::default() }));
+    conn.enable_file_transfer = true;
+    crate::clipboard::age::testing::copied(0);
+    conn.offer_files_copied_meanwhile().await;
+    assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
+    conn.on_no_copied_files(false).await;
+    assert!(crate::server::clipboard_service::is_asked_by(6_400_011));
+    // A manager that is lost takes the question with it, but only as long as it has not answered.
+    while next_message(&mut peer).await.is_some() {}
+    while queue.try_recv().is_ok() {}
+    assert!(conn.on_message(wire::news(clipboard_news::Kind::Wanted)).await);
+    assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
+    conn.on_cm_lost().await;
+    assert!(matches!(queue.try_recv(), Ok(ipc::Data::AnnounceCopiedFiles)));
+    conn.on_cm_clip(clipboard::ClipboardFile::FormatList { format_list: vec![(1, "FileGroupDescriptorW".to_owned())] }).await;
+    conn.on_cm_lost().await;
+    assert!(queue.try_recv().is_err());
 }
 
 /// The files that a viewer copies while there is no connection manager wait in the session, because it alone

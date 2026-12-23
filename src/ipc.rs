@@ -72,7 +72,7 @@ use ipc_auth::active_uid;
 #[cfg(target_os = "macos")]
 pub(crate) use ipc_auth::authenticate_macos_cm_endpoint;
 #[cfg(target_os = "windows")]
-pub(crate) use ipc_auth::authenticate_windows_cm_endpoint;
+pub(crate) use ipc_auth::{authenticate_windows_cm_endpoint, runs_our_program};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use ipc_auth::cm_launch_parent_has_ended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

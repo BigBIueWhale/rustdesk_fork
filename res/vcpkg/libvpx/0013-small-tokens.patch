@@ -1,0 +1,429 @@
+tokens of 4 bytes instead of 16
+
+Not from upstream. Both encoders keep each coefficient of a picture as a token before they pack them. It had a pointer to the
+probabilities for it, and with that 16 bytes. A picture of noise has 1.5 tokens for each pixel, so a 4K display took 190 MB more
+than a calm one in VP8 and VP9, and twice that with all colours. A host has to keep that back for each display. Now the token
+has a number instead of the pointer, into the same table at the same time, so the bits of the result are the same.
+
+diff --git a/vp8/encoder/bitstream.c b/vp8/encoder/bitstream.c
+--- a/vp8/encoder/bitstream.c
++++ b/vp8/encoder/bitstream.c
+@@ -120,8 +120,11 @@
+ 
+ void VPX_NO_UNSIGNED_SHIFT_CHECK vp8_pack_tokens(vp8_writer *w,
+                                                  const TOKENEXTRA *p,
+-                                                 int xcount) {
++                                                 int xcount,
++                                                 const FRAME_CONTEXT *fc) {
+   const TOKENEXTRA *stop = p + xcount;
++  const vp8_prob(*const probs)[ENTROPY_NODES] =
++      (const vp8_prob(*)[ENTROPY_NODES])fc->coef_probs;
+   unsigned int split;
+   int shift;
+   int count = w->count;
+@@ -133,7 +136,7 @@
+     vp8_token *a = vp8_coef_encodings + t;
+     const vp8_extra_bit_struct *b = vp8_extra_bits + t;
+     int i = 0;
+-    const unsigned char *pp = p->context_tree;
++    const unsigned char *pp = probs[p->context];
+     int v = a->value;
+     int n = a->Len;
+ 
+@@ -309,7 +312,7 @@
+       const TOKENEXTRA *stop = cpi->tplist[mb_row].stop;
+       int tokens = (int)(stop - p);
+ 
+-      vp8_pack_tokens(w, p, tokens);
++      vp8_pack_tokens(w, p, tokens, &cpi->common.fc);
+     }
+ 
+     vp8_stop_encode(w);
+@@ -326,7 +329,7 @@
+     const TOKENEXTRA *stop = cpi->tplist[mb_row].stop;
+     int tokens = (int)(stop - p);
+ 
+-    vp8_pack_tokens(w, p, tokens);
++    vp8_pack_tokens(w, p, tokens, &cpi->common.fc);
+   }
+ }
+ #endif  // CONFIG_MULTITHREAD
+@@ -1366,10 +1369,10 @@
+     if (vpx_atomic_load_acquire(&cpi->b_multi_threaded)) {
+       pack_mb_row_tokens(cpi, &cpi->bc[1]);
+     } else {
+-      vp8_pack_tokens(&cpi->bc[1], cpi->tok, cpi->tok_count);
++      vp8_pack_tokens(&cpi->bc[1], cpi->tok, cpi->tok_count, &cpi->common.fc);
+     }
+ #else
+-    vp8_pack_tokens(&cpi->bc[1], cpi->tok, cpi->tok_count);
++    vp8_pack_tokens(&cpi->bc[1], cpi->tok, cpi->tok_count, &cpi->common.fc);
+ #endif  // CONFIG_MULTITHREAD
+ 
+     vp8_stop_encode(&cpi->bc[1]);
+diff --git a/vp8/encoder/bitstream.h b/vp8/encoder/bitstream.h
+--- a/vp8/encoder/bitstream.h
++++ b/vp8/encoder/bitstream.h
+@@ -18,7 +18,8 @@
+ #include "vp8/encoder/treewriter.h"
+ #include "vp8/encoder/tokenize.h"
+ 
+-void vp8_pack_tokens(vp8_writer *w, const TOKENEXTRA *p, int xcount);
++void vp8_pack_tokens(vp8_writer *w, const TOKENEXTRA *p, int xcount,
++                     const FRAME_CONTEXT *fc);
+ void vp8_convert_rfct_to_prob(struct VP8_COMP *const cpi);
+ void vp8_calc_ref_frame_costs(int *ref_frame_cost, int prob_intra,
+                               int prob_last, int prob_garf);
+diff --git a/vp8/encoder/encodeframe.c b/vp8/encoder/encodeframe.c
+--- a/vp8/encoder/encodeframe.c
++++ b/vp8/encoder/encodeframe.c
+@@ -531,7 +531,7 @@
+     /* pack tokens for this MB */
+     {
+       int tok_count = *tp - tp_start;
+-      vp8_pack_tokens(w, tp_start, tok_count);
++      vp8_pack_tokens(w, tp_start, tok_count, &cpi->common.fc);
+     }
+ #endif
+     /* Increment pointer into gf usage flags structure. */
+diff --git a/vp8/encoder/ethreading.c b/vp8/encoder/ethreading.c
+--- a/vp8/encoder/ethreading.c
++++ b/vp8/encoder/ethreading.c
+@@ -255,7 +255,7 @@
+           /* pack tokens for this MB */
+           {
+             int tok_count = tp - tp_start;
+-            vp8_pack_tokens(w, tp_start, tok_count);
++            vp8_pack_tokens(w, tp_start, tok_count, &cpi->common.fc);
+           }
+ #else
+           cpi->tplist[mb_row].stop = tp;
+diff --git a/vp8/encoder/tokenize.c b/vp8/encoder/tokenize.c
+--- a/vp8/encoder/tokenize.c
++++ b/vp8/encoder/tokenize.c
+@@ -109,6 +109,7 @@
+   ENTROPY_CONTEXT *l;
+   int band, rc, v, token;
+   int eob;
++  (void)cpi;
+ 
+   b = xd->block + 24;
+   qcoeff_ptr = b->qcoeff;
+@@ -120,7 +121,7 @@
+   if (!eob) {
+     /* c = band for this case */
+     t->Token = DCT_EOB_TOKEN;
+-    t->context_tree = cpi->common.fc.coef_probs[1][0][pt];
++    t->context = VP8_COEF_CONTEXT(1, 0, pt);
+     t->skip_eob_node = 0;
+ 
+     ++x->coef_counts[1][0][pt][DCT_EOB_TOKEN];
+@@ -135,7 +136,7 @@
+   token = vp8_dct_value_tokens_ptr[v].Token;
+   t->Token = token;
+ 
+-  t->context_tree = cpi->common.fc.coef_probs[1][0][pt];
++  t->context = VP8_COEF_CONTEXT(1, 0, pt);
+   t->skip_eob_node = 0;
+   ++x->coef_counts[1][0][pt][token];
+   pt = vp8_prev_token_class[token];
+@@ -151,7 +152,7 @@
+     token = vp8_dct_value_tokens_ptr[v].Token;
+ 
+     t->Token = token;
+-    t->context_tree = cpi->common.fc.coef_probs[1][band][pt];
++    t->context = VP8_COEF_CONTEXT(1, band, pt);
+ 
+     t->skip_eob_node = ((pt == 0));
+ 
+@@ -163,7 +164,7 @@
+   if (c < 16) {
+     band = vp8_coef_bands[c];
+     t->Token = DCT_EOB_TOKEN;
+-    t->context_tree = cpi->common.fc.coef_probs[1][band][pt];
++    t->context = VP8_COEF_CONTEXT(1, band, pt);
+ 
+     t->skip_eob_node = 0;
+ 
+@@ -192,6 +193,7 @@
+   ENTROPY_CONTEXT *l;
+   int band, rc, v;
+   int tmp1, tmp2;
++  (void)cpi;
+ 
+   b = xd->block;
+   /* Luma */
+@@ -210,7 +212,7 @@
+     if (c >= eob) {
+       /* c = band for this case */
+       t->Token = DCT_EOB_TOKEN;
+-      t->context_tree = cpi->common.fc.coef_probs[type][c][pt];
++      t->context = VP8_COEF_CONTEXT(type, c, pt);
+       t->skip_eob_node = 0;
+ 
+       ++x->coef_counts[type][c][pt][DCT_EOB_TOKEN];
+@@ -226,7 +228,7 @@
+     token = vp8_dct_value_tokens_ptr[v].Token;
+     t->Token = token;
+ 
+-    t->context_tree = cpi->common.fc.coef_probs[type][c][pt];
++    t->context = VP8_COEF_CONTEXT(type, c, pt);
+     t->skip_eob_node = 0;
+     ++x->coef_counts[type][c][pt][token];
+     pt = vp8_prev_token_class[token];
+@@ -243,7 +245,7 @@
+       token = vp8_dct_value_tokens_ptr[v].Token;
+ 
+       t->Token = token;
+-      t->context_tree = cpi->common.fc.coef_probs[type][band][pt];
++      t->context = VP8_COEF_CONTEXT(type, band, pt);
+ 
+       t->skip_eob_node = (pt == 0);
+       ++x->coef_counts[type][band][pt][token];
+@@ -254,7 +256,7 @@
+     if (c < 16) {
+       band = vp8_coef_bands[c];
+       t->Token = DCT_EOB_TOKEN;
+-      t->context_tree = cpi->common.fc.coef_probs[type][band][pt];
++      t->context = VP8_COEF_CONTEXT(type, band, pt);
+ 
+       t->skip_eob_node = 0;
+       ++x->coef_counts[type][band][pt][DCT_EOB_TOKEN];
+@@ -279,7 +281,7 @@
+     if (!eob) {
+       /* c = band for this case */
+       t->Token = DCT_EOB_TOKEN;
+-      t->context_tree = cpi->common.fc.coef_probs[2][0][pt];
++      t->context = VP8_COEF_CONTEXT(2, 0, pt);
+       t->skip_eob_node = 0;
+ 
+       ++x->coef_counts[2][0][pt][DCT_EOB_TOKEN];
+@@ -295,7 +297,7 @@
+     token = vp8_dct_value_tokens_ptr[v].Token;
+     t->Token = token;
+ 
+-    t->context_tree = cpi->common.fc.coef_probs[2][0][pt];
++    t->context = VP8_COEF_CONTEXT(2, 0, pt);
+     t->skip_eob_node = 0;
+     ++x->coef_counts[2][0][pt][token];
+     pt = vp8_prev_token_class[token];
+@@ -312,7 +314,7 @@
+       token = vp8_dct_value_tokens_ptr[v].Token;
+ 
+       t->Token = token;
+-      t->context_tree = cpi->common.fc.coef_probs[2][band][pt];
++      t->context = VP8_COEF_CONTEXT(2, band, pt);
+ 
+       t->skip_eob_node = (pt == 0);
+ 
+@@ -324,7 +326,7 @@
+     if (c < 16) {
+       band = vp8_coef_bands[c];
+       t->Token = DCT_EOB_TOKEN;
+-      t->context_tree = cpi->common.fc.coef_probs[2][band][pt];
++      t->context = VP8_COEF_CONTEXT(2, band, pt);
+ 
+       t->skip_eob_node = 0;
+ 
+@@ -386,7 +388,7 @@
+   VP8_COMBINEENTROPYCONTEXTS(pt, *a, *l);
+ 
+   t->Token = DCT_EOB_TOKEN;
+-  t->context_tree = cpi->common.fc.coef_probs[1][0][pt];
++  t->context = VP8_COEF_CONTEXT(1, 0, pt);
+   t->skip_eob_node = 0;
+   ++x->coef_counts[1][0][pt][DCT_EOB_TOKEN];
+   ++t;
+@@ -405,7 +407,7 @@
+   VP8_COMBINEENTROPYCONTEXTS(pt, *a, *l);
+   band = type ? 0 : 1;
+   t->Token = DCT_EOB_TOKEN;
+-  t->context_tree = cpi->common.fc.coef_probs[type][band][pt];
++  t->context = VP8_COEF_CONTEXT(type, band, pt);
+   t->skip_eob_node = 0;
+   ++x->coef_counts[type][band][pt][DCT_EOB_TOKEN];
+   ++t;
+@@ -422,7 +424,7 @@
+   VP8_COMBINEENTROPYCONTEXTS(pt, *a, *l);
+ 
+   t->Token = DCT_EOB_TOKEN;
+-  t->context_tree = cpi->common.fc.coef_probs[2][0][pt];
++  t->context = VP8_COEF_CONTEXT(2, 0, pt);
+   t->skip_eob_node = 0;
+   ++x->coef_counts[2][0][pt][DCT_EOB_TOKEN];
+   ++t;
+diff --git a/vp8/encoder/tokenize.h b/vp8/encoder/tokenize.h
+--- a/vp8/encoder/tokenize.h
++++ b/vp8/encoder/tokenize.h
+@@ -23,11 +23,16 @@
+   short Extra;
+ } TOKENVALUE;
+ 
++/* Where the probabilities of a token are in coef_probs. A picture of noise has
++ * 1.5 tokens for each pixel, so a pointer would take too much. */
++#define VP8_COEF_CONTEXT(type, band, pt) \
++  (((type)*COEF_BANDS + (band)) * PREV_COEF_CONTEXTS + (pt))
++
+ typedef struct {
+-  const vp8_prob *context_tree;
+   short Extra;
+   unsigned char Token;
+-  unsigned char skip_eob_node;
++  unsigned char context : 7;
++  unsigned char skip_eob_node : 1;
+ } TOKENEXTRA;
+ 
+ int rd_cost_mby(MACROBLOCKD *);
+diff --git a/vp9/encoder/vp9_bitstream.c b/vp9/encoder/vp9_bitstream.c
+--- a/vp9/encoder/vp9_bitstream.c
++++ b/vp9/encoder/vp9_bitstream.c
+@@ -132,8 +132,10 @@
+ 
+ static void pack_mb_tokens(vpx_writer *w, TOKENEXTRA **tp,
+                            const TOKENEXTRA *const stop,
+-                           vpx_bit_depth_t bit_depth) {
++                           vpx_bit_depth_t bit_depth, const FRAME_CONTEXT *fc) {
+   const TOKENEXTRA *p;
++  const vpx_prob(*const probs)[UNCONSTRAINED_NODES] =
++      (const vpx_prob(*)[UNCONSTRAINED_NODES])fc->coef_probs;
+   const vp9_extra_bit *const extra_bits =
+ #if CONFIG_VP9_HIGHBITDEPTH
+       (bit_depth == VPX_BITS_12)   ? vp9_extra_bits_high12
+@@ -146,12 +148,12 @@
+ 
+   for (p = *tp; p < stop && p->token != EOSB_TOKEN; ++p) {
+     if (p->token == EOB_TOKEN) {
+-      vpx_write(w, 0, p->context_tree[0]);
++      vpx_write(w, 0, probs[p->context][0]);
+       continue;
+     }
+-    vpx_write(w, 1, p->context_tree[0]);
++    vpx_write(w, 1, probs[p->context][0]);
+     while (p->token == ZERO_TOKEN) {
+-      vpx_write(w, 0, p->context_tree[1]);
++      vpx_write(w, 0, probs[p->context][1]);
+       ++p;
+       if (p == stop || p->token == EOSB_TOKEN) {
+         *tp = (TOKENEXTRA *)(uintptr_t)p + (p->token == EOSB_TOKEN);
+@@ -161,7 +163,7 @@
+ 
+     {
+       const int t = p->token;
+-      const vpx_prob *const context_tree = p->context_tree;
++      const vpx_prob *const context_tree = probs[p->context];
+       assert(t != ZERO_TOKEN);
+       assert(t != EOB_TOKEN);
+       assert(t != EOSB_TOKEN);
+@@ -400,7 +402,7 @@
+   }
+ 
+   assert(*tok < tok_end);
+-  pack_mb_tokens(w, tok, tok_end, cm->bit_depth);
++  pack_mb_tokens(w, tok, tok_end, cm->bit_depth, cm->fc);
+ }
+ 
+ static void write_partition(const VP9_COMMON *const cm,
+diff --git a/vp9/encoder/vp9_tokenize.c b/vp9/encoder/vp9_tokenize.c
+--- a/vp9/encoder/vp9_tokenize.c
++++ b/vp9/encoder/vp9_tokenize.c
+@@ -326,20 +326,19 @@
+   vp9_set_contexts(xd, pd, plane_bsize, tx_size, p->eobs[block] > 0, col, row);
+ }
+ 
+-static INLINE void add_token(TOKENEXTRA **t, const vpx_prob *context_tree,
++static INLINE void add_token(TOKENEXTRA **t, int context,
+                              int16_t token, EXTRABIT extra,
+                              unsigned int *counts) {
+-  (*t)->context_tree = context_tree;
++  (*t)->context = context;
+   (*t)->token = token;
+   (*t)->extra = extra;
+   (*t)++;
+   ++counts[token];
+ }
+ 
+-static INLINE void add_token_no_extra(TOKENEXTRA **t,
+-                                      const vpx_prob *context_tree,
++static INLINE void add_token_no_extra(TOKENEXTRA **t, int context,
+                                       int16_t token, unsigned int *counts) {
+-  (*t)->context_tree = context_tree;
++  (*t)->context = context;
+   (*t)->token = token;
+   (*t)++;
+   ++counts[token];
+@@ -348,7 +347,6 @@
+ static void tokenize_b(int plane, int block, int row, int col,
+                        BLOCK_SIZE plane_bsize, TX_SIZE tx_size, void *arg) {
+   struct tokenize_b_args *const args = arg;
+-  VP9_COMP *cpi = args->cpi;
+   ThreadData *const td = args->td;
+   MACROBLOCK *const x = &td->mb;
+   MACROBLOCKD *const xd = &x->e_mbd;
+@@ -368,8 +366,8 @@
+   const int ref = is_inter_block(mi);
+   unsigned int(*const counts)[COEFF_CONTEXTS][ENTROPY_TOKENS] =
+       td->rd_counts.coef_counts[tx_size][type][ref];
+-  vpx_prob(*const coef_probs)[COEFF_CONTEXTS][UNCONSTRAINED_NODES] =
+-      cpi->common.fc->coef_probs[tx_size][type][ref];
++  const int contexts =
++      ((tx_size * PLANE_TYPES + type) * REF_TYPES + ref) * COEF_BANDS;
+   unsigned int(*const eob_branch)[COEFF_CONTEXTS] =
+       td->counts->eob_branch[tx_size][type][ref];
+   const uint8_t *const band = get_band_translate(tx_size);
+@@ -389,8 +387,8 @@
+     ++eob_branch[band[c]][pt];
+ 
+     while (!v) {
+-      add_token_no_extra(&t, coef_probs[band[c]][pt], ZERO_TOKEN,
+-                         counts[band[c]][pt]);
++      add_token_no_extra(&t, (contexts + band[c]) * COEFF_CONTEXTS + pt,
++                         ZERO_TOKEN, counts[band[c]][pt]);
+ 
+       token_cache[scan[c]] = 0;
+       ++c;
+@@ -400,7 +398,8 @@
+ 
+     vp9_get_token_extra(v, &token, &extra);
+ 
+-    add_token(&t, coef_probs[band[c]][pt], token, extra, counts[band[c]][pt]);
++    add_token(&t, (contexts + band[c]) * COEFF_CONTEXTS + pt, token, extra,
++              counts[band[c]][pt]);
+ 
+     token_cache[scan[c]] = vp9_pt_energy_class[token];
+     ++c;
+@@ -408,7 +407,7 @@
+   }
+   if (c < tx_eob) {
+     ++eob_branch[band[c]][pt];
+-    add_token_no_extra(&t, coef_probs[band[c]][pt], EOB_TOKEN,
++    add_token_no_extra(&t, (contexts + band[c]) * COEFF_CONTEXTS + pt, EOB_TOKEN,
+                        counts[band[c]][pt]);
+   }
+ 
+diff --git a/vp9/encoder/vp9_tokenize.h b/vp9/encoder/vp9_tokenize.h
+--- a/vp9/encoder/vp9_tokenize.h
++++ b/vp9/encoder/vp9_tokenize.h
+@@ -20,7 +20,7 @@
+ extern "C" {
+ #endif
+ 
+-#define EOSB_TOKEN 127  // Not signalled, encoder only
++#define EOSB_TOKEN 15  // Not signalled, encoder only
+ 
+ #if CONFIG_VP9_HIGHBITDEPTH
+ typedef int32_t EXTRABIT;
+@@ -33,10 +33,12 @@
+   EXTRABIT extra;
+ } TOKENVALUE;
+ 
++// `context` says where the probabilities of a token are in coef_probs. A picture
++// of noise has 1.5 tokens for each pixel, so a pointer would take too much.
+ typedef struct {
+-  const vpx_prob *context_tree;
+-  int16_t token;
+   EXTRABIT extra;
++  uint16_t context : 12;
++  uint16_t token : 4;
+ } TOKENEXTRA;
+ 
+ extern const vpx_tree_index vp9_coef_tree[];

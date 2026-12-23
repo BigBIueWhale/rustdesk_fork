@@ -1,5 +1,6 @@
-//! What a 4K display costs a host in its encoder. This passes only with the pinned libvpx
-//! (res/vcpkg/libvpx/0012-zeroed-pages-from-the-system.patch): others hold 290 MB for VP8 and 620 for VP9.
+//! What a 4K display costs a host in its encoder, first with a calm picture and then with noise. `src/server/capture_memory.rs`
+//! counts on these numbers. This passes only with the pinned libvpx and our patches 0012 to 0014: others hold 290 MB for VP8 and
+//! 620 for VP9, and 190 more with noise.
 #![cfg(target_os = "linux")]
 
 use scrap::codec::{EncoderApi, EncoderCfg};
@@ -18,30 +19,45 @@ fn anonymous() -> usize {
 #[test]
 fn an_encoder_takes_only_what_it_uses_and_gives_it_back() {
     let before = anonymous();
-    for (codec, most) in [(VpxVideoCodecId::VP8, 160), (VpxVideoCodecId::VP9, 300)] {
-        let config = VpxEncoderConfig {
-            width: WIDTH as _,
-            height: HEIGHT as _,
-            quality: 0.67,
-            codec,
-            keyframe_interval: None,
-        };
-        let mut encoder = VpxEncoder::new(EncoderCfg::VPX(config), false).unwrap();
-        let format = encoder.yuvfmt();
-        let mut picture = vec![128u8; format.v + format.stride[2] * HEIGHT / 2];
-        let mut encoded = 0;
-        for frame in 0..12 {
-            for (index, value) in picture[..format.stride[0] * HEIGHT].iter_mut().enumerate() {
-                *value = ((index / 9 + frame * 5) % 220) as u8;
+    for (codec, i444, calm, noisy) in [
+        (VpxVideoCodecId::VP8, false, 120, 170),
+        (VpxVideoCodecId::VP9, false, 250, 310),
+        (VpxVideoCodecId::VP9, true, 400, 510),
+    ] {
+        // Each viewer that joins starts it anew, in the gaps that the former one has left.
+        for _ in 0..3 {
+            let config = VpxEncoderConfig {
+                width: WIDTH as _,
+                height: HEIGHT as _,
+                quality: 0.67,
+                codec,
+                keyframe_interval: None,
+            };
+            let mut encoder = VpxEncoder::new(EncoderCfg::VPX(config), i444).unwrap();
+            let format = encoder.yuvfmt();
+            let chroma_height = if i444 { HEIGHT } else { HEIGHT / 2 };
+            let mut picture = vec![128u8; format.v + format.stride[2] * chroma_height];
+            let mut encoded = 0;
+            let mut random = 1u32;
+            for (noise, most) in [(false, calm), (true, noisy)] {
+                for frame in 0..8 {
+                    if noise {
+                        for value in picture.iter_mut() {
+                            random = random.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                            *value = (random >> 16) as u8;
+                        }
+                    }
+                    let time = if noise { 8 + frame } else { frame } as i64 * 33;
+                    encoded += encoder.encode(time, &picture, 64).unwrap().count();
+                }
+                let used = anonymous().saturating_sub(before);
+                println!("{codec:?} i444={i444} {WIDTH}x{HEIGHT}, noise={noise}: {used} MiB with the converted picture");
+                assert!(encoded > 0 && used < most, "{codec:?} i444={i444} noise={noise}: {encoded} frames, {used} MiB");
             }
-            encoded += encoder.encode(frame as i64 * 33, &picture, 64).unwrap().count();
+            drop((encoder, picture));
         }
-        let used = anonymous() - before;
-        println!("{codec:?} {WIDTH}x{HEIGHT}: {used} MB with the converted picture");
-        assert!(encoded > 1 && used < most, "{codec:?}: {encoded} frames, {used} MB");
-        drop((encoder, picture));
         scrap::picture_memory::give_back_to_the_system();
         let left = anonymous().saturating_sub(before);
-        assert!(left < 40, "{codec:?} leaves {left} MB");
+        assert!(left < 40, "{codec:?} leaves {left} MiB");
     }
 }

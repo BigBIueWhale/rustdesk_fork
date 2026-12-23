@@ -541,7 +541,7 @@ impl VideoQoS {
             user.delay.fps = Some(fps);
             hbb_common::log::debug!(
                 target: "rustdesk::video_qos",
-                "completed_probe id={id} delay_ms={delay} previous_avg_ms={old_avg_delay} avg_ms={avg_delay} previous_fps={previous_fps} sending_fps={sending_fps} user_fps={fps} requested_fps={highest_fps}"
+                "completed_probe id={id} delay_ms={delay} previous_avg_ms={old_avg_delay} avg_ms={avg_delay} previous_fps={previous_fps} sending_fps={sending_fps} user_fps={fps} requested_fps={highest_fps} quality={:.3}", self.ratio
             );
         }
         self.adjust_fps();

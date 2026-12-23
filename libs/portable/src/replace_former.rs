@@ -13,7 +13,7 @@
 //! that was done before has to be on the disk.
 
 use super::{reachable::*, viewer::USUAL_PORT, win::*};
-use crate::{InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
+use crate::{pending, InstallerPackage, FINISH_UPDATE_ARG, INSTALLER_MSI_NAME};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -51,6 +51,8 @@ const SETUP: &str = "rustdesk-setup.exe";
 const FORMER: &str = "former";
 /// What Windows keeps of the former package to remove it. After a power cut it may be gone, and still be needed.
 const FORMER_PACKAGE: &str = "former.msi";
+/// The same, but its removal leaves the service.
+const CHANGED_PACKAGE: &str = "former-changed.msi";
 /// The settings of the former release, from which the new one takes the password and the options.
 const SETTINGS: &str = "settings";
 const SETTINGS_FILES: [&str; 2] = ["RustDesk.toml", "RustDesk2.toml"];
@@ -133,7 +135,7 @@ pub(super) fn replace(mut former: Former, package: InstallerPackage<'_>, silent:
     let result = replace_without_asking(&mut former, package);
     match &result {
         Ok(0) => tell("RustDesk was updated."),
-        // See OLD_FILES_STAY.
+        // See what_waits_for_a_restart.
         Ok(_) => {}
         Err(err) => show_error(err),
     }
@@ -173,7 +175,7 @@ fn require_what_the_former_package_needs(former: &Former) -> Result<(), String> 
 }
 
 /// In the event log of Windows, where the release notes tell the owner to look.
-fn report(kind: &str, text: &str) -> Result<(), String> {
+pub(super) fn report(kind: &str, text: &str) -> Result<(), String> {
     let text = text.replace(['"', '\r', '\n'], " ");
     let event = format!("/L APPLICATION /SO \"RustDesk Update\" /ID 1 /T {kind} /D \"{text}\"");
     run_system_program("eventcreate.exe", &event)
@@ -189,7 +191,8 @@ fn prepare(folder: &Path, former: &mut Former, package: InstallerPackage<'_>) ->
     copy_folder(&former.folder, &folder.join(FORMER))?;
     if let Some(kept) = kept_package(FIRST_RELEASES) {
         copy_file(&kept, &folder.join(FORMER_PACKAGE))?;
-        leave_out_deletion_of_service(&folder.join(FORMER_PACKAGE))?;
+        copy_file(&kept, &folder.join(CHANGED_PACKAGE))?;
+        leave_out_deletion_of_service(&folder.join(CHANGED_PACKAGE))?;
     }
     // It may just be starting.
     former.was_open = answers_within(USUAL_PORT, Duration::from_secs(10));
@@ -429,6 +432,7 @@ impl Update {
         if problem.is_none() {
             match self.update(&former) {
                 Ok(code) => {
+                    self.attempt(installed_folder().map_or(Ok(()), |folder| pending::settle(&folder)));
                     self.remove_what_is_left(&former);
                     return self.finish(&former, &format!("{REPLACED}{code}"));
                 }
@@ -461,9 +465,7 @@ impl Update {
         self.log(result);
         // For the case that setup has ended with the terminal.
         let (kind, text) = match result.strip_prefix(REPLACED) {
-            Some(code) if code == crate::RESTART_REQUIRED.to_string() => {
-                ("INFORMATION", crate::OLD_FILES_STAY.to_owned())
-            }
+            Some(code) if code == crate::RESTART_REQUIRED.to_string() => what_waits_for_a_restart(),
             Some(_) => ("INFORMATION", "RustDesk was updated.".to_owned()),
             None => ("ERROR", result.to_owned()),
         };
@@ -486,6 +488,7 @@ impl Update {
             fs::read_to_string(&installed).unwrap_or_default().parse().unwrap_or(0)
         } else {
             wait_for_windows_installer()?;
+            pending::wait_until_files_are_free(&former.folder, INSTALLER_PATIENCE)?;
             if former.number < 6 {
                 self.copy_former_settings()?;
             }
@@ -530,10 +533,22 @@ impl Update {
     }
 
     fn install(&self, former: &Former) -> Result<u32, String> {
+        let new_package = self.folder.join(INSTALLER_MSI_NAME);
+        // Without "a", a former file that is still there stays, if it has no version.
+        let install = format!("/i \"{}\" REPLACES_FORMER_RELEASE=1 REINSTALLMODE=amus", new_package.display());
+        if new_product().is_some() && !an_installation_was_interrupted() {
+            // The power failed just after the installation, and some files may not have been on the disk.
+            end_program(&former.folder);
+            if former.number < 6 {
+                leave_note(&self.folder.join(SETTINGS))?;
+            }
+            return self.msiexec(&format!("{install} REINSTALL=ALL"));
+        }
+        pending::forget(&former.folder)?;
         keep_service_at_removal(FIRST_RELEASES)?;
         // hardened.5 cannot be removed if its service needs more than a second to stop.
         end_program(&former.folder);
-        let kept = self.folder.join(FORMER_PACKAGE);
+        let kept = self.folder.join(CHANGED_PACKAGE);
         let package = if kept.exists() { format!("\"{}\"", kept.display()) } else { FIRST_RELEASES.to_owned() };
         self.msiexec(&format!("/x {package}"))?;
         write_everything(&former.folder)?;
@@ -546,12 +561,10 @@ impl Update {
         if former.number < 6 {
             leave_note(&self.folder.join(SETTINGS))?;
         }
-        // Without "a", a former file that is still there stays, if it has no version.
-        let mut properties = "REPLACES_FORMER_RELEASE=1 REINSTALLMODE=amus".to_owned();
         if ["true", "false"].contains(&former.share_rdp.as_str()) {
-            properties += &format!(" SHARE_RDP={}", former.share_rdp);
+            return self.msiexec(&format!("{install} SHARE_RDP={}", former.share_rdp));
         }
-        self.msiexec(&format!("/i \"{}\" {properties}", self.folder.join(INSTALLER_MSI_NAME).display()))
+        self.msiexec(&install)
     }
 
     fn msiexec(&self, arguments: &str) -> Result<u32, String> {
@@ -579,6 +592,10 @@ impl Update {
             let package = format!("\"{}\"", self.folder.join(INSTALLER_MSI_NAME).display());
             self.attempt(self.msiexec(&format!("/x {}", new_product().unwrap_or(package))));
         }
+        // If the former package was not removed, somebody may do it later, and then the service has to go as well.
+        let kept = self.folder.join(FORMER_PACKAGE);
+        self.attempt(replace_kept_package(FIRST_RELEASES, &kept, |_| Ok(())));
+        self.attempt(pending::forget(&former.folder));
         let copy = self.folder.join(FORMER);
         if copy_folder(&copy, &former.folder).is_err() {
             end_program(&former.folder);
@@ -633,6 +650,7 @@ impl Update {
     fn clean_up(&self) {
         fs::remove_dir_all(self.folder.join(FORMER)).ok();
         fs::remove_file(self.folder.join(FORMER_PACKAGE)).ok();
+        fs::remove_file(self.folder.join(CHANGED_PACKAGE)).ok();
         fs::remove_file(self.folder.join(INSTALLER_MSI_NAME)).ok();
         fs::remove_dir_all(self.folder.join(SETTINGS)).ok();
         let files = [SETUP, STATE, INSTALLED, WAY_BACK, RESULT, LOG].map(|name| self.folder.join(name));

@@ -13,6 +13,8 @@ mod bin_reader;
 mod decompress;
 #[cfg(windows)]
 mod package_format;
+#[cfg(any(windows, test))]
+mod pending;
 #[cfg(windows)]
 mod protection;
 
@@ -37,8 +39,6 @@ fn parse_installer_invocation(args: &[std::ffi::OsString]) -> Result<(bool, bool
 /// ERROR_SUCCESS_REBOOT_REQUIRED: the new version runs, but some files of the one before go only when Windows starts again.
 #[cfg(any(windows, test))]
 const RESTART_REQUIRED: u32 = 3010;
-#[cfg(windows)]
-const OLD_FILES_STAY: &str = "RustDesk was updated. Some old files go when Windows starts the next time.";
 
 #[cfg(any(windows, test))]
 fn is_accepted_msi_exit_code(code: u32) -> bool {
@@ -113,7 +113,7 @@ fn main() {
             // An elevated child leaves the message to the setup process that started it.
             // Somebody may also have chosen in the window of the installer to remove it.
             if code == RESTART_REQUIRED && !silent && !protected && win::new_product().is_some() {
-                win::tell(OLD_FILES_STAY);
+                win::tell(&win::what_waits_for_a_restart().1);
             }
             std::process::exit(code as i32);
         }
@@ -182,7 +182,7 @@ mod win {
     };
 
     use crate::{
-        is_accepted_msi_exit_code, reachable::wait_until_reachable, replace_former::Former, viewer::answering_port, InstallerPackage, ELEVATED_INSTALL_ARG,
+        is_accepted_msi_exit_code, pending, reachable::wait_until_reachable, replace_former::Former, viewer::answering_port, InstallerPackage, ELEVATED_INSTALL_ARG,
         ELEVATED_SILENT_INSTALL_ARG, INSTALLER_MSI_NAME,
     };
 
@@ -211,6 +211,17 @@ mod win {
 
     pub(crate) fn tell(text: &str) {
         show_message(text, MB_ICONINFORMATION);
+    }
+
+    /// For the message and the event log, after Windows Installer returned RESTART_REQUIRED.
+    pub(crate) fn what_waits_for_a_restart() -> (&'static str, String) {
+        match installed_folder().and_then(|folder| pending::waiting(&folder)) {
+            Some(file) => {
+                let what = "RustDesk was updated, but another program uses its files. Restart Windows to finish the update";
+                ("WARNING", format!("{what}: {file}"))
+            }
+            None => ("INFORMATION", "RustDesk was updated. Some old files go when Windows starts the next time.".to_owned()),
+        }
     }
 
     pub(crate) struct StagingDir {
@@ -477,6 +488,27 @@ mod win {
     /// Windows Installer reports success even if it took the new files for older ones, left them out, and removed the
     /// program with the former release. So the result is what counts.
     fn install(msi: &Path, silent: bool) -> Result<u32, String> {
+        if let Some(folder) = installed_folder() {
+            pending::wait_until_files_are_free(&folder, Duration::from_secs(60)).map_err(|err| {
+                let err = format!("RustDesk was not updated: {err}. Please try again later.");
+                if !silent {
+                    show_error(&err);
+                }
+                err
+            })?;
+        }
+        let code = install_and_check(msi, silent)?;
+        if let Some(folder) = installed_folder() {
+            pending::settle(&folder).map_err(|err| eprintln!("{err}")).ok();
+        }
+        if code == crate::RESTART_REQUIRED {
+            let (kind, text) = what_waits_for_a_restart();
+            crate::replace_former::report(kind, &text).map_err(|err| eprintln!("{err}")).ok();
+        }
+        Ok(code)
+    }
+
+    fn install_and_check(msi: &Path, silent: bool) -> Result<u32, String> {
         let code = run_staged_msi(msi, silent)?;
         if !silent && new_product().is_none() {
             // Somebody has chosen in the window of the installer to remove it.
@@ -626,14 +658,23 @@ mod win {
     /// "Services" or a monitor, Windows only marks a deleted service, and nobody can make it again before the last handle
     /// is closed. The next package finds this one and changes it.
     pub(crate) fn keep_service_at_removal(product: &str) -> Result<(), String> {
-        let Some(package) = kept_package(product).filter(|package| package.exists()) else {
+        let package = kept_package(product).filter(|package| package.exists());
+        package.map_or(Ok(()), |package| replace_kept_package(product, &package, leave_out_deletion_of_service))
+    }
+
+    /// `change` gets a copy in the same folder, so that the power can fail at any time.
+    pub(crate) fn replace_kept_package(
+        product: &str,
+        by: &Path,
+        change: fn(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let Some(package) = kept_package(product) else {
             return Ok(());
         };
-        // In its folder, so that the power can fail at any time.
         let changed = package.with_extension("new");
         let failed = |err| format!("the package {} cannot be changed: {err}", package.display());
-        fs::copy(&package, &changed).map_err(failed)?;
-        leave_out_deletion_of_service(&changed)?;
+        fs::copy(by, &changed).map_err(failed)?;
+        change(&changed)?;
         fs::OpenOptions::new().write(true).open(&changed).and_then(|file| file.sync_all()).map_err(failed)?;
         fs::rename(&changed, &package).map_err(failed)
     }

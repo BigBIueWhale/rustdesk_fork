@@ -763,6 +763,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
   former release has no shortcuts and does not open `rustdesk://` links until setup has run again. An update from `hardened.2`, `.3` or `.4`,
   which were never published, was not tried.
 - After each installation, setup looks whether the program is there, the service runs and, if a password is set, somebody answers. (used)
+- Setup changes nothing as long as another program holds a file of RustDesk so that Windows cannot rename it. If one comes in between, setup says
+  that Windows has to be restarted, and no new file is deleted then.
 
 **Open.** In this order:
 

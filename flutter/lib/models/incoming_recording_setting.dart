@@ -28,6 +28,19 @@ class IncomingRecordingChange {
 
 class IncomingRecordingSettingModel extends ChangeNotifier {
   IncomingRecordingSettingModel(this.save);
+
+  /// Called when a page begins to show the setting.
+  VoidCallback? onShown;
+
+  bool get isShown => hasListeners;
+
+  @override
+  void addListener(VoidCallback listener) {
+    final wasShown = isShown;
+    super.addListener(listener);
+    if (!wasShown) onShown?.call();
+  }
+
   final Future<IncomingRecordingChange> Function(bool) save;
   IncomingRecordingSetting _setting = const IncomingRecordingSetting(null, false);
   bool _submitting = false;

@@ -190,6 +190,17 @@ directions.
   service before, so none can cause a way back, except by taking all memory or processor time for five minutes. The start page, a message in the
   viewer and the log say what happened. (used on Debian 12 with ten kinds of faulty versions, from `hardened.1`, `.5` and `.7`, with the power cut
   at many points of the update and of the way back, a full disk, 3 % of one processor, and two updates in a row; from `.5` and `.7` also on Ubuntu 24.04, from `.7` on 26.04)
+- An update on Windows that does not serve gives its place back as well. The new version logs in to a server process of its own with the stored
+  password before the service starts. Nobody else reaches that server: it opens no pipe, and gets its connections only from the program that
+  tries it. Then Windows Installer looks for 15 seconds, while the computer can be reached already, whether the service stays. If either fails,
+  the version before comes back with its settings, and the start page and the first viewer say so. Before anything is changed, the version
+  before leaves a task with Windows, for the system and the administrators only, which undoes an interrupted update at the next start: for about a
+  second, some new files are full of zeros on the disk, and then nothing of RustDesk starts at all. (used on Windows 11, from one build of this
+  version to the next, with the MSI: a program that crashes at once, a lost password, a service that crashes at every start or after ten seconds, a
+  server that ends at every start, a program that takes the port or holds the files, settings in use; with the power cut from the beginning to two
+  seconds after the end, also with a bad version installed by setup. Hibernation is only tested, and Windows 10 was not tried)
+- On Windows, a program that has files of RustDesk open delays an update for five minutes at most, while everybody can connect. After that, the
+  update is refused and names the program. (the waiting used, the refusal not yet)
 - The old version ends everything in its RustDesk terminal when it is updated. If `apt` runs there, the new package starts the
   same command once more outside of it before anything has changed. `dpkg -i` cannot do that, nor can `apt` without `apt-utils`:
   then nobody can connect until a restart. The viewer says so in every terminal that it opens on such a computer. (used on

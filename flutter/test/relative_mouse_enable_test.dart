@@ -276,6 +276,15 @@ void main() {
     model.setRelativeMouseMode(false);
     await tester.pump();
     expect(asked, ['enableNativeRelativeMouseMode', 'enableNativeRelativeMouseMode', 'disableNativeRelativeMouseMode']);
+    // The window has let the pointer go by itself.
+    await begin(tester);
+    expect(enabled.value, isTrue);
+    for (var time = 0; time < 2; time++) {
+      await messenger.handlePlatformMessage(host.name,
+          host.codec.encodeMethodCall(const MethodCall('onMouseReleased')), (_) {});
+      expect(enabled.value, isFalse);
+    }
+    expect(native.messages.where((entry) => entry.$2['relative_mouse_mode'] == '0'), hasLength(2));
     expect(native.cursor, isEmpty);
     expect(frames, isEmpty);
   });

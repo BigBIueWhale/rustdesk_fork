@@ -68,6 +68,11 @@ class RelativeMouseModel {
         final dx = args['dx'] as num;
         final dy = args['dy'] as num;
         _activeNativeModel?._onNativeMouseDelta(dx, dy);
+      } else if (call.method == 'onMouseReleased') {
+        final model = _activeNativeModel;
+        if (model != null && model.enabled.value) {
+          model.setRelativeMouseMode(false);
+        }
       }
       return null;
     });

@@ -119,6 +119,21 @@ void on_call(FlMethodChannel* /*channel*/, FlMethodCall* call, gpointer data) {
   fl_method_call_respond(call, response, nullptr);
 }
 
+// Ctrl+Alt frees the pointer. Dart does that too, but it can hang or be busy with a session that does, and in a session the
+// desktop keeps none of its own shortcuts.
+gboolean on_key(GtkWidget* /*window*/, GdkEventKey* event, gpointer data) {
+  auto* self = static_cast<PointerLock*>(data);
+  const bool is_ctrl = event->keyval == GDK_KEY_Control_L || event->keyval == GDK_KEY_Control_R;
+  const bool is_alt = event->keyval == GDK_KEY_Alt_L || event->keyval == GDK_KEY_Alt_R || event->keyval == GDK_KEY_Meta_L;
+  if (self->is_wanted && ((is_ctrl && (event->state & GDK_MOD1_MASK)) || (is_alt && (event->state & GDK_CONTROL_MASK)))) {
+    self->is_wanted = false;
+    let_go(self);
+    fl_method_channel_invoke_method(self->channel, "onMouseReleased", nullptr, nullptr, nullptr, nullptr);
+  }
+  // Dart has to see it too, so that no key stays down at the other computer.
+  return FALSE;
+}
+
 // A window that goes and comes, as when it is brought to the front, has another surface afterwards.
 void on_unmap(GtkWidget* /*window*/, gpointer data) { let_go(static_cast<PointerLock*>(data)); }
 
@@ -147,6 +162,7 @@ void wayland_pointer_lock_init(GtkWindow* window, FlEngine* engine) {
   self->channel = fl_method_channel_new(fl_engine_get_binary_messenger(engine), "org.rustdesk.rustdesk/host",
                                         FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(self->channel, on_call, self, nullptr);
+  g_signal_connect(window, "key-press-event", G_CALLBACK(on_key), self);
   g_signal_connect(window, "unmap", G_CALLBACK(on_unmap), self);
   g_signal_connect_after(window, "map", G_CALLBACK(on_map), self);
   // Ends with the window.

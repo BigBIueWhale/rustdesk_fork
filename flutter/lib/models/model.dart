@@ -1323,7 +1323,13 @@ class FfiModel with ChangeNotifier {
                 owner.connType == ConnType.portForward
             ? null
             : owner.viewCloseCallback(sessionId),
-        reconnect: retryGeneration == null ? null : retry,
+        // If nothing tries again by itself, the owner still can, for example
+        // after somebody there has ended the session.
+        reconnect: retryGeneration != null
+            ? retry
+            : title == 'Connection Error'
+                ? (_, id) => connectAgain(id)
+                : null,
         reconnectTimeout: retryGeneration == null ? null : _reconnects);
     if (retryGeneration != null) {
       _timer = Timer(Duration(seconds: _reconnects), () {

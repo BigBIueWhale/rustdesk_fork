@@ -6990,6 +6990,10 @@ impl Connection {
                             }
                         }
                         ipc::Data::CmLost => conn.on_cm_lost().await,
+                        // The process that writes files with administrator rights has no window. The manager has one.
+                        ipc::Data::FileTransferLog(log) if conn.is_only_shown() => {
+                            conn.send_to_cm(ipc::Data::FileTransferLog(log)).await;
+                        }
                         ipc::Data::ChatMessage{text} => {
                             let mut misc = Misc::new();
                             misc.set_chat_message(ChatMessage {
@@ -14404,10 +14408,11 @@ mod cm_startup_lifecycle_tests {
     #[tokio::test]
     async fn files_with_administrator_rights_never_pass_the_connection_manager() {
         const ID: i32 = ONLY_SHOWN;
-        let (mut conn, _mailboxes, _viewer) = session_type_tests::connection(ID).await;
+        let (mut conn, mailboxes, viewer) = session_type_tests::connection(ID).await;
         conn.file_transfer = Some((String::new(), false));
         conn.authorized = true;
         conn.file = true;
+        conn.enter_registry(raii::AuthedConnID::published_for_test(ID, AuthConnType::FileTransfer));
         let mut manager = conn.start_cm_ipc_para.take().unwrap();
         let (source, processes) = mpsc::channel(1);
         let (session, process) = tokio::net::UnixStream::pair().unwrap();
@@ -14428,7 +14433,18 @@ mod cm_startup_lifecycle_tests {
         assert!(matches!(manager.rx_to_cm.recv().await, Some(ipc::Data::Login { only_shown: true, .. })));
         assert!(manager.rx_to_cm.try_recv().is_err(), "the manager has got a file command");
 
-        drop(conn);
+        // The process has no window, so the manager shows what it writes.
+        let address = SocketAddr::from(([127, 0, 0, 1], 1));
+        tokio::spawn(conn.serve(mailboxes, address, hbb_common::tokio_util::sync::CancellationToken::new()));
+        process.0.send(&ipc::Data::FileTransferLog(("transfer".to_owned(), "half".to_owned()))).await.unwrap();
+        let shown = time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(ipc::Data::FileTransferLog(log)) = manager.rx_to_cm.recv().await { return log; }
+            }
+        });
+        assert_eq!(shown.await.unwrap(), ("transfer".to_owned(), "half".to_owned()));
+
+        drop(viewer);
         assert_eq!(process.hears().await, "end");
     }
 

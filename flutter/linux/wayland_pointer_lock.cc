@@ -61,6 +61,8 @@ void release(void* data) {
 
 bool hold(PointerLock* self) {
   if (self->lock != nullptr) return true;
+  // The desktop may have got the lock back while the program hung, and the rest of it is still here.
+  let_go(self);
   GdkWindow* window = gtk_widget_get_window(GTK_WIDGET(self->window));
   if (window == nullptr) return false;
   GdkDisplay* display = gdk_window_get_display(window);

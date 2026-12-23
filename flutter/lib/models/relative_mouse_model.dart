@@ -73,6 +73,8 @@ class RelativeMouseModel {
         if (model != null && model.enabled.value) {
           model.setRelativeMouseMode(false);
         }
+        // Nobody holds it now, whatever the session knew of it.
+        _activeNativeModel = null;
       }
       return null;
     });
@@ -171,6 +173,8 @@ class RelativeMouseModel {
   // A mode generation owns its deferred setup and window geometry.
   // Both a new enable and retirement invalidate earlier work.
   int _enableRequestId = 0;
+  // How many times the desktop was asked to hold the pointer and has not answered yet.
+  int _nativeRequests = 0;
 
   bool _isCurrentMode(int requestId, SessionID sessionId) =>
       !_disposed && _enableRequestId == requestId && getSessionId() == sessionId;
@@ -410,10 +414,16 @@ class RelativeMouseModel {
           final sessionId = getSessionId();
           if (_isNative) {
             // This locks the cursor in place and provides the movements of the mouse.
+            _nativeRequests++;
             _enableNativeRelativeMouseMode().then((success) {
+              _nativeRequests--;
               // Guard against stale callback: user may have toggled off relative mode
               // while the async enable was in progress.
               if (!_isCurrentMode(requestId, sessionId)) {
+                // The pointer is held all the same, and no session would let it go. A newer request decides for itself.
+                if (success && _nativeRequests == 0 && !enabled.value) {
+                  _disableNativeRelativeMouseMode();
+                }
                 return;
               }
               if (success) {

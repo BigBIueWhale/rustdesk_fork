@@ -65,7 +65,7 @@ void on_token(void* /*data*/, xdg_activation_token_v1* /*token*/, const char* na
 const xdg_activation_token_v1_listener kTokenListener = {on_token};
 
 void on_enter(void* /*data*/, wl_keyboard* /*keyboard*/, uint32_t serial, wl_surface* surface, wl_array* /*keys*/) {
-  GdkWindow* helper = gtk_widget_get_window(raising->helper);
+  GdkWindow* helper = raising->helper == nullptr ? nullptr : gtk_widget_get_window(raising->helper);
   if (raising->token != nullptr || helper == nullptr || surface != gdk_wayland_window_get_wl_surface(helper)) return;
   raising->token = xdg_activation_v1_get_activation_token(raising->activation);
   xdg_activation_token_v1_add_listener(raising->token, &kTokenListener, nullptr);
@@ -136,6 +136,9 @@ void raise_window(GtkWindow* window) {
   gtk_widget_set_visual(helper, gdk_screen_get_rgba_visual(gtk_widget_get_screen(helper)));
   gtk_widget_set_app_paintable(helper, TRUE);
   g_signal_connect(helper, "draw", G_CALLBACK(draw_nothing), nullptr);
+  // It has the keyboard for a moment, so Alt+F4 of somebody who does not know of it goes to it.
+  g_signal_connect(helper, "delete-event", G_CALLBACK(gtk_true), nullptr);
+  g_signal_connect(helper, "destroy", G_CALLBACK(gtk_widget_destroyed), &raising->helper);
   gtk_widget_show(helper);
 }
 

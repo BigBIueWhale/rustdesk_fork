@@ -288,4 +288,54 @@ void main() {
     expect(native.cursor, isEmpty);
     expect(frames, isEmpty);
   });
+
+  testWidgets('a pointer that nobody wants any more is not held', (tester) async {
+    const host = MethodChannel('org.rustdesk.rustdesk/host');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var isHeld = false;
+    var answers = <Completer<void>>[];
+    native.isWayland = true;
+    messenger.setMockMethodCallHandler(host, (call) async {
+      isHeld = call.method == 'enableNativeRelativeMouseMode';
+      if (!isHeld) return null;
+      final answer = Completer<void>();
+      answers.add(answer);
+      await answer.future;
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(host, null));
+
+    // Off again before the desktop has answered.
+    await begin(tester);
+    model.setRelativeMouseMode(false);
+    answers.single.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(isHeld, isFalse);
+    expect(enabled.value, isFalse);
+
+    // Off and on again: the newer request keeps the pointer.
+    answers = [];
+    await begin(tester);
+    model.setRelativeMouseMode(false);
+    await begin(tester);
+    answers[0].complete();
+    await tester.pump();
+    answers[1].complete();
+    await tester.pump();
+    await tester.pump();
+    expect(isHeld, isTrue);
+    expect(enabled.value, isTrue);
+
+    // The session has ended meanwhile, and the next one can have it.
+    model.setRelativeMouseMode(false);
+    await tester.pump();
+    answers = [];
+    await begin(tester);
+    model.dispose();
+    answers.single.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(isHeld, isFalse);
+  });
 }

@@ -39,7 +39,7 @@ use windows::{
         Storage::FileSystem::{
             CreateDirectoryW, GetFinalPathNameByHandleW, DELETE, FILE_FLAG_BACKUP_SEMANTICS,
             FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_SHARE_DELETE, FILE_SHARE_READ,
-            FILE_SHARE_WRITE,
+            FILE_SHARE_WRITE, READ_CONTROL,
         },
         System::{
             Com::CoTaskMemFree,
@@ -153,10 +153,10 @@ fn create_private(path: &Path, owner: &str) -> windows::core::Result<()> {
     }
 }
 
-/// Holds a folder: nobody can delete it, or rename it or a folder that contains it.
+/// Holds a folder: nobody can delete it, or rename it or a folder that contains it. [`owner_of`] needs the right to read its permissions.
 fn hold(folder: &Path) -> io::Result<File> {
     OpenOptions::new()
-        .access_mode(FILE_LIST_DIRECTORY.0)
+        .access_mode((FILE_LIST_DIRECTORY | READ_CONTROL).0)
         .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(folder)
@@ -211,12 +211,12 @@ impl OwnFolder {
                 last = Some(failed(&err));
                 continue;
             }
-            match hold(&path) {
+            match hold(&path).and_then(|folder| Ok((owner_of(&folder)?, folder))) {
                 // The user may exchange a folder of an administrator until it is held, but cannot make one of theirs.
-                Ok(folder) if !matches!(owner_of(&folder), Ok(found) if found == *owner) => {
+                Ok((found, _)) if found != *owner => {
                     last = Some(failed(&"somebody has exchanged it"));
                 }
-                Ok(folder) => {
+                Ok((_, folder)) => {
                     let mut own = Self { path, held: Vec::new() };
                     let real = real_path(&folder);
                     own.held.push(folder);
@@ -326,5 +326,25 @@ pub(crate) fn remove_abandoned(account: &Account) {
             // This never follows a link.
             fs::remove_dir_all(entry.path()).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_gets_its_folder_keeps_it_and_removes_it() {
+        let place = std::env::temp_dir().join(format!("viewer-folder-{}", std::process::id()));
+        let account = Account { sid: owner().unwrap(), place: place.clone() };
+        let mut own = OwnFolder::create(&account).unwrap();
+        own.add("data/a.txt", b"content").unwrap();
+        // What another copy does when it starts.
+        fs::create_dir(place.join("0123456789abcdef0123456789abcdef")).unwrap();
+        remove_abandoned(&account);
+        assert_eq!(fs::read_dir(&place).unwrap().count(), 1);
+        assert_eq!(fs::read(own.path.join(r"data\a.txt")).unwrap(), b"content");
+        drop(own);
+        assert!(!place.exists());
     }
 }

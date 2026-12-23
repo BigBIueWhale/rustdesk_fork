@@ -405,6 +405,9 @@ impl Folder {
     /// NTFS keeps its directories in a journal, and there is no such operation for them.
     pub(super) fn sync(&self) -> io::Result<()> { Ok(()) }
 
+    /// Nothing can be done for a folder here.
+    pub(super) fn new_name(&self) -> NewName { NewName::NeedsFile }
+
     /// What is flushed for a file includes all earlier changes of the drive, because they are in one journal.
     pub(super) fn sync_drive(&self) -> io::Result<()> {
         let name = super::receive::random_part_name(OsStr::new(""));

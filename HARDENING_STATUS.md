@@ -520,7 +520,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 
 **Works on Linux** (tested, used): the session under the pointer has the keyboard, and only while its window has the
 focus. What is typed into another window stays there. A click into a dialog over the picture does not take the keyboard
-away. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
+away. The bar at the top and the floating phone buttons count as parts of the picture: what is typed after a click there
+reaches the other computer. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
 
 - Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
   "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
@@ -769,8 +770,9 @@ with errors that are shown and can be repeated, all languages, right to left as 
 - In the terminal, Ctrl+A reaches the program there, Ctrl+Shift+A marks everything, and Ctrl+Shift+V pastes like Ctrl+V. (used on Windows 11)
 - "Insert lock" and "Ctrl + Alt + Del" work as often as somebody chooses them, also from older viewers. (used from Linux to Windows 11, Ctrl +
   Alt + Del twice and then the lock; before, each of them worked once in a connection)
-- A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes
-  forward for it, also over a session in full screen, without taking the keyboard. (used on Windows 11, with `--terminal` and with a link)
+- A link from a web page or another program is asked about in the main window, also on Windows. That one comes forward for it, also
+  over a session in full screen, without taking the keyboard. (used on Windows 11 with a link) The program's own start, from a shortcut,
+  the list of recent documents or the command line, connects without a question, also while the program runs.
 
 **Open.**
 

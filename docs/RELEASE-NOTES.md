@@ -130,7 +130,7 @@ These limits come from the former releases, and end when that computer is update
 - *Windows:* a computer without a monitor shows no picture. The terminal has no administrator rights.
 - *Android:* the window of a banking app and others that are protected stay black, and so does the field for the PIN. While
   you type it, the phone shows how many digits there were.
-- *Copy and paste:* what was copied on the other computer before you connected does not come. A file whose path, from the copied folder on, has
+- *Copy and paste:* what was copied on a phone before you connected does not come by itself. A file whose path, from the copied folder on, has
   more than 259 characters is left out and named, between all systems, also from Linux to Linux. The file transfer has no such limit.
 - *Slow or far connections:* above a round trip of about half a second, the picture needs up to three seconds after an outage.
 - macOS and iOS are no part of this release.

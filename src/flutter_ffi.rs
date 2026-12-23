@@ -2534,6 +2534,7 @@ pub fn main_get_common(key: String) -> String {
             No => "nothing",
             Yes => "beside",
             OfAnotherCopy => "of-another-copy",
+            OnlyRead => "only-read",
             Failed => "failed",
         }
         .to_owned();
@@ -2589,7 +2590,13 @@ pub fn main_get_common_sync(key: String) -> SyncReturn<String> {
 
 pub fn main_set_common(_key: String, _value: String) {
     if _key == "viewer-file-keeps-settings" {
-        if let Err(err) = config::keep_settings_beside(_value == "Y") {
+        let result = match _value.as_str() {
+            "Y" => config::keep_settings_beside(),
+            "N" => config::delete_settings_beside(),
+            // For somebody who has not expected to find any.
+            _ => config::leave_settings_beside(),
+        };
+        if let Err(err) = result {
             log::error!("The settings beside the viewer stay as they are: {err}");
         }
         return;

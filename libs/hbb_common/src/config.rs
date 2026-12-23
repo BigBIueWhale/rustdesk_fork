@@ -26,7 +26,9 @@ mod permanent_password;
 mod last_password;
 mod beside;
 mod memory;
-pub use beside::{keep_settings_beside, look_beside, settings_beside, SettingsBeside};
+pub use beside::{
+    delete_settings_beside, keep_settings_beside, leave_settings_beside, look_beside, settings_beside, SettingsBeside,
+};
 pub use memory::{keep_nothing, keeps_nothing};
 
 #[cfg(target_os = "linux")]
@@ -3000,7 +3002,7 @@ mod windows_config_acl {
 
     /// Whether the same user also runs programs without this process's rights. Those programs
     /// control the profile, so its paths and files must not steer what this process does.
-    fn is_split_elevated() -> bool {
+    pub(super) fn is_split_elevated() -> bool {
         static SPLIT_ELEVATED: OnceLock<bool> = OnceLock::new();
         *SPLIT_ELEVATED.get_or_init(|| match current_token_elevation_type() {
             Ok(elevation) => elevation == TokenElevationTypeFull,

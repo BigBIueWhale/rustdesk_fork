@@ -149,7 +149,7 @@ fn a_stick_gets_the_settings_but_no_password() {
 
         keep_nothing().unwrap();
         assert_eq!(settings_beside(), SettingsBeside::Impossible);
-        assert!(keep_settings_beside(true).is_err());
+        assert!(keep_settings_beside().is_err());
         look_beside(&root.join("rustdesk-viewer.exe"));
         assert_eq!(settings_beside(), SettingsBeside::Yes);
         assert_eq!(PeerConfig::peers(None).len(), 1);
@@ -199,7 +199,7 @@ fn a_stick_gets_the_settings_but_no_password() {
         assert!(texts().contains("light") && !texts().contains("dark"));
         assert!(!on_stick.exists() && texts().contains("to my aunt"));
 
-        keep_settings_beside(false).unwrap();
+        delete_settings_beside().unwrap();
         assert_eq!(settings_beside(), SettingsBeside::No);
         assert!(is_free());
         LocalConfig::set_option("theme".into(), "dark".into()).unwrap();
@@ -207,7 +207,7 @@ fn a_stick_gets_the_settings_but_no_password() {
         drop(lock);
 
         // Another one has it, and then it is free.
-        keep_settings_beside(true).unwrap();
+        keep_settings_beside().unwrap();
         assert_eq!(settings_beside(), SettingsBeside::Yes);
         assert!(texts().contains("dark"));
     });
@@ -230,12 +230,86 @@ fn the_second_copy_leaves_the_stick_to_the_first() {
         assert_eq!(Config::get_option("audio-input"), "first");
         Config::set_option("audio-input".into(), "second".into()).unwrap();
         assert_eq!(Config::get_option("audio-input"), "second");
-        assert!(keep_settings_beside(false).is_ok());
+        assert!(delete_settings_beside().is_ok());
         assert!(texts(&folder).contains("first") && !texts(&folder).contains("second"));
 
         drop(first);
-        keep_settings_beside(true).unwrap();
+        keep_settings_beside().unwrap();
         assert_eq!(settings_beside(), SettingsBeside::Yes);
         assert!(texts(&folder).contains("second"));
+    });
+}
+
+#[test]
+fn a_prepared_folder_records_nothing_and_can_be_left_as_it_was() {
+    in_private_process("config::memory_tests::a_prepared_folder_records_nothing_and_can_be_left_as_it_was", |root| {
+        let folder = root.join("RustDesk Viewer settings");
+        fs::create_dir_all(folder.join(PEERS)).unwrap();
+        let local = folder.join(Config::file_("_local").file_name().unwrap());
+        let options = "lang = 'de'\nallow-auto-record-outgoing = 'Y'\nvideo-save-directory = '/srv/theirs'\n";
+        fs::write(&local, format!("[options]\n{options}")).unwrap();
+        let theirs = folder.join(PEERS).join("192.0.2.99.toml");
+        fs::write(&theirs, "[options]\nalias = 'theirs'\n[info]\nplatform = 'Linux'\n").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(86400);
+        fs::File::options().write(true).open(&theirs).unwrap().set_modified(old).unwrap();
+        let before = texts(&folder);
+
+        keep_nothing().unwrap();
+        look_beside(&root.join("rustdesk-viewer.exe"));
+        assert_eq!(LocalConfig::get_option("lang"), "de");
+        assert_eq!(LocalConfig::get_option(keys::OPTION_ALLOW_AUTO_RECORD_OUTGOING), "");
+        assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "");
+        // What the user chooses himself is in force, and does not get there either.
+        LocalConfig::set_option(keys::OPTION_VIDEO_SAVE_DIRECTORY.into(), "/srv/mine".into()).unwrap();
+        assert_eq!(LocalConfig::get_option(keys::OPTION_VIDEO_SAVE_DIRECTORY), "/srv/mine");
+        PeerConfig::set_option(ID, "alias", "my computer".into()).unwrap();
+        PeerConfig::set_option("192.0.2.99", "alias", "changed".into()).unwrap();
+        assert!(texts(&folder).contains("my computer") && !texts(&folder).contains("/srv/mine"));
+
+        // It was not his.
+        leave_settings_beside().unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::No);
+        assert_eq!(texts(&folder), before);
+        assert_eq!(fs::metadata(&theirs).unwrap().modified().unwrap(), old);
+        assert!(!folder.join("in use").exists());
+        PeerConfig::set_option(ID, "alias", "later".into()).unwrap();
+        assert_eq!(texts(&folder), before);
+        assert_eq!(PeerConfig::read_option(ID, "alias").unwrap(), "later");
+    });
+}
+
+#[test]
+fn another_stick_with_the_same_letter_gets_nothing_unasked() {
+    in_private_process("config::memory_tests::another_stick_with_the_same_letter_gets_nothing_unasked", |root| {
+        let folder = root.join("RustDesk Viewer settings");
+        keep_nothing().unwrap();
+        look_beside(&root.join("rustdesk-viewer.exe"));
+        assert_eq!(settings_beside(), SettingsBeside::No);
+        assert!(!folder.exists());
+        keep_settings_beside().unwrap();
+        PeerConfig::set_option(ID, "alias", "mine".into()).unwrap();
+        assert!(texts(&folder).contains("mine"));
+        fs::rename(&folder, root.join("first stick")).unwrap();
+
+        // One without such a folder.
+        PeerConfig::set_option(ID, "alias", "mine again".into()).unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::Failed);
+        assert!(!folder.exists());
+
+        // One where another copy has left its own.
+        fs::create_dir_all(folder.join(PEERS)).unwrap();
+        fs::write(folder.join("in use"), "another token").unwrap();
+        let other = "[options]\nalias = 'on the second stick'\n";
+        fs::write(folder.join(PEERS).join("192.0.2.88.toml"), other).unwrap();
+        PeerConfig::set_option(ID, "alias", "mine once more".into()).unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::Failed);
+        assert!(!texts(&folder).contains("mine"));
+
+        // Only when the user asks for it, and beside what is there.
+        keep_settings_beside().unwrap();
+        assert_eq!(settings_beside(), SettingsBeside::Yes);
+        assert!(texts(&folder).contains("mine once more") && texts(&folder).contains("on the second stick"));
+        leave_settings_beside().unwrap();
+        assert!(!texts(&folder).contains("mine") && texts(&folder).contains("on the second stick"));
     });
 }

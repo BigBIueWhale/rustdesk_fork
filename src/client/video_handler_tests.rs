@@ -245,6 +245,7 @@ mod worker_tests {
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
             Default::default(),
+            false,
             move |display, rgb, _, _| {
                 assert_eq!(display, 0);
                 published.send((rgb.w, rgb.h, rgb.raw.len())).expect("RGB callback");
@@ -363,14 +364,15 @@ mod worker_tests {
         let (sender, receiver) = video_mailbox();
         let (published, publication) = mpsc::channel();
         let (refuse, refused) = mpsc::channel();
-        let next_try = Arc::new(AtomicUsize::new(0));
+        let picture = Arc::new(crate::client::PictureState::default());
         let worker = start_video_thread(
             session.clone(),
             0,
             receiver,
             Arc::new(RwLock::new(None)),
             Arc::new(RwLock::new(None)),
-            next_try.clone(),
+            picture.clone(),
+            false,
             move |_, rgb, _, _| match refused.try_recv() {
                 Ok(error) => Err(error),
                 Err(_) => {
@@ -381,21 +383,20 @@ mod worker_tests {
         );
         let (visible, _) = visible_and_hidden_frames();
         let mut generation = 0;
+        let received = std::cell::Cell::new(Instant::now());
         let mut send = |key| {
             generation += 1;
             let mut frame = visible.clone();
             frame.generation = generation;
-            sender.admit_received_frame(frame, key, Instant::now())
+            received.set(Instant::now());
+            sender.admit_received_frame(frame, key, received.get())
         };
-        // Other pictures hold as much as this one will lack, so it waits for them.
-        let mut others = scrap::picture_memory::Held::default();
-        others.resize(5).unwrap();
-        let sentence = || session.ui_handler.message_box().unwrap_or_default();
+        let sentence = || picture.reason.lock().unwrap().clone().unwrap_or_default();
         let waits = || sender.shared.state.lock().unwrap().awaiting_keyframe;
 
-        for (boxes, error, text, waits_for_memory) in [
-            (1, scrap::Error::NoMemory { missing: 5 }, "not enough memory to show display {1}", true),
-            (2, scrap::Error::FrameTooLarge, "resolution of display {1} is too high", false),
+        for (error, text, waits_for_memory) in [
+            (scrap::Error::NoMemory { missing: 5 }, "not enough memory to show display {1}", true),
+            (scrap::Error::FrameTooLarge, "resolution of display {1} is too high", false),
         ] {
             // The host starts its encoder anew for others, and the picture is as large as before.
             for _ in 0..3 {
@@ -405,19 +406,100 @@ mod worker_tests {
                 }).unwrap();
                 assert_eq!(send(true), VideoFrameAdmission::Queued);
                 wait_until(|| sentence().contains(text) && waits());
-                assert_eq!(next_try.load(Ordering::Relaxed) > 0, waits_for_memory);
+                assert_eq!(picture.needs.load(Ordering::Relaxed) > 0, waits_for_memory);
                 // The frames that refer to it are dropped in silence.
                 assert_eq!(send(false), VideoFrameAdmission::AwaitingKeyframe);
             }
-            assert_eq!(session.ui_handler.message_boxes(), boxes);
+            // The loop writes it on the display, and nobody has to close anything.
+            assert_eq!(session.ui_handler.message_boxes(), 0);
+            session.ui_handler.picture_notes.lock().unwrap().insert(0, sentence());
             // Now it fits.
             assert_eq!(send(true), VideoFrameAdmission::Queued);
             assert_eq!(publication.recv_timeout(Duration::from_secs(2)), Ok((WIDTH, HEIGHT)));
             wait_until(|| sentence().is_empty());
-            assert_eq!(next_try.load(Ordering::Relaxed), 0);
+            // What the host has said since it came is newer, however long it took to decode.
+            wait_until(|| *picture.last_shown.lock().unwrap() == Some(received.get()));
+            // It goes at once, and not when the loop looks the next time.
+            wait_until(|| session.ui_handler.picture_notes.lock().unwrap().is_empty());
+            assert_eq!(picture.needs.load(Ordering::Relaxed), 0);
         }
         assert_eq!(refreshes.try_recv(), None);
         sender.close();
         worker.join().unwrap();
+    }
+    /// A slow computer draws fewer pictures than it could decode. What nobody sees costs the time for drawing.
+    #[test]
+    fn the_decoder_waits_until_the_window_has_taken_the_last_picture() {
+        let session = Session::<ViewerPipelineUi>::default();
+        session.lc.write().unwrap().peer_info =
+            Some(PeerInfo { displays: vec![DisplayInfo::default()], ..Default::default() });
+        let (refresh_sender, _refreshes) = viewer_video_refresh_channel();
+        *session.video_refresh_sender.write().unwrap() = Some(refresh_sender);
+        let (sender, receiver) = video_mailbox();
+        let (published, publication) = mpsc::channel();
+        let picture_waits = session.ui_handler.picture_waits.clone();
+        let waits = picture_waits.clone();
+        let worker = start_video_thread(
+            session,
+            0,
+            receiver,
+            Arc::new(RwLock::new(None)),
+            Arc::new(RwLock::new(None)),
+            Default::default(),
+            true,
+            move |_, _, _, _| {
+                waits.store(true, Ordering::Relaxed);
+                published.send(()).unwrap();
+                Ok(())
+            },
+        );
+        let (visible, _) = visible_and_hidden_frames();
+        let mut generation = 0;
+        let mut send = || {
+            generation += 1;
+            let mut frame = visible.clone();
+            frame.generation = generation;
+            assert_eq!(sender.admit_received_frame(frame, true, Instant::now()), VideoFrameAdmission::Queued);
+        };
+        let shown_within = |millis| publication.recv_timeout(Duration::from_millis(millis)).is_ok();
+        for _ in 0..3 {
+            send();
+            assert!(shown_within(2000));
+            send();
+            assert!(!shown_within(150) && sender.pending_frames() == Some(1), "the window has not taken the picture");
+            picture_waits.store(false, Ordering::Relaxed);
+            assert!(shown_within(2000));
+            // Now it is hidden and takes nothing. The decoder goes on after a while, and does not wait for it any more.
+            send();
+            assert!(!shown_within(150) && shown_within(2000));
+            for _ in 0..3 {
+                send();
+                assert!(shown_within(150), "each picture waits for a hidden window");
+            }
+            // It is there again.
+            picture_waits.store(false, Ordering::Relaxed);
+        }
+        send();
+        assert!(shown_within(2000));
+        let ends = Instant::now();
+        sender.close();
+        worker.join().unwrap();
+        assert!(ends.elapsed() < Duration::from_millis(200), "the end of a session does not wait for the window");
+    }
+    /// Four displays that begin at once and memory for one: the first one has to get all that it needs.
+    #[test]
+    fn displays_begin_one_after_the_other_and_wait_for_none_that_hangs() {
+        let first = super::super::Beginning::wait().expect("no other test begins a display for so long");
+        let began = Instant::now();
+        let next = thread::spawn(move || super::super::Beginning::wait().map(|_| began.elapsed()));
+        thread::sleep(Duration::from_millis(100));
+        drop(first);
+        let waited = next.join().unwrap().expect("its turn");
+        assert!(waited >= Duration::from_millis(100) && waited < Duration::from_millis(450), "{waited:?}");
+        // One that hangs has its turn for half a second.
+        let hangs = super::super::Beginning::wait().unwrap();
+        let began = Instant::now();
+        assert!(super::super::Beginning::wait().is_none() && began.elapsed() >= Duration::from_millis(500));
+        drop(hangs);
     }
 }

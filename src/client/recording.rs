@@ -27,7 +27,9 @@ impl RecordingStatus {
 
 #[derive(Default)]
 struct State {
-    writers: usize,
+    /// The number and the display of each, until its files are ended.
+    writers: Vec<(u64, usize)>,
+    last_writer: u64,
     started: bool,
     stopping: bool,
     failed: bool,
@@ -40,8 +42,8 @@ struct Files {
     open: HashMap<usize, Recorder>,
     /// The displays that the viewer shows.
     shown: Vec<usize>,
-    /// The display of each writer. The last one of a display ends its file.
-    writers: Vec<usize>,
+    /// As in `State`, but only until they write no more. The last one of a display ends its file.
+    writers: Vec<(u64, usize)>,
 }
 
 pub(super) struct RecordingAttempt {
@@ -89,13 +91,31 @@ impl RecordingAttempt {
 
     pub fn stop(&self) {
         self.state.lock().unwrap().stopping = true;
+        self.end_files_without(None);
         self.changed.notify_one();
+    }
+
+    /// Ends the files of displays that no writer has. `leaving` writes no more.
+    fn end_files_without(&self, leaving: Option<u64>) {
+        let ended: Vec<_> = {
+            let mut files = self.files.lock().unwrap();
+            let Files { open, writers, .. } = &mut *files;
+            writers.retain(|(number, _)| Some(*number) != leaving);
+            let is_written = |display: &usize| writers.iter().any(|(_, of_display)| of_display == display);
+            let without: Vec<_> = open.keys().copied().filter(|display| !is_written(display)).collect();
+            without.into_iter().filter_map(|display| open.remove(&display)).collect()
+        };
+        for file in ended {
+            if let Err(error) = file.finish() {
+                self.fail(error);
+            }
+        }
     }
 
     pub fn snapshot(&self) -> RecordingSnapshot {
         let mut state = self.state.lock().unwrap();
         RecordingSnapshot {
-            writers: state.writers,
+            writers: state.writers.len(),
             started: state.started,
             stopping: state.stopping,
             failure: state.failure.take(),
@@ -120,9 +140,26 @@ impl RecordingAttempt {
         if state.stopping {
             return None;
         }
-        state.writers += 1;
-        self.files.lock().unwrap().writers.push(display);
-        Some(RecordingWriter { display, attempt: self.clone() })
+        state.last_writer += 1;
+        let number = state.last_writer;
+        state.writers.push((number, display));
+        self.files.lock().unwrap().writers.push((number, display));
+        Some(RecordingWriter { display, attempt: self.clone(), number })
+    }
+
+    /// The decoder of this display hangs, so its writer may never end. The next decoder gets a new one, which goes on
+    /// with the file.
+    pub fn forget_writer(&self, display: usize) {
+        let is_stopping = {
+            let mut state = self.state.lock().unwrap();
+            state.writers.retain(|(_, of_display)| *of_display != display);
+            self.files.lock().unwrap().writers.retain(|(_, of_display)| *of_display != display);
+            state.stopping
+        };
+        if is_stopping {
+            self.end_files_without(None);
+        }
+        self.changed.notify_one();
     }
 }
 
@@ -132,11 +169,17 @@ impl RecordingAttempt {
 pub(crate) struct RecordingWriter {
     display: usize,
     attempt: Arc<RecordingAttempt>,
+    number: u64,
 }
 
 impl RecordingWriter {
+    /// Or it was forgotten, because its decoder hung.
+    fn is_known(&self, files: &Files) -> bool {
+        files.writers.iter().any(|(number, _)| *number == self.number)
+    }
+
     pub fn write(&mut self, frame: &video_frame::Union, width: usize, height: usize) -> bool {
-        if self.attempt.state.lock().unwrap().stopping {
+        if self.attempt.state.lock().unwrap().stopping || !self.is_known(&self.attempt.files.lock().unwrap()) {
             return false;
         }
         let mut recorder = match self.attempt.take_file(self.display) {
@@ -150,7 +193,22 @@ impl RecordingWriter {
         // Nobody else waits while the disk is slow.
         let written = recorder.write_frame(frame, width, height);
         let has_frames = recorder.has_frames();
-        self.attempt.files.lock().unwrap().open.insert(self.display, recorder);
+        let forgotten = {
+            let mut files = self.attempt.files.lock().unwrap();
+            if self.is_known(&files) {
+                files.open.insert(self.display, recorder);
+                None
+            } else {
+                Some(recorder)
+            }
+        };
+        if let Some(recorder) = forgotten {
+            // The next writer has a file of its own by now.
+            if let Err(error) = recorder.finish() {
+                log::error!("The recording of a decoder that hung has no proper end: {error}");
+            }
+            return false;
+        }
         match written {
             Ok(()) => {
                 if has_frames {
@@ -173,23 +231,22 @@ impl RecordingWriter {
 
 impl Drop for RecordingWriter {
     fn drop(&mut self) {
-        let file = {
-            let mut files = self.attempt.files.lock().unwrap();
-            let own = files.writers.iter().position(|display| *display == self.display);
-            own.map(|own| files.writers.swap_remove(own));
-            let is_last = !files.writers.contains(&self.display);
-            is_last.then(|| files.open.remove(&self.display)).flatten()
-        };
-        if let Some(Err(error)) = file.map(Recorder::finish) {
-            self.attempt.fail(error);
+        // The next writer goes on with the file of one that was forgotten.
+        let is_known = self.is_known(&self.attempt.files.lock().unwrap());
+        if is_known {
+            self.attempt.end_files_without(Some(self.number));
         }
         let mut state = self.attempt.state.lock().unwrap();
+        let Some(place) = state.writers.iter().position(|(number, _)| *number == self.number) else {
+            // It had been forgotten, and the recording went on without it.
+            return;
+        };
         if !state.stopping {
             state.stopping = true;
             state.failed = true;
             state.failure = Some("Recording video worker stopped".to_owned());
         }
-        state.writers -= 1;
+        state.writers.swap_remove(place);
         drop(state);
         self.attempt.changed.notify_one();
     }

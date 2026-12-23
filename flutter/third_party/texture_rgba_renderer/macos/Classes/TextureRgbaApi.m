@@ -28,6 +28,14 @@ int FlutterRgbaRendererPluginTryNotifyPending(void* texture_rgba_ptr) {
   return [texture_rgba notifyPendingFrame] ? 1 : 0;
 }
 
+int FlutterRgbaRendererPluginIsPending(void* texture_rgba_ptr) {
+  if (texture_rgba_ptr == NULL) {
+    return 0;
+  }
+  TextRgba* texture_rgba = (__bridge TextRgba*)texture_rgba_ptr;
+  return [texture_rgba isFramePending] ? 1 : 0;
+}
+
 #if __cplusplus
 }
 #endif

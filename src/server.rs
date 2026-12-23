@@ -1168,30 +1168,14 @@ impl Server {
             .count()
     }
 
-    fn capture_displays(
-        &mut self,
-        conn: ConnInner,
-        source: VideoSource,
-        displays: &[usize],
-        include: bool,
-        exclude: bool,
-    ) {
-        let displays = displays
-            .iter()
-            .map(|d| video_service::get_service_name(source, *d))
-            .collect::<Vec<_>>();
-        let keys = self.services.keys().cloned().collect::<Vec<_>>();
-        for name in keys.iter() {
-            if Self::is_video_service_name(&name) {
-                if displays.contains(&name) {
-                    if include {
-                        self.subscribe(&name, conn.clone(), true);
-                    }
-                } else {
-                    if exclude {
-                        self.subscribe(&name, conn.clone(), false);
-                    }
-                }
+    /// `conn` gets these displays. The others stay as they are, or it leaves them.
+    fn capture_displays(&mut self, conn: ConnInner, source: VideoSource, displays: &[usize], leaves_others: bool) {
+        let displays: Vec<_> = displays.iter().map(|display| video_service::get_service_name(source, *display)).collect();
+        let names: Vec<_> = self.services.keys().filter(|name| Self::is_video_service_name(name)).cloned().collect();
+        for name in names {
+            let is_wanted = displays.contains(&name);
+            if is_wanted || leaves_others {
+                self.subscribe(&name, conn.clone(), is_wanted);
             }
         }
     }

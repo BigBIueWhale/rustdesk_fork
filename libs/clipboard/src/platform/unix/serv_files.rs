@@ -1,6 +1,8 @@
 use super::local_file::LocalFile;
 use crate::{
-    copied_files::PATH_TOO_LONG, exchange::write_long_paths, platform::unix::local_file::construct_file_list,
+    copied_files::PATH_TOO_LONG,
+    exchange::{write_long_paths, SAME_LIST_FOR},
+    platform::unix::local_file::construct_file_list,
     ClipboardFile, CliprdrError, LeftOut,
 };
 use hbb_common::{
@@ -9,10 +11,10 @@ use hbb_common::{
     log,
 };
 use parking_lot::Mutex;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Instant};
 
 /// One copy of local files. `CliprdrFileContentsRequest` names a file only by its index, so a list
-/// never changes after it is built; copying again builds another. The connections it was announced
+/// never changes after it is built; copying again builds another, and so does a question after a while. The connections it was announced
 /// to own it, and it is gone when the last of them lets go.
 pub type SharedFileList = Arc<Mutex<ClipFiles>>;
 
@@ -39,9 +41,13 @@ struct Reader {
     takes_long_paths: bool,
     /// Its user knows what he does not get.
     is_told: bool,
+    /// When it has last asked for the list or for a piece of a file.
+    asked: Option<Instant>,
 }
 
 pub struct ClipFiles {
+    copied: Vec<String>,
+    made: Instant,
     file_list: Vec<LocalFile>,
     files_pdu: Vec<u8>,
     /// How many files the usual list has. The paths of the others are too long for it.
@@ -62,6 +68,8 @@ impl ClipFiles {
         let _give_back = GiveBack::after(file_list.len());
         let usual_count = file_list.iter().take_while(|file| !file.has_long_path()).count();
         let mut files = Self {
+            copied: clipboard_files.to_vec(),
+            made: Instant::now(),
             file_list,
             files_pdu: Vec::new(),
             usual_count,
@@ -73,9 +81,20 @@ impl ClipFiles {
         Ok(files)
     }
 
+    /// What was copied, as the clipboard has it.
+    pub(crate) fn copied(&self) -> &[String] { &self.copied }
+
+    /// Whether this connection has not asked for anything for so long that the copied folders can be looked into anew.
+    pub(crate) fn is_old(&self, conn_id: i32, now: Instant) -> bool {
+        let asked = self.readers.get(&conn_id).and_then(|reader| reader.asked);
+        now.saturating_duration_since(asked.map_or(self.made, |asked| asked.max(self.made))) > SAME_LIST_FOR
+    }
+
     /// The list as the computer behind this connection can take it.
     pub fn file_list_pdu(&mut self, conn_id: i32, takes_long_paths: bool) -> Vec<u8> {
-        self.readers.entry(conn_id).or_default().takes_long_paths = takes_long_paths;
+        let reader = self.readers.entry(conn_id).or_default();
+        reader.takes_long_paths = takes_long_paths;
+        reader.asked = Some(Instant::now());
         if takes_long_paths || self.usual_count == self.file_list.len() { return self.files_pdu.clone(); }
         let mut list = self.files_pdu[..4 + 592 * self.usual_count].to_vec();
         list[..4].copy_from_slice(&(self.usual_count as u32).to_le_bytes());
@@ -93,6 +112,14 @@ impl ClipFiles {
             for file in &self.file_list[self.usual_count..] { left_out.add(&file.pasted_path(), PATH_TOO_LONG); }
         }
         (!left_out.is_empty()).then_some(left_out)
+    }
+
+    /// As if nobody had asked for a while.
+    #[cfg(test)]
+    pub(crate) fn make_older(&mut self) {
+        let earlier = |time: Instant| time.checked_sub(SAME_LIST_FOR + std::time::Duration::from_secs(1)).unwrap();
+        self.made = earlier(self.made);
+        for reader in self.readers.values_mut() { reader.asked = reader.asked.map(earlier); }
     }
 
     #[cfg(test)]
@@ -117,6 +144,7 @@ impl ClipFiles {
         conn_id: i32,
         request: FileContentsRequest,
     ) -> Result<ClipboardFile, CliprdrError> {
+        self.readers.entry(conn_id).or_default().asked = Some(Instant::now());
         let (file_idx, file_contents_resp) = match request {
             FileContentsRequest::Size {
                 stream_id,
@@ -307,6 +335,8 @@ mod tests {
         let mut bad = super::LocalFile::new(&root, &fixture.0, &metadata).unwrap();
         bad.last_write_time = SystemTime::UNIX_EPOCH - Duration::new(11_644_473_600, 1);
         let mut files = super::ClipFiles {
+            copied: Vec::new(),
+            made: std::time::Instant::now(),
             file_list: vec![good, bad],
             files_pdu: b"previous complete PDU".to_vec(),
             usual_count: 2,

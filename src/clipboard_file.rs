@@ -432,6 +432,13 @@ pub mod unix_file_clip {
         }
     }
 
+    fn list_of(conn_id: i32, files: &serv_files::SharedFileList, requested_format_id: i32) -> ClipboardFile {
+        let takes_long_paths = requested_format_id == clipboard::long_paths_format().0;
+        let format_data = files.lock().file_list_pdu(conn_id, takes_long_paths);
+        tell_left_out(conn_id, files, true);
+        ClipboardFile::FormatDataResponse { msg_flags: 1, format_data }
+    }
+
     pub fn serve_clip_messages(
         side: ClipboardSide,
         clip: ClipboardFile,
@@ -478,16 +485,19 @@ pub mod unix_file_clip {
                 requested_format_id,
             } => {
                 log::debug!("requested format id: {}", requested_format_id);
+                if clipboard::announced_files_are_old(conn_id) {
+                    // The session goes on, however long a slow drive takes.
+                    std::thread::spawn(move || {
+                        let files = clipboard::renew_announced_files(conn_id);
+                        let answer = files.map(|files| list_of(conn_id, &files, requested_format_id)).or_else(|| clip.refusal());
+                        if let Some(answer) = answer { hbb_common::allow_err!(clipboard::send_data(conn_id, answer)); }
+                    });
+                    return vec![];
+                }
                 let Some(files) = clipboard::serve_announced_files(conn_id) else {
                     return refusal_msg(&clip).into_iter().collect();
                 };
-                let takes_long_paths = requested_format_id == clipboard::long_paths_format().0;
-                let format_data = files.lock().file_list_pdu(conn_id, takes_long_paths);
-                tell_left_out(conn_id, &files, true);
-                return vec![clip_2_msg(ClipboardFile::FormatDataResponse {
-                    msg_flags: 1,
-                    format_data,
-                })];
+                return vec![clip_2_msg(list_of(conn_id, &files, requested_format_id))];
             }
             #[cfg(target_os = "linux")]
             ClipboardFile::FormatDataResponse {

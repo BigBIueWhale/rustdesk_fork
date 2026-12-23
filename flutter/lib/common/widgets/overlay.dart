@@ -600,6 +600,10 @@ class SilenceNotice extends StatelessWidget {
   }
 }
 
+/// A phone says this only without Input Control, and then it takes no input.
+const kPhoneShowsNothing =
+    'The phone does not show its screen. Somebody has to allow the screen capture there, or turn on Input Control.';
+
 /// Covers a display and says why, for as long as it gets no new picture. An old
 /// one that stands still looks alive, and somebody would type into it.
 class PictureNote extends StatelessWidget {
@@ -631,7 +635,7 @@ class PictureNote extends StatelessWidget {
               child: Text(
                 [
                   translate(note),
-                  if (takesInput())
+                  if (takesInput() && note != kPhoneShowsNothing)
                     translate(
                         'Mouse and keyboard still reach the other computer.'),
                 ].join(' '),

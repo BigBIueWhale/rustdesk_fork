@@ -52,6 +52,12 @@ void main() {
       expect(find.byType(Text), findsOneWidget);
       expect(find.textContaining('Mouse and keyboard'),
           size.width > 100 ? findsOneWidget : findsNothing);
+      // A phone that shows nothing takes no input either.
+      notes[1] = kPhoneShowsNothing;
+      await tester.pump();
+      expect(find.textContaining('Mouse and keyboard'), findsNothing);
+      notes[1] = note;
+      await tester.pump();
       // Nothing is sent while the remote computer does not answer.
       silentSeconds.value = 5;
       await tester.pump();

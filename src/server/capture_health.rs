@@ -15,7 +15,7 @@ use std::{
 const FAILS_AFTER: Duration = Duration::from_secs(3);
 /// The service tries again within a second. After a longer time without a try nobody had been watching.
 const TRIED_WITHIN: Duration = Duration::from_secs(2);
-const FAILS: &str = "The remote computer cannot capture this display at the moment. It goes on trying.";
+pub(super) const FAILS: &str = "The remote computer cannot capture this display at the moment. It goes on trying.";
 
 struct Health {
     /// When it has answered the last time, or began.

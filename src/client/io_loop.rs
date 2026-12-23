@@ -2696,6 +2696,8 @@ impl<T: InvokeUiSession> Remote<T> {
     async fn exchange_first_clips(&mut self, age: Option<ClipAge>, peer: &mut Stream) -> ResultType<()> {
         self.offered_copy = crate::clipboard::newest_copy().number;
         let is_open = self.handler.get_permission_config().waits_for_copy(true);
+        // Only the ages. They tell later why one of the two has won.
+        log::info!("copied on the host: {age:?}, here: {:?}", crate::clipboard::age::of_own_clip());
         match HostClip::wanted(age.as_ref()).filter(|_| is_open) {
             Some(clip) => {
                 self.asked_clip = Some((clip, Instant::now() + ANSWER_WITH_CLIP));

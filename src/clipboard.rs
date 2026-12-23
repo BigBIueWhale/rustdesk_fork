@@ -2083,6 +2083,8 @@ pub mod clipboard_listener {
                 let (Some(timestamp), Some(answer), Some(clock)) =
                     (atom("TIMESTAMP")?, atom("RUSTDESK_SINCE")?, atom("RUSTDESK_CLOCK")?) else { return Ok(Since::Silence) };
                 connection.convert_selection(self.window, self.selection, timestamp, answer, 0u32)?;
+                // Whoever waits for an event has to send the question himself.
+                connection.flush()?;
                 let mut since = None;
                 loop {
                     match connection.wait_for_event()? {
@@ -2103,6 +2105,7 @@ pub mod clipboard_listener {
                             since = Some(value);
                             // Such a change says what the clock of the server shows.
                             connection.change_property(PropMode::APPEND, self.window, clock, AtomEnum::STRING, 8, 0, &[])?;
+                            connection.flush()?;
                         }
                         Event::PropertyNotify(event) if event.window == self.window && event.atom == clock => {
                             let Some(since) = since else { continue };

@@ -1055,6 +1055,11 @@ def run_accounting_case(helper):
             assert subject.unclaimed(ticket, {'x': 3 * size}) == 0
             ticket['qemu'][1] += 1
             assert subject.resident(ticket) == 0, 'another process was counted as the guest'
+            # The second machine of a launcher counts as well, and what else it has started does not.
+            ticket['launcher'] = os.getpid()
+            assert subject.resident(ticket) == 0
+            subject.GUEST_PROGRAM = Path(sys.executable).resolve().name
+            assert subject.resident(ticket) >= taken
         finally:
             guest.kill()
             guest.wait(timeout=3)

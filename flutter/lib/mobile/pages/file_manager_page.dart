@@ -298,7 +298,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                                       !gFFI.isCurrentSession(
                                           expectedSessionId)) return;
                                   setState(() {
-                                    errorText = e.toString();
+                                    errorText = fileErrorText(e);
                                   });
                                   return;
                                 }

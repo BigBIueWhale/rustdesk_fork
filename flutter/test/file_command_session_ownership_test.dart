@@ -871,6 +871,55 @@ void main() {
             .having((error) => error.message, 'message', 'mkdir denied')));
   });
 
+  testWidgets('a session that has shown no folder leaves the remembered ones',
+      (tester) async {
+    final h = _DeleteHarness();
+    await h.mount(tester);
+    try {
+      h.controller.directory.value.path = '';
+      // Storing something would need the library, which is not here.
+      await h.controller.close(h.session);
+      h.controller.directory.value.path = '/files';
+      await expectLater(h.controller.close(h.session), throwsA(anything));
+    } finally {
+      await h.drain(tester);
+    }
+  });
+
+  for (final local in [false, true]) {
+    testWidgets('a folder that was created or renamed on the ${local ? "local" : "remote"} side shows up in its list',
+        (tester) async {
+      final h = _DeleteHarness(isLocal: local);
+      await h.mount(tester);
+      try {
+        final create = h.controller.createDir('/files/new');
+        await h.jobs.jobDone({'id': '1', 'file_num': '0'}, h.session);
+        expect(await create, isTrue);
+        await tester.pumpAndSettle();
+        expect(h.refreshes, 1);
+
+        final entry = _file('new', '/files/new')..entryType = 0;
+        final rename = h.controller.renameAction(entry, local);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'newer');
+        await tester.tap(find.text('OK'));
+        await tester.pump();
+        await h.jobs.jobDone({'id': '2', 'file_num': '0'}, h.session);
+        await tester.pumpAndSettle();
+        await rename;
+        expect(h.refreshes, 2);
+
+        final refused = h.controller.createDir('/files/denied');
+        h.jobs.jobError({'id': '3', 'file_num': '0', 'err': 'mkdir denied'}, h.session);
+        await expectLater(refused, throwsA(isA<StateError>()));
+        await tester.pumpAndSettle();
+        expect(h.refreshes, 2);
+      } finally {
+        await h.drain(tester);
+      }
+    });
+  }
+
   testWidgets(
       'remote empty-directory deletion uses a fresh exact result owner',
       (tester) async {

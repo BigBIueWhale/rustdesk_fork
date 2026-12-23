@@ -21,6 +21,17 @@ impl std::error::Error for Gone {}
 
 fn gone() -> io::Error { io::Error::new(io::ErrorKind::Other, Gone) }
 
+/// The drive on which a path is now.
+pub(super) fn drive_at(path: &Path) -> io::Result<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(std::fs::metadata(path)?.dev())
+    }
+    #[cfg(windows)]
+    super::nt_nofollow::drive_at(path)
+}
+
 /// Opens the selected folder. During a job it is not created again.
 fn open_selected<T>(drive: Option<u64>, open: impl FnOnce() -> io::Result<T>, drive_of: impl FnOnce(&T) -> io::Result<u64>)
     -> io::Result<(T, u64)> {

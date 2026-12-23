@@ -651,7 +651,14 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A drive may be slower than the line. The computer that receives goes on answering while it saves, takes no more than some
   megabytes ahead, and a cancellation works at once. A large file goes to the drive while it arrives, so the progress is
   what is saved. (used on Linux and Windows with a drive of 3 MB/s, uploads and downloads) The process that has administrator rights on
-  Windows works in the same way. (tested on Linux, not yet used with a slow drive or a power cut)
+  Windows works in the same way, and ends with its window. (used with 3,900 files in both directions, a power cut, and a drive of
+  0.5 MB/s whose window was closed and opened again while the former process still saved)
+- Sticks with FAT32, exFAT and NTFS in a Windows host, also with administrator rights: both directions, a power cut, deleting, and a
+  stick on which there is nothing at all. (used with Windows 11; what Windows 10 answers for FAT was written down there and is tested)
+- Network drives in a Windows host, as a letter and as `\\server\share`, both directions. (used with Samba: 13 ms for each small file
+  next to the server, and 0.5 s if the server is 20 ms away, because Windows asks it some 25 times for each)
+- If the drive with the files is pulled out while they are sent, the transfer ends with an error that says so. If some of the files were
+  removed meanwhile, the end says how many, also with an older computer on the other side. (tested)
 - Two files whose names differ only in their case both arrive on a drive that does not tell them apart, such as many network
   drives: one of them gets a number, and the end of the transfer says so. (used with ext4 without case, not with a network drive)
 - Versions up to hardened.5 can be on the other side. They go file by file as before, and begin an interrupted file anew.
@@ -669,11 +676,11 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   not yet used)
 - A name that the receiving system does not allow is changed, also in a paste: `12:30.log` becomes `12_30.log`. Files that
   would then share a name are numbered. The job list says at the end what was changed. Only a name that leaves the chosen
-  folder ends the item. (tested on Linux for both systems, not yet used)
+  folder ends the item. (used from Linux to Windows, by the file window and by a paste in the Explorer; tested for the other way)
 - A drive that refuses names although the system does not, such as a stick with FAT on Linux or Android, gets the names that
   Windows would get, and `README` beside `readme` is numbered there. (tested, not yet used)
 - A link inside of a folder brings the file or the folder that it leads to, wherever that is. A folder is copied once: a link to
-  one that is copied anyway, or that leads back up or nowhere, is named at the end. (tested, not yet used)
+  one that is copied anyway, or that leads back up or nowhere, is named at the end. (used from Linux to Windows)
 - A host can only list the folders that the viewer has asked for, and a list of deep paths, of files without names or of more
   than a million files does not fill the viewer's memory. (tested)
 - Large folders are sorted by name, date, type or size without a pause. The newest and the largest come first. (tested)
@@ -689,7 +696,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: shares on Windows, NFS, shared storage on Android, macOS.
+- Never run: sticks with Windows 10, NFS, shared storage on Android, macOS.
+- If the window shows "This PC" of a Windows host, what is sent there lands in `C:\`, and nothing says so.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
   without these rights have the same account. On Unix, root does not follow another user's link to a directory

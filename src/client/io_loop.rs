@@ -859,6 +859,8 @@ pub struct Remote<T: InvokeUiSession> {
     transfers: TransferQueue,
     /// What the user is told about the names of a transfer when it ends.
     changed_names: HashMap<i32, ChangedNames>,
+    /// What to tell about files that were no longer there at their turn.
+    disappeared: HashMap<i32, String>,
     /// The files copied here last, while the host may not be told about them.
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     unannounced_files: Option<clipboard::ClipboardFile>,
@@ -1455,6 +1457,7 @@ impl<T: InvokeUiSession> Remote<T> {
             remove_jobs: Default::default(),
             transfers: Default::default(),
             changed_names: HashMap::new(),
+            disappeared: HashMap::new(),
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             unannounced_files: None,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2501,9 +2504,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
         }
-        if let Some(changed) = self.changed_names.remove(&id) {
-            self.handler.job_note(id, &changed.to_string());
-        }
+        let changed = self.changed_names.remove(&id).map(|changed| changed.to_string());
+        let notes: Vec<_> = self.disappeared.remove(&id).into_iter().chain(changed).collect();
+        if !notes.is_empty() { self.handler.job_note(id, &notes.join(". ")); }
         if let Some(err) = err {
             self.handler.job_error(id, err, file_num);
         } else {
@@ -3465,11 +3468,18 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    /// Before a job ends.
+    fn note_disappeared(&mut self, id: i32) {
+        let told = self.write_jobs.iter().chain(&self.read_jobs).find(|job| job.id() == id).and_then(|job| job.disappeared());
+        if let Some(told) = told { self.disappeared.insert(id, told); }
+    }
+
     async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) -> bool {
         self.transfers.cancelled(id);
         self.files_in.forget_job(id);
         peer.tcp().withhold_reports(self.files_in.has_enough());
         self.changed_names.remove(&id);
+        self.disappeared.remove(&id);
         self.read_confirmations.cancel(id);
         self.write_confirmations.cancel(id);
         let mut msg_out = Message::new();
@@ -4931,6 +4941,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                             self.transfers.ended(d.id);
+                            self.note_disappeared(d.id);
                             if self.write_confirmations.contains(d.id) {
                                 self.write_confirmations.cancel(d.id);
                                 return self.record_file_flow_failure(
@@ -5006,6 +5017,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         Some(file_response::Union::Error(e)) => {
                             self.transfers.ended(e.id);
+                            self.note_disappeared(e.id);
                             self.read_confirmations.cancel(e.id);
                             self.write_confirmations.cancel(e.id);
                             let mut error = bound_peer_notification_details(e.error);

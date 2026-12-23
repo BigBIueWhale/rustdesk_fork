@@ -1009,6 +1009,27 @@ async fn cancelled_confirmations_keep_their_room() {
     }
 }
 
+/// Somebody has pulled out the stick with the files. An older host says nothing about them, and then that it is done.
+#[tokio::test]
+async fn files_that_disappear_at_the_host_are_told() {
+    let (mut viewer, _host) = keyed_pair().await;
+    let (fixture, mut remote) = (Fixture::new(), remote());
+    let mut job = fs::TransferJob::new_write(371, fs::JobType::Generic, "/srv".to_owned(), fixture.0.join("to"), 0, false, true, true);
+    let list = (0..3).map(|index| FileEntry { name: index.to_string(), size: 4, modified_time: 1,
+        entry_type: FileType::File.into(), ..Default::default() }).collect();
+    job.take_list(list, Some(FileListPiece::default())).await.unwrap();
+    remote.write_jobs.push(job);
+    let gone = |file_num| file_response::Union::Error(FileTransferError { id: 371, file_num, transfer_continues: true, ..Default::default() });
+    for response in [gone(0), gone(1), gone(2), file_response::Union::Done(FileTransferDone { id: 371, file_num: 3, ..Default::default() })] {
+        let mut message = Message::new();
+        message.set_file_response(FileResponse { union: Some(response), ..Default::default() });
+        assert!(remote.handle_msg_from_peer(&message.write_to_bytes().unwrap(), std::time::Instant::now(), &mut viewer, None).await);
+    }
+    assert!(remote.write_jobs.is_empty() && remote.disappeared.is_empty());
+    assert_eq!(*remote.handler.ui_handler.job_notes.lock().unwrap(), [(371, "3 of them disappeared before they were sent".to_owned())]);
+    remote.audio_thread.stop().await;
+}
+
 /// A drive needs seconds for what has come in a moment. Nothing else waits for it.
 #[tokio::test]
 async fn a_download_waits_for_its_drive_and_the_window_does_not() {

@@ -310,6 +310,58 @@ int main() {
                   "the picture of the former session stays in the window");
   registrar->unregister_count = 2;
 
+  // A large picture goes back to the system at the close, because the displays
+  // that are shown then may need its memory. Its address stays valid for a frame
+  // in progress, which finds black there, until no such frame can be left. The
+  // texture itself waits for the window after that.
+  const uint32_t side = 1024;
+  const size_t size = static_cast<size_t>(side) * side * 4;
+  std::vector<uint8_t> large(size, 7);
+  bool large_finalized = false;
+  TextureRgba* closing =
+      texture_rgba_new(plugin->texture_registrar, plugin->closed);
+  closing->texture_id = 41;
+  g_object_weak_ref(G_OBJECT(closing), mark_finalized, &large_finalized);
+  plugin->renderers->emplace(105, closing);
+  passed &= check(
+      texture_rgba_mark_frame(closing, large.data(), static_cast<int>(size),
+                              side, side, 0),
+      "a large picture was rejected");
+  passed &= check(FlutterRgbaRendererPluginIsPending(closing) == 1,
+                  "a picture that waits for the window is not pending");
+  // The window has not taken it, so the next one needs no more memory.
+  const uint8_t* waiting = closing->buffer;
+  large[0] = 8;
+  passed &= check(
+      texture_rgba_mark_frame(closing, large.data(), static_cast<int>(size),
+                              side, side, 0) &&
+          closing->buffer == waiting && waiting[0] == 8,
+      "a picture that nobody has taken was not replaced in its place");
+  passed &= check(copy_pixels(closing, &copied, &width, &height, &error) &&
+                      copied == waiting && width == side,
+                  "a large picture was not copied");
+  passed &= check(FlutterRgbaRendererPluginIsPending(closing) == 0,
+                  "a picture that the window has taken is still pending");
+  passed &= check(close_texture(plugin, 105), "a large picture did not close");
+  size_t left = 0;
+  for (size_t i = 0; i < size; ++i) {
+    left += copied[i] != 0;
+  }
+  passed &= check(left < 2 * 4096, "the memory of a closed picture stays");
+  passed &= check(closing->prior_buffer == copied && !large_finalized,
+                  "the address of a closed picture is gone too early");
+  while (closing->prior_buffer != nullptr) {
+    g_main_context_iteration(nullptr, TRUE);
+  }
+  while (g_main_context_iteration(nullptr, FALSE)) {
+  }
+  passed &= check(!large_finalized,
+                  "a large texture was deleted without its OpenGL context");
+  passed &= check(copy_pixels(next, &copied, &width, &height, &error) &&
+                      large_finalized,
+                  "a large texture stays in the window");
+  registrar->unregister_count = 2;
+
   // The window ends while the texture of a closed session waits.
   bool last_finalized = false;
   g_object_weak_ref(G_OBJECT(next), mark_finalized, &last_finalized);

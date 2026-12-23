@@ -496,6 +496,30 @@ mod native_clipboard_limit_tests {
         }
     }
 
+    /// The password manager empties the clipboard after some seconds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_secret_that_is_taken_back_does_not_stay_on_the_other_computer() {
+        use super::{wire, ClipboardData};
+        use hbb_common::message_proto::Message;
+        let empty = || ClipboardData::Text(String::new());
+        let mark = || ClipboardData::Special((super::SENSITIVE_MARK.0.to_owned(), super::SENSITIVE_MARK.1.to_vec()));
+        let mut data = vec![empty()];
+        super::drop_empty_text(&mut data);
+        assert!(data.is_empty());
+        let mut data = vec![mark(), empty()];
+        super::drop_empty_text(&mut data);
+        let mut message = Message::new();
+        message.set_multi_clipboards(super::proto::create_multi_clipboards(data).unwrap());
+        assert!(wire::is_taken_back(&message) && wire::brings_copy(&message));
+        let received = sanitize_multi_clipboards_for_native_proto(message.take_multi_clipboards().clipboards).unwrap();
+        let there = super::native_clipboard_data_from_multi_clipboards(received.clipboards);
+        assert_eq!(format!("{there:?}"), format!("{:?}", [empty(), mark()]));
+        let secret = vec![mark(), ClipboardData::Text("password".to_owned())];
+        message.set_multi_clipboards(super::proto::create_multi_clipboards(secret).unwrap());
+        assert!(!wire::is_taken_back(&message));
+    }
+
     #[test]
     fn accepts_bounded_text_payload() {
         assert!(native_clipboard_payload_within_limit(
@@ -866,6 +890,15 @@ fn mark_as_sensitive(data: &mut Vec<ClipboardData>) {
     }
 }
 
+/// Nobody has copied an empty text. But a password manager puts one in the place of its secret after a while,
+/// and the secret must not stay on the other computer then.
+#[cfg(not(target_os = "android"))]
+fn drop_empty_text(data: &mut Vec<ClipboardData>) {
+    if !data.iter().any(|item| sensitive_mark(item) == Some(true)) {
+        data.retain(|item| !matches!(item, ClipboardData::Text(text) if text.is_empty()));
+    }
+}
+
 /// Copies a password of ours, and asks clipboard histories and the cloud not to keep it.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn copy_secret(text: String) -> ResultType<()> {
@@ -1170,8 +1203,7 @@ impl ClipboardContext {
     ) -> ResultType<Vec<ClipboardData>> {
         let _lock = ARBOARD_MTX.lock().unwrap();
         let mut data = self.get_formats(formats, (!force).then_some(side))?;
-        // Skip synchronizing empty text to the remote clipboard
-        data.retain(|c| !matches!(c, ClipboardData::Text(text) if text.is_empty()));
+        drop_empty_text(&mut data);
         Ok(data)
     }
 
@@ -1282,7 +1314,8 @@ pub fn get_current_clipboard_msg(
     let newest = newest_copy();
     // Also what another peer has put here: people copy on one computer, connect to the next one and
     // paste there.
-    let (msg, clipboards) = read_clipboard_message(&mut None, side, true)?;
+    // What was copied elsewhere before may still be of use.
+    let (msg, clipboards) = read_clipboard_message(&mut None, side, true).filter(|(msg, _)| !wire::is_taken_back(msg))?;
     if newest_copy() != newest {
         // The listener has sent a newer clip in the meantime.
         return None;

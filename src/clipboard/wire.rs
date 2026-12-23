@@ -179,6 +179,14 @@ pub(crate) fn is_nothing(message: &Message) -> bool {
     matches!(&message.union, Some(message::Union::ClipboardNews(news)) if news.kind.enum_value() == Ok(Kind::Nothing))
 }
 
+/// Whether a password manager has emptied the clipboard. That matters to whoever has the secret, and to nobody
+/// else.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn is_taken_back(message: &Message) -> bool {
+    matches!(&message.union, Some(message::Union::MultiClipboards(clips))
+        if clips.clipboards.iter().all(|clip| clip.sensitive && clip.content.is_empty()))
+}
+
 /// Whether a clip or files come to the clipboard with this message.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn brings_copy(message: &Message) -> bool {

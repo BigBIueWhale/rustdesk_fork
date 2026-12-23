@@ -185,8 +185,10 @@ impl Handler {
                 None
             }
         };
+        let is_taken_back = clip.as_ref().is_some_and(wire::is_taken_back);
         // What cannot be sent is still newer than the clip of the viewer.
-        sp.send_to(clip.unwrap_or_else(|| wire::nothing_to_give(age_of_clip())), conn_id);
+        let nothing = || wire::nothing_to_give(age_of_clip().filter(|_| !is_taken_back));
+        sp.send_to(clip.filter(|_| !is_taken_back).unwrap_or_else(nothing), conn_id);
         true
     }
 

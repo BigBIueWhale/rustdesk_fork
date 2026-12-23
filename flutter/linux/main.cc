@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <malloc.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,10 @@ bool flutter_rustdesk_core_main(bool* should_start_ui) {
 }
 
 int main(int argc, char** argv) {
+  // The C library makes up to eight heaps for each processor core and keeps the
+  // free end of each. Every session has new threads, which get any of them, so
+  // the program would grow for a long time. It has no threads yet.
+  mallopt(M_ARENA_MAX, 4);
   // The shared Rust core does not run Rust's executable startup. Broken pipes
   // must reach its I/O error handling instead of terminating this process.
   struct sigaction broken_pipe_action = {};

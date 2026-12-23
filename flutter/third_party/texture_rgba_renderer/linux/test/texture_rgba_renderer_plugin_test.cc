@@ -265,7 +265,54 @@ int main() {
   passed &= check(plugin->renderers->find(102) == plugin->renderers->end(),
                   "successful close retained its renderer-map entry");
 
+  // A window that is used again deletes the texture of its former session where its
+  // OpenGL context is current, which is where it asks for pictures.
+  bool former_finalized = false;
+  TextureRgba* former =
+      texture_rgba_new(plugin->texture_registrar, plugin->closed);
+  former->texture_id = 31;
+  g_object_weak_ref(G_OBJECT(former), mark_finalized, &former_finalized);
+  plugin->renderers->emplace(103, former);
+  passed &= check(
+      texture_rgba_mark_frame(former, frame_a, sizeof(frame_a), 2, 2, 16) &&
+          copy_pixels(former, &copied, &width, &height, &error),
+      "the former session has no picture");
+  passed &= check(close_texture(plugin, 103), "the former session did not end");
+  TextureRgba* next =
+      texture_rgba_new(plugin->texture_registrar, plugin->closed);
+  next->texture_id = 37;
+  plugin->renderers->emplace(104, next);
+  passed &= check(
+      texture_rgba_mark_frame(next, frame_b, sizeof(frame_b), 2, 2, 16) &&
+          copy_pixels(next, &copied, &width, &height, &error),
+      "the next session has no picture");
+  passed &= check(!former_finalized,
+                  "a texture was deleted under a frame in progress");
+  while (former->prior_buffer != nullptr) {
+    g_main_context_iteration(nullptr, TRUE);
+  }
+  while (g_main_context_iteration(nullptr, FALSE)) {
+  }
+  passed &= check(!former_finalized,
+                  "a texture was deleted without its OpenGL context");
+  passed &= check(copy_pixels(next, &copied, &width, &height, &error),
+                  "the next session lost its picture");
+  passed &= check(former_finalized,
+                  "the picture of the former session stays in the window");
+  registrar->unregister_count = 2;
+
+  // The window ends while the texture of a closed session waits.
+  bool last_finalized = false;
+  g_object_weak_ref(G_OBJECT(next), mark_finalized, &last_finalized);
+  passed &= check(close_texture(plugin, 104), "the last session did not end");
+  while (next->prior_buffer != nullptr) {
+    g_main_context_iteration(nullptr, TRUE);
+  }
+  passed &= check(!last_finalized, "the last texture did not wait");
+  registrar->unregister_count = 2;
+
   g_object_unref(plugin);
+  passed &= check(last_finalized, "a texture outlives its window");
   passed &= check(registrar->unregister_count == 3,
                   "plugin teardown did not retry the retained exact owner");
   passed &= check(!failed_texture_finalized,

@@ -9,7 +9,7 @@
     scripts/fast [-C WORKTREE] check [linux] [flutter] [windows] [macos] [ios] [android] [dart]    check the types; default all
     scripts/fast [-C WORKTREE] bridge                                         run the Flutter bridge generator
     scripts/fast [-C WORKTREE] flutter [ARGUMENT...]                          flutter test; without a file also the
-        part of the window plugin that is in C++
+        parts of two plugins that are in C++
     scripts/fast [-C WORKTREE] kotlin                                         the parts of the Android app that need no phone
 
 It takes the worktree as it is, committed or not; without -C the one that this file belongs to. What runs inside has no
@@ -351,6 +351,15 @@ export G_SLICE=always-malloc ASAN_OPTIONS=detect_leaks=0:quarantine_size_mb=64:t
 timeout 60 setarch --addr-no-randomize /tmp/window-channel
 """
 
+TEXTURES = r"""plugin=flutter/third_party/texture_rgba_renderer/linux
+engine=/opt/flutter/bin/cache/artifacts/engine/linux-x64
+g++ -std=c++14 -Wall -fsanitize=address -fno-omit-frame-pointer -I$engine -I$plugin -I$plugin/include \
+    $plugin/test/texture_rgba_renderer_plugin_test.cc -L$engine -Wl,-rpath,$engine -lflutter_linux_gtk \
+    $(pkg-config --cflags --libs gtk+-3.0) -o /tmp/textures
+export G_SLICE=always-malloc ASAN_OPTIONS=detect_leaks=0
+timeout 60 setarch --addr-no-randomize /tmp/textures
+"""
+
 HOST = ["--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
         "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
 
@@ -539,6 +548,7 @@ def main():
     everything["the scripts"] = SCRIPT_TESTS,
     everything["Flutter"] = PROJECT + "flutter test --no-pub --reporter failures-only",
     everything["the window channel"] = WINDOW_CHANNEL,
+    everything["the pictures on their way to Flutter"] = TEXTURES,
     for name, (script, *words) in everything.items() if kind == "test" else ():
         print(f"fast: test {name}", flush=True)
         if sandbox(setup, mounts, "cd /source; " + script, *words, show=show, need=NEED):
@@ -553,6 +563,7 @@ def main():
         run(PROJECT + 'flutter test --no-pub "$@"', *rest)
         if not any(word.endswith(".dart") for word in rest):
             run(WINDOW_CHANNEL)
+            run(TEXTURES)
     if testing:
         targets, features, *filters = rest
         print(f"fast: {kind} with the features {features}", flush=True)

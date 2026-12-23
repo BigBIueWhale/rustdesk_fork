@@ -682,6 +682,12 @@ impl Outbox {
         }
     }
 
+    /// For the trace: how much may be on the line, and how much is.
+    pub(crate) fn describe(&self, signals: &Signals) -> String {
+        let fastest = self.way.fastest.map_or(0, |(took, _)| took.as_millis());
+        format!("unconfirmed={} room={} ramp={} fastest_ms={fastest}", signals.unconfirmed(), self.way.room, self.way.ramp)
+    }
+
     pub(crate) async fn send(&mut self, message: &Message, peer: &mut Stream) -> ResultType<()> {
         self.way.sends(usize::try_from(message.compute_size())?, Instant::now());
         self.in_writer = Some(peer.send_with_receipt(message).await?);

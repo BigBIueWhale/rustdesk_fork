@@ -27,6 +27,10 @@ const MOST_FRAMES: usize = 8;
 /// has taken no longer than the way and this, and one less after each other one. A paste can go on for hours.
 const FIRST_BESIDE_OTHER_DATA: usize = 3;
 const IN_TIME: Duration = Duration::from_millis(150);
+/// Of all bytes in the last seconds. Somebody waits for the end of the paste, and somebody looks at the picture. So the pictures get
+/// more than `FIRST_BESIDE_OTHER_DATA` of them take only up to this, and give something back above the second one.
+const SHARE_BESIDE_OTHER_DATA: [f64; 2] = [0.33, 0.4];
+const SHARE_OVER: Duration = Duration::from_secs(2);
 /// Of all displays, unless it is a single frame. 100 Mbit/s over 250 ms hold 3 MiB, and large frames overlap.
 const MOST_BYTES: usize = 8 * 1024 * 1024;
 /// Of all displays, that the system has not taken yet. They wait among keys, probes and sound, and sound is dropped when 64
@@ -40,8 +44,10 @@ const LATE_FOR: Duration = Duration::from_millis(500);
 /// A frame that takes longer than this, and four times as long as its size explains, was held up by a pause of the network. The
 /// next one tells how fast the line is now.
 const PAUSE: Duration = Duration::from_secs(1);
+/// What frames have told about the speed of the line.
+const KNOWN_FOR: Duration = Duration::from_secs(5);
 /// An answer that comes so fast while a clip or a file is on the line tells more than nothing.
-const SOON: Duration = Duration::from_millis(500);
+const SOON: Duration = Duration::from_millis(1_000);
 const MEASURE_EVERY: Duration = Duration::from_secs(1);
 /// A rest shows whether the way is shorter than it seems, and then it is measured. That is more likely while it is new.
 const REST: Duration = Duration::from_millis(50);
@@ -134,6 +140,14 @@ enum OtherData {
     Asked,
 }
 
+/// When frames of a display could have been made and had to wait.
+#[derive(Default)]
+struct Waits {
+    since: Option<Instant>,
+    /// Those times in the last second that are over.
+    ended: VecDeque<(Instant, Instant)>,
+}
+
 /// The pictures that are on their way to one viewer.
 pub(super) struct FramePacer {
     under_way: VecDeque<UnderWay>,
@@ -157,11 +171,19 @@ pub(super) struct FramePacer {
     rest: Option<Rest>,
     next_rest: Option<Instant>,
     other_data: OtherData,
+    /// When the last of it had arrived.
+    other_data_until: Option<Instant>,
     /// A frame that was sent before this may have waited for other data, or for the end of a pause.
     held_up_until: Option<Instant>,
     last_receipt: Option<Instant>,
     late_since: Option<Instant>,
     no_doubt_before: Option<Instant>,
+    /// What a frame has taken beside other data, from sending to the receipt.
+    took_beside: Option<f64>,
+    waits: BTreeMap<usize, Waits>,
+    /// The frames that went in the last seconds: when, of which display, and how large. And other data.
+    went: VecDeque<(Instant, usize, usize)>,
+    other_data_went: VecDeque<(Instant, usize)>,
     /// The frames that arrived in the last second: when, of which display, and how long the line was busy with each.
     recent: VecDeque<(Instant, usize, Duration)>,
     // Sums over the last frames, in which each older one counts less.
@@ -171,6 +193,8 @@ pub(super) struct FramePacer {
     took: f64,
     /// What of that the line was busy with the frame itself.
     busy: f64,
+    /// The same, with every ordinary delay. For a line that is not full.
+    beyond: f64,
 }
 
 impl Default for FramePacer {
@@ -191,15 +215,21 @@ impl Default for FramePacer {
             rest: None,
             next_rest: None,
             other_data: OtherData::None,
+            other_data_until: None,
             held_up_until: None,
             last_receipt: None,
             late_since: None,
             no_doubt_before: None,
+            took_beside: None,
+            waits: BTreeMap::new(),
+            went: VecDeque::new(),
+            other_data_went: VecDeque::new(),
             recent: VecDeque::new(),
             frames: 0.0,
             bytes: 0.0,
             took: 0.0,
             busy: 0.0,
+            beyond: 0.0,
         }
     }
 }
@@ -222,7 +252,7 @@ impl FramePacer {
         let of_display = self.under_way.iter().filter(|frame| frame.display == display).count();
         let most = match self.way {
             Way::Unknown => 0,
-            Way::Asked | Way::Known => self.held_by_the_way(interval),
+            Way::Asked | Way::Known => self.most_under_way(interval),
         };
         let bytes: usize = self.under_way.iter().map(|frame| frame.bytes).sum();
         let unwritten = self.under_way.iter().filter(|frame| !frame.written).count();
@@ -238,8 +268,79 @@ impl FramePacer {
     }
 
     /// Something else goes to the viewer that takes the line longer than a key or a probe does.
-    pub(super) fn sends_other_data(&mut self) {
+    pub(super) fn sends_other_data(&mut self, bytes: usize, now: Instant) {
         self.other_data = OtherData::Sent;
+        self.other_data_went.push_back((now, bytes));
+        while self.other_data_went.front().map_or(false, |(sent, _)| *sent + SHARE_OVER <= now) {
+            self.other_data_went.pop_front();
+        }
+    }
+
+    /// How much of all that went in the last seconds was pictures.
+    fn share(&self, now: Instant) -> f64 {
+        let pictures: usize = self.went.iter().filter(|(sent, ..)| now < *sent + SHARE_OVER).map(|(.., bytes)| bytes).sum();
+        let other: usize = self.other_data_went.iter().filter(|(sent, _)| now < *sent + SHARE_OVER).map(|(_, bytes)| bytes).sum();
+        pictures as f64 / (pictures + other).max(1) as f64
+    }
+
+    /// The next frame of this display could be made, `interval` after the last one, but may not go yet.
+    pub(super) fn holds_back(&mut self, display: usize, interval: Duration, now: Instant) {
+        let Some(sent) = self.went.iter().rev().find(|(_, of, _)| *of == display).map(|(sent, ..)| *sent) else {
+            return;
+        };
+        let waits = self.waits.entry(display).or_default();
+        if waits.since.is_none() && now > sent + interval {
+            waits.since = Some(sent + interval);
+        }
+    }
+
+    /// The next frame of this display may go as soon as there is one.
+    pub(super) fn lets_go(&mut self, display: usize, now: Instant) {
+        let Some(waits) = self.waits.get_mut(&display) else { return };
+        if let Some(since) = waits.since.take() {
+            waits.ended.push_back((since, now));
+        }
+        while waits.ended.front().map_or(false, |(_, end)| *end + Duration::from_secs(1) <= now) {
+            waits.ended.pop_front();
+        }
+    }
+
+    /// For how much of the last second frames had to wait that would have waited less if they were smaller. Of the display where that
+    /// was the most. A display on which nothing changes is not held back, however few frames of it go. And if all of them use less
+    /// than half of their part of the line, as with somebody who types, they wait for the paste and not for each other.
+    pub(super) fn held_back(&self, now: Instant) -> f32 {
+        if self.share(now) < SHARE_BESIDE_OTHER_DATA[0] / 2.0 {
+            return 0.0;
+        }
+        let begin = now.checked_sub(Duration::from_secs(1)).unwrap_or(now);
+        let shares = self.waits.values().map(|waits| {
+            let ongoing = waits.since.map(|since| (since, now));
+            let times = waits.ended.iter().copied().chain(ongoing);
+            times.map(|(from, to)| to.saturating_duration_since(from.max(begin)).as_secs_f32()).sum::<f32>()
+        });
+        shares.fold(0.0, f32::max)
+    }
+
+    /// How many frames of a display can go in a second beside other data. `None` if none has arrived beside it yet.
+    pub(super) fn rate_beside_other_data(&self) -> Option<f32> {
+        self.took_beside.map(|took| self.most_beside as f32 / took.max(0.001) as f32)
+    }
+
+    /// How long the line is busy with so many bytes, rather too long than too short, for whoever wants to send more. `None` if nobody
+    /// knows it now: no frames have arrived in the last seconds, or something else is on the line as well.
+    #[allow(dead_code)]
+    pub(super) fn time_for(&self, bytes: usize, now: Instant) -> Option<Duration> {
+        let is_fresh = self.recent.back().map_or(false, |(arrived, ..)| now < *arrived + KNOWN_FOR);
+        let is_known = is_fresh && self.bytes > 0.0 && !self.is_beside_other_data();
+        is_known.then(|| Duration::from_secs_f64(self.beyond * bytes as f64 / self.bytes))
+    }
+
+    /// When something else was on the line for the last time.
+    pub(super) fn last_other_data(&self, now: Instant) -> Option<Instant> {
+        match self.other_data {
+            OtherData::None => self.other_data_until,
+            OtherData::Sent | OtherData::Asked => Some(now),
+        }
     }
 
     /// A frame goes to the writer now. If this returns a number, a `TestDelay` with it as `time` has to go before.
@@ -262,6 +363,10 @@ impl FramePacer {
             }
         }
         self.under_way.push_back(UnderWay { display, generation, bytes, sent: now, written: false, received: None });
+        self.went.push_back((now, display, bytes));
+        while self.went.front().map_or(false, |(sent, ..)| *sent + SHARE_OVER <= now) {
+            self.went.pop_front();
+        }
         let waiting = &mut self.decoders.entry(display).or_default().waiting;
         waiting.push_back(generation);
         if waiting.len() > MOST_FRAMES * 2 {
@@ -331,8 +436,13 @@ impl FramePacer {
     fn waits_for_decoder(&self, display: usize, interval: Duration, now: Instant) -> bool {
         let decoder = self.decoders.get(&display).filter(|_| self.tells_taken);
         decoder.map_or(false, |decoder| {
-            let most = self.held_by_the_way(interval.max(decoder.busy(now))).min(decoder.taken + 1);
-            decoder.waiting.len() >= most
+            let busy = decoder.busy(now);
+            let mut most = self.held_by_the_way(interval.max(busy));
+            if self.is_beside_other_data() && busy <= interval {
+                // It keeps up. What it has not taken yet is on the way, behind the paste.
+                most = most.max(self.most_beside);
+            }
+            decoder.waiting.len() >= most.min(decoder.taken + 1)
         })
     }
 
@@ -358,11 +468,16 @@ impl FramePacer {
         {
             // So it is not late, and the line not slow.
             self.late_since = None;
-            if self.beside_other_data > 0 {
-                self.most_beside = match took <= self.round_trip + IN_TIME {
-                    true => (self.most_beside + 1).min(MOST_FRAMES),
-                    false => (self.most_beside - 1).max(FIRST_BESIDE_OTHER_DATA),
-                };
+            if self.is_beside_other_data() {
+                let seconds = took.as_secs_f64();
+                self.took_beside = Some(self.took_beside.map_or(seconds, |before| before * 0.875 + seconds * 0.125));
+                let (in_time, share) = (took <= self.round_trip + IN_TIME, self.share(received));
+                let [enough, too_much] = SHARE_BESIDE_OTHER_DATA;
+                if !in_time || share > too_much {
+                    self.most_beside = (self.most_beside - 1).max(FIRST_BESIDE_OTHER_DATA);
+                } else if share < enough {
+                    self.most_beside = (self.most_beside + 1).min(MOST_FRAMES);
+                }
             }
             return;
         }
@@ -387,6 +502,7 @@ impl FramePacer {
         self.bytes = self.bytes * KEPT + frame.bytes as f64;
         self.took = self.took * KEPT + took.as_secs_f64();
         self.busy = self.busy * KEPT + busy.as_secs_f64();
+        self.beyond = self.beyond * KEPT + beyond.as_secs_f64();
         self.recent.push_back((received, frame.display, busy));
         while self.recent.front().map_or(false, |(arrived, ..)| *arrived + Duration::from_secs(1) < received) {
             self.recent.pop_front();
@@ -404,6 +520,7 @@ impl FramePacer {
             // This was no measurement. If more has gone since the question, the next one asks for that.
             if self.other_data == OtherData::Asked {
                 self.other_data = OtherData::None;
+                self.other_data_until = Some(now);
                 self.held_up_until = Some(now);
                 if self.way == Way::Asked {
                     self.way = Way::Unknown;
@@ -478,8 +595,34 @@ impl FramePacer {
         let interval = interval.as_secs_f64().max(0.001);
         let way = self.round_trip.as_secs_f64();
         let took = if self.frames > 0.0 { (self.took / self.frames).clamp(way, way + interval) } else { way };
-        let most = if self.beside_other_data > 0 { self.most_beside } else { MOST_FRAMES };
-        ((took / interval + 0.5).ceil() as usize).clamp(1, most)
+        ((took / interval + 0.5).ceil() as usize).clamp(1, MOST_FRAMES)
+    }
+
+    fn most_under_way(&self, interval: Duration) -> usize {
+        match self.is_beside_other_data() {
+            // The paste takes what the pictures leave. If fewer of them were under way because fewer are made, even fewer could go.
+            true => self.most_beside,
+            false => self.held_by_the_way(interval),
+        }
+    }
+
+    fn is_beside_other_data(&self) -> bool {
+        self.beside_other_data > 0 || self.other_data != OtherData::None
+    }
+
+    /// For the trace: why no more frames of this display are under way.
+    pub(super) fn describe(&self, display: usize, interval: Duration) -> String {
+        let under_way = self.under_way.iter().filter(|frame| frame.display == display).count();
+        let way = match self.way {
+            Way::Unknown => "unknown",
+            Way::Asked => "asked",
+            Way::Known => "known",
+        };
+        format!(
+            "under_way={under_way} most={} interval_ms={} way={way} round_trip_ms={} beside={} at_the_decoder={}",
+            self.most_under_way(interval), interval.as_millis(), self.round_trip.as_millis(), self.other_data != OtherData::None,
+            self.decoders.get(&display).map_or(0, |decoder| decoder.waiting.len()),
+        )
     }
 
     /// How long the line needs for so many bytes.
@@ -492,7 +635,7 @@ impl FramePacer {
     }
 
     fn forget_the_line(&mut self) {
-        (self.frames, self.bytes, self.took, self.busy) = (0.0, 0.0, 0.0, 0.0);
+        (self.frames, self.bytes, self.took, self.busy, self.beyond) = (0.0, 0.0, 0.0, 0.0, 0.0);
         self.recent.clear();
     }
 

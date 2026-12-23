@@ -123,6 +123,61 @@ async fn a_clip_beside_the_pictures_is_noticed_and_not_measured() {
     assert_eq!(asks, [true, false, true, false, false]);
 }
 
+/// Nobody will ever say that a lost picture has arrived. The capture waited three seconds for that, and only then came the first
+/// picture after an outage.
+#[tokio::test]
+async fn after_a_move_the_capture_goes_on_at_once_and_with_a_key_frame() {
+    use super::super::peer_display_tests::{server, Capture};
+    let _turn = SHARED_VIDEO_TEST.lock().unwrap();
+    const DISPLAY: usize = 262;
+    let ms = Duration::from_millis;
+    // One was sent, and one waits. Or the wish for a key frame came too late for the next one.
+    for (id, waits, is_late, others) in
+        [(5_500_006, false, false, false), (5_500_007, true, false, false), (5_500_008, false, true, false), (5_500_009, true, true, true)]
+    {
+        let (server, service, _) = server(DISPLAY as i32);
+        let _capture = Capture::new(service.name());
+        _capture.fails(false);
+        let (mut conn, mailboxes, _peer) = connection(id).await;
+        let mut mailbox = mailboxes.rx_video;
+        let mut remote = raii::AuthedConnID::published_for_test(id, AuthConnType::Remote);
+        remote.open_video_peer(None);
+        conn.server = Arc::downgrade(&server);
+        conn.authorized = true;
+        conn.enter_registry(remote);
+        crate::server::Service::on_subscribe(&service, conn.inner.clone());
+        let controller = VideoFrameController::new(VideoSource::Monitor, DISPLAY).unwrap();
+        let mut pictures = VideoDelivery::new(id);
+        let viewers = if others { HashSet::from([id, id + 100]) } else { HashSet::from([id]) };
+        let make = |generation: u64, inner: &ConnInner| {
+            controller.prepare(&viewers, generation).unwrap();
+            let mut message = Message::new();
+            message.set_video_frame(picture(DISPLAY, generation, generation == 1, 100));
+            inner.send_video_frame(Arc::new(message), VideoSource::Monitor, DISPLAY, generation);
+        };
+        let wants_key_frame = || service.is_option_true(video_service::OPTION_KEY_FRAME);
+        make(1, &conn.inner);
+        let Some(VideoEgressItem::Frame(first)) = pictures.take(&mut mailbox) else { panic!("no picture") };
+        pictures.send(&first, &mut conn.stream, 0).await.unwrap();
+        if waits {
+            make(2, &conn.inner);
+        }
+        assert!(!controller.wait_for_progress(Duration::ZERO, ms(20)), "the viewer still has to take it");
+
+        assert!(conn.begin_pictures_anew(&mut pictures, &mut mailbox));
+        assert!(controller.wait_for_progress(ms(300), ms(20)), "waits={waits}: the capture waits for a lost picture");
+        assert!(wants_key_frame() && !service.is_option_true(video_service::OPTION_REFRESH), "nobody else gets a new capture");
+        if is_late {
+            make(3, &conn.inner);
+            assert!(!controller.wait_for_progress(Duration::ZERO, ms(20)));
+            service.set_option_bool(video_service::OPTION_KEY_FRAME, false);
+            let Some(VideoEgressItem::RefreshRequired { display }) = pictures.take(&mut mailbox) else { panic!("it was sent") };
+            assert!(conn.go_on_with_a_key_frame(display));
+            assert!(wants_key_frame() && controller.wait_for_progress(ms(300), ms(20)), "the capture waits for a dropped picture");
+        }
+    }
+}
+
 /// Listens for one connection and carries it to `host`. In each direction it takes everything at once, as the buffers of a
 /// network do, lets `speed` bytes per second through, and delivers them after `delay`.
 async fn line(host: SocketAddr, delay: Duration, speed: f64) -> SocketAddr {

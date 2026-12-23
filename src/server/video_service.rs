@@ -577,6 +577,17 @@ impl VideoFrameAckState {
         true
     }
 
+    /// This viewer has lost the frame and can take the next one. That is not so with each one that is lost: a slow viewer loses some
+    /// too, and nobody has to make more of them for it.
+    fn can_take_the_next(&self, connection_id: i32) {
+        let mut round = self.round.lock().unwrap();
+        if let Some(state) = round.targets.get_mut(&connection_id) {
+            *state = VideoFrameTargetState::Acknowledged;
+            round.progressed = true;
+            self.changed.notify_all();
+        }
+    }
+
     /// `patience` is how long after the frame the slower viewers may hold up the others.
     fn wait_for_progress(&self, timeout: Duration, patience: Duration) -> bool {
         let give_up = Instant::now() + timeout;
@@ -720,6 +731,13 @@ pub fn notify_video_frame_fetched(
         if let Some(tm) = frame_tm {
             log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
         }
+    }
+}
+
+/// The capture of this display does not wait for the last frame of this viewer any more, see `can_take_the_next`.
+pub(super) fn go_on_without_the_last_frame(source: VideoSource, display_idx: usize, conn_id: i32) {
+    if let Some(state) = video_frame_ack_state(VideoFrameStreamKey { source, display_idx }) {
+        state.can_take_the_next(conn_id);
     }
 }
 

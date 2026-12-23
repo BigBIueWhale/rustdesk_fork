@@ -2439,6 +2439,14 @@ fn validate_mouse_input(event: &MouseEvent) -> ResultType<usize> {
     validate_input_size(protobuf_input_size(event)?)
 }
 
+/// A whole text has no release. Viewers up to hardened.6 do not say that it goes down, and nothing would be typed.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn a_text_goes_down(event: &mut KeyEvent) {
+    if matches!(event.union, Some(key_event::Union::Seq(_))) && event.mode == KeyboardMode::Legacy.into() {
+        event.down = true;
+    }
+}
+
 fn validate_key_input(event: &KeyEvent) -> ResultType<usize> {
     if event.modifiers.len() > INPUT_MODIFIER_MAX_ENTRIES {
         bail!("keyboard input has too many modifiers");
@@ -3640,8 +3648,14 @@ mod desktop_input_queue_tests {
         assert!(validate_key_input(&key).is_err());
         assert!(validate_pointer_input(&pointer).is_err());
 
+        // A viewer of hardened.6 sends a text like this. The release of a key stays one.
         let mut sequence = KeyEvent::new();
         sequence.set_seq("x".repeat(INPUT_KEY_SEQUENCE_MAX_BYTES));
+        a_text_goes_down(&mut sequence);
+        let mut release = KeyEvent::new();
+        release.set_chr('x'.into());
+        a_text_goes_down(&mut release);
+        assert!(sequence.down && !release.down);
         assert!(validate_key_input(&sequence).is_ok());
         sequence.set_seq("x".repeat(INPUT_KEY_SEQUENCE_MAX_BYTES + 1));
         assert!(validate_key_input(&sequence).is_err());
@@ -4880,6 +4894,10 @@ pub struct Connection {
     /// If the session can go on with another connection.
     moving: Option<(hbb_common::tcp::moving::Kind, hbb_common::tcp::moving::Signals)>,
     network_delay: u32,
+    /// `VideoDelivery::beside_other_data`
+    beside_other_data: (Option<Instant>, crate::server::video_qos::BesideOtherData),
+    /// Since the last latency probe.
+    picture_was_overtaken: bool,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
     // by peer
@@ -6504,6 +6522,8 @@ impl Connection {
             latency_probe: LatencyProbe::new(Instant::now()),
             moving: None,
             network_delay: 0,
+            beside_other_data: Default::default(),
+            picture_was_overtaken: false,
             lock_after_session_end: false,
             show_remote_cursor: false,
             follow_remote_cursor: false,
@@ -6807,6 +6827,9 @@ impl Connection {
                 _ = conn.host_end.wait() => {}
                 message = conn.clips_out.next(&signals), if !conn.clips_out.is_empty() => {
                     if let Some(message) = message {
+                        if video_service::presentation_trace_enabled() {
+                            log::info!("RUSTDESK_PRESENTATION_TRACE stage=server-paste connection={id} bytes={} {}", message.compute_size(), conn.clips_out.describe(&signals));
+                        }
                         if let Err(err) = conn.clips_out.send(&message, &mut conn.stream).await {
                             conn.on_close(&err.to_string(), false).await;
                             break;
@@ -7012,6 +7035,7 @@ impl Connection {
                                     if pictures.answer(answer) {
                                         continue;
                                     }
+                                    conn.beside_other_data = pictures.beside_other_data();
                                     if let Some(video) = conn.video_peer() {
                                         video.update_qos(|qos, id| qos.user_line_load(id, pictures.load(qos.spf())));
                                     }
@@ -7070,14 +7094,9 @@ impl Connection {
                 // worth nothing later was dropped, so the pictures begin again.
                 _ = async { signals.moved().await } => {
                     last_recv_time = Instant::now();
-                    pictures.begin_anew();
-                    rx_video.forget();
                     conn.latency_probe.begin_anew(Instant::now());
-                    if let Some(video) = conn.video_peer() {
-                        video.update_qos(|qos, id| qos.user_moved(id));
-                    }
                     conn.release_input().await;
-                    if !conn.refresh_video_display(None) {
+                    if !conn.begin_pictures_anew(&mut pictures, &mut rx_video) {
                         conn.on_close("video service retired before refresh", false).await;
                         break;
                     }
@@ -7193,7 +7212,8 @@ impl Connection {
                             }
                         }
                         VideoEgressItem::RefreshRequired { display } => {
-                            if !conn.ask_for_key_frame(display) {
+                            conn.picture_was_overtaken = true;
+                            if !conn.go_on_with_a_key_frame(display) {
                                 conn.on_close("video service retired before refresh", false).await;
                                 break;
                             }
@@ -9515,8 +9535,15 @@ impl Connection {
                     }
                     let new_delay = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
                     if let Some(video) = self.video_peer() {
-                        video.update_qos(|qos, id| qos.user_network_delay(id, new_delay));
+                        let (last, beside) = self.beside_other_data;
+                        let was_alone = last.map_or(true, |last| last + elapsed < Instant::now());
+                        let was_overtaken = self.picture_was_overtaken;
+                        video.update_qos(|qos, id| match was_alone {
+                            true => qos.user_network_delay(id, new_delay),
+                            false => qos.user_delay_beside_other_data(id, beside, was_overtaken),
+                        });
                     }
+                    self.picture_was_overtaken = false;
                     self.network_delay = new_delay;
                 }
             }
@@ -9823,11 +9850,12 @@ impl Connection {
                     }
                 }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-                Some(message::Union::KeyEvent(me)) => {
+                Some(message::Union::KeyEvent(mut me)) => {
                     if self.is_authed_view_camera_conn() {
                         return true;
                     }
                     if self.is_authed_remote_conn() && self.peer_keyboard_enabled() {
+                        a_text_goes_down(&mut me);
                         if SpecialKeyState::action(&me).is_some() {
                             if let Err(err) = self.input_special_key(me) {
                                 log::warn!(
@@ -11249,6 +11277,36 @@ impl Connection {
             }
         }
         works.into_iter().all(|display| self.ask_for_key_frame(display))
+    }
+
+    /// The session goes on with another connection, and whatever was on the way to the viewer is lost.
+    fn begin_pictures_anew(&mut self, pictures: &mut VideoDelivery, mailbox: &mut VideoEgressReceiver) -> bool {
+        pictures.begin_anew();
+        mailbox.forget();
+        if let Some(video) = self.video_peer() {
+            video.update_qos(|qos, id| qos.user_moved(id));
+        }
+        if self.video_peer().is_none() {
+            return true;
+        }
+        let Some(server) = self.video_server() else {
+            return false;
+        };
+        let (source, id) = (self.video_source(), self.inner.id());
+        let watched = video_service::watched_displays(&server.read().unwrap(), source, id);
+        watched.into_keys().all(|display| {
+            // First the wish, or the capture could go on without it.
+            let goes_on = self.give_key_frame(display);
+            video_service::go_on_without_the_last_frame(source, display, id);
+            goes_on
+        })
+    }
+
+    /// The viewer has lost a frame of `display` that the next ones depend on, and can take one again.
+    fn go_on_with_a_key_frame(&self, display: usize) -> bool {
+        let goes_on = self.ask_for_key_frame(display);
+        video_service::go_on_without_the_last_frame(self.video_source(), display, self.inner.id());
+        goes_on
     }
 
     /// The viewer cannot go on without a key frame of `display`.

@@ -367,6 +367,17 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   the host's real loop over a delayed connection, not yet used)
 - After an outage the picture is fresh within 2.5 seconds because the session goes on with a new connection. TCP alone would take
   longer to notice that the network is back.
+- If the old connection speaks again after an outage, it first delivers what has waited in it. So the viewer asks something on it and
+  goes on looking for a new one until the answer comes, behind all that. The faster one wins, and until then the window says that the
+  computer does not answer. Files, a terminal and a tunnel stay with the old connection if that speaks first. (tested with real code
+  on both sides and a modelled network, not yet used) A line that falls silent for more than three seconds again and again moves the
+  session each time, for the price of a key frame.
+- Beside a paste the pictures get up to a third of the line. (used: 13 to 15 a second at 4 Mbit/s) The quality falls only if pictures
+  have to wait and use a real part of the line, and then comes back to what it was before the paste. If one of two viewers pastes, the
+  rate for both follows what his line takes. (both simulated, not yet used)
+- Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
+  paste goes from the viewer to the host on 2 Mbit/s or less, the answers behind it look like a bad network, and only some 4 pictures a
+  second come. (the first one used, the second simulated)
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
@@ -972,6 +983,9 @@ only by the service. (read, tested on Linux)
 - If the saved settings of a host cannot be read, the viewer starts with view-only and without the clipboard, says so with the
   name of the file, and leaves the file as it is. Both can be switched on at once. (tested)
 - A saved password that this computer cannot decrypt is asked for again. (tested)
+- The password of the remote system can be saved at the viewer too, in a field of its own. A click in the menu of a session types it, into this session and
+  without Enter; nothing else opens it, and the remote computer gets it as typed text and cannot ask for it. The dialog says that programs of the same
+  account can read it. "Forget password" removes it as well. (tested; not yet used at a login screen)
 - On Linux, Windows and macOS an update keeps the computers that `hardened.1` to `.6` have saved, with their passwords, settings and
   favourites. (tested with their files; the folders are read) On Android the new signing key makes it necessary to remove the old app, and
   everything in it goes with it.

@@ -28,6 +28,8 @@ that read a pasted file in very large pieces work.
 **Picture and input.** The picture stays fresh on a slow line, behind a far one, on a slow computer and while you copy something large.
 Four 4K displays no longer end the program or the service of a computer with little memory. A picture that stayed frozen while input worked is
 corrected. The keyboard goes only to the window that you look at. Touch screens and viewers in virtual machines work.
+"Type system password" types the password at the login screen with one click.
+"Send clipboard keystrokes" and whole words from the keyboard of a phone are typed again; hardened.6 lost them.
 
 **Linux.** The service runs on ordinary Ubuntu and Debian desktops, no longer limits what you do in the terminal (`sudo`, network tools, mounts),
 and can be updated from its own terminal. If nobody could log in after an update, the version before it comes back by itself. Wayland works with

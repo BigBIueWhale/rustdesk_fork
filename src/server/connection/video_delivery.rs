@@ -1,7 +1,10 @@
 //! The pictures of one session on their way from the mailbox to the viewer. When a picture may go, `FramePacer` decides.
 
 use super::*;
-use crate::server::frame_pacer::{FramePacer, Opening};
+use crate::server::{
+    frame_pacer::{FramePacer, Opening},
+    video_qos::BesideOtherData,
+};
 
 /// Other messages up to this size between two looks are keys, probes, sound and the like.
 const SMALL: u64 = 4096;
@@ -46,7 +49,7 @@ impl VideoDelivery {
     pub(super) fn look(&mut self, mailbox: &VideoEgressReceiver, sent_bytes: u64) -> Option<Instant> {
         if sent_bytes > self.sent_bytes + SMALL {
             // A part of a clip, a screenshot, or whatever else is large.
-            self.pacer.sends_other_data();
+            self.pacer.sends_other_data((sent_bytes - self.sent_bytes) as usize, Instant::now());
         }
         self.sent_bytes = sent_bytes;
         let (interval, now) = (interval(), Instant::now());
@@ -54,6 +57,7 @@ impl VideoDelivery {
         let mut next = mailbox.opens(now, |display| pacer.opening(display, interval, now));
         captures.retain(|picture| match pacer.opening(picture.display, interval, now) {
             Opening::Now => {
+                pacer.lets_go(picture.display, now);
                 video_service::notify_video_frame_fetched(
                     picture.source,
                     picture.display,
@@ -64,10 +68,14 @@ impl VideoDelivery {
                 false
             }
             Opening::At(time) => {
+                pacer.holds_back(picture.display, interval, now);
                 next = Some(next.map_or(time, |next| next.min(time)));
                 true
             }
-            Opening::Later => true,
+            Opening::Later => {
+                pacer.holds_back(picture.display, interval, now);
+                true
+            }
         });
         next
     }
@@ -100,10 +108,14 @@ impl VideoDelivery {
         }
         self.writing.push_back(stream.send_with_receipt(frame.message.as_ref()).await?);
         self.sent_bytes = stream.sent_bytes();
+        self.pacer.lets_go(picture.display, Instant::now());
         self.captures.retain(|waiting| waiting.display != picture.display);
         self.captures.push(picture);
         self.source = Some(picture.source);
-        self.trace("enqueued", picture.display, picture.generation);
+        if video_service::presentation_trace_enabled() {
+            let state = self.pacer.describe(picture.display, interval());
+            self.trace(&format!("enqueued bytes={bytes} {state}"), picture.display, picture.generation);
+        }
         Ok(())
     }
 
@@ -147,6 +159,14 @@ impl VideoDelivery {
     /// Returns whether this was the answer to a question of the pacer, and not to a latency probe.
     pub(super) fn answer(&mut self, answer: &TestDelay) -> bool {
         !answer.from_client && self.pacer.answer(answer.time, Instant::now())
+    }
+
+    /// When something else that takes long was on the line for the last time, such as a part of a clip, and what the rate control has
+    /// to know about the pictures beside it.
+    pub(super) fn beside_other_data(&self) -> (Option<Instant>, BesideOtherData) {
+        let now = Instant::now();
+        let beside = BesideOtherData { held_back: self.pacer.held_back(now), rate: self.pacer.rate_beside_other_data() };
+        (self.pacer.last_other_data(now), beside)
     }
 
     /// How much of the line the pictures take, see `FramePacer`. It takes the interval from the caller, who holds the lock of

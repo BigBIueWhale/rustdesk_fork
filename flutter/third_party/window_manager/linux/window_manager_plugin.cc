@@ -190,7 +190,11 @@ static FlMethodResponse* show_unasked(WindowManagerPlugin* self, FlValue* args) 
     return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   }
 #endif
-  (void)may_take_keyboard;
+  if (!may_take_keyboard) {
+    // Some window managers, as that of Xfce, give the keyboard to every window that is no longer minimized.
+    gtk_window_set_urgency_hint(window, TRUE);
+    return FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  }
   gtk_window_set_focus_on_map(window, FALSE);
   gtk_window_deiconify(window);
   gtk_widget_show(GTK_WIDGET(window));
@@ -1095,6 +1099,7 @@ void on_window_destroy(GtkWidget* widget, gpointer data) {
 }
 
 gboolean on_window_focus(GtkWidget* widget, GdkEvent* event, gpointer data) {
+  gtk_window_set_urgency_hint(GTK_WINDOW(widget), FALSE);
   WindowManagerPlugin* plugin = WINDOW_MANAGER_PLUGIN(data);
   _emit_event(plugin, "focus");
   return false;

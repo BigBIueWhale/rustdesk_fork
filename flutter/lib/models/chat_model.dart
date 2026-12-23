@@ -439,6 +439,9 @@ class ChatModel with ChangeNotifier {
     if (desktopType == DesktopType.cm) {
       await showCmWindow();
       if (!isCurrent()) return;
+      // Before it gets its size for the chat: Windows does not change that of a minimized window.
+      await unaskedWindow.show(mayTakeKeyboard: false);
+      if (!isCurrent()) return;
     }
 
     final messagekey = MessageKey(peerId, id);
@@ -477,7 +480,6 @@ class ChatModel with ChangeNotifier {
         return;
       }
       if (isDesktop) {
-        unawaited(unaskedWindow.show(mayTakeKeyboard: false));
         // disable auto jumpTo other tab when hasFocus, and mark unread message
         final currentSelectedTab =
             session.serverModel.tabController.state.value.selectedTabInfo;

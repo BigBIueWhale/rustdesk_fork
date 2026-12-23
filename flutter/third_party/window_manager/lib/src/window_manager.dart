@@ -205,8 +205,9 @@ class WindowManager {
     await _channel.invokeMethod('show', arguments);
   }
 
-  /// Shows the window for something that the user has not asked for, while he may be typing into another program. It does not get
-  /// the keyboard. On Wayland no window comes to the front without, so there it only gets a mark, unless [mayTakeKeyboard].
+  /// Shows the window for something that the user has not asked for, while he may be typing into another program. On Windows and
+  /// macOS it does not get the keyboard. Desktops of Linux may give it one with the first place, and Wayland always does, so
+  /// there its icon only gets a mark, unless [mayTakeKeyboard].
   Future<void> showUnasked({required bool mayTakeKeyboard}) async {
     await _channel.invokeMethod(
         'showUnasked', <String, dynamic>{'mayTakeKeyboard': mayTakeKeyboard});

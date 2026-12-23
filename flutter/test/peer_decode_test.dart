@@ -927,6 +927,9 @@ void main() {
   testWidgets('what the owner types elsewhere never goes to a viewer that writes to him',
       (tester) async {
     debugPrint = tester.binding.debugPrintOverride;
+    final previousType = desktopType;
+    desktopType = DesktopType.cm;
+    addTearDown(() => desktopType = previousType);
     final panel = _ChatPanel();
     final window = <String>[];
     var isFocused = false;
@@ -1203,17 +1206,21 @@ void main() {
   });
 
   test('chat delivery keeps a live incoming generation', () async {
+    final previousType = desktopType;
+    desktopType = DesktopType.cm;
+    addTearDown(() => desktopType = previousType);
     final delivery = _ChatDelivery();
     delivery.model.page = Completer<void>();
     final task = delivery.model.receive(7, 'Incoming');
+    // The window answers one question after the other before the page opens.
+    for (var turn = 0; turn < 5; turn++) {
+      await Future<void>.delayed(Duration.zero);
+    }
     expect(delivery.model.shown.single.peerId, 'incoming-peer');
     delivery.owner.sessionId = Uuid().v4obj();
     delivery.model.page!.complete();
     await task;
-    // The answers of the window arrive one turn after the other.
-    for (var turn = 0; turn < 3; turn++) {
-      await Future<void>.delayed(Duration.zero);
-    }
+    await Future<void>.delayed(Duration.zero);
 
     final key = delivery.model.messages.keys.single;
     expect(key.isOut, isFalse);

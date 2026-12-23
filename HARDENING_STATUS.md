@@ -286,9 +286,9 @@ control only. (tested on Linux; read elsewhere)
 - A failed clean-up after a session, such as a resolution that cannot be restored, refuses nobody. It is logged and tried
   again.
 - The window that shows the incoming sessions opens in the taskbar. It covers nothing and does not take the keyboard. A message
-  or a call brings it to the front, without the keyboard. On Wayland a window gets both or neither, so there a message only marks its
-  icon and a call takes the keyboard. In either case nothing in it takes keys until its owner clicks into it or comes back to it, so
-  what he types into another program, perhaps a password, never goes to the viewer. (tested)
+  or a call brings it to the front. Desktops of Linux may give it the keyboard with that, so there a message only marks its icon.
+  In either case nothing in it takes keys until its owner clicks into it or comes back to it: what he types into another program,
+  perhaps a password, never goes to the viewer. (tested; used with Plasma 6.6 on Wayland and with Xfce)
 - While the network is away, the viewer tries to connect twice in a second, and more and more seldom after a minute, down to
   every 15 seconds after half an hour. (read) All connections of a tunnel together make three mistakes if the password was
   changed, or some more if a round trip takes longer than half a second. (three: tested) So do all programs that use a tunnel at

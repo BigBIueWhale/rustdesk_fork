@@ -9,6 +9,9 @@
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 #if defined(GDK_WINDOWING_WAYLAND) && defined(HAS_WAYLAND_PROTOCOLS)
 #include "wayland_shortcuts_inhibit.h"
 #endif
@@ -222,6 +225,10 @@ static void my_application_activate(GApplication* application) {
   if (gIsConnectionManager) {
     width = 300;
     height = 490;
+#ifdef GDK_WINDOWING_WAYLAND
+    // The desktop chooses the place now, and the window cannot move itself later: `cmSidePageStays` in chat_model.dart.
+    if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) width = 700;
+#endif
   }
   gtk_window_set_default_size(window, width, height);   // <-- comment this line
   // gtk_widget_show(GTK_WIDGET(window));

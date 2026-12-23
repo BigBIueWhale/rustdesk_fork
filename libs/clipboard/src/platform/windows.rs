@@ -560,6 +560,7 @@ extern "C" {
         connID: UINT32,
     ) -> BOOL;
     pub(crate) fn empty_cliprdr(context: *mut CliprdrClientContext, connID: UINT32) -> BOOL;
+    pub(crate) fn forget_unset_cliprdr(context: *mut CliprdrClientContext) -> BOOL;
     pub(crate) fn release_cliprdr_files(context: *mut CliprdrClientContext, connID: UINT32);
 }
 
@@ -657,6 +658,10 @@ impl CliprdrServiceContext for CliprdrClientContext {
     }
 
     fn cancel(&mut self) {}
+
+    fn forget_unset_files(&mut self) {
+        unsafe { forget_unset_cliprdr(self) };
+    }
 
     fn release_files(&mut self, conn_id: i32) {
         LEFT_OUT.lock().unwrap().remove(&conn_id);
@@ -1590,6 +1595,124 @@ extern "C" fn client_file_contents_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn CreateWindowExA(extended: u32, class: *const u8, name: *const u8, style: u32, x: i32, y: i32, width: i32,
+            height: i32, parent: isize, menu: isize, instance: isize, parameter: *const u8) -> isize;
+        fn DestroyWindow(window: isize) -> BOOL;
+        fn OpenClipboard(window: isize) -> BOOL;
+        fn CloseClipboard() -> BOOL;
+        fn EmptyClipboard() -> BOOL;
+        fn IsClipboardFormatAvailable(format: u32) -> BOOL;
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
+        fn PeekMessageA(message: *mut Message, window: isize, first: u32, last: u32, remove: u32) -> BOOL;
+        fn DispatchMessageA(message: *const Message) -> isize;
+        fn GetOpenClipboardWindow() -> isize;
+        fn GetClassNameA(window: isize, name: *mut u8, room: i32) -> i32;
+    }
+
+    #[repr(C)]
+    struct Message {
+        window: isize,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        x: i32,
+        y: i32,
+    }
+
+    /// The owner of the clipboard is asked before anybody takes it from him, and answers only while it handles its
+    /// messages, as every program does.
+    fn wait(time: std::time::Duration) {
+        let end = Instant::now() + time;
+        let mut message = unsafe { std::mem::zeroed::<Message>() };
+        while Instant::now() < end {
+            // PM_REMOVE
+            while unsafe { PeekMessageA(&mut message, 0, 0, 0, 1) } != 0 {
+                unsafe { DispatchMessageA(&message) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Another program, or a locked computer, can keep the clipboard from everybody. The files of a peer get there
+    /// when it is free again, unless something newer has been copied by then, or they are no longer wanted.
+    #[test]
+    fn files_wait_for_a_clipboard_that_is_held() {
+        let mut context = create_cliprdr_context(true, false, 1).unwrap();
+        let (conn_id, _receiver, _route) = crate::register_cliprdr_viewer("held");
+        let descriptor: Vec<u16> = FILE_GROUP_DESCRIPTOR_FORMAT.encode_utf16().chain([0]).collect();
+        let descriptor = unsafe { RegisterClipboardFormatW(descriptor.as_ptr()) };
+        let offered = || unsafe { IsClipboardFormatAvailable(descriptor) != 0 };
+        // A window of its own, as another program would have, which the message-only parent keeps out of sight.
+        let null = std::ptr::null();
+        let holder = unsafe { CreateWindowExA(0, b"STATIC\0".as_ptr(), null, 0, 0, 0, 0, 0, -3, 0, 0, null) };
+        assert!(holder != 0);
+        let list = ClipboardFile::FormatList {
+            format_list: vec![(1, FILE_GROUP_DESCRIPTOR_FORMAT.to_owned()), (2, FILE_CONTENTS_FORMAT.to_owned())],
+        };
+        let pause = std::time::Duration::from_millis(800);
+        let hold = |step: &str| {
+            let begun = Instant::now();
+            while begun.elapsed() < std::time::Duration::from_secs(10) {
+                if unsafe { OpenClipboard(holder) } != 0 {
+                    if begun.elapsed() > std::time::Duration::from_secs(1) { println!("{step}: free after {:?}", begun.elapsed()); }
+                    return;
+                }
+                wait(std::time::Duration::from_millis(20));
+            }
+            let mut name = [0u8; 80];
+            let window = unsafe { GetOpenClipboardWindow() };
+            let length = unsafe { GetClassNameA(window, name.as_mut_ptr(), name.len() as i32) }.max(0) as usize;
+            panic!("{step}: the clipboard is never free, open by {window:#x} {}", String::from_utf8_lossy(&name[..length]));
+        };
+        let release = || unsafe { assert!(CloseClipboard() != 0) };
+        let clear = |step: &str| {
+            hold(step);
+            unsafe { assert!(EmptyClipboard() != 0) };
+            release();
+        };
+        let begin = |context: &mut Box<CliprdrClientContext>, step: &str| {
+            clear(step);
+            hold(step);
+            context.server_clip_file(conn_id, list.clone()).unwrap();
+            wait(pause);
+            assert!(!offered());
+        };
+
+        begin(&mut context, "the first copy");
+        release();
+        wait(pause);
+        assert!(offered(), "the files are lost");
+
+        // Somebody copies something else before the clipboard is free.
+        begin(&mut context, "something else is copied");
+        unsafe { assert!(EmptyClipboard() != 0) };
+        release();
+        wait(pause);
+        assert!(!offered());
+
+        // A newer clip has come some other way.
+        begin(&mut context, "a newer clip");
+        context.forget_unset_files();
+        wait(pause);
+        release();
+        wait(pause);
+        assert!(!offered());
+
+        // Their session has ended.
+        begin(&mut context, "the session ends");
+        context.empty_clipboard(conn_id).unwrap();
+        wait(pause);
+        release();
+        wait(pause);
+        assert!(!offered());
+
+        clear("the end");
+        unsafe { DestroyWindow(holder) };
+    }
 
     #[test]
     fn a_list_is_made_anew_only_for_another_copy_or_another_question() {

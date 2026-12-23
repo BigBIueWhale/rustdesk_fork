@@ -415,9 +415,10 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
 - When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
   is known to carry it. A new viewer does not begin with the quality that a dead one has left. (used)
-- Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
-  paste goes from the viewer to the host, the answers behind it look like a bad network: 5 to 9 pictures a second at 4 Mbit/s, and some
-  4 at 2 Mbit/s or less. Afterwards a film is back at 24 to 25 of 28. (used, except for the last number, which is simulated)
+- The pieces of a paste are as large as the line carries in a twelfth of a second, between 8 and 64 KiB. So a letter that is typed beside
+  it and a film at 1 Mbit/s is there after 0.4 seconds mostly and 0.9 at most, and an upload leaves 18 to 22 pictures a second at
+  4 Mbit/s. The paste gets nearly half of the line beside a film at 1 Mbit/s. (used) With a peer up to 1.4.7-hardened.6 the pieces have
+  64 KiB, that letter takes 1 to 2 seconds, and beside an upload there are 5 to 9 pictures a second.
 - The viewer decodes only the displays that its windows show.
 - A viewer whose decoder or window is slower than the line gets no queue: it tells the host which pictures its decoder has taken, and
   the host lets no more wait there than it takes in a round trip. The decoder waits until the window has taken the last picture, so a
@@ -527,7 +528,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
 
 **Works on Linux** (tested, used): the session under the pointer has the keyboard, and only while its window has the
 focus. What is typed into another window stays there. A click into a dialog over the picture does not take the keyboard
-away. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
+away. The bar at the top and the floating phone buttons count as parts of the picture: what is typed after a click there
+reaches the other computer. Touch screens and viewers inside of a virtual machine work. View-only sessions take no keys.
 
 - Mode "map", the default, presses the same keys there: what appears depends on the layout of the remote computer. "Translate" and
   "legacy" send the characters, for computers with different layouts. In "map", the remote Caps Lock follows the viewer's.
@@ -571,6 +573,10 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - A secret of a password manager keeps its mark on the other computer. When the manager puts an empty text with the same mark in its
   place, as KeePassXC does, it disappears there as well, as long as the session lasts. (used with KeePassXC on Linux; on Windows with
   the same formats, not with the program)
+- A locked Windows computer lets no program at its clipboard. What a viewer has copied waits there and is put on it when the computer
+  is unlocked, and what was copied there before the lock reaches the viewer then. The same holds while a program keeps the clipboard.
+  Anything newer on either side takes its place. (used from Linux with X11 to Windows 11: text, pictures and files in both directions,
+  locked for up to three minutes; tested on Windows also with a program that holds the clipboard)
 - A program that hangs while it has the clipboard does not hold up the next copy. (used on Linux with X11)
 - Several computers: what was copied on one is there to paste on the next one that the user enters. Files are the exception.
 - A clip can have 256 MiB, on Windows 90 MiB for the list of files, which are about 159,000 files. Large ones travel in parts
@@ -777,8 +783,9 @@ with errors that are shown and can be repeated, all languages, right to left as 
 - In the terminal, Ctrl+A reaches the program there, Ctrl+Shift+A marks everything, and Ctrl+Shift+V pastes like Ctrl+V. (used on Windows 11)
 - "Insert lock" and "Ctrl + Alt + Del" work as often as somebody chooses them, also from older viewers. (used from Linux to Windows 11, Ctrl +
   Alt + Del twice and then the lock; before, each of them worked once in a connection)
-- A link, or another start from the command line while the program runs, is asked about in the main window, also on Windows. That one comes
-  forward for it, also over a session in full screen, without taking the keyboard. (used on Windows 11, with `--terminal` and with a link)
+- A link from a web page or another program is asked about in the main window, also on Windows. That one comes forward for it, also
+  over a session in full screen, without taking the keyboard. (used on Windows 11 with a link) The program's own start, from a shortcut,
+  the list of recent documents or the command line, connects without a question, also while the program runs.
 
 **Open.**
 

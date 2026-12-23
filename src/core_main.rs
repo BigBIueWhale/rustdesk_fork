@@ -853,7 +853,10 @@ pub fn core_main() -> Option<Vec<String>> {
 /// If it returns [`Some`], then the process will continue, and flutter gui will be started.
 #[cfg(feature = "flutter")]
 fn core_main_invoke_new_connection(args: std::env::Args) -> Option<Vec<String>> {
-    let uni_links = connection_link(args)?;
+    let args: Vec<String> = args.collect();
+    #[cfg(not(target_os = "linux"))]
+    let is_own = !carries_link(&args);
+    let uni_links = connection_link(args.into_iter())?;
 
     // R-X6: D-Bus deep-link transport excised — self-handle the uni-link in this instance (no forward).
     #[cfg(target_os = "linux")]
@@ -862,22 +865,23 @@ fn core_main_invoke_new_connection(args: std::env::Args) -> Option<Vec<String>> 
         return Some(Vec::new());
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
+        return if let Err(_) = crate::ipc::send_start(uni_links, is_own) {
             Some(Vec::new())
         } else {
             None
         };
     }
-    #[cfg(target_os = "macos")]
-    {
-        return if let Err(_) = crate::ipc::send_url_scheme(uni_links) {
-            Some(Vec::new())
-        } else {
-            None
-        };
-    }
+}
+
+/// A browser or another program reaches the program only with a link, as `"%1"` on Windows, and a quote in that link
+/// can add arguments. So a command line with a link anywhere is somebody else's. Without one, the owner has started the
+/// program, with a shortcut, a recent document or by hand, and nothing is asked.
+#[cfg(feature = "flutter")]
+fn carries_link(args: &[String]) -> bool {
+    let scheme = crate::get_uri_prefix().trim_end_matches('/').to_ascii_lowercase();
+    args.iter().skip(1).any(|arg| arg.to_ascii_lowercase().starts_with(&scheme))
 }
 
 /// The link to the computer that the command line names.
@@ -993,6 +997,28 @@ mod connection_link_tests {
         }
         assert_eq!(link(&[]), None);
         assert_eq!(link(&["192.0.2.10"]), None);
+    }
+
+    #[test]
+    fn a_start_with_a_link_in_it_is_somebody_elses() {
+        let args = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<_>>();
+        let link = format!("{}connect/192.0.2.10", crate::get_uri_prefix());
+        for own in [
+            &["rustdesk.exe", "--connect", "192.0.2.10"][..],
+            &["rustdesk.exe", "--play", "C:\\Users\\a\\Recent\\192.0.2.10.rustdesk"],
+            &["rustdesk.exe", "--terminal", "host.example"],
+        ] {
+            assert!(!super::carries_link(&args(own)), "{own:?}");
+        }
+        for foreign in [
+            &["rustdesk.exe", link.as_str()][..],
+            &["rustdesk.exe", "RUSTDESK:anything"],
+            // A quote in a link has added what looks like the owner's own command.
+            &["rustdesk.exe", link.as_str(), "--connect", "192.0.2.11"],
+            &["rustdesk.exe", "--connect", "192.0.2.11", link.as_str()],
+        ] {
+            assert!(super::carries_link(&args(foreign)), "{foreign:?}");
+        }
     }
 
     #[test]

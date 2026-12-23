@@ -1253,6 +1253,10 @@ class InputModel {
     _keyboardInput.backend.enterOrLeave(sessionId, enter);
   }
 
+  /// The pointer is on a control of this session that lies on its picture, or has left it. What is typed goes on to
+  /// the other computer meanwhile, as on the picture itself.
+  void pointerOnControls(bool enter) => _keyboardInput.backend.enterOrLeave(sessionId, enter);
+
   /// Tells the Linux keyboard grab that this pointer event was in the picture. A finger gets the
   /// keyboard only this way, because Flutter reports no enter and no exit for it. [since] is its time, if the event
   /// has an older one.

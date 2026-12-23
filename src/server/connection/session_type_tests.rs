@@ -329,6 +329,46 @@ async fn the_manager_looks_for_files_before_the_viewer_gets_a_clip() {
     }
 }
 
+/// A locked computer keeps its clipboard closed to everybody, and nobody sits there. The viewer's question waits
+/// until it opens, unless the viewer has copied something newer itself.
+#[cfg(target_os = "windows")]
+#[tokio::test]
+async fn a_question_waits_for_a_closed_clipboard() {
+    use crate::clipboard::wire;
+    crate::clipboard::age::testing::copied(20 * 60_000);
+    let (mut conn, _mailboxes, mut peer) = connection(6_400_012).await;
+    conn.authorized = true;
+    conn.enter_registry(raii::AuthedConnID::published_for_test(6_400_012, AuthConnType::Remote));
+    (conn.clipboard, conn.file, conn.keyboard, conn.services_subed) = (true, true, true, true);
+    let mut queue = conn.start_cm_ipc_para.take().unwrap().rx_to_cm;
+    let mut asked = move || {
+        std::iter::from_fn(|| queue.try_recv().ok()).filter(|data| matches!(data, ipc::Data::AnnounceCopiedFiles)).count()
+    };
+    assert!(conn.on_message(wire::news(clipboard_news::Kind::Wanted)).await);
+    assert_eq!(asked(), 1);
+    conn.look_again().await;
+    assert_eq!(asked(), 0, "nothing is closed");
+    for _ in 0..3 {
+        conn.on_clipboard_closed();
+        conn.on_clipboard_closed();
+        conn.look_again().await;
+        conn.look_again().await;
+        assert_eq!(asked(), 1);
+    }
+    // The viewer has heard how old the clip is, and nothing that would make it send its own.
+    assert!(wire::age_of_copy(&next_message(&mut peer).await.unwrap()).is_some());
+    assert!(next_message(&mut peer).await.is_none());
+    assert!(conn.wants_clip);
+    // Something newer comes from the viewer. It wants nothing older any more.
+    conn.on_clipboard_closed();
+    let mut message = Message::new();
+    message.set_multi_clipboards(MultiClipboards { clipboards: vec![Clipboard { content: b"home".to_vec().into(),
+        ..Default::default() }], ..Default::default() });
+    assert!(conn.on_message(message).await);
+    conn.look_again().await;
+    assert_eq!((asked(), conn.wants_clip), (0, false));
+}
+
 /// The files that a viewer copies while there is no connection manager wait in the session, because it alone
 /// knows whether something else was copied after them.
 #[cfg(target_os = "windows")]

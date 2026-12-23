@@ -28,6 +28,8 @@ use tokio::{
 
 /// The peer learns so soon what this side has, and can forget it.
 const REPORT_BYTES: usize = 64 * 1024;
+/// Whoever sends something so long wants to know how fast the line is, and sends the next one when this one has arrived.
+pub const REPORT_MESSAGE: usize = 8 * 1024;
 const REPORT_DELAY: Duration = Duration::from_millis(100);
 /// The host sends something at least so often. Otherwise the viewer of a tunnel would not notice that
 /// the network is away.
@@ -753,7 +755,7 @@ impl FramedStream {
                     moving.unreported += length;
                     let soon = Instant::now() + REPORT_DELAY;
                     moving.report_at.get_or_insert(soon);
-                    if moving.unreported >= REPORT_BYTES {
+                    if moving.unreported >= REPORT_BYTES || length >= REPORT_MESSAGE {
                         self.report();
                     }
                 }

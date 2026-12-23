@@ -278,7 +278,7 @@ impl FramePacer {
     }
 
     /// How much of all that went in the last seconds was pictures.
-    fn share(&self, now: Instant) -> f64 {
+    pub(super) fn share(&self, now: Instant) -> f64 {
         let [pictures, other] = self.went_lately(now);
         pictures as f64 / (pictures + other).max(1) as f64
     }

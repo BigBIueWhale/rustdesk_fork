@@ -78,6 +78,9 @@ pub trait CliprdrServiceContext: Send + Sync {
     /// forget the local files a retired connection was reading.
     #[cfg(target_os = "windows")]
     fn release_files(&mut self, conn_id: i32);
+    /// something newer has come than files that still wait for the clipboard.
+    #[cfg(target_os = "windows")]
+    fn forget_unset_files(&mut self);
 }
 
 #[derive(Error, Debug)]

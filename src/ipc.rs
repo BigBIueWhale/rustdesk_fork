@@ -2168,6 +2168,8 @@ pub(crate) enum LinuxPulseAudioIpcRequest {
 #[serde(tag = "t", deny_unknown_fields)]
 pub(crate) enum DesktopUrlIpcRequest {
     OpenUrl { url: String },
+    /// The owner's own start of the program, which is not asked about.
+    OpenOwn { url: String },
     Activate {},
     CloseAll {},
 }
@@ -2185,7 +2187,7 @@ impl DesktopUrlIpcRequest {
     }
 
     pub(crate) fn validate(self) -> ResultType<Self> {
-        if let Self::OpenUrl { url } = &self {
+        if let Self::OpenUrl { url } | Self::OpenOwn { url } = &self {
             validate_desktop_url_ipc_open_url(url)?;
         }
         Ok(self)
@@ -2313,6 +2315,9 @@ pub enum Data {
     /// The viewer sends an answer for a paste in pieces, and another one has come.
     #[cfg(target_os = "windows")]
     ClipboardAnswerComes,
+    /// The viewer has copied something newer than files that may still wait for a closed clipboard.
+    #[cfg(target_os = "windows")]
+    ClipboardReplaced,
     ClipboardFileEnabled(bool),
     /// The viewer wants the files that were copied before it came.
     #[cfg(target_os = "windows")]
@@ -2323,6 +2328,9 @@ pub enum Data {
     /// The other answer: what was copied are no files, or the session may not have them. Perhaps nothing is there at all.
     #[cfg(target_os = "windows")]
     NoCopiedFiles { is_empty: bool },
+    /// The clipboard is closed, as on a locked computer, so nothing can be looked at yet.
+    #[cfg(target_os = "windows")]
+    ClipboardIsClosed,
     #[cfg(target_os = "windows")]
     AuthorizedClipboardNonFile {
         /// Also what a viewer has brought.
@@ -8371,6 +8379,17 @@ pub async fn send_url_scheme(url: String) -> ResultType<()> {
     send_desktop_url_ipc_request(DesktopUrlIpcRequest::from_url(url)?).await
 }
 
+/// Hands a start from the command line to the program that runs already. `is_own` says that the owner made it.
+#[cfg(all(feature = "flutter", any(target_os = "windows", target_os = "macos")))]
+#[tokio::main(flavor = "current_thread")]
+pub async fn send_start(url: String, is_own: bool) -> ResultType<()> {
+    let request = match DesktopUrlIpcRequest::from_url(url)? {
+        DesktopUrlIpcRequest::OpenUrl { url } if is_own => DesktopUrlIpcRequest::OpenOwn { url },
+        request => request,
+    };
+    send_desktop_url_ipc_request(request).await
+}
+
 async fn send_desktop_url_ipc_request(request: DesktopUrlIpcRequest) -> ResultType<()> {
     connect(DESKTOP_URL_IPC_IO_TIMEOUT_MS, "_url")
         .await?
@@ -9797,6 +9816,11 @@ mod test {
             .validate()
             .is_err()
         );
+        let own = DesktopUrlIpcRequest::OpenOwn { url: url.clone() };
+        let encoded = serde_json::to_vec(&own).unwrap();
+        assert_eq!(serde_json::from_slice::<DesktopUrlIpcRequest>(&encoded).unwrap(), own);
+        assert!(own.validate().is_ok());
+        assert!(DesktopUrlIpcRequest::OpenOwn { url: format!("{prefix}config/example.org:21118") }.validate().is_err());
 
         let encoded = serde_json::to_vec(&open).unwrap();
         assert_eq!(

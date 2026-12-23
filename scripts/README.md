@@ -121,7 +121,7 @@ missing parts.
 | [fast](./fast), [build](./build) | compile, test, build; see above |
 | [build-native-libraries.sh](./build-native-libraries.sh) | the four libraries in C ([more](../docs/NATIVE-CODEC-WATCH.md)) |
 | [fetch-android-inputs](./fetch-android-inputs) | the downloads for the Android app |
-| [build-windows.ps1](./build-windows.ps1) | the setup program and the MSI, inside a Windows computer that has the tools; `scripts/build` cannot start it yet |
+| [build-windows.ps1](./build-windows.ps1) | the setup program, the MSI and the viewer in a single file, inside a Windows computer that has the tools; `scripts/build` cannot start it yet |
 | [online-fetch.sh](./online-fetch.sh), [online-fetch-vm.sh](./online-fetch-vm.sh) | all other downloads |
 | [smoke-verifier-vm-authority.sh](./smoke-verifier-vm-authority.sh) and its [guest part](./smoke-verifier-vm-authority-guest.sh) | starts the test VMs and runs a mode in them |
 | [vm-transient-storage.py](./vm-transient-storage.py) | the folder for everything large; [the queue](./VMS.md), memory and disk of the VMs |

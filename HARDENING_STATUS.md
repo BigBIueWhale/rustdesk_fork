@@ -22,7 +22,7 @@ computers and in an emulator. Nobody has used it on real devices yet. macOS and 
 | --- | --- | --- | --- |
 | Linux, x86_64, Xorg | used | used | A Debian package. Two builds from the same source are equal. |
 | Linux, Wayland | used with GNOME 46 to 50 and Plasma 6.6 | used with Plasma 6.6, read with GNOME | In the same package. Never tried with a real graphics card. See "Linux". |
-| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. |
+| Windows 11, x86_64 | used | used | A setup program and an MSI, without a signature. Not built twice yet to compare. Windows 10 not tried. The third file, the viewer without installation, is written but not built yet. |
 | Android, arm64 | used in emulators with Android 11, 14 and 16; the arm64 code itself on 11 and 14, translated | the same, arm64 on 14 | An app with a test signature. Two builds from the same source are equal. Not yet on a real phone. |
 | macOS | read | read | The source is kept in step. No computer to build it on. |
 | iOS | not offered | read | As macOS. |
@@ -691,7 +691,8 @@ root at the login screen, and replaces it when it ends or when the desktop chang
     kernel ends at the first system call that could change a file)
   - The program lies in a folder that only this account can open, as administrator only administrators. Each file is held against changes and compared
     then. DLLs come from there and from Windows only. The folder goes at the end, or at the next start after a power cut.
-  - At the end, what came from the remote computer goes from the clipboard. Before that, it is marked for no history and no cloud.
+  - At the end, what came from the remote computer goes from the clipboard, and a message says so. Before that, it is marked for no history and no
+    cloud.
   - A folder beside the file keeps addresses and settings if the user wants that, and never a password or a ticket. A second copy changes nothing
     there, and a stick that was away gets what it has missed. (tested on Linux)
 - Whether a local program is ours is decided by the names that the kernel gives, without opening its file.

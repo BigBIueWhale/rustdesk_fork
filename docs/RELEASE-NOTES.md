@@ -41,7 +41,8 @@ SSH or somebody who is there. How to compare a checksum, and with what, is in [R
 
 ## Windows
 
-- **Only with `rustdesk-1.4.7-hardened.7-setup.exe`.** The `.msi` cannot replace hardened.1 or .5. It says so and changes nothing.
+- **Only with `rustdesk-1.4.7-hardened.7-setup.exe`.** The `.msi` cannot replace hardened.1 or .5. It says so and changes nothing. The
+  third file, `-viewer.exe`, installs nothing.
 - **What you see.** Windows asks for administrator rights, and setup asks whether it may replace the old release. All windows of RustDesk close, and
   after some seconds setup says "RustDesk was updated." The password, the options and the saved computers stay.
 - **Nobody can connect** for about ten seconds, and for some minutes on a slow computer. All sessions end, also those from this computer to others.

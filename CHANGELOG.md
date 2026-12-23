@@ -32,7 +32,8 @@ Touch screens and viewers in virtual machines work.
 and can be updated from its own terminal. Wayland works with GNOME, the login screen included.
 
 **Windows.** The service comes back after every fault and keeps its port. Files and pipes of the service are protected against other users.
-Privacy mode is new, and nobody has tried it on a real computer yet.
+Privacy mode is new, and nobody has tried it on a real computer yet. The viewer also comes as a single file that needs no installation and keeps
+nothing on the computer. [How](docs/DEPLOYMENT.md#on-a-computer-that-is-not-yours).
 
 **Android.** A phone can be reached again by itself after a restart, also before its PIN. The app shows whether it can be reached and why not, keeps
 recordings and logs private, and is closed against other apps. It has a new signature.

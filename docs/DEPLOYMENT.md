@@ -32,6 +32,9 @@ login screen, or for all at once: `sudo systemctl mask sleep.target suspend.targ
 
 ## Windows
 
+There are three files. `-setup.exe` is the one to install. The `.msi` contains the same program, for administrators who distribute it. `-viewer.exe`
+installs nothing and [only controls others](#on-a-computer-that-is-not-yours).
+
 64-bit Windows 10 version 1607 or later, or Windows 11. Run `rustdesk-setup.exe` or the MSI as an administrator, then set the password in
 the window of the program.
 
@@ -46,7 +49,7 @@ To reach your computers from there, nothing has to be installed, and you need no
 
 **On Windows,** open `rustdesk-1.4.7-hardened.7-viewer.exe`, for example from a stick. It can only control others; nobody can reach the computer
 through it. It does not touch a RustDesk that is installed there. When you close it, it has forgotten all addresses, passwords and settings, and removes its
-own files and what it has put into the clipboard.
+own files and what you had copied on the other computer. It says so if there was something in the clipboard. What you want to take along, paste before.
 
 - *Take your computers along:* "Keep settings beside this file" in the settings puts addresses, names and settings into a folder on the stick. Passwords
   never get there. Whoever finds the stick can read the rest.

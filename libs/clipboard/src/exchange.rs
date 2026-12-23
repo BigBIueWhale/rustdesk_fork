@@ -204,6 +204,17 @@ impl FileClipboardExchange {
         }
     }
 
+    /// A piece of an answer has come, so nobody has to give up waiting for it. A large one takes longer than the deadline on a slow
+    /// line.
+    pub(crate) fn answer_is_coming(&mut self) {
+        let now = Instant::now();
+        let deadlines = self.contents_requests.iter_mut().map(|request| &mut request.deadline)
+            .chain(self.list_requests.iter_mut().map(|request| &mut request.deadline));
+        for deadline in deadlines.filter(|deadline| **deadline > now) {
+            *deadline = now + RESPONSE_DEADLINE;
+        }
+    }
+
     /// Admits one message from the peer, consuming the request it answers.
     pub(crate) fn admit(&mut self, message: &ClipboardFile) -> Result<(), CliprdrError> {
         match message {
@@ -566,5 +577,23 @@ mod tests {
                 text: String::new(),
             })
             .is_err());
+    }
+    #[test]
+    fn an_answer_that_comes_in_pieces_may_take_longer() {
+        let mut exchange = FileClipboardExchange::default();
+        for stream_id in [1, 2] {
+            exchange.record_local(&contents_request(stream_id, 2, 100));
+        }
+        exchange.record_local(&ClipboardFile::FormatDataRequest { requested_format_id: 1 });
+        let now = Instant::now();
+        // The first one is over, and the second has a moment left.
+        exchange.contents_requests[0].deadline = now;
+        exchange.contents_requests[1].deadline = now + Duration::from_secs(1);
+        exchange.list_requests[0].deadline = now + Duration::from_secs(1);
+        exchange.answer_is_coming();
+        assert!(exchange.contents_requests[1].deadline >= now + RESPONSE_DEADLINE);
+        assert!(exchange.list_requests[0].deadline >= now + RESPONSE_DEADLINE);
+        assert!(exchange.admit(&contents(1, 100)).is_err(), "nobody waits for it any more");
+        assert!(exchange.admit(&contents(2, 100)).is_ok());
     }
 }

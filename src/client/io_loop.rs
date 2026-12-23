@@ -2691,6 +2691,9 @@ impl<T: InvokeUiSession> Remote<T> {
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self, peer: &mut Stream) -> ResultType<()> {
+        if self.clips_out.is_flooded() {
+            hbb_common::bail!("the host asked for too many pieces of files at once");
+        }
         if self.clips_out.is_empty() {
             return Ok(());
         }
@@ -3973,7 +3976,12 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
         };
-        let Some(msg_in) = self.clips_in.receive(msg_in) else {
+        let whole = self.clips_in.receive(msg_in);
+        if self.clips_in.take_news_of_files() {
+            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+            clipboard::answer_is_coming(self.client_conn_id);
+        }
+        let Some(msg_in) = whole else {
             return true;
         };
         {

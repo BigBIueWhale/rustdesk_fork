@@ -6960,7 +6960,14 @@ impl Connection {
                                     }
                                     // Parts of a clip or a list of files. Together they are a message
                                     // like every other.
-                                    match conn.clips_in.receive(msg_in) {
+                                    let whole = conn.clips_in.receive(msg_in);
+                                    if conn.clips_in.take_news_of_files() {
+                                        #[cfg(target_os = "windows")]
+                                        conn.send_to_cm(ipc::Data::ClipboardAnswerComes).await;
+                                        #[cfg(feature = "unix-file-copy-paste")]
+                                        clipboard::answer_is_coming(conn.inner.id());
+                                    }
+                                    match whole {
                                         Some(msg_in) => msg_in,
                                         None => continue,
                                     }
@@ -8525,6 +8532,9 @@ impl Connection {
 
     /// Gives up the rest of what is on its way if it may not be sent any more.
     async fn recheck_clips(&mut self) -> ResultType<()> {
+        if self.clips_out.is_flooded() {
+            bail!("the viewer asked for too many pieces of files at once");
+        }
         if self.clips_out.is_empty() {
             return Ok(());
         }

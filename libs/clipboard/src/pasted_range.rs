@@ -21,6 +21,20 @@ pub(crate) unsafe extern "C" fn cliprdr_take_range(
     1
 }
 
+/// The connections from which another piece of an answer has come since the program that waits for it looked last.
+static COMING: std::sync::Mutex<std::collections::BTreeSet<i32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub(crate) fn answer_is_coming(conn_id: i32) {
+    COMING.lock().unwrap().insert(conn_id);
+}
+
+/// Whether whoever waits for this connection may wait as long again. On a slow line a large answer takes longer than a program
+/// waits for one that does not come.
+#[no_mangle]
+pub(crate) extern "C" fn cliprdr_answer_is_coming(conn_id: u32) -> i32 {
+    COMING.lock().unwrap().remove(&(conn_id as i32)).into()
+}
+
 type ReadPiece = unsafe extern "C" fn(paste: *mut c_void, offset: u64, length: u32, room: *mut u8, taken: *mut u32) -> i32;
 
 /// Fills `room` from `offset` on, or with what is left of the file, in pieces that the other computer serves. It
@@ -153,5 +167,11 @@ mod tests {
             assert_eq!(unsafe { cliprdr_take_range(std::ptr::null(), length, room.as_mut_ptr(), 8, 32) }, taken);
         }
         assert_eq!(room, [0; 8]);
+    }
+    #[test]
+    fn a_piece_renews_the_wait_for_its_connection_once() {
+        super::answer_is_coming(-7);
+        assert_eq!(super::cliprdr_answer_is_coming(8), 0);
+        assert_eq!([(); 2].map(|_| super::cliprdr_answer_is_coming(-7i32 as u32)), [1, 0]);
     }
 }

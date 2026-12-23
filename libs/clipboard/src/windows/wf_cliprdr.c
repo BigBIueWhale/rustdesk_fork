@@ -1688,6 +1688,8 @@ UINT wait_response_event(UINT32 connID, wfClipboard *clipboard, HANDLE event, BO
 	for (; i < waitCount; i++)
 	{
 		DWORD waitRes = WaitForSingleObject(event, waitOnceTimeoutMillis);
+		if (cliprdr_answer_is_coming(connID))
+			i = 0;
 		BOOL stopped = clipboard->closing || clipboard->context->IsStopped;
 		if (waitRes == WAIT_TIMEOUT && !stopped)
 		{

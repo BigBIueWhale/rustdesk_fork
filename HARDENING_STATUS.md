@@ -413,7 +413,7 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   after 0.4 seconds) The quality falls only if pictures have to wait and use a real part of the line, and then comes back to what it was
   before the paste. If one of two viewers pastes, the rate for both follows what his line takes. (used)
 - When the network has room again, the quality is back within ten seconds, also if somebody only reads or types, and as far as the line
-  is known to carry it. A new viewer does not begin with the quality that a dead one has left. (tested, not yet used)
+  is known to carry it. A new viewer does not begin with the quality that a dead one has left. (used)
 - Open: on a line of 1 Mbit/s one piece of a paste takes half a second, and a letter that is typed beside it 1 to 2 seconds. If the
   paste goes from the viewer to the host, the answers behind it look like a bad network: 7 to 9 pictures a second at 4 Mbit/s, and some
   4 at 2 Mbit/s or less. (used, except for the last number, which is simulated)
@@ -466,7 +466,8 @@ texture rendering and a second viewer that joined. (tested; not yet seen on a ph
   connecting no longer slows down the whole session. (measured on a PC)
 - What rests becomes as sharp as the quality setting allows, after 0.3 seconds. Only what is coarse goes again, in parts that the slowest
   viewer's line carries in a tenth of a second, and then the line is free for as long, so a letter does not wait behind a page. A page of
-  small text takes 270 KB at 1080p and up to 740 KB at 4K for that. (tested with the real encoders and decoders, not yet used)
+  small text takes 270 KB at 1080p and up to 740 KB at 4K for that. (measured with the encoders; used at 1 and 4 Mbit/s, also beside a paste:
+  one second after the last letter a page of text has no visible difference from the original, and a film costs no more than before)
 - An area of one color stays even within 3 levels when the picture changes, also in a coarse key frame. (tested with our own libvpx)
 - After a huge picture the next ones are left out for a second at most, and a picture that is larger than the viewers take is replaced by a
   coarser one. (tested)

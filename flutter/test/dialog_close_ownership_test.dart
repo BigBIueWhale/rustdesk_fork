@@ -28,6 +28,24 @@ VoidCallback _messageButton(WidgetTester tester, String label) => tester
     .onPressed!;
 
 void main() {
+  testWidgets('the first picture closes what goes on, and no message',
+      (tester) async {
+    final manager = await _manager(tester);
+    final session = Uuid().v4obj();
+    msgBox(session, 'nook-nocancel-hasclose', 'The update did not work',
+        'The version before it is back.', '', manager);
+    manager.showLoading('Connecting...');
+    await tester.pump();
+    expect(find.text('Connecting...'), findsOneWidget);
+    manager.dismissPassing();
+    await tester.pump();
+    expect(find.text('Connecting...'), findsNothing);
+    expect(find.text('The update did not work'), findsOneWidget);
+    _messageButton(tester, 'Close')();
+    await tester.pump();
+    expect(manager.hasOpenDialog, isFalse);
+  });
+
   testWidgets('screenshot choice retires only its entry and dispatches once',
       (tester) async {
     for (final label in ['Save as...', 'Copy to clipboard', 'Cancel']) {

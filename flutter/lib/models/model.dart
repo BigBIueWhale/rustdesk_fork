@@ -6223,7 +6223,7 @@ class FFI {
     if (!owner.isCurrent) return false;
     ffiModel.waitForFirstImage.value = false;
     if (!owner.isCurrent) return false;
-    dialogManager.dismissAll();
+    dialogManager.dismissPassing();
     for (final cb in imageModel.callbacksOnFirstImage) {
       if (!owner.isCurrent) return false;
       cb(id);

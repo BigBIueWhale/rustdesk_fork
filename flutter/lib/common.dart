@@ -741,8 +741,9 @@ class Dialog<T> {
   OverlayEntry? entry;
   Completer<T?> completer = Completer<T?>();
   InterceptorFunction? _backInterceptor;
+  final bool waitsForReader;
 
-  Dialog();
+  Dialog({this.waitsForReader = false});
 
   void complete(T? res) {
     final retiringEntry = entry;
@@ -823,6 +824,14 @@ class OverlayDialogManager {
     }
   }
 
+  /// Closes what only says that something goes on, like a connection that is being made. A message with
+  /// a button to close it stays until somebody has read it.
+  void dismissPassing() {
+    for (final tag in _dialogs.keys.toList()) {
+      if (_dialogs[tag]?.waitsForReader == false) dismissByTag(tag);
+    }
+  }
+
   void dismissByTag(String tag) {
     _dialogs.remove(tag)?.complete(null);
   }
@@ -832,6 +841,7 @@ class OverlayDialogManager {
       bool backDismiss = false,
       String? tag,
       bool useAnimation = true,
+      bool waitsForReader = false,
       bool forceGlobal = false}) {
     final overlayState =
         forceGlobal ? globalKey.currentState?.overlay : _overlayKeyState.state;
@@ -854,7 +864,7 @@ class OverlayDialogManager {
       previous.complete(null);
     }
 
-    final dialog = Dialog<T>();
+    final dialog = Dialog<T>(waitsForReader: waitsForReader);
     _dialogs[dialogTag] = dialog;
 
     final close = DialogClose(
@@ -1338,6 +1348,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
       );
     },
     tag: '$sessionId-$type-$title-$text-$link',
+    waitsForReader: type.contains('hasclose'),
   );
 }
 

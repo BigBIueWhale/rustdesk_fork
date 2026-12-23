@@ -672,7 +672,8 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
   Windows works in the same way, and ends with its window. (used with 3,900 files in both directions, a power cut, and a drive of
   0.5 MB/s whose window was closed and opened again while the former process still saved)
 - Sticks with FAT32, exFAT and NTFS in a Windows host, also with administrator rights: both directions, a power cut, deleting, and a
-  stick on which there is nothing at all. (used with Windows 11; what Windows 10 answers for FAT was written down there and is tested)
+  stick on which there is nothing at all. (used with Windows 11; with Windows 10 a
+  folder to FAT32 and exFAT and deleting there)
 - Network drives in a Windows host, as a letter and as `\\server\share`, both directions. (used with Samba: 13 ms for each small file
   next to the server, and 0.5 s if each answer of the server takes 20 ms)
 - If the drive with the files is pulled out while they are sent, the transfer ends with an error that says so. If some of the files were
@@ -714,7 +715,7 @@ away. Touch screens and viewers inside of a virtual machine work. View-only sess
 - File names from the other computer are shown as they are. Characters that turn the direction of writing can disguise the ending of
   a name.
 - When the cancellation of a transfer fails, the button does nothing visible.
-- Never run: sticks with Windows 10, NFS, shared storage on Android, macOS.
+- Never run: NFS, shared storage on Android, macOS.
 - *Still refused, on purpose:* on Windows, a process with administrator rights does not follow a link that other accounts can
   change, if it leads to a directory that they cannot change; the user himself counts as another one, because his programs
   without these rights have the same account. On Unix, root does not follow another user's link to a directory

@@ -8,24 +8,34 @@ const ACCESS: &str = "O:SYG:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)";
 /// of the two `products`, of which Windows knows one at least. `/fp` only brings back files that are missing, and there are
 /// none then, so it needs no package.
 ///
-/// Windows Installer has the file `OPEN` until an installation is over. Without it, the task does nothing: a repair would
-/// start the service, which the owner may have stopped. It deletes itself then, and Windows does that when it `expires`.
+/// Windows Installer has the file `OPEN` until an installation is over. Without it, the task only deletes itself, and Windows
+/// does that when it `expires`. With it, the `service` is stopped after the way back, and `/fp` does not start it. One that
+/// the owner has stopped ends again by itself.
 ///
 /// `system` is the folder System32.
-pub(crate) fn definition(system: &str, products: &[&str], expires: &str) -> Option<String> {
+pub(crate) fn definition(system: &str, products: [&str; 2], service: &str, expires: &str) -> Option<String> {
     const OPEN: &str = r#""%SystemRoot%\Installer\inprogressinstallinfo.ipi""#;
     let is_code = |product: &&str| {
         let inner = product.strip_prefix('{').and_then(|product| product.strip_suffix('}'));
         inner.is_some_and(|inner| inner.len() == 36 && inner.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
     };
-    if products.is_empty() || !products.iter().all(is_code) {
+    let is_name = !service.is_empty() && service.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !products.iter().all(is_code) || !is_name {
         return None;
     }
-    let step = |arguments: String| format!("<Exec><Command>{system}\\cmd.exe</Command><Arguments>/d /c {arguments}</Arguments></Exec>");
-    let steps = products.iter().map(|product| {
-        step(format!(r#"if exist {OPEN} start "" /wait "{system}\msiexec.exe" /fp {product} /qn REBOOT=ReallySuppress"#))
-    });
-    let last = step(format!(r#"if not exist {OPEN} "{system}\schtasks.exe" /delete /tn {NAME} /f"#));
+    let repair = |product| format!(r#"start "" /wait "{system}\msiexec.exe" /fp {product} /qn REBOOT=ReallySuppress"#);
+    let step = |command: String| {
+        let command = command.replace('&', "&amp;");
+        format!("<Exec><Command>{system}\\cmd.exe</Command><Arguments>/d /c {command}</Arguments></Exec>")
+    };
+    let steps = [
+        step(format!(
+            r#"if exist {OPEN} ({} & (if exist {OPEN} {}) & "{system}\sc.exe" start {service})"#,
+            repair(products[0]),
+            repair(products[1])
+        )),
+        step(format!(r#"if not exist {OPEN} "{system}\schtasks.exe" /delete /tn {NAME} /f"#)),
+    ];
     Some(format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -44,7 +54,7 @@ pub(crate) fn definition(system: &str, products: &[&str], expires: &str) -> Opti
   <Actions Context="Author">{}</Actions>
 </Task>
 "#,
-        steps.chain([last]).collect::<String>()
+        steps.concat()
     ))
 }
 
@@ -76,19 +86,24 @@ mod tests {
 
     #[test]
     fn the_task_asks_for_both_products_and_takes_nothing_else() {
-        let task = definition(r"C:\Windows\System32", &[FORMER, NEW], "2027-01-22T12:00:00").unwrap();
+        let define = |products, service| definition(r"C:\Windows\System32", products, service, "2027-01-22T12:00:00");
+        let task = define([FORMER, NEW], "RustDesk").unwrap();
         let steps: Vec<_> = task.split("<Exec>").skip(1).collect();
-        assert_eq!(steps.len(), 3);
-        for (step, product) in steps.iter().zip([FORMER, NEW]) {
-            assert!(step.contains("/c if exist ") && step.contains(&format!("/fp {product} ")), "{step}");
-        }
-        assert!(steps[2].contains("/c if not exist ") && steps[2].contains("/delete"));
-        // Nothing in it may end the text of the file.
-        assert!(!steps.iter().any(|step| step.contains('&')));
+        assert_eq!(steps.len(), 2);
+        let place = |text: &str| steps[0].find(text).unwrap_or_else(|| panic!("{text} is missing in {}", steps[0]));
+        assert!(steps[0].contains("/c if exist "));
+        assert!(place(&format!("/fp {FORMER} ")) < place(&format!("/fp {NEW} ")));
+        // It has to come after both, and must not depend on the second one.
+        assert!(place(&format!("/fp {NEW} ")) < place(") &amp; ") && place(") &amp; ") < place("sc.exe\" start RustDesk)"));
+        assert!(steps[1].contains("/c if not exist ") && steps[1].contains("/delete"));
+        // The text of the file must not end early.
+        assert!(!task.replace("&amp;", "").contains('&'));
         for wrong in ["", "{}", "{6706E91E-18E9-5020-BD79-FC75B68D6E40} /x", "{6706E91E-18E9-5020-BD79-FC75B68D6E4<}"] {
-            assert!(definition("", &[FORMER, wrong], "").is_none(), "{wrong}");
+            assert!(define([FORMER, wrong], "RustDesk").is_none(), "{wrong}");
         }
-        assert!(definition("", &[], "").is_none());
+        for wrong in ["", "RustDesk & x", "<"] {
+            assert!(define([FORMER, NEW], wrong).is_none(), "{wrong}");
+        }
     }
 
     #[test]

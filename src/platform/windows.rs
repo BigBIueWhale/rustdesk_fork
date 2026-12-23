@@ -154,9 +154,10 @@ mod ipc_listener;
 mod firewall;
 mod port_reservation;
 mod server_page;
-/// Shared with setup.
+// Both are shared with setup.
+#[path = "../../libs/portable/src/held_files.rs"]
+mod held_files;
 #[path = "../../libs/portable/src/pending.rs"]
-#[allow(dead_code)]
 mod pending;
 pub(crate) mod trial;
 mod wallpaper;

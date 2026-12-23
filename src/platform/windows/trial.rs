@@ -17,7 +17,7 @@
 //! place.
 
 use super::{
-    current_service_session_id, get_session_id_of_process, launch_windows_service_server, pending,
+    current_service_session_id, get_session_id_of_process, held_files, launch_windows_service_server, pending,
     port_reservation, process_entry_image_name, program_data_dir, WinHandleGuard, WindowsServiceProcessTree,
     WINDOWS_SERVICE_FORCED_CHILD_EXIT_TIMEOUT,
 };
@@ -187,8 +187,8 @@ pub(crate) fn prepare_update(new_product: &str, new_version: &str) -> i32 {
     // Later it would have to be refused, too, but then the service has been stopped already.
     if let Some(folder) = program_folder() {
         fs::remove_file(folder.join(REFUSED)).ok();
-        if let Err(err) = pending::wait_until_files_are_free(&folder, FILES_PATIENCE) {
-            let reason = format!("{err}. Close it, or restart Windows, and repeat the update");
+        if let Err(err) = held_files::wait_until_files_are_free(&folder, FILES_PATIENCE) {
+            let reason = format!("{err}. End that program, or restart Windows, and repeat the update");
             Config::report_windows_event(&format!("RustDesk was not updated to {new_version}: {reason}"));
             write_note(new_version, &format!("failed: {reason}"));
             if let Err(err) = fs::write(folder.join(REFUSED), "") {
@@ -208,7 +208,7 @@ fn leave_task(new_product: &str) -> ResultType<()> {
     let own_product = super::current_package_registry_value("HardenedProductCode")?;
     let system = super::trusted_system_dir()?;
     let expires = (chrono::Local::now() + chrono::Duration::days(30)).format("%Y-%m-%dT%H:%M:%S").to_string();
-    let task = update_task::definition(&system.to_string_lossy(), &[&own_product, new_product], &expires)
+    let task = update_task::definition(&system.to_string_lossy(), [&own_product, new_product], &crate::get_app_name(), &expires)
         .ok_or_else(|| anyhow!("{own_product} or {new_product} is no code of a product"))?;
     // It lies where only administrators can write. An existing task would keep its access rights.
     let file = program_folder().ok_or_else(|| anyhow!("the program has no folder"))?.join("task.unfinished");

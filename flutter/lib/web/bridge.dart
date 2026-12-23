@@ -43,6 +43,15 @@ class SoundInput {
   final String label;
 }
 
+class ProxyChoice {
+  const ProxyChoice(
+      {required this.address, required this.user, required this.hasPassword});
+
+  final String address;
+  final String user;
+  final bool hasPassword;
+}
+
 class PeerCredentialStatus {
   const PeerCredentialStatus({
     required this.hasSavedPrs,
@@ -402,7 +411,10 @@ class RustdeskImpl {
     return 'stopped';
   }
 
-  Future<void> sessionReconnect({required UuidValue sessionId, dynamic hint}) async {
+  Future<void> sessionReconnect(
+      {required UuidValue sessionId,
+      required bool byClick,
+      dynamic hint}) async {
     if (_keyboardSession == sessionId) {
       _releaseWebKeyboard(null);
       _keyboardRound = const Uuid().v4();
@@ -895,6 +907,19 @@ class RustdeskImpl {
     return Future(
         () => js.context.callMethod('getByName', ['option:session', name]));
   }
+
+  Future<ProxyChoice> mainGetProxy({dynamic hint}) =>
+      throw UnimplementedError('mainGetProxy');
+
+  Future<void> mainTryProxyAgain({dynamic hint}) =>
+      throw UnimplementedError('mainTryProxyAgain');
+
+  Future<void> mainSetProxy(
+          {required String address,
+          required String user,
+          String? password,
+          dynamic hint}) =>
+      throw UnimplementedError('mainSetProxy');
 
   Future<void> sessionClickForPicture(
       {required UuidValue sessionId, dynamic hint}) {
@@ -1529,7 +1554,8 @@ class RustdeskImpl {
     throw UnimplementedError("mainWakeComputer");
   }
 
-  Future<bool> mainComputerAnswers({required String id, dynamic hint}) {
+  Future<bool> mainComputerAnswers(
+      {required String id, required bool byClick, dynamic hint}) {
     throw UnimplementedError("mainComputerAnswers");
   }
 
